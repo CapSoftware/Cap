@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -35,6 +36,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -114,10 +116,26 @@ private fun ToastSurface(toast: Toast, onDismiss: () -> Unit) {
             )
             Text(
                 text = toast.message,
+                modifier = Modifier.weight(1f, fill = false),
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 style = CapType.subheadline.copy(fontWeight = FontWeight.Medium),
             )
+            toast.undo?.let { undo ->
+                Text(
+                    stringResource(R.string.toast_undo),
+                    modifier =
+                        Modifier.clip(ToastShape)
+                            .clickable(role = Role.Button) {
+                                onDismiss()
+                                undo()
+                            }
+                            .minimumInteractiveComponentSize()
+                            .padding(horizontal = 4.dp),
+                    color = CapTheme.colors.link,
+                    style = CapType.control,
+                )
+            }
         }
     }
 }

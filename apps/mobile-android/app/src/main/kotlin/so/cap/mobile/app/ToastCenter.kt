@@ -19,6 +19,7 @@ data class Toast(
     val message: String,
     @DrawableRes val icon: Int,
     val style: Style,
+    val undo: (() -> Unit)? = null,
 ) {
     enum class Style {
         Info,
@@ -37,12 +38,19 @@ class ToastCenter(private val scope: CoroutineScope) {
         message: String,
         @DrawableRes icon: Int = R.drawable.ic_check_circle,
         style: Toast.Style = Toast.Style.Success,
+        undo: (() -> Unit)? = null,
     ) {
-        val toast = Toast(UUID.randomUUID(), message, icon, style)
+        val toast = Toast(UUID.randomUUID(), message, icon, style, undo)
         state.value = toast
         dismissJob?.cancel()
         dismissJob = scope.launch {
-            delay(if (style == Toast.Style.Error) ERROR_DURATION else DEFAULT_DURATION)
+            delay(
+                when {
+                    undo != null -> UNDO_DURATION
+                    style == Toast.Style.Error -> ERROR_DURATION
+                    else -> DEFAULT_DURATION
+                }
+            )
             dismiss(toast.id)
         }
     }
@@ -59,5 +67,6 @@ class ToastCenter(private val scope: CoroutineScope) {
     companion object {
         val DEFAULT_DURATION = 2400.milliseconds
         val ERROR_DURATION = 4000.milliseconds
+        val UNDO_DURATION = 5000.milliseconds
     }
 }

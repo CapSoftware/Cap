@@ -294,8 +294,6 @@ private fun LoadedContent(
         val fullHeight =
             if (hideToolbar) (maxHeight - DETAIL_BAR_HEIGHT).coerceAtLeast(0.dp) else maxHeight
         val widePane = inLibraryPane && maxWidth >= 600.dp
-        val hasTabs = model.sections.size > 1
-        val reactionMenu = widePane && hasTabs && model.commentsEnabled && model.reactionsEnabled
         BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
             val layout =
                 if (player?.isPictureInPicture == true) CapPageLayout.Stacked
@@ -426,7 +424,6 @@ private fun LoadedContent(
                                 detail = detail,
                                 session = session,
                                 state = conversation,
-                                reactionsInMenu = reactionMenu,
                             )
                         }
                     if (current == Section.Comments && model.commentsEnabled) {

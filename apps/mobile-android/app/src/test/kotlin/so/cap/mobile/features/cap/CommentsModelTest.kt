@@ -3,6 +3,7 @@ package so.cap.mobile.features.cap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
@@ -30,6 +31,7 @@ import so.cap.mobile.app.Reply
 import so.cap.mobile.app.Samples
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.features.cap.CapDetailModel.CommentOrder
+import so.cap.mobile.features.cap.CapDetailModel.Delivery
 import so.cap.mobile.features.cap.CapDetailModel.Section
 import so.cap.mobile.features.cap.CapDetailModelTest.Companion.detail
 
@@ -100,6 +102,8 @@ class CommentsModelTest {
         model.load().join()
 
         assertEquals(4, model.threadedCommentCount)
+        assertEquals(listOf("late", "early", "middle"), model.orderedThreads.map { it.id })
+        model.commentOrder = CommentOrder.Oldest
         assertEquals(listOf("early", "middle", "late"), model.orderedThreads.map { it.id })
         model.commentOrder = CommentOrder.Newest
         assertEquals(listOf("late", "middle", "early"), model.orderedThreads.map { it.id })
@@ -122,6 +126,11 @@ class CommentsModelTest {
         assertTrue(Section.Comments !in closed.sections)
     }
 
+    private suspend fun finish(deletion: Job) {
+        clock.advance(CapDetailModel.UNDO_WINDOW)
+        deletion.join()
+    }
+
     private fun posts() = checkNotNull(server).requests.filter { it.method == "POST" }
 
     @Test
@@ -140,7 +149,6 @@ class CommentsModelTest {
         assertEquals("Hello", local.content)
         assertEquals("user_richie", local.author.id)
         assertEquals(setOf(local.id), model.pendingCommentIds)
-        assertTrue(model.isSendingComment)
         assertEquals("", model.draft)
         assertNull(model.composerTimestamp)
         assertNull(model.sendComment())
@@ -149,29 +157,53 @@ class CommentsModelTest {
         send.join()
         assertEquals(listOf("c_new"), model.threads.map { it.id })
         assertTrue(model.pendingCommentIds.isEmpty())
-        assertFalse(model.isSendingComment)
+        assertEquals(model.rowKey(local.id), model.rowKey("c_new"))
         assertEquals("/api/mobile/caps/cap_a/comments", posts().single().path)
         assertEquals("""{"content":"Hello","timestamp":12.5}""", posts().single().body)
     }
 
+    private val CapDetailModel.failed: List<String>
+        get() =
+            checkNotNull(detail)
+                .comments
+                .filter { deliveries[it.id] == Delivery.Failed }
+                .map { it.content }
+
     @Test
-    fun aFailedSendPutsTheDraftAndItsMomentBack() = runBlocking {
-        val model = model(handler = serving())
+    fun aFailedSendStaysInPlaceAndCanBeTriedAgain() = runBlocking {
+        val works = AtomicBoolean(false)
+        val model =
+            model(
+                handler =
+                    serving {
+                        if (works.get()) json(comment("c_new", content = "Hello", at = 12.5))
+                        else json("{}", status = 500)
+                    }
+            )
         model.load().join()
         model.draft = "Hello"
         model.composerTimestamp = 12.5
 
         checkNotNull(model.sendComment()).join()
-
-        assertEquals("Hello", model.draft)
-        assertEquals(12.5, checkNotNull(model.composerTimestamp), 0.0)
-        assertTrue(model.threads.isEmpty())
+        val row = model.threads.single().root
+        assertEquals(listOf("Hello"), model.failed)
+        assertEquals("", model.draft)
         assertTrue(model.pendingCommentIds.isEmpty())
         assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+
+        model.refresh().join()
+        assertEquals(listOf("Hello"), model.failed)
+
+        works.set(true)
+        checkNotNull(model.retryComment(row)).join()
+        assertEquals(listOf("c_new"), model.threads.map { it.id })
+        assertTrue(model.deliveries.isEmpty())
+        assertEquals(posts().first().body, posts().last().body)
+        assertNull(model.retryComment(model.threads.single().root))
     }
 
     @Test
-    fun aFailedSendKeepsWhatWasTypedWhileItWasSending() = runBlocking {
+    fun aFailedSendLeavesTheNextDraftAlone() = runBlocking {
         val held = HeldReply(json("{}", status = 500))
         val model = model(handler = serving(listOf(comment("c1")), post = { held.answer() }))
         model.load().join()
@@ -188,124 +220,227 @@ class CommentsModelTest {
 
         assertEquals("Second", model.draft)
         assertEquals(parent, model.replyingTo)
-        assertNull(model.composerTimestamp)
-        assertEquals(listOf("c1"), model.threads.map { it.id })
-        assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+        assertEquals(listOf("First"), model.failed)
+        assertFalse(model.canEdit(model.threads.first { it.id != "c1" }.root))
     }
 
     @Test
-    fun aFailedReplyDoesNotReplaceANewPin() = runBlocking {
-        val held = HeldReply(json("{}", status = 500))
-        val model = model(handler = serving(listOf(comment("c1")), post = { held.answer() }))
+    fun aFailedReplyStillAnswersTheSameComment() = runBlocking {
+        val model = model(handler = serving(listOf(comment("c1"))))
         model.load().join()
-        model.startReply(model.threads.single().root)
+        val parent = model.threads.single().root
+        model.startReply(parent)
         model.draft = "Thanks"
-        val send = checkNotNull(model.sendComment())
-        held.arrived.await()
-        model.beginComposing(23.5)
-        held.release.complete(Unit)
-        send.join()
 
-        assertEquals("", model.draft)
-        assertNull(model.replyingTo)
-        assertEquals(23.5, checkNotNull(model.composerTimestamp), 0.0)
+        checkNotNull(model.sendComment()).join()
+        val reply = model.threads.single().replies.single()
+        assertEquals(listOf("Thanks"), model.failed)
+
+        model.startEditing(reply)
+        assertEquals("Thanks", model.draft)
+        assertEquals(parent, model.replyingTo)
+        assertNull(model.editing)
+        assertTrue(model.threads.single().replies.isEmpty())
     }
 
     @Test
-    fun switchingDraftsKeepsTheNewReplyAndOnlySendsTheChosenComment() = runBlocking {
-        val held = HeldReply(json("{}", status = 500))
+    fun aFailedSendCanBeThrownAwayWithoutAskingTheServer() = runBlocking {
+        val model = model(handler = serving())
+        model.load().join()
+        model.draft = "Hello"
+        checkNotNull(model.sendComment()).join()
+
+        assertNull(model.deleteComment(model.threads.single().root))
+
+        assertTrue(model.threads.isEmpty())
+        assertTrue(model.deliveries.isEmpty())
+        assertEquals(0, checkNotNull(server).requests.count { it.method == "DELETE" })
+    }
+
+    @Test
+    fun commentsSentOneAfterAnotherArriveInOrder() = runBlocking {
+        val held = HeldReply(json(comment("c_1", content = "One", minute = 1)))
         val first = AtomicBoolean(true)
         val model =
             model(
                 handler =
-                    serving(listOf(comment("c1"))) {
+                    serving {
                         if (first.getAndSet(false)) held.answer()
-                        else json(comment("created", content = "First", at = 12.5))
+                        else json(comment("c_2", content = "Two", minute = 2))
                     }
             )
         model.load().join()
-        val parent = model.threads.single().root
-        model.draft = "First"
-        model.composerTimestamp = 12.5
-        val send = checkNotNull(model.sendComment())
+        model.draft = "One"
+        val one = checkNotNull(model.sendComment())
         held.arrived.await()
-        model.beginComposing(30.0)
-        model.startReply(parent)
-        model.draft = "Second"
-        held.release.complete(Unit)
-        send.join()
-
-        assertTrue(model.hasOtherDraft)
-        assertEquals(1, commentThreadIndex(model, "c1"))
-        model.switchDraft()
-        assertEquals("First", model.draft)
-        assertNull(model.replyingTo)
-        assertEquals(12.5, checkNotNull(model.composerTimestamp), 0.0)
+        model.draft = "Two"
+        val two = checkNotNull(model.sendComment())
+        assertEquals(2, model.pendingCommentIds.size)
         assertEquals(1, posts().size)
 
-        checkNotNull(model.sendComment()).join()
-        assertEquals(2, posts().size)
-        assertEquals("""{"content":"First","timestamp":12.5}""", posts().last().body)
-        model.switchDraft()
-        assertEquals("Second", model.draft)
-        assertEquals(parent, model.replyingTo)
-        assertEquals(30.0, checkNotNull(model.composerTimestamp), 0.0)
-        assertFalse(model.hasOtherDraft)
-        assertEquals(0, commentThreadIndex(model, "c1"))
-        assertEquals(2, posts().size)
+        held.release.complete(Unit)
+        one.join()
+        two.join()
+
+        assertEquals(listOf("c_1", "c_2"), model.threads.map { it.id })
+        assertTrue(model.deliveries.isEmpty())
     }
 
     @Test
-    fun twoFailuresKeepBothDraftsAndTheNewReplySelection() = runBlocking {
-        val first = HeldReply(json("{}", status = 500))
-        val second = HeldReply(json("{}", status = 500))
-        val sendingFirst = AtomicBoolean(true)
+    fun aFailedCommentIsStillThereWhenTheCapIsOpenedAgain() = runBlocking {
+        val edits = CommentEdits()
+        val page = leavablePage()
+        val model = model(page = page, edits = edits, handler = serving())
+        model.load().join()
+        model.draft = "Hello"
+        checkNotNull(model.sendComment()).join()
+        model.draft = "Half a thought"
+        page.cancel()
+
+        val reopened = reopened(edits)
+        reopened.load().join()
+        assertEquals(listOf("Hello"), reopened.failed)
+        reopened.restoreDraft()
+        assertEquals("Half a thought", reopened.draft)
+    }
+
+    @Test
+    fun aDraftIsKeptOnTheDeviceAndGoesWhenItIsSent() = runBlocking {
         val model =
             model(
                 handler =
-                    serving(listOf(comment("c1"), comment("c2"))) {
-                        if (sendingFirst.getAndSet(false)) first.answer() else second.answer()
+                    serving(listOf(comment("c1"))) { json(comment("c_new", content = "Thanks")) }
+            )
+        model.load().join()
+        model.startReply(model.threads.single().root)
+        model.draft = "Thanks"
+        session.commentDrafts.write(model.id, model.currentDraft)
+
+        val reopened = reopened(CommentEdits())
+        reopened.load().join()
+        reopened.restoreDraft()
+        assertEquals("Thanks", reopened.draft)
+        assertEquals("c1", reopened.replyingTo?.id)
+
+        checkNotNull(reopened.sendComment()).join()
+        session.commentDrafts.write(model.id, reopened.currentDraft)
+        assertNull(session.commentDrafts.read(model.id))
+    }
+
+    private fun editable(edited: () -> Reply, deleted: () -> Reply = { json("{}") }) =
+        { request: RecordedRequest ->
+            when (request.method) {
+                "POST" -> edited()
+                "DELETE" -> deleted()
+                else ->
+                    serving(listOf(comment("c1", content = "Old", at = 5.0, author = "user_richie")))(
+                        request
+                    )
+            }
+        }
+
+    @Test
+    fun editingYourCommentReplacesItAndKeepsItsMoment() = runBlocking {
+        val model =
+            model(
+                handler =
+                    editable({
+                        json(comment("c_new", content = "New", at = 5.0, author = "user_richie"))
+                    })
+            )
+        model.load().join()
+        model.draft = "Something else"
+        model.startEditing(model.threads.single().root)
+        assertEquals("Old", model.draft)
+        model.draft = "New"
+
+        checkNotNull(model.sendComment()).join()
+
+        assertEquals("Something else", model.draft)
+        assertEquals(listOf("New"), model.threads.map { it.root.content })
+        assertEquals("c1", model.rowKey("c_new"))
+        assertEquals("""{"content":"New","timestamp":5.0}""", posts().single().body)
+        assertEquals(1, checkNotNull(server).count("DELETE", "/api/mobile/comments/c1"))
+        assertTrue(model.deliveries.isEmpty())
+    }
+
+    @Test
+    fun anEditThatCannotBeSavedKeepsBothTheTextAndTheOriginal() = runBlocking {
+        val refusals = AtomicBoolean(true)
+        val model =
+            model(
+                handler =
+                    editable(
+                        {
+                            json(
+                                comment("c_new", content = "New", at = 5.0, author = "user_richie")
+                            )
+                        },
+                        {
+                            if (refusals.getAndSet(false)) json("{}", status = 500)
+                            else json("""{"success":true}""")
+                        },
+                    )
+            )
+        model.load().join()
+        model.startEditing(model.threads.single().root)
+        model.draft = "New"
+
+        checkNotNull(model.sendComment()).join()
+        assertEquals(listOf("New"), model.failed)
+        assertEquals("c1", model.threads.single().id)
+        assertEquals(1, checkNotNull(server).count("DELETE", "/api/mobile/comments/c_new"))
+
+        checkNotNull(model.retryComment(model.threads.single().root)).join()
+        assertTrue(model.failed.isEmpty())
+        assertEquals(2, checkNotNull(server).count("DELETE", "/api/mobile/comments/c1"))
+    }
+
+    @Test
+    fun aCommentSomebodyAnsweredCannotBeEdited() = runBlocking {
+        val model =
+            model(
+                handler =
+                    serving(
+                        listOf(
+                            comment("mine", author = "user_richie"),
+                            comment("answer", parent = "mine", minute = 1),
+                            comment("theirs", minute = 2),
+                        )
+                    )
+            )
+        model.load().join()
+
+        assertEquals(listOf(false, false), model.threads.map { model.canEdit(it.root) })
+    }
+
+    @Test
+    fun aSentCommentCanBeTakenBackForAMoment() = runBlocking {
+        val model =
+            model(
+                handler =
+                    { request ->
+                        if (request.method == "DELETE") json("""{"success":true}""")
+                        else
+                            serving {
+                                json(comment("c_new", content = "Hello", at = 12.5))
+                            }(request)
                     }
             )
         model.load().join()
-        model.startReply(model.threads.first { it.id == "c1" }.root)
-        model.draft = "First"
-        val reply = checkNotNull(model.sendComment())
-        first.arrived.await()
-        model.draft = "Second"
-        first.release.complete(Unit)
-        reply.join()
-
-        val send = checkNotNull(model.sendComment())
-        second.arrived.await()
-        model.startReply(model.threads.first { it.id == "c2" }.root)
-        model.switchDraft()
-        second.release.complete(Unit)
-        send.join()
-
-        assertEquals("", model.draft)
-        assertEquals("c2", model.replyingTo?.id)
-        model.switchDraft()
-        assertEquals("First", model.draft)
-        assertEquals("c1", model.replyingTo?.id)
-        assertNull(model.composerTimestamp)
-        model.switchDraft()
-        assertEquals("Second", model.draft)
-        assertNull(model.replyingTo)
-        model.switchDraft()
-        assertEquals("", model.draft)
-        assertEquals("c2", model.replyingTo?.id)
-        assertEquals(2, posts().size)
-
-        model.switchDraft()
+        model.draft = "Hello"
+        model.composerTimestamp = 12.5
         checkNotNull(model.sendComment()).join()
-        assertEquals(3, posts().size)
-        assertEquals(
-            """{"content":"First","timestamp":null,"parentCommentId":"c1"}""",
-            posts().last().body,
-        )
-        assertEquals("First", model.draft)
-        assertEquals("c1", model.replyingTo?.id)
+        val sent = model.threads.single().root
+        assertEquals("c_new", model.undoableCommentId)
+
+        checkNotNull(model.undoSend(sent)).join()
+
+        assertTrue(model.threads.isEmpty())
+        assertEquals("Hello", model.draft)
+        assertEquals(12.5, checkNotNull(model.composerTimestamp), 0.0)
+        assertEquals(1, checkNotNull(server).count("DELETE", "/api/mobile/comments/c_new"))
+        assertNull(model.undoSend(sent))
     }
 
     @Test
@@ -414,21 +549,6 @@ class CommentsModelTest {
     }
 
     @Test
-    fun aFailedReplyStillAnswersTheSameComment() = runBlocking {
-        val model = model(handler = serving(listOf(comment("c1"))))
-        model.load().join()
-        val parent = model.threads.single().root
-        model.startReply(parent)
-        model.draft = "Thanks"
-
-        checkNotNull(model.sendComment()).join()
-
-        assertEquals(parent, model.replyingTo)
-        assertEquals("Thanks", model.draft)
-        assertTrue(model.threads.single().replies.isEmpty())
-    }
-
-    @Test
     fun cancellingAReplyMakesTheNextCommentTopLevel() = runBlocking {
         val model = model(handler = serving(listOf(comment("c1"))))
         model.load().join()
@@ -464,11 +584,39 @@ class CommentsModelTest {
         }
         model.load().join()
 
-        checkNotNull(model.deleteComment(model.threads.first().root)).join()
-
+        val deletion = checkNotNull(model.deleteComment(model.threads.first().root))
         assertEquals(listOf("c2"), model.detail?.comments?.map { it.id })
-        assertEquals(1, checkNotNull(server).count("DELETE", "/api/mobile/comments/c1"))
         assertEquals("Comment deleted", session.toasts.current.value?.message)
+        assertEquals(0, checkNotNull(server).count("DELETE", "/api/mobile/comments/c1"))
+
+        clock.advance(CapDetailModel.UNDO_WINDOW)
+        deletion.join()
+        assertEquals(1, checkNotNull(server).count("DELETE", "/api/mobile/comments/c1"))
+    }
+
+    @Test
+    fun undoingADeleteBringsBackTheWholeThreadAndTellsTheServerNothing() = runBlocking {
+        val model =
+            model(
+                handler =
+                    serving(
+                        listOf(
+                            comment("c1", author = "user_richie"),
+                            comment("c1r", parent = "c1", minute = 1),
+                            comment("c2", minute = 2),
+                        )
+                    )
+            )
+        model.load().join()
+        val before = model.threads
+
+        val deletion = checkNotNull(model.deleteComment(before.first().root))
+        checkNotNull(session.toasts.current.value?.undo).invoke()
+        clock.advance(CapDetailModel.UNDO_WINDOW)
+        deletion.join()
+
+        assertEquals(before, model.threads)
+        assertEquals(0, checkNotNull(server).requests.count { it.method == "DELETE" })
     }
 
     @Test
@@ -491,7 +639,7 @@ class CommentsModelTest {
 
         val refresh = model.refresh()
         stale.arrived.await()
-        checkNotNull(model.deleteComment(model.threads.first().root)).join()
+        finish(checkNotNull(model.deleteComment(model.threads.first().root)))
         stale.release.complete(Unit)
         refresh.join()
 
@@ -607,6 +755,7 @@ class CommentsModelTest {
             }
         model.load().join()
         val delete = checkNotNull(model.deleteComment(model.threads.single().root))
+        clock.advance(CapDetailModel.UNDO_WINDOW)
         held.arrived.await()
 
         page.cancel()
@@ -650,6 +799,7 @@ class CommentsModelTest {
             }
         model.load().join()
         val delete = checkNotNull(model.deleteComment(model.threads.first().root))
+        clock.advance(CapDetailModel.UNDO_WINDOW)
         held.arrived.await()
         page.cancel()
 
@@ -683,7 +833,7 @@ class CommentsModelTest {
 
         val reopened = reopened(edits)
         reopened.load().join()
-        checkNotNull(reopened.deleteComment(reopened.threads.single().root)).join()
+        finish(checkNotNull(reopened.deleteComment(reopened.threads.single().root)))
         held.release.complete(Unit)
         send.join()
 
@@ -707,7 +857,7 @@ class CommentsModelTest {
         val send = checkNotNull(model.sendComment())
         held.arrived.await()
 
-        checkNotNull(model.deleteComment(parent)).join()
+        finish(checkNotNull(model.deleteComment(parent)))
         held.release.complete(Unit)
         send.join()
 
@@ -723,7 +873,7 @@ class CommentsModelTest {
         }
         model.load().join()
 
-        checkNotNull(model.deleteComment(model.threads.single().root)).join()
+        finish(checkNotNull(model.deleteComment(model.threads.single().root)))
 
         assertEquals(listOf("c1"), model.threads.map { it.id })
         assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)

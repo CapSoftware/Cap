@@ -6,38 +6,32 @@ import android.content.Context
 import android.os.Build
 import android.util.Patterns
 import androidx.annotation.StringRes
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,22 +40,28 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -70,160 +70,119 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import kotlin.math.abs
 import so.cap.kit.CapComment
 import so.cap.kit.CapFormat
 import so.cap.kit.CapId
-import so.cap.kit.CommentThread
+import so.cap.kit.DiscussionRow
 import so.cap.mobile.R
+import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.monospacedDigit
 
 internal fun LazyListScope.commentsSection(
     model: CapDetailModel,
     player: CapPlayer?,
-    revealedCommentId: String?,
-    toasts: ToastCenter,
-    showCounts: Boolean,
+    session: SessionModel,
+    active: State<String?>,
+    appear: Modifier,
 ) {
-    if (showCounts) {
-        item(key = REACTION_COUNTS_KEY) {
-            ReactionCounts(model, player, Modifier.padding(horizontal = CapTheme.spacing))
-        }
-    }
-    if (model.hasOtherDraft) {
-        item(key = OTHER_DRAFT_KEY) {
-            TextButton(
-                onClick = model::switchDraft,
-                enabled = !model.isSendingComment,
-                modifier = Modifier.padding(horizontal = CapTheme.spacing),
-            ) {
-                Text(stringResource(R.string.comment_switch_draft), style = CapType.control)
-            }
-        }
-    }
-    val threads = model.orderedThreads
-    if (threads.isEmpty()) {
-        item(key = COMMENTS_EMPTY_KEY) {
-            EmptyState(
-                icon = R.drawable.ic_forum,
-                title = stringResource(R.string.comments_empty_title),
-                modifier = Modifier.padding(vertical = 12.dp),
-                description =
-                    stringResource(
-                        if (player == null) R.string.viewer_untimed_comment
-                        else R.string.comments_empty_message
-                    ),
-            )
+    val rows = model.discussion
+    if (rows.isEmpty()) {
+        item(key = COMMENTS_EMPTY_KEY, contentType = COMMENTS_EMPTY_KEY) {
+            EmptyDiscussion(model, player, session, appear)
         }
         return
     }
-    items(threads, key = { it.id }) { thread ->
-        val context = LocalContext.current
-        val environment = LocalCapEnvironment.current
-        val linkCopied = stringResource(R.string.cap_link_copied)
-        ThreadView(
-            thread,
-            model,
-            player,
-            revealedCommentId,
-            Modifier.padding(horizontal = CapTheme.spacing),
-        ) { id ->
-            val link =
-                environment
-                    .shareUrl(
-                        model.id,
-                        if (model.isScreenshot) 0.0 else thread.root.timestamp ?: 0.0,
-                    )
-                    .toUri()
-                    .buildUpon()
-                    .appendQueryParameter("comment", id)
-                    .build()
-            copyPlainText(context, R.string.cap_link_clip_label, link.toString())
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                toasts.show(linkCopied, R.drawable.ic_link)
-            }
+    if (showsCommentOrder(model)) {
+        item(key = ORDER_KEY, contentType = ORDER_KEY) { CommentOrderRow(model, appear) }
+    }
+    items(rows, key = { model.rowKey(it.key) }, contentType = { it::class }) { row ->
+        val modifier = appear.animateItem()
+        when (row) {
+            is DiscussionRow.Root ->
+                CommentRow(
+                    row.thread.root,
+                    model,
+                    player,
+                    session.toasts,
+                    active,
+                    modifier,
+                    continues = row.thread.replies.isNotEmpty(),
+                )
+            is DiscussionRow.Reply ->
+                CommentRow(
+                    row.comment,
+                    model,
+                    player,
+                    session.toasts,
+                    active,
+                    modifier,
+                    continues = row.continues,
+                    reply = true,
+                )
+            is DiscussionRow.MoreReplies -> MoreReplies(row, model, modifier)
+            is DiscussionRow.Answer -> AnswerRow(row.root, model, modifier)
         }
     }
 }
 
+internal fun showsCommentOrder(model: CapDetailModel): Boolean = model.orderedThreads.size > 1
+
 @Composable
-internal fun CommentSort(model: CapDetailModel) {
-    var sorting by remember { mutableStateOf(false) }
+private fun CommentOrderRow(model: CapDetailModel, modifier: Modifier) {
+    var choosing by remember { mutableStateOf(false) }
+    val colors = CapTheme.colors
     val order = stringResource(model.commentOrder.title)
-    val sortLabel = stringResource(R.string.comments_sort_label, order)
-    Box {
-        IconButton(onClick = { sorting = true }, modifier = Modifier.size(CapTheme.touchTarget)) {
-            Icon(
-                painterResource(R.drawable.ic_more_horiz),
-                contentDescription = sortLabel,
-                tint = CapTheme.colors.onCanvas,
-            )
-        }
-        DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
-            for (option in CapDetailModel.CommentOrder.entries) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(option.title), style = CapType.control) },
-                    onClick = {
-                        model.commentOrder = option
-                        sorting = false
-                    },
-                    trailingIcon =
-                        if (option == model.commentOrder) {
-                            { Icon(painterResource(R.drawable.ic_cap_check), null) }
-                        } else null,
+    val label = stringResource(R.string.comments_sort_label, order)
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        Box {
+            Row(
+                Modifier.heightIn(min = CapTheme.touchTarget)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button) { choosing = true }
+                    .clearAndSetSemantics { contentDescription = label }
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(order, color = colors.onCanvasSecondary, style = CapType.secondary)
+                Icon(
+                    painterResource(R.drawable.ic_cap_chevron_down),
+                    null,
+                    tint = colors.onCanvasSecondary,
+                    modifier = Modifier.size(18.dp),
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun ThreadView(
-    thread: CommentThread,
-    model: CapDetailModel,
-    player: CapPlayer?,
-    revealedCommentId: String?,
-    modifier: Modifier,
-    onCopyLink: (String) -> Unit,
-) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        CommentRow(thread.root, model, player, isReply = false, revealedCommentId, onCopyLink)
-        if (thread.replies.isEmpty()) return@Column
-        var expanded by rememberSaveable { mutableStateOf(false) }
-        val highlightsAReply = thread.replies.any { it.id == model.highlightedCommentId }
-        LaunchedEffect(highlightsAReply) { if (highlightsAReply) expanded = true }
-        val showAll = expanded || thread.replies.size <= COLLAPSED_REPLIES + 1 || highlightsAReply
-        val visible = if (showAll) thread.replies else thread.replies.take(COLLAPSED_REPLIES)
-        Column(
-            Modifier.padding(start = if (LocalDensity.current.fontScale >= 1.5f) 12.dp else 48.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            for (reply in visible) {
-                CommentRow(reply, model, player, isReply = true, revealedCommentId, onCopyLink)
-            }
-            if (!showAll) {
-                val hidden = thread.replies.size - visible.size
-                TextButton(
-                    onClick = { expanded = true },
-                    modifier = Modifier.padding(start = 10.dp),
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_expand_more),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        pluralStringResource(R.plurals.comment_show_more, hidden, hidden),
-                        style = CapType.footnote.copy(fontWeight = FontWeight.SemiBold),
+            DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                for (option in CapDetailModel.CommentOrder.entries) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(option.title), style = CapType.bodyText) },
+                        onClick = {
+                            model.commentOrder = option
+                            choosing = false
+                        },
+                        trailingIcon =
+                            if (option == model.commentOrder) {
+                                { Icon(painterResource(R.drawable.ic_cap_check), null) }
+                            } else null,
                     )
                 }
             }
@@ -237,301 +196,494 @@ private fun CommentRow(
     comment: CapComment,
     model: CapDetailModel,
     player: CapPlayer?,
-    isReply: Boolean,
-    revealedCommentId: String?,
-    onCopyLink: (String) -> Unit,
+    toasts: ToastCenter,
+    active: State<String?>,
+    modifier: Modifier,
+    continues: Boolean,
+    reply: Boolean = false,
 ) {
-    val context = LocalContext.current
-    val reveal = remember { BringIntoViewRequester() }
-    val isRevealed = revealedCommentId == comment.id
-    LaunchedEffect(isRevealed) { if (isRevealed) reveal.bringIntoView() }
-    val haptics = LocalHapticFeedback.current
-    val secondary = CapTheme.colors.onCanvasSecondary
-    val accent = CapTheme.colors.link
-    val authorName =
-        comment.author.name?.trim()?.ifEmpty { null } ?: stringResource(R.string.comment_anonymous)
-    val timestamp = comment.timestamp?.takeUnless { isReply || model.isScreenshot }
-    val nowPlaying by
-        remember(comment.id, timestamp, player) {
-            derivedStateOf {
-                player != null &&
-                    timestamp != null &&
-                    player.currentTime >= timestamp &&
-                    player.currentTime < timestamp + NOW_PLAYING_SECONDS
-            }
-        }
-    val isPending = comment.id in model.pendingCommentIds
-    val isHighlighted = model.highlightedCommentId == comment.id
-    val tint by
-        animateColorAsState(
-            when {
-                isHighlighted -> accent.copy(alpha = 0.14f)
-                nowPlaying -> accent.copy(alpha = 0.07f)
-                else -> Color.Transparent
-            },
-            tween(160),
-        )
-    val canReply = model.commentsEnabled && !isPending
-    val largeText = LocalDensity.current.fontScale >= 1.5f
-    val replyLabel = stringResource(R.string.comment_reply)
-    val replyToLabel = stringResource(R.string.comment_reply_to, authorName)
+    val colors = CapTheme.colors
+    val haptics = rememberCapHaptics()
+    val name = personName(model, comment)
+    val delivery = model.deliveries[comment.id]
+    val time = comment.timestamp?.takeUnless { reply || model.isScreenshot }
+    val lifted by
+        remember(comment.id, active) { derivedStateOf { active.value == comment.id && !reply } }
+    val highlighted = model.highlightedCommentId == comment.id
+    val lift = animateFloatAsState(if (lifted) 1f else 0f, CapMotion.smooth())
+    val glow = animateFloatAsState(if (highlighted) 1f else 0f, CapMotion.smooth())
     var menu by remember { mutableStateOf(false) }
-    var confirmingDelete by remember { mutableStateOf(false) }
-    val isMine = model.isMine(comment)
-    val deleteLabel = stringResource(R.string.comment_delete)
-    val copyLabel = stringResource(R.string.comment_copy)
-    val linkLabel = stringResource(R.string.viewer_copy_comment_link)
-    val canLink = !isPending && CapId.parse(comment.id) != null
-    val playLabel =
-        timestamp
-            ?.takeIf { player != null }
-            ?.let {
-                stringResource(R.string.comment_play_from, spokenTime(it))
-            }
-    val copy = { copyPlainText(context, R.string.comment_clip_label, comment.content) }
-    val play = { if (timestamp != null) player?.seek(timestamp) }
-    Box(Modifier.bringIntoViewRequester(reveal).alpha(if (isPending) PENDING_ALPHA else 1f)) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(tint)
-                .pointerInput(comment.id, isPending) {
-                    if (isPending) return@pointerInput
-                    detectTapGestures(
-                        onLongPress = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            menu = true
-                        }
-                    )
-                }
-                .semantics(mergeDescendants = true) {
-                    if (isPending) return@semantics
-                    customActions = buildList {
-                        if (canReply) {
-                            add(
-                                CustomAccessibilityAction(replyLabel) {
-                                    model.startReply(comment)
-                                    true
-                                }
-                            )
-                        }
-                        add(CustomAccessibilityAction(copyLabel) { copy().let { true } })
-                        if (canLink) {
-                            add(
-                                CustomAccessibilityAction(linkLabel) {
-                                    onCopyLink(comment.id)
-                                    true
-                                }
-                            )
-                        }
-                        if (playLabel != null) {
-                            add(CustomAccessibilityAction(playLabel) { play().let { true } })
-                        }
-                        if (isMine) {
-                            add(
-                                CustomAccessibilityAction(deleteLabel) {
-                                    confirmingDelete = true
-                                    true
-                                }
-                            )
-                        }
-                    }
-                }
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+    val actions = commentActions(comment, model, player, toasts, time)
+    val more = stringResource(R.string.viewer_comment_actions, name)
+    val line = colors.onCanvas.copy(alpha = if (CapTheme.isDark) 0.22f else 0.14f)
+    val panel = colors.panel
+    val tint = colors.focus.copy(alpha = if (CapTheme.isDark) 0.24f else 0.14f)
+    val inset = if (reply) REPLY_INSET else 0.dp
+    val avatar = if (reply) REPLY_AVATAR else ROOT_AVATAR
+    Box(modifier.fillMaxWidth()) {
+        SwipeToReply(
+            enabled = delivery == null && model.commentsEnabled,
+            onReply = { model.startReply(comment) },
         ) {
-            if (!largeText) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .drawBehind {
+                        drawLift(panel, lift.value, inset)
+                        drawLift(tint, glow.value, inset)
+                        if (reply) drawElbow(line, continues, REPLY_TOP + avatar / 2)
+                        else if (continues) drawStem(line, ROOT_TOP + ROOT_AVATAR + 4.dp)
+                    }
+                    .combinedClickable(
+                        interactionSource = null,
+                        indication = null,
+                        enabled = delivery != CapDetailModel.Delivery.Sending,
+                        onLongClickLabel = more,
+                        onLongClick = {
+                            haptics.detent()
+                            menu = true
+                        },
+                        onClick = {},
+                    )
+                    .semantics(mergeDescendants = true) {
+                        customActions =
+                            actions.map { action ->
+                                CustomAccessibilityAction(action.label) {
+                                    action.run()
+                                    true
+                                }
+                            }
+                    }
+                    .padding(
+                        start = MARGIN + inset,
+                        end = 12.dp,
+                        top = if (reply) REPLY_TOP else ROOT_TOP,
+                        bottom = if (continues || reply) 6.dp else 0.dp,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(if (reply) 10.dp else GAP),
+            ) {
                 Avatar(
-                    name = authorName,
+                    name = comment.author.name.orEmpty().ifBlank { name },
                     imageUrl = comment.author.imageUrl,
-                    modifier = Modifier.padding(top = 6.dp),
-                    size = 36.dp,
+                    size = avatar,
                 )
-            }
-            Column(Modifier.weight(1f)) {
-                FlowRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        authorName,
-                        modifier = Modifier.align(Alignment.CenterVertically),
-                        style = CapType.control,
-                        color = CapTheme.colors.onCanvas,
-                    )
-                    if (timestamp != null) {
-                        if (playLabel != null) {
-                            TimestampChip(timestamp, playLabel, nowPlaying, onClick = play)
-                        } else {
-                            Text(
-                                CapFormat.timestamp(timestamp),
-                                color = secondary,
-                                style = CapType.secondary,
-                            )
-                        }
-                    }
-                    Text(
-                        if (isPending) stringResource(R.string.comment_sending)
-                        else CapFormat.relative(comment.createdAt),
-                        modifier = Modifier.align(Alignment.CenterVertically),
-                        color = secondary,
-                        style = CapType.secondary,
-                    )
-                    if (canReply && !isReply && !largeText) {
-                        TextButton(
-                            onClick = { model.startReply(comment) },
-                            modifier =
-                                Modifier.defaultMinSize(CapTheme.touchTarget, CapTheme.touchTarget)
-                                    .semantics { contentDescription = replyToLabel },
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FlowRow(
+                            Modifier.weight(1f).heightIn(min = if (reply) 24.dp else 32.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.Center,
                         ) {
-                            Text(
-                                replyLabel,
-                                modifier = Modifier.clearAndSetSemantics {},
-                                color = accent,
-                                style = CapType.control,
-                            )
+                            Text(name, color = colors.onCanvas, style = CapType.control)
+                            if (time != null) MomentLink(time, player)
+                            CommentStatus(comment, model, delivery)
+                        }
+                        if (model.isMine(comment) && delivery == null) {
+                            Box(
+                                Modifier.size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) { menu = true },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_more_horiz),
+                                    more,
+                                    tint = colors.onCanvasSecondary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
-                    if (!isPending && (isReply || isMine)) {
-                        IconButton(
-                            onClick = { menu = true },
-                            modifier = Modifier.size(CapTheme.touchTarget),
-                        ) {
-                            Icon(
-                                painterResource(R.drawable.ic_more_horiz),
-                                stringResource(R.string.viewer_comment_actions, authorName),
-                                tint = secondary,
-                            )
-                        }
-                    }
-                }
-                LinkifiedText(
-                    comment.content,
-                    style = CapType.bodyText.copy(color = CapTheme.colors.onCanvas),
-                )
-                if (canReply && !isReply && largeText) {
-                    CapPrimaryButton(
-                        modifier =
-                            Modifier.fillMaxWidth().padding(top = 12.dp).semantics {
-                                contentDescription = replyToLabel
-                            },
-                        onClick = { model.startReply(comment) },
-                    ) {
-                        Text(
-                            replyLabel,
-                            style = CapType.control,
-                            modifier = Modifier.clearAndSetSemantics {},
-                        )
-                    }
+                    FoldingText(comment, delivery)
+                    if (delivery == CapDetailModel.Delivery.Failed) FailedNote(comment, model)
                 }
             }
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            if (canLink) {
-                DropdownMenuItem(
-                    text = { Text(linkLabel) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_link), null) },
-                    onClick = {
-                        menu = false
-                        onCopyLink(comment.id)
-                    },
-                )
-            }
-            DropdownMenuItem(
-                text = { Text(copyLabel) },
-                leadingIcon = { Icon(painterResource(R.drawable.ic_content_copy), null) },
-                onClick = {
-                    menu = false
-                    copy()
-                },
-            )
-            if (model.commentsEnabled) {
-                DropdownMenuItem(
-                    text = { Text(replyLabel) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_reply), null) },
-                    onClick = {
-                        menu = false
-                        model.startReply(comment)
-                    },
-                )
-            }
-            if (playLabel != null) {
-                DropdownMenuItem(
-                    text = { Text(playLabel) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_play_arrow), null) },
-                    onClick = {
-                        menu = false
-                        play()
-                    },
-                )
-            }
-            if (isMine) {
-                val destructive = MaterialTheme.colorScheme.error
-                DropdownMenuItem(
-                    text = { Text(deleteLabel, color = destructive) },
-                    leadingIcon = {
-                        Icon(painterResource(R.drawable.ic_delete), null, tint = destructive)
-                    },
-                    onClick = {
-                        menu = false
-                        confirmingDelete = true
-                    },
-                )
-            }
+        Box(Modifier.align(Alignment.BottomStart).padding(start = MARGIN + inset + avatar)) {
+            CommentMenu(menu, actions) { menu = false }
         }
-    }
-    if (confirmingDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmingDelete = false },
-            title = { Text(stringResource(R.string.comment_delete_title)) },
-            text =
-                if (isReply) {
-                    null
-                } else {
-                    { Text(stringResource(R.string.comment_delete_message)) }
-                },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmingDelete = false
-                        model.deleteComment(comment)
-                    }
-                ) {
-                    Text(deleteLabel, color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmingDelete = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
     }
 }
 
 @Composable
-private fun TimestampChip(time: Double, label: String, isActive: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier =
-            Modifier.defaultMinSize(CapTheme.touchTarget, CapTheme.touchTarget)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (isActive) CapTheme.colors.panel else Color.Transparent)
-                .clickable(role = Role.Button, onClick = onClick)
-                .semantics { contentDescription = label }
-                .padding(horizontal = 4.dp),
-        contentAlignment = Alignment.Center,
+private fun CommentStatus(
+    comment: CapComment,
+    model: CapDetailModel,
+    delivery: CapDetailModel.Delivery?,
+) {
+    val colors = CapTheme.colors
+    if (delivery == CapDetailModel.Delivery.Failed) return
+    Text(
+        if (delivery != null) stringResource(R.string.comment_sending)
+        else CapFormat.relative(comment.createdAt),
+        color = colors.onCanvasSecondary,
+        style = CapType.secondary,
+    )
+    if (model.undoableCommentId == comment.id) {
+        LinkButton(stringResource(R.string.toast_undo)) { model.undoSend(comment) }
+    }
+}
+
+@Composable
+private fun FailedNote(comment: CapComment, model: CapDetailModel) {
+    Row(
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            CapFormat.timestamp(time),
-            modifier = Modifier.clearAndSetSemantics {},
-            color = CapTheme.colors.link,
-            style = CapType.timeLink,
+            stringResource(R.string.comment_not_sent),
+            color = MaterialTheme.colorScheme.error,
+            style = CapType.secondary,
         )
+        LinkButton(stringResource(R.string.home_try_again)) { model.retryComment(comment) }
+        LinkButton(stringResource(R.string.comment_delete)) { model.deleteComment(comment) }
     }
 }
 
 @Composable
-internal fun LinkifiedText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+private fun LinkButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Text(
+        text,
+        modifier =
+            modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+        color = CapTheme.colors.link,
+        style = CapType.secondary.copy(fontWeight = FontWeight.Medium),
+    )
+}
+
+@Composable
+private fun MomentLink(time: Double, player: CapPlayer?) {
+    val colors = CapTheme.colors
+    val style = CapType.secondary.copy(fontWeight = FontWeight.Medium).monospacedDigit()
+    if (player == null) {
+        Text(CapFormat.timestamp(time), color = colors.onCanvasSecondary, style = style)
+        return
+    }
+    val label = stringResource(R.string.comment_play_from, spokenTime(time))
+    Text(
+        CapFormat.timestamp(time),
+        modifier =
+            Modifier.clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button) { player.seek(time) }
+                .clearAndSetSemantics { contentDescription = label }
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+        color = colors.link,
+        style = style,
+    )
+}
+
+@Composable
+private fun FoldingText(comment: CapComment, delivery: CapDetailModel.Delivery?) {
+    var open by rememberSaveable(comment.id) { mutableStateOf(false) }
+    var folds by remember(comment.content) { mutableStateOf(false) }
+    val waiting = delivery == CapDetailModel.Delivery.Sending
+    LinkifiedText(
+        comment.content,
+        style = CapType.bodyText.copy(color = CapTheme.colors.onCanvas),
+        modifier = Modifier.graphicsLayer { alpha = if (waiting) PENDING_ALPHA else 1f },
+        maxLines = if (open) Int.MAX_VALUE else FOLD_LINES,
+        onOverflow = { if (!open) folds = it },
+    )
+    if (folds) {
+        LinkButton(
+            stringResource(if (open) R.string.comment_show_less else R.string.comment_show_all),
+            Modifier.graphicsLayer { translationX = -4.dp.toPx() },
+        ) {
+            open = !open
+        }
+    }
+}
+
+@Composable
+private fun MoreReplies(row: DiscussionRow.MoreReplies, model: CapDetailModel, modifier: Modifier) {
+    val line = CapTheme.colors.onCanvas.copy(alpha = if (CapTheme.isDark) 0.22f else 0.14f)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .drawBehind { drawElbow(line, continues = false, 24.dp) }
+            .padding(start = MARGIN + REPLY_INSET - 4.dp),
+    ) {
+        LinkButton(
+            pluralStringResource(R.plurals.comment_show_more, row.hidden, row.hidden),
+            Modifier.heightIn(min = CapTheme.touchTarget).padding(vertical = 8.dp),
+        ) {
+            model.expandThread(row.rootId)
+        }
+    }
+}
+
+@Composable
+private fun AnswerRow(root: CapComment, model: CapDetailModel, modifier: Modifier) {
+    val label = stringResource(R.string.comment_reply_to, personName(model, root))
+    val waiting = model.deliveries[root.id] != null
+    Box(modifier.fillMaxWidth().padding(start = MARGIN + ROOT_AVATAR + GAP - 8.dp)) {
+        if (waiting || !model.commentsEnabled) return@Box
+        Text(
+            stringResource(R.string.comment_reply),
+            modifier =
+                Modifier.clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button) { model.startReply(root) }
+                    .semantics { contentDescription = label }
+                    .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
+            color = CapTheme.colors.onCanvasSecondary,
+            style = CapType.secondary.copy(fontWeight = FontWeight.Medium),
+        )
+    }
+}
+
+private class CommentAction(
+    val label: String,
+    val icon: Int,
+    val destructive: Boolean = false,
+    val run: () -> Unit,
+)
+
+@Composable
+private fun commentActions(
+    comment: CapComment,
+    model: CapDetailModel,
+    player: CapPlayer?,
+    toasts: ToastCenter,
+    time: Double?,
+): List<CommentAction> {
+    val context = LocalContext.current
+    val environment = LocalCapEnvironment.current
+    val delivery = model.deliveries[comment.id]
+    if (delivery == CapDetailModel.Delivery.Sending) return emptyList()
+    val sent = delivery == null
+    val linkCopied = stringResource(R.string.cap_link_copied)
+    return buildList {
+        if (sent && model.commentsEnabled) {
+            add(
+                CommentAction(stringResource(R.string.comment_reply), R.drawable.ic_reply) {
+                    model.startReply(comment)
+                }
+            )
+        }
+        if (model.canEdit(comment)) {
+            add(
+                CommentAction(stringResource(R.string.comment_edit), R.drawable.ic_cap_edit) {
+                    model.startEditing(comment)
+                }
+            )
+        }
+        add(
+            CommentAction(stringResource(R.string.comment_copy), R.drawable.ic_cap_copy) {
+                copyPlainText(context, R.string.comment_clip_label, comment.content)
+            }
+        )
+        if (sent && CapId.parse(comment.id) != null) {
+            add(
+                CommentAction(
+                    stringResource(R.string.viewer_copy_comment_link),
+                    R.drawable.ic_link,
+                ) {
+                    val moment = if (model.isScreenshot) 0.0 else comment.timestamp ?: 0.0
+                    val link =
+                        environment
+                            .shareUrl(model.id, moment)
+                            .toUri()
+                            .buildUpon()
+                            .appendQueryParameter("comment", comment.id)
+                            .build()
+                    copyPlainText(context, R.string.cap_link_clip_label, link.toString())
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        toasts.show(linkCopied, R.drawable.ic_link)
+                    }
+                }
+            )
+        }
+        if (time != null && player != null) {
+            add(
+                CommentAction(
+                    stringResource(R.string.comment_play_from, CapFormat.timestamp(time)),
+                    R.drawable.ic_cap_play,
+                ) {
+                    player.seek(time)
+                }
+            )
+        }
+        if (model.isMine(comment)) {
+            add(
+                CommentAction(
+                    stringResource(R.string.comment_delete),
+                    R.drawable.ic_delete,
+                    destructive = true,
+                ) {
+                    model.deleteComment(comment)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommentMenu(open: Boolean, actions: List<CommentAction>, onDismiss: () -> Unit) {
+    val destructive = MaterialTheme.colorScheme.error
+    DropdownMenu(expanded = open, onDismissRequest = onDismiss) {
+        for (action in actions) {
+            val color = if (action.destructive) destructive else CapTheme.colors.onCanvas
+            DropdownMenuItem(
+                text = { Text(action.label, color = color, style = CapType.bodyText) },
+                leadingIcon = {
+                    Icon(
+                        painterResource(action.icon),
+                        null,
+                        tint = color,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    action.run()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyDiscussion(
+    model: CapDetailModel,
+    player: CapPlayer?,
+    session: SessionModel,
+    modifier: Modifier,
+) {
+    val colors = CapTheme.colors
+    val second by
+        remember(player) {
+            derivedStateOf { (player?.scrubTime ?: player?.currentTime ?: 0.0).toInt().toDouble() }
+        }
+    val moment = if (player != null) model.feedbackTimestamp(second) else null
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val user = session.bootstrap?.user
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Avatar(
+                user?.displayName.orEmpty().ifBlank { stringResource(R.string.viewer_you) },
+                user?.imageUrl,
+                size = 44.dp,
+            )
+            if (player != null) RulerSketch()
+        }
+        Text(
+            stringResource(R.string.comments_empty_title),
+            modifier = Modifier.padding(top = 18.dp),
+            color = colors.onCanvas,
+            style = CapType.panelHeading.copy(fontSize = 22.sp, lineHeight = 28.sp),
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            stringResource(
+                if (player == null) R.string.viewer_untimed_comment
+                else R.string.comments_empty_message
+            ),
+            modifier = Modifier.padding(top = 6.dp).width(300.dp),
+            color = colors.onCanvasSecondary,
+            style = CapType.bodyText,
+            textAlign = TextAlign.Center,
+        )
+        CapPrimaryButton(
+            onClick = model::requestComposer,
+            modifier = Modifier.padding(top = 18.dp),
+            height = 48.dp,
+        ) {
+            Text(
+                if (moment == null) stringResource(R.string.comments_empty_action)
+                else stringResource(R.string.comments_empty_action_at, CapFormat.timestamp(moment)),
+                style = CapType.control.monospacedDigit(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RulerSketch() {
+    val colors = CapTheme.colors
+    val tick = colors.onCanvas.copy(alpha = 0.22f)
+    val hand = colors.playhead
+    Canvas(Modifier.padding(top = 4.dp).size(width = 184.dp, height = 26.dp)) {
+        val step = size.width / 24
+        val stroke = 1.5.dp.toPx()
+        for (index in 0..24) {
+            val x = index * step
+            val tall = index % 6 == 0
+            val fade = 1f - abs(index - 12) / 14f
+            drawLine(
+                tick.copy(alpha = tick.alpha * fade),
+                Offset(x, 6.dp.toPx()),
+                Offset(x, if (tall) 20.dp.toPx() else 14.dp.toPx()),
+                stroke,
+                StrokeCap.Round,
+            )
+        }
+        drawLine(
+            hand,
+            Offset(size.width / 2, 2.dp.toPx()),
+            Offset(size.width / 2, size.height - 1.dp.toPx()),
+            2.5.dp.toPx(),
+            StrokeCap.Round,
+        )
+    }
+}
+
+private fun DrawScope.drawLift(color: Color, amount: Float, inset: Dp) {
+    if (amount <= 0f) return
+    val start = 12.dp.toPx() + inset.toPx()
+    val end = 8.dp.toPx()
+    val grow = (1f - amount) * 6.dp.toPx()
+    val left = if (layoutDirection == LayoutDirection.Rtl) end else start
+    val top = 2.dp.toPx() + grow
+    drawRoundRect(
+        color.copy(alpha = color.alpha * amount.coerceIn(0f, 1f)),
+        Offset(left + grow, top),
+        Size(size.width - start - end - grow * 2, (size.height - top - grow).coerceAtLeast(0f)),
+        CornerRadius(16.dp.toPx()),
+    )
+}
+
+private fun DrawScope.stemX(): Float {
+    val x = MARGIN.toPx() + ROOT_AVATAR.toPx() / 2
+    return if (layoutDirection == LayoutDirection.Rtl) size.width - x else x
+}
+
+private fun DrawScope.drawStem(color: Color, from: Dp) {
+    val x = stemX()
+    drawLine(color, Offset(x, from.toPx()), Offset(x, size.height), 1.5.dp.toPx())
+}
+
+private fun DrawScope.drawElbow(color: Color, continues: Boolean, at: Dp) {
+    val x = stemX()
+    val y = at.toPx()
+    val stroke = 1.5.dp.toPx()
+    val radius = 12.dp.toPx()
+    val ahead = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
+    val reach = (MARGIN + REPLY_INSET - 4.dp).toPx() - (MARGIN + ROOT_AVATAR / 2).toPx()
+    val path =
+        Path().apply {
+            moveTo(x, 0f)
+            lineTo(x, y - radius)
+            quadraticTo(x, y, x + radius * ahead, y)
+            lineTo(x + reach * ahead, y)
+        }
+    drawPath(path, color, style = Stroke(stroke))
+    if (continues) drawLine(color, Offset(x, y - radius), Offset(x, size.height), stroke)
+}
+
+@Composable
+internal fun LinkifiedText(
+    text: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    onOverflow: (Boolean) -> Unit = {},
+) {
     val accent = CapTheme.colors.link
     val linked =
         remember(text, accent) {
@@ -542,7 +694,14 @@ internal fun LinkifiedText(text: String, style: TextStyle, modifier: Modifier = 
                 ),
             )
         }
-    Text(linked, modifier = modifier, style = style)
+    Text(
+        linked,
+        modifier = modifier,
+        style = style,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { onOverflow(it.hasVisualOverflow) },
+    )
 }
 
 private fun linkified(text: String, styles: TextLinkStyles): AnnotatedString =
@@ -572,20 +731,16 @@ internal fun copyPlainText(context: Context, @StringRes label: Int, text: String
         .setPrimaryClip(ClipData.newPlainText(context.getString(label), text))
 }
 
-private const val REACTION_COUNTS_KEY = "reaction-counts"
-private const val OTHER_DRAFT_KEY = "other-draft"
+internal val MARGIN = 20.dp
+internal val ROOT_AVATAR = 32.dp
+internal val ROOT_TOP = 8.dp
+private val GAP = 12.dp
+private val REPLY_AVATAR = 24.dp
+private val REPLY_INSET = 44.dp
+private val REPLY_TOP = 6.dp
+private const val ORDER_KEY = "comment-order"
 private const val COMMENTS_EMPTY_KEY = "comments-empty"
-private const val NOW_PLAYING_SECONDS = 4.0
-private const val PENDING_ALPHA = 0.55f
-private const val COLLAPSED_REPLIES = 2
-
-internal fun commentThreadIndex(model: CapDetailModel, commentId: String): Int? =
-    model.orderedThreads
-        .indexOfFirst { thread ->
-            thread.id == commentId || thread.replies.any { it.id == commentId }
-        }
-        .takeIf { it >= 0 }
-        ?.let { if (model.hasOtherDraft) it + 1 else it }
-
+private const val PENDING_ALPHA = 0.6f
+private const val FOLD_LINES = 8
 private const val MAX_LINKS = 50
 private const val MAX_LINKIFIED_LENGTH = 20_000

@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -111,8 +112,8 @@ class CapSocialTest {
     }
 
     private fun newestFirst() {
-        reveal(hasContentDescription("Sort comments, Oldest first"))
-        compose.onNode(hasContentDescription("Sort comments, Oldest first")).performClick()
+        reveal(hasContentDescription("Sort comments, Video order"))
+        compose.onNode(hasContentDescription("Sort comments, Video order")).performClick()
         compose.onNode(hasText("Newest first")).performClick()
     }
 
@@ -136,7 +137,7 @@ class CapSocialTest {
         compose.onNode(hasText(text) and hasText("Sending…")).assertIsDisplayed()
 
         hold.release()
-        await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
+        await { model.pendingCommentIds.isEmpty() }
         reveal(hasText(text) and hasText("Just now"))
         compose.onNode(hasText(text) and hasText("Just now")).assertIsDisplayed()
         assertTrue(relay.bodies.values.any { text in it })
@@ -153,7 +154,7 @@ class CapSocialTest {
         compose.onNode(hasSetTextAction()).performTextInput(text)
         Espresso.closeSoftKeyboard()
         compose.onNode(hasContentDescription("Send reply")).performClick()
-        await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
+        await { model.pendingCommentIds.isEmpty() }
 
         val thread = model.threads.single { it.id == "c3" }
         assertTrue(thread.replies.any { it.content == text })
@@ -216,57 +217,111 @@ class CapSocialTest {
     }
 
     @Test
-    fun deletingYourCommentAsksFirst() {
+    fun aDeletedCommentGoesAtOnceAndCanBeBroughtBack() {
         val model = open("cap_london")
         newestFirst()
         val text = "Delete me ${UUID.randomUUID()}"
         send(text)
-        await { model.pendingCommentIds.isEmpty() && !model.isSendingComment }
+        await { model.pendingCommentIds.isEmpty() }
 
         reveal(hasText(text))
         compose.onNode(hasText(text)).performTouchInput { longClick() }
         compose.onNode(hasText("Delete")).performClick()
-        compose.onNode(hasText("Delete this comment?")).assertIsDisplayed()
-        compose.onNode(hasText("Replies to it will be hidden too.")).assertIsDisplayed()
-        compose.onNode(hasText("Delete") and hasClickAction()).performClick()
-        await { model.threads.none { it.root.content == text } }
-
         compose.onNode(hasText(text)).assertDoesNotExist()
-        assertTrue(relay.requests.any { it.startsWith("DELETE /api/mobile/comments/") })
+        compose.onNode(hasText("Undo") and hasClickAction()).performClick()
+
+        reveal(hasText(text))
+        compose.onNode(hasText(text)).assertIsDisplayed()
+        assertTrue(relay.requests.none { it.startsWith("DELETE /api/mobile/comments/") })
     }
 
     @Test
-    fun reactingSendsTheReactionAndShowsItAtOnce() {
+    fun aSentCommentCanBeTakenBack() {
         val model = open("cap_london")
-        val before = model.reactionCounts.firstOrNull { it.emoji == "😮" }?.count ?: 0
+        newestFirst()
+        val text = "Too soon ${UUID.randomUUID()}"
+        send(text)
+        await { model.pendingCommentIds.isEmpty() }
 
-        reveal(hasContentDescription("React with 😮"))
+        reveal(hasText("Undo"))
+        compose.onNode(hasText("Undo") and hasClickAction()).performClick()
+        await { relay.requests.any { it.startsWith("DELETE /api/mobile/comments/") } }
+
+        assertTrue(model.threads.none { it.root.content == text })
+        compose.onNode(hasSetTextAction() and hasText(text)).assertIsDisplayed()
+    }
+
+    @Test
+    fun swipingACommentRepliesToIt() {
+        val model = open("cap_london")
+        val comment = model.threads.single { it.id == "c3" }.root
+
+        reveal(hasText(comment.content))
+        compose.onNode(hasText(comment.content)).performTouchInput { swipeRight() }
+
+        compose.waitForIdle()
+        assertEquals("c3", model.replyingTo?.id)
+        compose.onNode(hasText("Replying to Ana Ortiz")).assertIsDisplayed()
+    }
+
+    @Test
+    fun oneTapReactsAndHoldingOffersTheRest() {
+        val model = open("cap_london")
+        fun count(emoji: String) =
+            model.reactionCounts.firstOrNull { it.emoji == emoji }?.count ?: 0
+        val thumbs = count("👍")
+        val wows = count("😮")
+
+        compose.onNode(hasContentDescription("React with 👍")).performClick()
+        await { model.pendingCommentIds.isEmpty() }
+        assertEquals(thumbs + 1, count("👍"))
+
+        compose.onNode(hasContentDescription("React with 👍")).performTouchInput { longClick() }
         compose.onNode(hasContentDescription("React with 😮")).performClick()
         await { model.pendingCommentIds.isEmpty() }
 
-        assertEquals(before + 1, model.reactionCounts.single { it.emoji == "😮" }.count)
+        assertEquals(wows + 1, count("😮"))
+        assertEquals("😮", model.favouriteReaction)
         assertTrue(
             relay.requests.any { it.startsWith("POST /api/mobile/caps/cap_london/reactions") }
         )
         assertTrue(relay.bodies.values.any { "😮" in it })
     }
 
-    @Test
-    fun searchingTheTranscriptKeepsOnlyMatchingLines() {
-        val model = open("cap_london")
-
+    private fun openTranscript(id: String): CapDetailModel {
+        val model = open(id)
         reveal(hasText("Transcript") and hasClickAction())
         compose.onNode(hasText("Transcript") and hasClickAction()).performClick()
         await { model.transcript is CapDetailModel.Transcript.Loaded }
-        reveal(hasText("The first thing you'll notice is the timeline."))
+        return model
+    }
+
+    @Test
+    fun searchingTheTranscriptKeepsOnlyMatchingSentences() {
+        openTranscript("cap_london")
+        val opening = "The first thing you'll notice is the timeline."
+        reveal(hasText(opening, substring = true))
+
         compose.onNode(hasSetTextAction()).performTextInput("ZOOM handles")
         Espresso.closeSoftKeyboard()
 
-        reveal(hasText("Next up are the new zoom handles."))
+        compose.onNode(hasText("1 match")).assertIsDisplayed()
         compose.onNode(hasText("Next up are the new zoom handles.")).assertIsDisplayed()
-        compose
-            .onNode(hasText("The first thing you'll notice is the timeline."))
-            .assertDoesNotExist()
+        compose.onNode(hasText(opening, substring = true)).assertDoesNotExist()
+    }
+
+    @Test
+    fun holdingASentenceSelectsItAndOffersToCopy() {
+        openTranscript("cap_london")
+        val opening = "The first thing you'll notice is the timeline."
+        reveal(hasText(opening, substring = true))
+
+        compose.onNode(hasText(opening, substring = true)).performTouchInput { longClick() }
+
+        compose.onNode(hasText("1 sentence")).assertIsDisplayed()
+        compose.onNode(hasText("Copy with times")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Clear selection")).performClick()
+        compose.onNode(hasText("1 sentence")).assertDoesNotExist()
     }
 
     @Test
@@ -286,17 +341,20 @@ class CapSocialTest {
     }
 
     @Test
-    fun aFailedSendPutsTheDraftBack() {
+    fun aFailedSendStaysInPlaceWithAWayToTryAgain() {
         relay.refusesComments = true
         val model = open("cap_london")
-        val text = "Never sent ${UUID.randomUUID()}"
+        val text = "Not yet ${UUID.randomUUID()}"
 
         send(text)
-        await { !model.isSendingComment }
+        await { CapDetailModel.Delivery.Failed in model.deliveries.values }
+        reveal(hasText(text))
+        compose.onNode(hasText(text) and hasText("Not sent")).assertIsDisplayed()
 
-        assertEquals(text, model.draft)
-        assertTrue(model.pendingCommentIds.isEmpty())
-        compose.onNode(hasSetTextAction() and hasText(text)).assertIsDisplayed()
+        relay.refusesComments = false
+        compose.onNode(hasText("Try again")).performClick()
+        await { model.deliveries.isEmpty() }
+        assertTrue(model.threads.any { it.root.content == text })
     }
 }
 
