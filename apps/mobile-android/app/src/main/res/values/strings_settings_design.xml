@@ -47,7 +47,7 @@
     <string name="recording_countdown_seconds">%1$d seconds</string>
     <string name="recording_resolution">%1$dp</string>
     <string name="recording_size">About %1$s a minute</string>
-    <string name="recording_size_a_minute">a minute, or less when little moves</string>
+    <string name="recording_size_a_minute">a minute</string>
     <string name="recording_not_on_phone">This phone can\'t record this</string>
     <string name="recording_not_at_quality">Not at %1$dp on this phone</string>
     <string name="recording_camera">Camera</string>
@@ -65,8 +65,8 @@
     <string name="recording_camera_medium">Medium</string>
     <string name="recording_camera_large">Large</string>
     <string name="recording_microphone">Microphone</string>
-    <string name="recording_preview_drag">Drag the camera to where it should start.</string>
-    <string name="recording_preview_no_camera">The camera is off when you start.</string>
+    <string name="recording_preview_drag">Less when little on screen moves. Drag the camera to where it should start.</string>
+    <string name="recording_preview_no_camera">Less when little on screen moves. The camera is off when you start.</string>
     <string name="recording_preview_description">Preview of your recording</string>
     <string name="show_taps">Show taps</string>
     <string name="show_taps_detail">A dot under your finger, set in Android\'s developer options</string>
@@ -144,6 +144,7 @@
     <string name="captions_language_value">English</string>
     <string name="captions_accuracy">Accuracy</string>
     <string name="captions_accuracy_base">Standard</string>
+    <string name="captions_size">Size</string>
     <string name="captions_accuracy_tiny">Lighter, to suit this phone</string>
     <string name="captions_download_size">Download %1$s</string>
     <string name="captions_group_download">Downloading</string>

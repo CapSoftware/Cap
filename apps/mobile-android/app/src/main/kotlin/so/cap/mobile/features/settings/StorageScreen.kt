@@ -110,39 +110,42 @@ internal fun StorageContent(
             stringResource(R.string.storage_free, fileSize(use.freeBytes)),
             CapType.metric,
         )
-        StorageBar(use)
+        val parts = storageParts(use)
+        if (parts.size > 1) StorageBar(parts, use.totalBytes)
+        val key: (Color) -> (@Composable () -> Unit)? = { color ->
+            if (parts.size > 1) ({ StorageKey(color) }) else null
+        }
         SettingsGroup(note = stringResource(R.string.storage_temporary_note)) {
             if (use.studioBytes > UNFINISHED_NOISE)
                 SettingsRow(
                     stringResource(R.string.storage_studio),
                     value = fileSize(use.studioBytes),
-                    leading = { StorageKey(CapTheme.colors.link) },
+                    leading = key(CapTheme.colors.link),
                 )
             if (use.unsentBytes > 0 || use.unsentCount > 0)
                 SettingsRow(
                     stringResource(R.string.storage_unsent),
                     detail = stringResource(R.string.storage_unsent_note),
                     value = fileSize(use.unsentBytes),
-                    leading = { StorageKey(CapTheme.colors.onCanvas) },
+                    leading = key(CapTheme.colors.onCanvas),
                 )
-            SettingsRow(
-                stringResource(R.string.storage_speech),
-                value =
-                    if (use.speechBytes > 0) fileSize(use.speechBytes)
-                    else stringResource(R.string.captions_summary_absent),
-                leading = { StorageKey(CapTheme.colors.focus) },
-                onClick = onOpenCaptions,
-            )
+            if (use.speechBytes > 0)
+                SettingsRow(
+                    stringResource(R.string.storage_speech),
+                    value = fileSize(use.speechBytes),
+                    leading = key(CapTheme.colors.focus),
+                    onClick = onOpenCaptions,
+                )
             if (use.screenshotBytes > 0)
                 SettingsRow(
                     stringResource(R.string.storage_screenshots),
                     value = fileSize(use.screenshotBytes),
-                    leading = { StorageKey(CapTheme.colors.onCanvasSecondary) },
+                    leading = key(CapTheme.colors.onCanvasSecondary),
                 )
             SettingsRow(
                 stringResource(R.string.storage_temporary),
                 value = fileSize(use.temporaryBytes),
-                leading = { StorageKey(CapTheme.colors.onCanvasSecondary.copy(alpha = 0.45f)) },
+                leading = key(CapTheme.colors.onCanvasSecondary.copy(alpha = 0.45f)),
             )
             SettingsAction(
                 stringResource(R.string.storage_clear),
@@ -233,28 +236,31 @@ private fun StorageKey(color: Color) {
     }
 }
 
+private class StoragePart(val bytes: Long, val color: Color)
+
 @Composable
-private fun StorageBar(use: StorageUse) {
+private fun storageParts(use: StorageUse): List<StoragePart> {
     val colors = CapTheme.colors
-    val parts =
-        listOf(
-            use.studioBytes to colors.link,
-            use.unsentBytes to colors.onCanvas,
-            use.speechBytes to colors.focus,
-            use.screenshotBytes to colors.onCanvasSecondary,
-            use.temporaryBytes to colors.onCanvasSecondary.copy(alpha = 0.45f),
+    return listOf(
+            StoragePart(use.studioBytes, colors.link),
+            StoragePart(use.unsentBytes, colors.onCanvas),
+            StoragePart(use.speechBytes, colors.focus),
+            StoragePart(use.screenshotBytes, colors.onCanvasSecondary),
+            StoragePart(use.temporaryBytes, colors.onCanvasSecondary.copy(alpha = 0.45f)),
         )
-    if (parts.count { (bytes, _) -> bytes > UNFINISHED_NOISE } < 2) return
+        .filter { it.bytes > UNFINISHED_NOISE }
+}
+
+@Composable
+private fun StorageBar(parts: List<StoragePart>, total: Long) {
     Row(Modifier.fillMaxWidth().height(14.dp).clip(CircleShape).clearAndSetSemantics {}) {
-        parts.forEach { (bytes, color) ->
-            val share = bytes.toFloat() / use.totalBytes
-            if (share > 0f)
-                Box(
-                    Modifier.weight(share.coerceAtLeast(SMALLEST_SHARE))
-                        .fillMaxHeight()
-                        .padding(end = 1.5.dp)
-                        .background(color)
-                )
+        parts.forEach { part ->
+            Box(
+                Modifier.weight((part.bytes.toFloat() / total).coerceAtLeast(SMALLEST_SHARE))
+                    .fillMaxHeight()
+                    .padding(end = 1.5.dp)
+                    .background(part.color)
+            )
         }
     }
 }

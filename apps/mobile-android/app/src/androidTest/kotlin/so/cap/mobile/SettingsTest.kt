@@ -322,7 +322,8 @@ class SettingsTest {
     }
 
     @Test
-    fun aNameIsEditedInPlaceAndAnEmptyOneChangesNothing() {
+    fun aNameIsEditedInPlaceUndoneInOneTapAndAnEmptyOneChangesNothing() {
+        relay.savesNames = true
         launch()
         openSettings()
         row("richie@cap.so").scrollToAndClick()
@@ -338,14 +339,28 @@ class SettingsTest {
 
         first.performTextReplacement("Edited")
         first.performImeAction()
-        compose.waitForIdle()
-        assertEquals("Edited", session?.bootstrap?.user?.name)
         awaitNameSaves(1)
+        assertEquals("Edited", session?.bootstrap?.user?.name)
 
-        first.performTextReplacement("Richie")
-        first.performImeAction()
+        row("Undo").performClick()
         awaitNameSaves(2)
         assertEquals("Richie", session?.bootstrap?.user?.name)
+        compose.onNode(hasContentDescription("First name") and hasText("Richie")).assertExists()
+    }
+
+    @Test
+    fun aNameTheServerRefusesGoesBackToTheOneItKeeps() {
+        launch()
+        openSettings()
+        row("richie@cap.so").scrollToAndClick()
+        val first = compose.onNode(hasContentDescription("First name"))
+
+        first.performTextReplacement("Edited")
+        first.performImeAction()
+        awaitNameSaves(1)
+
+        assertEquals("Richie", session?.bootstrap?.user?.name)
+        compose.onNode(hasContentDescription("First name") and hasText("Richie")).assertExists()
     }
 
     @Test

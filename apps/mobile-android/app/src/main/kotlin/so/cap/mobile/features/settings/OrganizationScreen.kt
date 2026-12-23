@@ -45,17 +45,6 @@ fun OrganizationScreen(session: SessionModel, onBack: (() -> Unit)?) {
         }
         val current = model.settings
         val failure = model.loadError
-        when {
-            current != null -> key(current.id) { OrganizationForm(session, model, current) }
-            failure != null ->
-                SettingsFailure(
-                    stringResource(R.string.organisation_unavailable),
-                    failure.description,
-                ) {
-                    scope.launch { model.load() }
-                }
-            else -> SettingsLoading(rows = 3)
-        }
         if (organizations.size > 1 || current == null) {
             val chosen = session.switchingTo?.id ?: session.organizationId
             SettingsGroup(
@@ -83,6 +72,17 @@ fun OrganizationScreen(session: SessionModel, onBack: (() -> Unit)?) {
                     }
                 }
             }
+        }
+        when {
+            current != null -> key(current.id) { OrganizationForm(session, model, current) }
+            failure != null ->
+                SettingsFailure(
+                    stringResource(R.string.organisation_unavailable),
+                    failure.description,
+                ) {
+                    scope.launch { model.load() }
+                }
+            else -> SettingsLoading(rows = 3)
         }
     }
 }

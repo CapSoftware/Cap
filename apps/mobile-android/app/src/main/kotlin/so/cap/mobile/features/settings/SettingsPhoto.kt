@@ -61,7 +61,7 @@ internal fun SettingsPhoto(
     }
     val strength by animateFloatAsState(if (working) 0.6f else 1f, CapMotion.fade())
     Box(
-        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 20.dp),
+        Modifier.fillMaxWidth().padding(top = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(

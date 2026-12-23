@@ -135,13 +135,14 @@ fun CaptionSettingsContent(
             )
             SettingsRow(
                 stringResource(R.string.captions_accuracy),
-                detail =
+                value =
                     stringResource(
                         if (lighter) R.string.captions_accuracy_tiny
                         else R.string.captions_accuracy_base
                     ),
-                value = fileSize(size),
             )
+            if (status == SpeechModelStatus.Ready)
+                SettingsRow(stringResource(R.string.captions_size), value = fileSize(size))
             when (status) {
                 SpeechModelStatus.Absent ->
                     SettingsAction(
