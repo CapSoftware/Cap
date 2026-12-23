@@ -22,6 +22,9 @@ import so.cap.mobile.R
 import so.cap.mobile.app.Notifications
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.features.screenshot.copyImage
+import so.cap.mobile.features.screenshot.saveImage
+import so.cap.mobile.features.screenshot.shareSheet
 import so.cap.mobile.services.ScreenshotService
 
 /** What stands in for the card when Cap may not draw over other apps: the same, as a heads-up. */
@@ -74,7 +77,7 @@ class CaptureNotices(
                 if (it < 1f) picture.scale((picture.width * it).toInt(), PICTURE_HEIGHT_PIXELS)
                 else picture
             }
-        val share = activity(SCREENSHOT, PictureOutput.shareSheet(PictureOutput.uri(context, file)))
+        val share = activity(SCREENSHOT, shareSheet(context, file))
         // Replacing the quiet one that is there would stay quiet.
         manager.cancel(SCREENSHOT)
         notifications.post(
@@ -224,13 +227,13 @@ class CaptureNoticeReceiver : BroadcastReceiver() {
         val notices = (context.applicationContext as CapApplication).services.captureNotices
         ScreenshotService.opened(id)
         if (intent.action == CaptureNotices.COPY) {
-            PictureOutput.copy(context, PictureOutput.uri(context, file))
+            copyImage(context, file)
             return notices.said(R.string.screenshot_copied)
         }
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val saved = PictureOutput.save(context, file)
+                val saved = saveImage(context, file)
                 notices.said(
                     if (saved) R.string.capture_card_saved_place
                     else R.string.capture_card_not_saved_place

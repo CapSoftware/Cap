@@ -48,6 +48,9 @@ import so.cap.mobile.designsystem.CapHaptics
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.screenshot.copyImage
+import so.cap.mobile.features.screenshot.saveImage
+import so.cap.mobile.features.screenshot.shareSheet
 import so.cap.mobile.services.ScreenshotService
 
 /**
@@ -99,8 +102,7 @@ class CaptureCards(
                             context.getString(R.string.capture_card_share),
                         ) {
                             exported { file ->
-                                val uri = PictureOutput.uri(context, file)
-                                card.leaveFor(PictureOutput.shareSheet(uri))
+                                card.leaveFor(shareSheet(context, file))
                             }
                         },
                         CardAction(
@@ -109,7 +111,7 @@ class CaptureCards(
                             context.getString(R.string.capture_card_copied),
                         ) {
                             exported { file ->
-                                PictureOutput.copy(context, PictureOutput.uri(context, file))
+                                copyImage(context, file)
                                 card.finish(1)
                             }
                         },
@@ -122,7 +124,7 @@ class CaptureCards(
                             exported { file ->
                                 val kept =
                                     withContext(Dispatchers.IO) {
-                                        PictureOutput.save(context, file)
+                                        saveImage(context, file)
                                     }
                                 card.finish(2, kept)
                             }
