@@ -16,13 +16,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
 import so.cap.kit.CapEditState
 import so.cap.kit.CapId
+import so.cap.kit.CapSummary
+import so.cap.kit.PlaybackKind
 import so.cap.kit.ResumePoint
 import so.cap.kit.SafeUrl
 import so.cap.kit.ShareTarget
@@ -30,7 +31,7 @@ import so.cap.mobile.Route
 import so.cap.mobile.app.PlaybackPreferences
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.features.edit.EditorModel
-import so.cap.mobile.features.edit.EditorPreview
+import so.cap.mobile.features.edit.RemotePreview
 
 class CapDetailModels(
     private val application: Application,
@@ -46,7 +47,7 @@ class CapDetailModels(
     }
 
     private class EditorEntry(val model: EditorModel, val scope: CoroutineScope) {
-        var preview: EditorPreview? by mutableStateOf(null)
+        var preview: RemotePreview? by mutableStateOf(null)
     }
 
     private val engine = PlayerEngine(application, media)
@@ -82,6 +83,15 @@ class CapDetailModels(
         val entry = Entry(model, scope)
         entries[route] = entry
         attachPlayer(entry, target.startTime)
+        scope.launch {
+            var saving = false
+            snapshotFlow { session.editSaves.progress(target.id) }
+                .collect { progress ->
+                    if (progress != null) model.showProgress(progress)
+                    else if (saving) newVersion(route)
+                    saving = progress != null
+                }
+        }
         return model
     }
 
@@ -186,20 +196,47 @@ class CapDetailModels(
         editors[id.rawValue]?.let {
             return it.model
         }
+        val session = checkNotNull(session)
+        val viewer = entries.entries.lastOrNull { it.key.id == id.rawValue }?.value
+        val page = viewer?.model
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val model = EditorModel(id, title, state, api, scope)
+        val model =
+            EditorModel(
+                id,
+                title,
+                state,
+                api,
+                scope,
+                source = page?.mediaUrl?.takeIf { page.mediaKind == PlaybackKind.MP4 },
+                start = viewer?.player?.currentTime ?: 0.0,
+                draft = session.editSaves.takeUnsaved(id, state.duration),
+                moments = { page?.detail?.comments.orEmpty().mapNotNull { it.timestamp } },
+                onAccepted = { request, before -> session.editSaves.accepted(id, request, before) },
+            )
         val entry = EditorEntry(model, scope)
         editors[id.rawValue] = entry
         scope.launch {
-            val url = snapshotFlow { model.source }.filterNotNull().first()
-            val preview = EditorPreview(application, media, url, model, model.state.duration)
-            entry.preview = preview
-            model.preview = preview
+            snapshotFlow { model.source }
+                .collect { url ->
+                    entry.preview?.release()
+                    entry.preview = null
+                    model.preview = null
+                    if (url == null) return@collect
+                    val duration = model.state.duration
+                    val preview =
+                        RemotePreview(application, media, url, id.rawValue, duration, model)
+                    entry.preview = preview
+                    model.preview = preview
+                }
         }
         return model
     }
 
-    fun editorPreview(id: CapId): EditorPreview? = editors[id.rawValue]?.preview
+    fun editorPreview(id: CapId): RemotePreview? = editors[id.rawValue]?.preview
+
+    /** The Cap the editor was opened from, for its picture until the first frame is there. */
+    fun editorCap(id: CapId): CapSummary? =
+        entries.entries.lastOrNull { it.key.id == id.rawValue }?.value?.model?.detail?.cap
 
     fun keepEditors(ids: Collection<String>) {
         val gone = editors.keys - ids.toSet()
