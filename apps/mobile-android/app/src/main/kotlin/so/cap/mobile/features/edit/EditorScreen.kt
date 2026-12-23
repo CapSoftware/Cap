@@ -256,7 +256,7 @@ private fun Editor(
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val sideways = maxWidth > maxHeight && maxHeight < 440.dp
-        val tallest = maxHeight * 0.75f
+        val tallest = maxHeight * 0.82f
         val controls: @Composable (Modifier) -> Unit = { modifier ->
             Column(
                 modifier.then(around).verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
