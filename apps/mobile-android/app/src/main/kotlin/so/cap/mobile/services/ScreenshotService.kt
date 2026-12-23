@@ -69,7 +69,7 @@ class ScreenshotService : Service() {
     private var reader: ImageReader? = null
     private var saving: Job? = null
     private var long: LongScreenshot? = null
-    private var turned = false
+    private var scrolledOn: Pair<Int, Int>? = null
     private var statusBar = AppStatusBar(0, false)
 
     private val projectionStopped =
@@ -99,7 +99,7 @@ class ScreenshotService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         // The page is a different width now, so what there is of it is all there will be.
-        if (state.value == ScreenshotState.Scrolling && isTurned() != turned)
+        if (state.value == ScreenshotState.Scrolling && screenSize() != scrolledOn)
             long?.end(mayOpen = true, atLast = false)
     }
 
@@ -145,7 +145,7 @@ class ScreenshotService : Service() {
                     statusBar = statusBar.height,
                     appearance = services.settings.appearance,
                     onStart = {
-                        turned = isTurned()
+                        scrolledOn = screenSize()
                         state.value = ScreenshotState.Scrolling
                         services.notifications.post(
                             NOTIFICATION_ID,
