@@ -401,10 +401,23 @@ pub fn hit_test(
     position: f64,
     secs_per_pixel: f64,
 ) -> Hit {
-    let edges = |segment: &Segment| {
+    hit_test_with_ends(segments, lane, x, position, secs_per_pixel, |_, segment| {
+        segment.end
+    })
+}
+
+pub fn hit_test_with_ends(
+    segments: &[Segment],
+    lane: u32,
+    x: f64,
+    position: f64,
+    secs_per_pixel: f64,
+    end_at: impl Fn(usize, &Segment) -> f64,
+) -> Hit {
+    let edges = |index: usize, segment: &Segment| {
         (
             (segment.start - position) / secs_per_pixel,
-            (segment.end - position) / secs_per_pixel,
+            (end_at(index, segment) - position) / secs_per_pixel,
         )
     };
 
@@ -414,7 +427,7 @@ pub fn hit_test(
         if segment.lane != lane {
             continue;
         }
-        let (left, right) = edges(segment);
+        let (left, right) = edges(index, segment);
         if x < left || x > right {
             continue;
         }
@@ -448,7 +461,7 @@ pub fn hit_test(
         if segment.lane != lane {
             continue;
         }
-        let (left, right) = edges(segment);
+        let (left, right) = edges(index, segment);
         if (x - left).abs() <= HANDLE_HIT_PX {
             return Hit::Handle { index, start: true };
         }
@@ -464,7 +477,7 @@ pub fn hit_test(
         if segment.lane != lane {
             continue;
         }
-        let (left, right) = edges(segment);
+        let (left, right) = edges(index, segment);
         if x >= left && x <= right {
             return Hit::Body { index };
         }
