@@ -69,6 +69,7 @@ import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.permissions.PermissionContextSheet
 import so.cap.mobile.features.permissions.PermissionOutcome
@@ -465,7 +466,7 @@ internal fun RecordScreen(
                 } else {
                     session.toasts.show(
                         resources.getString(R.string.screenshot_import_failed),
-                        R.drawable.ic_warning,
+                        CapIcons.Warning,
                         Toast.Style.Error,
                     )
                 }

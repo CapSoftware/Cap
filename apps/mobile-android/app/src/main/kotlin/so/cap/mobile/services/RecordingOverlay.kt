@@ -52,6 +52,7 @@ import so.cap.media.GlFrameRenderer
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.record.recordingClock
 
 class RecordingOverlay(
@@ -550,9 +551,7 @@ class RecordingOverlay(
             val paused = clock.isPaused
             dot.setColor(if (paused) SECONDARY else MARKER)
             state.setText(if (paused) R.string.widget_paused else R.string.widget_recording)
-            pauseIcon.setImageResource(
-                if (paused) R.drawable.ic_cap_play else R.drawable.ic_cap_pause
-            )
+            pauseIcon.setImageResource(if (paused) CapIcons.Play else CapIcons.Pause)
             val text = if (paused) Color.WHITE else INK
             pauseIcon.imageTintList = ColorStateList.valueOf(text)
             pauseLabel.setTextColor(text)

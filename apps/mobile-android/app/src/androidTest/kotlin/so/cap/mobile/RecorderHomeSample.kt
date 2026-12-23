@@ -8,9 +8,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import so.cap.kit.CapSummary
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.record.ActionGlyph
 import so.cap.mobile.features.record.ActionTone
 import so.cap.mobile.features.record.BubbleCorner
@@ -113,7 +113,8 @@ internal class RecorderHomeSample {
                 else
                     recordingChoices(
                         key = "${mode.name}-$fromCamera-$live",
-                        flip = if (fromCamera) CameraFlip(back = false, enabled = true) {} else null,
+                        flip =
+                            if (fromCamera) CameraFlip(back = false, enabled = true) {} else null,
                         source = if (mode == CaptureMode.INSTANT && !live) ({}) else null,
                         enabled = idle || live,
                         live = live,
@@ -127,7 +128,15 @@ internal class RecorderHomeSample {
             header = RecorderHeader(latestCap, "Richie McIlroy", {}, {}, {}),
             delay =
                 if (!idle || notice != null) null
-                else DelayControl(delay, 0, "Start delay", "$delay seconds", "Clear", { delay = it }),
+                else
+                    DelayControl(
+                        delay,
+                        0,
+                        "Start delay",
+                        "$delay seconds",
+                        "Clear",
+                        { delay = it },
+                    ),
             hints =
                 if (!failed) emptyList()
                 else
@@ -135,7 +144,7 @@ internal class RecorderHomeSample {
                         RecorderHint(
                             "failed",
                             "1 failed upload",
-                            R.drawable.ic_replay,
+                            CapIcons.Replay,
                             "failedRecordings",
                         ) {}
                     ),

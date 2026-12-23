@@ -48,6 +48,7 @@ import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.rememberCapHaptics
@@ -264,7 +265,7 @@ internal fun RecorderControls(
             visualPhase == RecorderVisualPhase.Countdown ->
                 RecorderAction(
                     stringResource(R.string.action_cancel),
-                    ActionGlyph.Icon(R.drawable.ic_cap_close),
+                    ActionGlyph.Icon(CapIcons.Close),
                     ActionTone.Quiet,
                 ) {
                     haptics.reject()
@@ -283,7 +284,7 @@ internal fun RecorderControls(
             notice != null && denied ->
                 RecorderAction(
                     stringResource(R.string.permission_camera_allow),
-                    ActionGlyph.Icon(R.drawable.ic_cap_camera),
+                    ActionGlyph.Icon(CapIcons.Camera),
                     ActionTone.Go,
                     tag = "recorder-allow-camera",
                     onClick = askForCamera,
@@ -291,7 +292,7 @@ internal fun RecorderControls(
             notice != null ->
                 RecorderAction(
                     stringResource(R.string.after_try_again),
-                    ActionGlyph.Icon(R.drawable.ic_replay),
+                    ActionGlyph.Icon(CapIcons.Replay),
                     ActionTone.Go,
                     tag = "recorder-retry-camera",
                     onClick = refreshPermissions,
@@ -299,7 +300,7 @@ internal fun RecorderControls(
             shots ->
                 RecorderAction(
                     stringResource(R.string.screenshot_capture),
-                    ActionGlyph.Icon(R.drawable.ic_screenshot_frame),
+                    ActionGlyph.Icon(CapIcons.Screenshot),
                     ActionTone.Go,
                     enabled = !screenshot.busy,
                     description = stringResource(R.string.recorder_take_screenshot),
@@ -330,7 +331,7 @@ internal fun RecorderControls(
                 stringResource(
                     if (paused) R.string.record_resume_short else R.string.record_pause_short
                 ),
-                ActionGlyph.Icon(if (paused) R.drawable.ic_cap_play else R.drawable.ic_cap_pause),
+                ActionGlyph.Icon(if (paused) CapIcons.Play else CapIcons.Pause),
                 if (paused) ActionTone.Go else ActionTone.Quiet,
                 description =
                     stringResource(
@@ -426,7 +427,7 @@ internal fun RecorderControls(
                 RecorderHint(
                     "storage",
                     pluralStringResource(R.plurals.recorder_storage_low, minutes, minutes),
-                    R.drawable.ic_warning,
+                    CapIcons.Warning,
                     tag = "recorder-storage",
                     urgent = true,
                 ) {
@@ -443,7 +444,7 @@ internal fun RecorderControls(
                         failedRecordings.size,
                         failedRecordings.size,
                     ),
-                    R.drawable.ic_replay,
+                    CapIcons.Replay,
                     tag = "failedRecordings",
                     onClickLabel = stringResource(R.string.review_failed_uploads),
                 ) {
@@ -458,7 +459,7 @@ internal fun RecorderControls(
                     RecorderHint(
                         "resume",
                         stringResource(R.string.studio_panel_resume),
-                        R.drawable.ic_movie,
+                        CapIcons.Studio,
                     ) {
                         studio.onResume(id)
                     }
@@ -470,7 +471,7 @@ internal fun RecorderControls(
                 RecorderHint(
                     "use-screen",
                     stringResource(R.string.recorder_use_screen),
-                    R.drawable.ic_smartphone,
+                    CapIcons.Phone,
                     onClick = useScreen,
                 )
             )
@@ -479,7 +480,7 @@ internal fun RecorderControls(
                 RecorderHint(
                     "overlay",
                     stringResource(R.string.overlay_off),
-                    R.drawable.ic_picture_in_picture_alt,
+                    CapIcons.PictureInPicture,
                     onClick = overlay.onTurnOnOverlay,
                 )
             )
@@ -654,7 +655,7 @@ internal fun recordingChoices(
                         if (cameraMode) R.string.recorder_mode_camera
                         else R.string.recorder_mode_screen
                     ),
-                    if (cameraMode) R.drawable.ic_photo_camera else R.drawable.ic_smartphone,
+                    if (cameraMode) CapIcons.PhotoCamera else CapIcons.Phone,
                     opens = true,
                     enabled = enabled,
                     description = stringResource(R.string.record_source),
@@ -689,7 +690,7 @@ internal fun recordingChoices(
                 RecorderChoice(
                     "discard",
                     stringResource(R.string.recorder_discard),
-                    R.drawable.ic_delete,
+                    CapIcons.Delete,
                     description = stringResource(R.string.discard_failed_recording),
                     onClick = onDiscard,
                 )
@@ -701,7 +702,7 @@ internal fun recordingChoices(
                 RecorderChoice(
                     "flip",
                     stringResource(if (back) R.string.recorder_back else R.string.recorder_front),
-                    R.drawable.ic_cameraswitch,
+                    CapIcons.FlipCamera,
                     enabled = flip.enabled,
                     description =
                         stringResource(
@@ -720,7 +721,7 @@ internal fun recordingChoices(
                     stringResource(
                         if (camera) R.string.record_camera_label else R.string.recorder_camera_off
                     ),
-                    if (camera) R.drawable.ic_cap_camera else R.drawable.ic_cap_camera_off,
+                    if (camera) CapIcons.Camera else CapIcons.CameraOff,
                     on = camera,
                     enabled = enabled,
                     description =
@@ -743,7 +744,7 @@ internal fun recordingChoices(
                         else -> R.string.recorder_mic_off
                     }
                 ),
-                if (microphoneOn == true) R.drawable.ic_cap_mic else R.drawable.ic_cap_mic_off,
+                if (microphoneOn == true) CapIcons.Mic else CapIcons.MicOff,
                 on = microphoneOn == true,
                 enabled = enabled && microphoneOn != null,
                 description =
@@ -864,7 +865,7 @@ internal fun ModePicker(
                     style = CapType.control,
                     color = if (chosen) colors.link else colors.onCanvas,
                 )
-                if (chosen) RecorderIcon(R.drawable.ic_cap_check, colors.link)
+                if (chosen) RecorderIcon(CapIcons.Check, colors.link)
             }
         }
     }

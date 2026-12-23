@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import so.cap.kit.BubbleSpot
 import so.cap.kit.OverlaySide
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.rememberCapHaptics
@@ -195,7 +196,7 @@ internal fun CameraBubble(seat: CameraSeat?, dial: () -> Rect?, modifier: Modifi
                 .background(CapTheme.colors.panel),
             contentAlignment = Alignment.Center,
         ) {
-            RecorderIcon(R.drawable.ic_cap_camera, CapTheme.colors.onCanvasSecondary)
+            RecorderIcon(CapIcons.Camera, CapTheme.colors.onCanvasSecondary)
             current.preview(Modifier.fillMaxSize())
         }
         Box(

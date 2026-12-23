@@ -49,8 +49,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapHaptics
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -236,7 +236,7 @@ private fun ModeMenu(modes: List<RecorderDialMode>, selected: Int, onSelect: (In
                 color = colors.onCanvas,
                 modifier = Modifier.weight(1f),
             )
-            RecorderIcon(R.drawable.ic_cap_chevron_down)
+            RecorderIcon(CapIcons.ChevronDown)
         }
         DropdownMenu(
             expanded = expanded,

@@ -40,6 +40,7 @@ import so.cap.mobile.R
 import so.cap.mobile.SystemBarIcons
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapRadioRow
 import so.cap.mobile.designsystem.CapTheme
@@ -104,7 +105,7 @@ internal fun ModeChoice(
                     title = stringResource(R.string.tile_settings_title),
                     navigation = {
                         CapIconButton(
-                            R.drawable.ic_cap_back,
+                            CapIcons.Back,
                             stringResource(R.string.navigate_back),
                             onBack,
                         )

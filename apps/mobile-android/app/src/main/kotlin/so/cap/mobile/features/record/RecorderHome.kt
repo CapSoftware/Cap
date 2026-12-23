@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.kit.CapSummary
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
@@ -336,7 +337,7 @@ private fun RecorderHeaderBar(header: RecorderHeader, idle: Boolean, after: Bool
                     )
                 }
                 CapIconButton(
-                    icon = R.drawable.ic_recorder_settings,
+                    icon = CapIcons.Settings,
                     label = stringResource(R.string.recorder_open_settings),
                     onClick = header.onSettings,
                     tint = colors.onCanvas,
@@ -352,7 +353,7 @@ private fun RecorderHeaderBar(header: RecorderHeader, idle: Boolean, after: Bool
             CapTopBar(
                 navigation = {
                     CapIconButton(
-                        R.drawable.ic_cap_close,
+                        CapIcons.Close,
                         stringResource(R.string.after_close),
                         header.onClose,
                         modifier = Modifier.testTag("afterClose"),

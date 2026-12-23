@@ -39,7 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -200,7 +200,7 @@ private fun ChoiceLabel(choice: RecorderChoice, ink: Color) {
         )
         if (choice.opens) {
             Icon(
-                painterResource(R.drawable.ic_cap_chevron_down),
+                painterResource(CapIcons.ChevronDown),
                 null,
                 Modifier.size(16.dp),
                 tint = ink,

@@ -1,0 +1,122 @@
+package so.cap.mobile.designsystem
+
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.navigation3.runtime.NavEntryDecorator
+import androidx.navigation3.ui.NavDisplay
+import androidx.navigationevent.NavigationEvent
+
+object CapNavMotion {
+    val push: AnimatedContentTransitionScope<*>.() -> ContentTransform = {
+        slideInHorizontally(page()) { it } togetherWith
+            slideOutHorizontally(page()) { -it / PARALLAX } +
+                fadeOut(CapMotion.smooth(), targetAlpha = COVERED_ALPHA)
+    }
+
+    val pop: AnimatedContentTransitionScope<*>.() -> ContentTransform = {
+        slideInHorizontally(page()) { -it / PARALLAX } +
+            fadeIn(CapMotion.smooth(), initialAlpha = COVERED_ALPHA) togetherWith
+            slideOutHorizontally(page()) { it }
+    }
+
+    // The gesture seeks through these, so they are linear: the page stays under the finger.
+    val predictivePop: AnimatedContentTransitionScope<*>.(Int) -> ContentTransform = { edge ->
+        val away = if (edge == NavigationEvent.EDGE_RIGHT) -1 else 1
+        slideInHorizontally(followFinger()) { -away * it / PARALLAX } +
+            fadeIn(followFinger(), initialAlpha = COVERED_ALPHA) togetherWith
+            slideOutHorizontally(followFinger()) { away * it }
+    }
+
+    val swap: AnimatedContentTransitionScope<*>.() -> ContentTransform = {
+        fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade())
+    }
+
+    // For work that opens over the app and is finished or discarded, such as an editor.
+    val rise: Map<String, Any> =
+        NavDisplay.transitionSpec {
+            slideInVertically(page()) { it } togetherWith
+                scaleOut(CapMotion.smooth(), targetScale = COVERED_SCALE) +
+                    fadeOut(CapMotion.smooth(), targetAlpha = COVERED_ALPHA)
+        } +
+            NavDisplay.popTransitionSpec {
+                scaleIn(CapMotion.smooth(), initialScale = COVERED_SCALE) +
+                    fadeIn(CapMotion.smooth(), initialAlpha = COVERED_ALPHA) togetherWith
+                    slideOutVertically(page()) { it }
+            } +
+            NavDisplay.predictivePopTransitionSpec {
+                scaleIn(followFinger(), initialScale = COVERED_SCALE) +
+                    fadeIn(followFinger(), initialAlpha = COVERED_ALPHA) togetherWith
+                    slideOutVertically(followFinger()) { it }
+            }
+
+    private fun page() = CapMotion.smooth(IntOffset(1, 1))
+
+    private fun <T> followFinger(): FiniteAnimationSpec<T> =
+        tween(FOLLOW_MILLIS, easing = LinearEasing)
+
+    private const val PARALLAX = 4
+    private const val COVERED_ALPHA = 0.55f
+    private const val COVERED_SCALE = 0.94f
+    private const val FOLLOW_MILLIS = 300
+}
+
+// Pages share one canvas colour, so without an edge the page on top has no visible boundary while
+// it moves. The shade sits just outside the page and is off screen once it settles.
+@Composable
+internal fun <T : Any> rememberCapPageDecorator(): NavEntryDecorator<T> = remember {
+    NavEntryDecorator { entry ->
+        val shade = CapColorTokens.Midnight.copy(alpha = if (CapTheme.isDark) 0.5f else 0.1f)
+        Box(
+            Modifier.fillMaxSize()
+                .drawBehind {
+                    val reach = 20.dp.toPx()
+                    drawRect(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, shade),
+                            startX = -reach,
+                            endX = 0f,
+                        ),
+                        topLeft = Offset(-reach, 0f),
+                        size = Size(reach, size.height),
+                    )
+                    drawRect(
+                        Brush.horizontalGradient(
+                            listOf(shade, Color.Transparent),
+                            startX = size.width,
+                            endX = size.width + reach,
+                        ),
+                        topLeft = Offset(size.width, 0f),
+                        size = Size(reach, size.height),
+                    )
+                }
+                .background(CapTheme.colors.canvas)
+        ) {
+            entry.Content()
+        }
+    }
+}

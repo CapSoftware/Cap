@@ -32,6 +32,7 @@ import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
@@ -129,7 +130,7 @@ internal fun RecordingThumbnail(
 @Composable
 private fun LibraryGlyph(tint: Color) {
     Icon(
-        painterResource(R.drawable.ic_cap_library),
+        painterResource(CapIcons.Library),
         contentDescription = null,
         modifier = Modifier.size(24.dp).testTag("recorder-library-glyph"),
         tint = tint,

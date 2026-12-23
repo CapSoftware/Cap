@@ -3,6 +3,7 @@ package so.cap.mobile.features.record
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 
 /** Android needs a moment to get Cap out of the way, so a screenshot never fires at once. */
 internal const val SHORTEST_SCREENSHOT_DELAY = 3
@@ -16,7 +17,7 @@ internal fun screenshotChoices(onImport: () -> Unit): RecorderChoices =
             RecorderChoice(
                 "import",
                 stringResource(R.string.screenshot_import_short),
-                R.drawable.ic_add_photo_alternate,
+                CapIcons.ImageAdd,
                 description = stringResource(R.string.screenshot_import),
                 onClick = onImport,
             )

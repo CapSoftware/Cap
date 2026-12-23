@@ -64,6 +64,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.RecordingCoordinator
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -129,7 +130,7 @@ internal fun rememberResult(
         RecorderChoice(
             "again",
             again,
-            R.drawable.ic_radio_button_checked,
+            CapIcons.Record,
             description = another,
             tag = "afterRecordAnother",
             onClick = onRecordAnother,
@@ -150,7 +151,7 @@ internal fun rememberResult(
             if (failed) {
                 RecorderAction(
                     stringResource(R.string.after_try_again),
-                    ActionGlyph.Icon(R.drawable.ic_replay),
+                    ActionGlyph.Icon(CapIcons.Replay),
                     ActionTone.Go,
                     enabled = item.durationSeconds != null,
                     tag = "afterRetry",
@@ -159,7 +160,7 @@ internal fun rememberResult(
             } else {
                 RecorderAction(
                     share,
-                    ActionGlyph.Icon(R.drawable.ic_cap_share),
+                    ActionGlyph.Icon(CapIcons.Share),
                     ActionTone.Go,
                     enabled = item.shareUrl != null,
                     tag = "afterShare",
@@ -175,7 +176,7 @@ internal fun rememberResult(
                         RecorderChoice(
                             "discard",
                             stringResource(R.string.recorder_discard),
-                            R.drawable.ic_delete,
+                            CapIcons.Delete,
                             description = stringResource(R.string.discard_failed_recording),
                             tag = "afterDiscard",
                         ) {
@@ -188,7 +189,7 @@ internal fun rememberResult(
                         RecorderChoice(
                             "copy",
                             copy,
-                            if (copied) R.drawable.ic_cap_check else R.drawable.ic_cap_copy,
+                            if (copied) CapIcons.Check else CapIcons.Copy,
                             enabled = item.shareUrl != null,
                             tag = "afterCopy",
                         ) {
@@ -199,7 +200,7 @@ internal fun rememberResult(
                         RecorderChoice(
                             "open",
                             openLabel,
-                            R.drawable.ic_cap_play,
+                            CapIcons.Play,
                             enabled = item.capId != null,
                             description = openDescription,
                             tag = "afterOpenCap",
@@ -263,7 +264,7 @@ private fun ResultInfo(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    painterResource(R.drawable.ic_warning),
+                    painterResource(CapIcons.Warning),
                     null,
                     Modifier.size(20.dp),
                     colors.onCanvas,
@@ -386,7 +387,7 @@ private fun TitleField(title: String, editable: Boolean, onRename: (String) -> U
         )
         if (editable && !focused) {
             Icon(
-                painterResource(R.drawable.ic_cap_edit),
+                painterResource(CapIcons.Edit),
                 null,
                 Modifier.size(18.dp),
                 tint = colors.onCanvasSecondary,
