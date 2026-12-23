@@ -1,0 +1,180 @@
+package so.cap.mobile.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import androidx.core.graphics.createBitmap
+import coil3.ImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.size.Scale
+import coil3.toBitmap
+import java.io.IOException
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import so.cap.kit.Bootstrap
+import so.cap.kit.CapApi
+import so.cap.kit.CapApiException
+import so.cap.kit.CapEnvironment
+import so.cap.kit.CapSummary
+import so.cap.kit.CapsPage
+import so.cap.kit.SafeUrl
+import so.cap.kit.SnapshotCache
+
+class LatestCap(val cap: CapSummary, val picture: Bitmap?)
+
+class LatestCaps(
+    private val context: Context,
+    private val environment: CapEnvironment,
+    private val api: CapApi,
+    private val cache: SnapshotCache,
+    private val images: ImageLoader,
+    private val userId: () -> String?,
+) {
+    private val loading = Mutex()
+
+    @Volatile
+    var shown: List<LatestCap>? = null
+        private set
+
+    val signedIn: Boolean
+        get() = userId() != null
+
+    suspend fun restore() = loading.withLock {
+        val user = userId()
+        if (user == null) {
+            shown = emptyList()
+        } else if (shown.isNullOrEmpty()) {
+            show(cache.read(CapsPage.serializer(), user, KEY) ?: fromLibrary(user), user)
+        }
+    }
+
+    suspend fun followLibrary() = loading.withLock {
+        val user = userId() ?: return@withLock
+        keep(fromLibrary(user) ?: return@withLock, user)
+    }
+
+    suspend fun refresh() = loading.withLock {
+        val user = userId() ?: return@withLock
+        val page =
+            try {
+                api.listCaps(limit = COUNT)
+            } catch (_: CapApiException) {
+                return@withLock
+            } catch (_: IOException) {
+                return@withLock
+            }
+        keep(page, user)
+    }
+
+    fun forget() {
+        shown = null
+    }
+
+    private suspend fun keep(page: CapsPage, user: String) {
+        val short = page.copy(folders = emptyList(), caps = page.caps.take(COUNT))
+        cache.write(CapsPage.serializer(), short, user, KEY)
+        show(short, user)
+    }
+
+    private suspend fun fromLibrary(user: String): CapsPage? {
+        val bootstrap =
+            cache.read(Bootstrap.serializer(), user, SessionModel.BOOTSTRAP_KEY) ?: return null
+        val organization = bootstrap.activeOrganizationId ?: bootstrap.user.activeOrganizationId
+        return cache.read(
+            CapsPage.serializer(),
+            user,
+            LibraryKey(organization, LibraryScope.Personal, null).cacheKey,
+        )
+    }
+
+    private suspend fun show(page: CapsPage?, user: String) {
+        val before = shown.orEmpty().associateBy { it.cap.id }
+        val next = coroutineScope {
+            page
+                ?.caps
+                .orEmpty()
+                .take(COUNT)
+                .map { cap ->
+                    async {
+                        val known = before[cap.id]
+                        if (known?.picture != null && known.cap.thumbnailKey == cap.thumbnailKey) {
+                            LatestCap(cap, known.picture)
+                        } else {
+                            LatestCap(cap, picture(cap))
+                        }
+                    }
+                }
+                .awaitAll()
+        }
+        if (userId() == user) shown = next
+    }
+
+    private suspend fun picture(cap: CapSummary): Bitmap? {
+        val url = SafeUrl.media(cap.thumbnailUrl, environment) ?: return null
+        val key = "${cap.thumbnailKey}@$THUMBNAIL"
+        val result =
+            images.execute(
+                ImageRequest.Builder(context)
+                    .data(url)
+                    .memoryCacheKey(key)
+                    .diskCacheKey(key)
+                    .size(THUMBNAIL)
+                    .scale(Scale.FIT)
+                    .allowHardware(false)
+                    .build()
+            )
+        val density = context.resources.displayMetrics.density
+        return (result as? SuccessResult)
+            ?.image
+            ?.toBitmap()
+            ?.rounded(
+                (WIDTH_DP * density).roundToInt(),
+                (HEIGHT_DP * density).roundToInt(),
+                RADIUS_DP * density,
+            )
+    }
+
+    private val CapSummary.thumbnailKey: String
+        get() = thumbnailCacheKey ?: "cap-thumbnail:$id:${updatedAt.toEpochMilli()}"
+
+    private companion object {
+        const val KEY = "latest-caps"
+        const val COUNT = 5
+        const val THUMBNAIL = 320
+        const val WIDTH_DP = 72
+        const val HEIGHT_DP = 42
+        const val RADIUS_DP = 9f
+    }
+}
+
+private fun Bitmap.rounded(width: Int, height: Int, radius: Float): Bitmap {
+    val scale = max(width.toFloat() / this.width, height.toFloat() / this.height)
+    val shader = BitmapShader(this, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+    shader.setLocalMatrix(
+        Matrix().apply {
+            setScale(scale, scale)
+            postTranslate((width - this@rounded.width * scale) / 2, 0f)
+        }
+    )
+    val rounded = createBitmap(width, height)
+    Canvas(rounded)
+        .drawRoundRect(
+            RectF(0f, 0f, width.toFloat(), height.toFloat()),
+            radius,
+            radius,
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.shader = shader },
+        )
+    return rounded
+}
