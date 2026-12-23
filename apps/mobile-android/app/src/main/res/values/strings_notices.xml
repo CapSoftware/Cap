@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notification_channel_problems">Problems</string>
+    <string name="notification_channel_problems_detail">A recording or upload that didn\'t finish</string>
+    <string name="notice_pause">Pause</string>
+    <string name="notice_resume">Resume</string>
+    <string name="notice_stop">Stop</string>
+    <string name="notice_copy_link">Copy link</string>
+    <string name="notice_try_again">Try again</string>
+    <string name="notice_percent">%1$d%%</string>
+</resources>
