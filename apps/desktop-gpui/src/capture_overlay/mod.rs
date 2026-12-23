@@ -1749,6 +1749,38 @@ fn still_image(image: image::RgbaImage) -> Arc<RenderImage> {
     )]))
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn frozen_desktop_area(
+    plan: &cap_recording::sources::screen_capture::DesktopAreaPlan,
+    frame: impl Fn(&DisplayId) -> Option<Arc<RenderImage>>,
+) -> Option<FrozenCrop> {
+    let mut canvas = image::RgbaImage::new(plan.canvas_width, plan.canvas_height);
+    let stride = plan.canvas_width as usize * 4;
+    for region in &plan.regions {
+        let image = frame(&region.display_id)?;
+        let size = image.size(0);
+        let width = size.width.0 as u32;
+        if region.source_left + region.source_width > width
+            || region.source_top + region.source_height > size.height.0 as u32
+        {
+            return None;
+        }
+        let pixels = image.as_bytes(0)?;
+        let len = region.source_width as usize * 4;
+        for row in 0..region.source_height {
+            let src = ((region.source_top + row) as usize * width as usize
+                + region.source_left as usize)
+                * 4;
+            let dst = (region.dest_y + row) as usize * stride + region.dest_x as usize * 4;
+            canvas
+                .as_mut()
+                .get_mut(dst..dst + len)?
+                .copy_from_slice(pixels.get(src..src + len)?);
+        }
+    }
+    Some(whole_image(still_image(canvas)))
+}
+
 /// The whole of `image`, as a capture's pixels.
 fn whole_image(image: Arc<RenderImage>) -> FrozenCrop {
     let size = image.size(0);

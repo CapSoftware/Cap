@@ -3471,7 +3471,9 @@ fn records_desktop(
     camera_attached: bool,
 ) -> bool {
     match target {
-        ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. } => true,
+        ScreenCaptureTarget::Display { .. }
+        | ScreenCaptureTarget::Area { .. }
+        | ScreenCaptureTarget::DesktopArea { .. } => true,
         ScreenCaptureTarget::Window { .. } => {
             !window_only || (mode == RecordingMode::Instant && camera_attached)
         }
@@ -4678,11 +4680,20 @@ mod tests {
 
     #[test]
     fn desktop_icons_only_hide_when_the_recording_can_see_the_desktop() {
+        use scap_targets::bounds::{PhysicalBounds, PhysicalPosition, PhysicalSize};
+        let desktop_area = ScreenCaptureTarget::DesktopArea {
+            bounds: PhysicalBounds::new(
+                PhysicalPosition::new(-320., 0.),
+                PhysicalSize::new(640., 480.),
+            ),
+            screens: vec!["1".parse().unwrap(), "2".parse().unwrap()],
+        };
         let window = ScreenCaptureTarget::Window {
             id: "1".parse().unwrap(),
         };
         for mode in [RecordingMode::Studio, RecordingMode::Instant] {
             assert!(records_desktop(&test_display_target(), false, mode, false));
+            assert!(records_desktop(&desktop_area, false, mode, false));
             assert!(records_desktop(&window, false, mode, false));
             assert!(!records_desktop(&window, true, mode, false));
             assert_eq!(

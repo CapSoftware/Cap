@@ -650,8 +650,42 @@ fn a_selection_maps_onto_frozen_pixels_and_is_clipped() {
             height: 24
         })
     );
-    assert_eq!(pixel_rect((2000., 0., 10., 10.), (1512., 982.), (3024, 1964)), None);
-    assert_eq!(pixel_rect((0., 0., 10., 10.), (0., 982.), (3024, 1964)), None);
+    assert_eq!(
+        pixel_rect((2000., 0., 10., 10.), (1512., 982.), (3024, 1964)),
+        None
+    );
+    assert_eq!(
+        pixel_rect((0., 0., 10., 10.), (0., 982.), (3024, 1964)),
+        None
+    );
+}
+
+#[test]
+fn frozen_desktop_area_keeps_the_offset_between_displays() {
+    use cap_recording::sources::screen_capture::resolve_desktop_area_plan;
+    use scap_targets::bounds::{PhysicalBounds, PhysicalPosition, PhysicalSize};
+
+    let bounds = |x, y| PhysicalBounds::new(PhysicalPosition::new(x, y), PhysicalSize::new(4., 4.));
+    let left: DisplayId = "1".parse().unwrap();
+    let right: DisplayId = "2".parse().unwrap();
+    let plan = resolve_desktop_area_plan(
+        bounds(-2., 0.),
+        &[(left.clone(), bounds(-4., 0.)), (right, bounds(0., 1.))],
+    )
+    .unwrap();
+    let frozen = frozen_desktop_area(&plan, |id| {
+        let blue = if id == &left { 42 } else { 84 };
+        Some(still_image(image::RgbaImage::from_fn(4, 4, |x, y| {
+            image::Rgba([blue, y as u8, x as u8, 255])
+        })))
+    })
+    .unwrap();
+    let image = crop_frozen(&frozen).unwrap().into_rgb8();
+    assert_eq!(image.dimensions(), (4, 4));
+    assert_eq!(image.get_pixel(1, 0).0, [3, 0, 42]);
+    assert_eq!(image.get_pixel(2, 0).0, [0, 0, 0]);
+    assert_eq!(image.get_pixel(2, 1).0, [0, 0, 84]);
+    assert!(frozen_desktop_area(&plan, |_| None).is_none());
 }
 
 #[test]
