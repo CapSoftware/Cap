@@ -8,10 +8,10 @@ class FirstRunPreferences(context: Context) {
     private val preferences =
         context.getSharedPreferences("so.cap.mobile.first-run", Context.MODE_PRIVATE)
 
-    fun completed(): Boolean = preferences.getBoolean(COMPLETED, false)
+    fun hasRecorded(): Boolean = preferences.getBoolean(RECORDED, false)
 
-    fun setCompleted(completed: Boolean) {
-        preferences.edit { putBoolean(COMPLETED, completed) }
+    fun setRecorded(recorded: Boolean) {
+        preferences.edit { putBoolean(RECORDED, recorded) }
     }
 
     fun reset() {
@@ -35,7 +35,7 @@ class FirstRunPreferences(context: Context) {
 
     private companion object {
         const val TILE_SETTLED = "tile-settled"
-        const val COMPLETED = "completed"
+        const val RECORDED = "completed"
         const val PERMISSION_MEMORY = "permission-memory"
     }
 }

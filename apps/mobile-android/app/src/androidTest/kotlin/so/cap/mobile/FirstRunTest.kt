@@ -63,7 +63,7 @@ class FirstRunTest {
                     .putExtra(LaunchArguments.DEBUG_SESSION, session)
             )
         compose.waitForIdle()
-        app.services.firstRun.setCompleted(false)
+        app.services.firstRun.setRecorded(false)
         scenario.recreate()
         compose.waitForIdle()
     }
@@ -95,7 +95,7 @@ class FirstRunTest {
 
         compose.onNode(hasText("Record your voice?")).assertDoesNotExist()
         compose.onNode(record).assertIsDisplayed()
-        assertFalse(app.services.firstRun.completed())
+        assertFalse(app.services.firstRun.hasRecorded())
         assertEquals(
             PermissionMemory.Fresh,
             app.services.firstRun.permissionMemory(Manifest.permission.RECORD_AUDIO),

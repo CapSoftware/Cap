@@ -302,7 +302,7 @@ internal fun RecordScreen(
     LaunchedEffect(studio, model.screen) {
         if (studio != StudioRecordingState.Idle || model.screen != ScreenRecordingState.Idle) {
             captureStarting = false
-            firstRun.setCompleted(true)
+            firstRun.setRecorded(true)
         }
     }
     fun proceed(step: OverlayStep) {
@@ -339,7 +339,7 @@ internal fun RecordScreen(
             val flow =
                 OverlayPermissionFlow(
                     declined =
-                        mode != null && (!firstRun.completed() || capture.overlayDeclined.first())
+                        mode != null && (!firstRun.hasRecorded() || capture.overlayDeclined.first())
                 )
             overlayFlow = flow
             overlayFor = mode

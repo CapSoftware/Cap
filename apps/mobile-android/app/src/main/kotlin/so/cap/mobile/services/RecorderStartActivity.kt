@@ -66,7 +66,7 @@ class RecorderStartActivity : ComponentActivity() {
         val firstRun = services.firstRun
         return QuickStartFacts(
             mode = mode,
-            ready = services.vault.credentials != null && firstRun.completed(),
+            ready = services.vault.credentials != null,
             busy = services.recorderSurfaces.state.value.status != RecorderSurfaceStatus.Idle,
             cameraSource = services.capture.instantMode() == RecordMode.CAMERA.name,
             wantsMicrophone = defaults.microphoneOn,
