@@ -162,7 +162,8 @@ data class StudioProject(
         if (before.playsSame(timeline)) return copy(clips = timeline.clips)
         return copy(
             clips = timeline.clips,
-            zoomSegments = zoomSegments.mapNotNull { it.following(before, timeline) },
+            zoomSegments =
+                zoomSegments.mapNotNull { it.following(before, timeline) }.sortedBy { it.start },
         )
     }
 

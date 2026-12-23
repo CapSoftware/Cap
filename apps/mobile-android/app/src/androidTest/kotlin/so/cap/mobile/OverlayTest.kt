@@ -63,11 +63,12 @@ import so.cap.kit.BubbleSpot
 import so.cap.kit.DockSpot
 import so.cap.kit.InkChoice
 import so.cap.kit.OverlaySide
+import so.cap.media.CameraCapture
+import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
-import so.cap.mobile.services.hasFrontCamera
 
 @RunWith(AndroidJUnit4::class)
 class OverlayTest {
@@ -580,7 +581,7 @@ class OverlayTest {
     fun withoutThePermissionCapExplainsAndNotNowRecordsAsBefore() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasText(OFF)).assertExists()
         save("overlay-off-chip")
@@ -608,7 +609,7 @@ class OverlayTest {
         app.services.capture.setOverlayDeclined(true)
         waitFor { app.services.capture.overlayDeclined.first { it } }
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
 
@@ -623,7 +624,7 @@ class OverlayTest {
     fun continuingOpensSettingsAndRecordingStartsWithTheOverlayOnReturn() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Open Settings")).performClick()
@@ -643,7 +644,7 @@ class OverlayTest {
     fun comingBackFromSettingsWithoutThePermissionRecordsWithoutTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Open Settings")).performClick()
@@ -762,7 +763,7 @@ class OverlayTest {
     fun backingOutOfTheSheetStartsNothingAndAsksAgainNextTime() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText(SHEET_TITLE)).assertExists()
@@ -786,7 +787,7 @@ class OverlayTest {
     fun returningFromTheOverlaySettingsStartsTheRecordingWithTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Open Settings")).performClick()
@@ -859,7 +860,8 @@ class OverlayTest {
     private fun takeCamera(handler: Handler): CameraDevice {
         val manager = app.getSystemService(CameraManager::class.java)
         val facing =
-            if (hasFrontCamera(app)) CameraCharacteristics.LENS_FACING_FRONT
+            if (BubbleCamera.available(app) == CameraCapture.Facing.FRONT)
+                CameraCharacteristics.LENS_FACING_FRONT
             else CameraCharacteristics.LENS_FACING_BACK
         val id =
             manager.cameraIdList.first {
@@ -962,7 +964,7 @@ class OverlayTest {
     }
 
     private fun beginInstant() {
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()

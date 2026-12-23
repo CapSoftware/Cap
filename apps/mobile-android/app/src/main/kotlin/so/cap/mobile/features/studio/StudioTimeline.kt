@@ -23,6 +23,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -65,13 +66,15 @@ fun StudioTimeline(
     val decay = rememberSplineBasedDecay<Float>()
     val haptics = rememberCapHaptics()
     val screen = model.project.recording.screen
+    val resources = LocalResources.current
     val view =
-        remember(model, density, haptics) {
+        remember(model, density, haptics, resources) {
             TimelineView(
                 model,
                 scope,
                 decay,
                 haptics,
+                { resources.getString(R.string.studio_seconds, it) },
                 density.density,
                 tileWidth(screen, density.density),
             )

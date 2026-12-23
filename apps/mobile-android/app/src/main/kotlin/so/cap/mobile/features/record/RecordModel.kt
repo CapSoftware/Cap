@@ -72,6 +72,10 @@ sealed interface RecorderCommand {
 
     data object Close : RecorderCommand
 
+    data class Zoom(val ratio: Float) : RecorderCommand
+
+    data class Focus(val x: Float, val y: Float, val width: Int, val height: Int) : RecorderCommand
+
     data class Rotate(val degrees: Int) : RecorderCommand
 
     data class Start(val job: RecordingJob, val microphoneOn: Boolean) : RecorderCommand
@@ -124,6 +128,12 @@ class RecordModel(
         private set
 
     var hasMicrophone by mutableStateOf(false)
+        private set
+
+    var zoom by mutableStateOf(1f)
+        private set
+
+    var zoomRange by mutableStateOf(1f..1f)
         private set
 
     var isFlipping by mutableStateOf(false)
@@ -421,9 +431,23 @@ class RecordModel(
         screen = state
     }
 
-    fun cameraRunning(running: Facing) {
+    fun zoomTo(ratio: Float) {
+        val wanted = ratio.coerceIn(zoomRange)
+        if (!cameraRunning || wanted == zoom) return
+        zoom = wanted
+        send(RecorderCommand.Zoom(wanted))
+    }
+
+    /** A point of the viewfinder, 0 to 1 each way, and the viewfinder's shape. */
+    fun focusOn(x: Float, y: Float, width: Int, height: Int) {
+        if (cameraRunning) send(RecorderCommand.Focus(x, y, width, height))
+    }
+
+    fun cameraRunning(running: Facing, zooms: ClosedFloatingPointRange<Float> = 1f..1f) {
         isFlipping = false
         if (!wantsCamera || mode != RecordMode.CAMERA) return
+        if (running != facing || !cameraRunning) zoom = 1f
+        zoomRange = zooms
         facing = running
         cameraRunning = true
         if (phase == RecordPhase.Preparing) phase = RecordPhase.Ready
