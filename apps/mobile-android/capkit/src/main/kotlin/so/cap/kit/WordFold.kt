@@ -23,14 +23,11 @@ class WordFold(private val from: WordFlow, private val to: WordFlow) {
     )
 
     private val parts = buildList {
-        val changed = (0 until maxOf(from.lines, to.lines)).filter { from.on(it) != to.on(it) }
-        for (line in 0 until maxOf(from.lines, to.lines)) {
-            val delay = (changed.indexOf(line).coerceAtLeast(0) * RIPPLE).coerceAtMost(LAST_RIPPLE)
-            val before = from.on(line)
-            val after = to.on(line)
-            if (before.keepsItsStart(after)) addAll(closing(before, after))
-            else addAll(brokenAnew(before, after, line, delay))
-        }
+        val (closing, broken) =
+            (0 until maxOf(from.lines, to.lines)).partition { from.on(it).keepsItsStart(to.on(it)) }
+        for (line in closing) addAll(closing(from.on(line), to.on(line)))
+        val step = minOf(RIPPLE, LAST_RIPPLE / broken.size.coerceAtLeast(1))
+        broken.forEachIndexed { index, line -> addAll(brokenAnew(line, FIRST_LINE + index * step)) }
     }
 
     fun at(time: Float): List<FoldedBox> {
@@ -102,16 +99,15 @@ class WordFold(private val from: WordFlow, private val to: WordFlow) {
         return leaving + rest
     }
 
-    private fun brokenAnew(
-        before: List<FlowBox>,
-        after: List<FlowBox>,
-        line: Int,
-        delay: Float,
-    ): List<Part> {
-        val out = Span(delay, delay + LINE_OUT)
-        val enter = if (line >= from.lines) LATE else Span(BEAT + delay, BEAT + delay + LINE_IN)
-        return before.map { leaving(it, listOf(it), out) } +
-            after.map { Part(it, it.left, it.right, enter = enter) }
+    /** Lines change one after the other, so the paragraph is never empty while it is set anew. */
+    private fun brokenAnew(line: Int, start: Float): List<Part> {
+        val turn = start + LINE_OUT
+        val goes = if (line >= to.lines) OUT else Span(start, turn)
+        val comes = if (line >= from.lines) LATE else Span(turn, turn + LINE_IN)
+        val cut = Span(0f, minOf(OUT.end, goes.end))
+        return from.on(line).map { box ->
+            leaving(box, listOf(box), if (to.box(box.tokens.first)?.cut == true) cut else goes)
+        } + to.on(line).map { Part(it, it.left, it.right, enter = comes) }
     }
 
     /** Words that are cut together fold as one, towards where their mark will be. */
@@ -156,14 +152,15 @@ class WordFold(private val from: WordFlow, private val to: WordFlow) {
         const val MILLIS = 400
         private const val BEAT = 0.3f
         private const val SQUEEZE = 0.4f
-        private const val RIPPLE = 0.03f
-        private const val LAST_RIPPLE = 0.12f
-        private const val LINE_OUT = 0.18f
-        private const val LINE_IN = 0.34f
+        private const val FIRST_LINE = 0.1f
+        private const val RIPPLE = 0.1f
+        private const val LAST_RIPPLE = 0.4f
+        private const val LINE_OUT = 0.16f
+        private const val LINE_IN = 0.3f
         private val OUT = Span(0f, 0.26f)
-        private val SLIDE = Span(BEAT, 0.8f)
+        private val SLIDE = Span(BEAT, 0.66f)
         private val MARK = Span(BEAT, 0.55f)
-        private val FOLLOW = Span(0.5f, 0.9f)
-        private val LATE = Span(0.8f, 1f)
+        private val FOLLOW = Span(0.5f, 0.85f)
+        private val LATE = Span(0.66f, 0.9f)
     }
 }

@@ -7,8 +7,8 @@ import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
 
 /**
- * How much of the bench below the picture a tray takes. The picture gives way to [TALL], and more so
- * to [TEXT], which is there to be read.
+ * How much of the bench below the picture a tray takes. The picture gives way to [TALL], and more
+ * so to [TEXT], which is there to be read.
  */
 enum class StudioTraySize {
     ROW,
@@ -59,13 +59,12 @@ internal class StudioPlan(
             reading -> {
                 val free = height - header - transport
                 val unused = free - (width - 32.dp) / aspect - 8.dp
-                max(free * TEXT_SHARE, min(unused, height * 0.6f))
+                max(
+                    free * if (crowded) 0.72f else if (tight) 0.61f else 0.56f,
+                    min(unused, height * 0.6f),
+                )
             }
             else -> bench
         }
     val picture = height - bottom - transport - if (beside) 0.dp else header
-
-    private companion object {
-        const val TEXT_SHARE = 0.56f
-    }
 }

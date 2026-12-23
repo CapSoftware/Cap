@@ -45,7 +45,7 @@ class StudioPlanTest {
         }
         val typing = plan(360.dp, 340.dp, StudioTraySize.TEXT)
         assertEquals(0.dp, typing.header)
-        assertTrue(typing.bottom >= 48.dp + 36.dp * 3)
+        assertTrue(typing.bottom >= 64.dp + 36.dp * 3)
     }
 
     @Test

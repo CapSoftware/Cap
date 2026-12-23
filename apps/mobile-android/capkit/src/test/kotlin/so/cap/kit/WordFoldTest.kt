@@ -100,6 +100,17 @@ class WordFoldTest {
     }
 
     @Test
+    fun theParagraphIsNeverEmptyWhileItIsSetAnew() {
+        val words = List(60) { english[it % english.size] }
+        val fold = WordFold(lay(words, emptySet()), lay(words, setOf(0, 1, 2)))
+
+        for (time in steps) {
+            val lines = fold.at(time).groupBy { it.box.line }.values
+            assertTrue("$time", lines.count { line -> line.any { it.alpha > 0.6f } } >= 3)
+        }
+    }
+
+    @Test
     fun wordsBeforeACutStayWhereTheyAre() {
         val words = List(6) { "today" }
         val fold = WordFold(lay(words, emptySet()), lay(words, setOf(3)))

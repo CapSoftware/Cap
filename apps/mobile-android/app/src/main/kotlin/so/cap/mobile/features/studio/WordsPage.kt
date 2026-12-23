@@ -6,12 +6,15 @@ import android.graphics.Typeface
 import android.text.TextPaint
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.snapping.SnapLayoutInfoProvider
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -306,6 +309,19 @@ internal class WordsPageState(
         pull = 0f
     }
 
+    val isBetweenLines: Boolean
+        get() = abs(toWholeLine()) > 1f
+
+    /** How far the page is from having a whole line at its top. */
+    fun toWholeLine(): Float {
+        val flow = view.flows.getOrNull(list.firstVisibleItemIndex) ?: return 0f
+        val line = view.style.line
+        val at = list.firstVisibleItemScrollOffset
+        val next = (at / line).roundToInt()
+        val rest = if (next < flow.lines) next * line else flow.lines * line + view.style.spacing
+        return rest - at
+    }
+
     suspend fun reveal(token: Int) {
         val paragraph = view.page.paragraphOf(token)
         if (paragraph < 0) return
@@ -375,7 +391,7 @@ internal fun WordsPage(
         if (words.suggestion != null) words.picked.firstOrNull()?.let { state.reveal(it.first) }
     }
     LazyColumn(
-        modifier.testTag("studio-words-page").fadedEdges(state.list, covered).pointerInput(state) {
+        modifier.testTag("studio-words-page").fadedEdges(state, covered).pointerInput(state) {
             awaitEachGesture {
                 pickWords(state, editor) {
                     haptics.tick()
@@ -384,6 +400,7 @@ internal fun WordsPage(
         },
         state = state.list,
         contentPadding = padding,
+        flingBehavior = rememberSnapFlingBehavior(remember(state) { WholeLines(state) }),
     ) {
         items(view.flows.size, key = { it }, contentType = { "words" }) { index ->
             Paragraph(index, view, words, editor, now, colors, state.margin)
@@ -391,15 +408,29 @@ internal fun WordsPage(
     }
 }
 
+/** Scrolling comes to rest with a whole line at the top. */
+private class WholeLines(private val state: WordsPageState) : SnapLayoutInfoProvider {
+    override fun calculateApproachOffset(velocity: Float, decayOffset: Float) = decayOffset
+
+    override fun calculateSnapOffset(velocity: Float): Float {
+        return if (state.list.canScrollForward) state.toWholeLine() else 0f
+    }
+}
+
 /** Lines go out of sight softly, so none is ever cut through. */
 @Composable
-private fun Modifier.fadedEdges(list: LazyListState, covered: () -> Int): Modifier {
+private fun Modifier.fadedEdges(state: WordsPageState, covered: () -> Int): Modifier {
     val canvas = CapTheme.colors.canvas
+    val list = state.list
+    // Closing the keyboard can leave the page between two lines.
+    val between by
+        remember(state) { derivedStateOf { !list.isScrollInProgress && state.isBetweenLines } }
+    val deeper by animateDpAsState(if (between) 20.dp else 0.dp)
     return drawWithContent {
         drawContent()
         val soft =
             arrayOf(0f to canvas, 0.3f to canvas.copy(alpha = 0.86f), 1f to canvas.copy(alpha = 0f))
-        val above = TOP_FADE.toPx()
+        val above = (TOP_FADE + deeper).toPx()
         val scrolled =
             if (list.firstVisibleItemIndex > 0) 1f
             else (list.firstVisibleItemScrollOffset / above).coerceAtMost(1f)
@@ -410,12 +441,22 @@ private fun Modifier.fadedEdges(list: LazyListState, covered: () -> Int): Modifi
                 alpha = scrolled,
             )
         val foot = size.height - covered()
-        val below = FOOT_FADE.toPx()
-        drawRect(
-            Brush.verticalGradient(*soft, startY = foot, endY = foot - below),
-            Offset(0f, foot - below),
-            Size(size.width, below),
-        )
+        val below = minOf(FOOT_FADE.toPx(), foot * 0.24f)
+        val info = list.layoutInfo
+        val last = info.visibleItemsInfo.lastOrNull()
+        val hidden =
+            if (last == null || last.index < info.totalItemsCount - 1) 1f
+            else {
+                val end = last.offset + last.size + info.afterContentPadding
+                ((end - info.viewportEndOffset) / below).coerceIn(0f, 1f)
+            }
+        if (hidden > 0f)
+            drawRect(
+                Brush.verticalGradient(*soft, startY = foot, endY = foot - below),
+                Offset(0f, foot - below),
+                Size(size.width, below),
+                alpha = hidden,
+            )
         drawRect(canvas, Offset(0f, foot), Size(size.width, size.height - foot))
     }
 }
@@ -853,7 +894,7 @@ private const val SCROLL_LINES = 9f
 private const val WANE = 0.26f
 private const val HURRY_MILLIS = 90
 private val BAND_REACH = 5.dp
-private val TOP_FADE = 32.dp
+private val TOP_FADE = 16.dp
 private val FOOT_FADE = 40.dp
 private val DARK_ON_FOUND = Color(0xFF081A3D)
 private val HANDLE_REACH = 24.dp
