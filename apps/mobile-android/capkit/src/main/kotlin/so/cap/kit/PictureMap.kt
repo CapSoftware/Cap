@@ -348,8 +348,7 @@ class PictureMap(
         val top = (line.y / step).toInt().coerceIn(0, rows - 1)
         val bottom = (line.bottom / step).toInt().coerceIn(top, rows - 1)
         val paper = luma((point.x / step).toInt(), top)
-        fun ink(column: Int): Boolean =
-            (top..bottom).any { abs(luma(column, it) - paper) > INK }
+        fun ink(column: Int): Boolean = (top..bottom).any { abs(luma(column, it) - paper) > INK }
         val gap = max(2, ((bottom - top) * WORD_GAP).roundToInt())
         val middle = (point.x / step).toInt().coerceIn(0, columns - 1)
         val start =

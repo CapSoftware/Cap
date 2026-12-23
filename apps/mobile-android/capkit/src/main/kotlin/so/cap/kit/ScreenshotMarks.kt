@@ -387,7 +387,8 @@ fun ScreenshotRect.recropped(
     val down = abs(point.y - anchor.y) * ratio
     val wanted = if (handle.x == 0) down else if (handle.y == 0) across else max(across, down)
     fun room(direction: Int, at: Double, from: Double, to: Double): Double =
-        if (direction > 0) to - at else if (direction < 0) at - from else 2 * min(at - from, to - at)
+        if (direction > 0) to - at
+        else if (direction < 0) at - from else 2 * min(at - from, to - at)
     val most =
         min(
             room(handle.x, anchor.x, within.x, within.right),
@@ -397,10 +398,10 @@ fun ScreenshotRect.recropped(
     val width = wanted.coerceIn(least, most)
     val height = width / ratio
     return ScreenshotRect(
-        if (handle.x > 0) anchor.x else if (handle.x < 0) anchor.x - width else anchor.x - width / 2,
+        if (handle.x > 0) anchor.x
+        else if (handle.x < 0) anchor.x - width else anchor.x - width / 2,
         if (handle.y > 0) anchor.y
-        else if (handle.y < 0) anchor.y - height
-        else anchor.y - height / 2,
+        else if (handle.y < 0) anchor.y - height else anchor.y - height / 2,
         width,
         height,
     )

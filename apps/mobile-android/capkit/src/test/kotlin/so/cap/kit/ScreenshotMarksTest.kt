@@ -190,7 +190,7 @@ class ScreenshotMarksTest {
 
     @Test
     fun undoingSaysWhatWasUndoneAndRedoingPutsItBack() {
-        val history = EditHistory<Int, String>(1).applying(2, "two").applying(3, "three")
+        val history = NamedHistory<Int, String>(1).applying(2, "two").applying(3, "three")
 
         val back = checkNotNull(history.undone())
         assertEquals("three", history.undoName)
@@ -199,6 +199,6 @@ class ScreenshotMarksTest {
         assertEquals(3, back.redone()?.current)
         assertEquals("three", back.redone()?.undoName)
         assertNull(back.applying(4, "four").redone())
-        assertNull(EditHistory<Int, String>(1).undone())
+        assertNull(NamedHistory<Int, String>(1).undone())
     }
 }
