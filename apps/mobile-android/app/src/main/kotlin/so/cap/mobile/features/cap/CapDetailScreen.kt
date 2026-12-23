@@ -435,6 +435,8 @@ private fun LoadedContent(
                             compactReply = aside,
                             editorOnly = hideToolbar,
                         )
+                    } else if (!model.commentsEnabled) {
+                        ConversationComposer(model, playable)
                     }
                 }
             }

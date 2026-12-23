@@ -141,7 +141,9 @@ class CapManagement(
     fun setPassword(password: String?): Deferred<Boolean>? {
         if (model.detail == null || savingPassword) return null
         if (password != null && password.length > MAX_PASSWORD) return null
+        val wasProtected = model.detail?.cap?.isProtected == true
         savingPassword = true
+        if (password == null) model.capUpdated { it.copy(isProtected = false) }
         return scope.async {
             try {
                 val updated = api.updatePassword(model.id, password)
@@ -155,6 +157,7 @@ class CapManagement(
                 passwordSaved = true
                 true
             } catch (failure: CapApiException) {
+                model.capUpdated { it.copy(isProtected = wasProtected) }
                 session.toasts.show(failure.error)
                 false
             } finally {
