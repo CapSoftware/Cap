@@ -61,11 +61,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BubbleSpot
 import so.cap.kit.OverlaySide
+import so.cap.media.CameraCapture
+import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
-import so.cap.mobile.services.hasFrontCamera
 
 @RunWith(AndroidJUnit4::class)
 class OverlayTest {
@@ -748,7 +749,8 @@ class OverlayTest {
     private fun takeCamera(handler: Handler): CameraDevice {
         val manager = app.getSystemService(CameraManager::class.java)
         val facing =
-            if (hasFrontCamera(app)) CameraCharacteristics.LENS_FACING_FRONT
+            if (BubbleCamera.available(app) == CameraCapture.Facing.FRONT)
+                CameraCharacteristics.LENS_FACING_FRONT
             else CameraCharacteristics.LENS_FACING_BACK
         val id =
             manager.cameraIdList.first {

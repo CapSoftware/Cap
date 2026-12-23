@@ -29,7 +29,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -150,6 +152,11 @@ internal fun RecorderHome(
                     label = "recorder-share-raised",
                 )
             val stripHeight = recorderStripHeight()
+            // When everything can't fit it scrolls, and must stop above the bar: what is behind the
+            // bar counts as on screen for TalkBack, so it would never be brought into view.
+            var cramped by remember { mutableStateOf(false) }
+            val aboveBar = cramped && !after && !wide
+            val body = if (aboveBar) window - barHeight else window
             Box(
                 (if (wide) Modifier else Modifier.widthIn(max = 560.dp)).fillMaxSize(),
                 contentAlignment = if (wide) Alignment.BottomEnd else Alignment.BottomCenter,
@@ -158,13 +165,15 @@ internal fun RecorderHome(
                     motion = motion,
                     wide = wide,
                     after = after,
-                    reserved = barHeight,
+                    reserved = if (aboveBar) 0.dp else barHeight,
+                    onCramped = { cramped = it },
                     raised = { raised },
+                    smallest = if (notice != null && choicesAreStacked()) 360.dp else 196.dp,
                     modifier =
                         Modifier.align(Alignment.TopCenter)
-                            .height(window)
+                            .height(body)
                             .verticalScroll(rememberScrollState()),
-                    height = window,
+                    height = body,
                     stage = {
                         RecorderStage(
                             motion,
@@ -236,7 +245,9 @@ private fun RecorderBody(
     wide: Boolean,
     after: Boolean,
     reserved: Dp,
+    onCramped: (Boolean) -> Unit,
     raised: () -> Float,
+    smallest: Dp,
     height: Dp,
     modifier: Modifier,
     stage: @Composable () -> Unit,
@@ -266,11 +277,12 @@ private fun RecorderBody(
         val inputsHeight = inputs.maxOfOrNull { it.height } ?: 0
         val resultsHeight = results.maxOfOrNull { it.height } ?: 0
         val gap = if (wide) 0 else 14.dp.roundToPx()
-        val smallest = 196.dp.roundToPx()
         val viewport = height.roundToPx()
         val bar = reserved.roundToPx()
         val stack = topHeight + tabsHeight + hintsHeight + inputsHeight + bar
-        val total = maxOf(viewport, if (wide) stack else stack + gap * 2 + smallest)
+        val needed = if (wide) stack else stack + gap * 2 + smallest.roundToPx()
+        onCramped(needed > viewport)
+        val total = maxOf(viewport, needed)
         val margin = CapTheme.pageMargin.toPx()
         val area: Rect
         val infoTop: Float

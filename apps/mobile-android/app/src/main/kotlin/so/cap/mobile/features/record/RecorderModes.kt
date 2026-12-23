@@ -16,7 +16,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +50,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import so.cap.mobile.designsystem.CapHaptics
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMenu
+import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -142,7 +143,7 @@ internal fun ModeSwitch(
     val style = CapType.control
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val room = (maxWidth - 8.dp) / modes.size - 8.dp
+        val room = (maxWidth - 8.dp) / modes.size - 4.dp
         val density = LocalDensity.current
         val stacked =
             remember(modes, room, density) {
@@ -164,7 +165,7 @@ private fun ModeTabs(
     onSelect: (Int) -> Unit,
 ) {
     val colors = CapTheme.colors
-    val thumb = if (CapTheme.isDark) colors.selectedTray else colors.canvas
+    val thumb = colors.thumb
     val edge = if (CapTheme.isDark) Color.Transparent else colors.hairline
     Row(
         Modifier.fillMaxWidth()
@@ -238,31 +239,21 @@ private fun ModeMenu(modes: List<RecorderDialMode>, selected: Int, onSelect: (In
             )
             RecorderIcon(CapIcons.ChevronDown)
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = colors.canvas,
-        ) {
+        CapMenu(expanded, onDismiss = { expanded = false }) {
             modes.forEachIndexed { index, mode ->
-                Box(
-                    Modifier.fillMaxWidth()
-                        .testTag("recorder-dial-label-${mode.id}")
-                        .selectable(index == selected, enabled = mode.enabled, role = Role.Tab) {
-                            expanded = false
-                            if (index != selected) onSelect(index)
-                        }
-                        .semantics { contentDescription = mode.title }
-                        .heightIn(min = 56.dp)
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Text(
-                        mode.label,
-                        style = CapType.control,
-                        color =
-                            if (index == selected) colors.onCanvas else colors.onCanvasSecondary,
-                    )
-                }
+                CapMenuItem(
+                    mode.label,
+                    onClick = {
+                        expanded = false
+                        if (index != selected) onSelect(index)
+                    },
+                    modifier =
+                        Modifier.testTag("recorder-dial-label-${mode.id}").semantics {
+                            contentDescription = mode.title
+                        },
+                    selected = index == selected,
+                    enabled = mode.enabled,
+                )
             }
         }
     }

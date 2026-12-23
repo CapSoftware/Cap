@@ -793,7 +793,10 @@ private fun recordingTrouble(recording: LiveRecording?): String? {
     val minutes by
         remember(recording) {
             derivedStateOf {
-                recording?.space?.takeIf { it.low }?.let { (it.seconds / 60).toInt().coerceAtLeast(1) }
+                recording
+                    ?.space
+                    ?.takeIf { it.low }
+                    ?.let { (it.seconds / 60).toInt().coerceAtLeast(1) }
             }
         }
     val offline by

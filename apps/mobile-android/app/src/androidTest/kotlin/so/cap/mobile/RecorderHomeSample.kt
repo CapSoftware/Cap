@@ -43,6 +43,7 @@ internal class RecorderHomeSample {
     var failed by mutableStateOf(false)
     var latestCap by mutableStateOf<CapSummary?>(null)
     var countdownEnds by mutableLongStateOf(0L)
+    var corner by mutableStateOf(BubbleCorner.BottomEnd)
 
     private val live
         get() = phase == RecorderVisualPhase.Live || phase == RecorderVisualPhase.Paused
@@ -60,6 +61,30 @@ internal class RecorderHomeSample {
                 RecorderVisualPhase.After -> DialClock.Filling(elapsedMillis / 1000, 0f)
                 RecorderVisualPhase.Idle -> DialClock.Resting(delay)
             }
+
+    private fun primary(): RecorderAction? =
+        when {
+            phase == RecorderVisualPhase.Saving -> null
+            phase == RecorderVisualPhase.After ->
+                RecorderAction("Share link", null, ActionTone.Go, tag = "afterShare") {}
+            phase == RecorderVisualPhase.Countdown ->
+                RecorderAction("Cancel", null, ActionTone.Quiet) {}
+            live ->
+                RecorderAction(
+                    "Stop",
+                    ActionGlyph.Stop,
+                    ActionTone.Strong,
+                    description = "Stop recording",
+                ) {}
+            notice != null -> RecorderAction("Allow camera", null, ActionTone.Go) {}
+            else ->
+                RecorderAction(
+                    "Record screen",
+                    ActionGlyph.Record,
+                    ActionTone.Go,
+                    description = "Start recording",
+                ) {}
+        }
 
     @Composable
     fun Content() {
@@ -91,13 +116,7 @@ internal class RecorderHomeSample {
                     videoOnly = live && fromCamera && microphoneOn == null,
                     preparing = false,
                 ),
-            primary =
-                RecorderAction(
-                    if (live) "Stop" else "Record screen",
-                    if (live) ActionGlyph.Stop else ActionGlyph.Record,
-                    if (live) ActionTone.Strong else ActionTone.Go,
-                    description = if (live) "Stop recording" else "Start recording",
-                ) {},
+            primary = primary(),
             leading =
                 if (!live) null
                 else
@@ -138,19 +157,22 @@ internal class RecorderHomeSample {
                         { delay = it },
                     ),
             hints =
-                if (!failed) emptyList()
-                else
-                    listOf(
-                        RecorderHint(
-                            "failed",
-                            "1 failed upload",
-                            CapIcons.Replay,
-                            "failedRecordings",
-                        ) {}
-                    ),
+                buildList {
+                    if (failed)
+                        add(
+                            RecorderHint(
+                                "failed",
+                                "1 failed upload",
+                                CapIcons.Replay,
+                                "failedRecordings",
+                            ) {}
+                        )
+                    if (notice != null)
+                        add(RecorderHint("screen", "Use screen", CapIcons.Phone, "useScreen") {})
+                },
             camera =
                 if (!idle || fromCamera || mode == CaptureMode.SCREENSHOT) null
-                else CameraSeat(BubbleCorner.BottomEnd, {}, {}, false) { Box(it) },
+                else CameraSeat(corner, { corner = it }, {}, false) { Box(it) },
             finder = if (!finder) null else ({ Box(it.fillMaxSize().background(Color.Black)) }),
             notice = notice,
         )

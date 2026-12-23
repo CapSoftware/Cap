@@ -119,9 +119,11 @@ internal fun RecorderStage(
     notice: RecorderNotice? = null,
 ) {
     val colors = CapTheme.colors
+    // Words this large need the whole stage; a circle would cut them off.
+    val wordsOnly = notice != null && choicesAreStacked()
     FollowClock(dial, clock)
     Box(modifier.fillMaxSize().testTag("recorder-dial")) {
-        Plate(motion, finder != null)
+        if (!wordsOnly) Plate(motion, finder != null)
         if (finder != null) {
             Box(
                 Modifier.at { motion.pose()?.frame }
@@ -180,7 +182,7 @@ internal fun RecorderStage(
             onDelay = { delay?.onDelay?.invoke(it) },
             modifier =
                 Modifier.at { motion.pose()?.let { if (it.dial > 0f) it.frame else null } }
-                    .graphicsLayer { alpha = motion.pose()?.dial ?: 0f },
+                    .graphicsLayer { alpha = if (wordsOnly) 0f else motion.pose()?.dial ?: 0f },
         )
         if (picture != null) {
             picture(
@@ -197,7 +199,10 @@ internal fun RecorderStage(
         if (notice != null) {
             NoticeFace(
                 notice,
-                Modifier.at { motion.pose()?.frame?.let { it.deflate(it.width * .13f) } },
+                Modifier.at {
+                    if (wordsOnly) motion.space?.area
+                    else motion.pose()?.frame?.let { it.deflate(it.width * .13f) }
+                },
             )
         } else {
             DialFace(motion, dial, clock, words, delay, ink, overPicture)
@@ -261,7 +266,7 @@ private fun DialFace(
     val ticking by rememberDialSeconds(clock)
     val readout = recordingClock(dial.heldSeconds?.toLong() ?: ticking)
     Layout(
-        modifier = Modifier.fillMaxSize().testTag("recorder-timer-caption"),
+        modifier = Modifier.fillMaxSize(),
         content = {
             Text(
                 words.label.orEmpty(),
@@ -279,6 +284,7 @@ private fun DialFace(
                         else -> colors.onCanvasSecondary
                     },
                 textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("recorder-timer-caption"),
             )
         },
     ) { children, constraints ->
@@ -356,7 +362,7 @@ private fun Readout(
             }
         }
     Row(
-        control.clearAndSetSemantics {
+        control.testTag("recorder-readout").clearAndSetSemantics {
             text = AnnotatedString(readout)
             if (delay != null) {
                 contentDescription = delay.name
