@@ -49,6 +49,7 @@ class SegmentWriter(
     private val onSegment: (Segment) -> Unit,
     private val onFailure: (SegmentWriterException) -> Unit,
     videoEndOfInput: VideoEndOfInput = VideoEndOfInput.SIGNAL,
+    private val onStart: (originUs: Long) -> Unit = {},
 ) {
     private val thread = HandlerThread("so.cap.media.SegmentWriter").apply { start() }
     private val handler = Handler(thread.looper)
@@ -215,7 +216,9 @@ class SegmentWriter(
             }
             VideoTimeline.Sample.KEEP -> Unit
         }
+        val starting = videoTimeline.offsetUs == null
         val time = videoTimeline.ticks(timeUs)
+        if (starting) onStart(timeUs)
         writer.append(data, time, sync)
         duration = videoTimeline.endUs / MICROS
         val offset = videoTimeline.offsetUs

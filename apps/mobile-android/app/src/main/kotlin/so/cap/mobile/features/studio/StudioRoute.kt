@@ -42,11 +42,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import so.cap.kit.CaptionTrack
-import so.cap.kit.SpeechCatalogue
 import so.cap.kit.StudioProject
 import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StudioProjects
@@ -107,6 +107,7 @@ private fun StudioSession(
     speechModels: SpeechModels,
     onClose: () -> Unit,
 ) {
+    ContentMark("studio")
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -345,9 +346,7 @@ private fun StudioSession(
             } else
                 CleanupPanel(
                     cuts = cuts,
-                    fillersUnavailable =
-                        analysis?.transcript?.let { !SpeechCatalogue.findsFillers(it.model) }
-                            ?: !speechModels.findsFillers,
+                    fillersUnavailable = false,
                     state = speech.state,
                     modelStatus = modelStatus,
                     modelBytes = speechModels.model.bytes,

@@ -30,7 +30,7 @@ open class CapApplication : Application() {
     private var provider = lazy {
         AppServices(
             this,
-            CapEnvironment.PRODUCTION,
+            startEnvironment(),
             imageCache,
             playback,
             capture,
@@ -41,6 +41,8 @@ open class CapApplication : Application() {
 
     val services: AppServices
         get() = provider.value
+
+    protected open fun startEnvironment(): CapEnvironment = CapEnvironment.PRODUCTION
 
     protected fun pointAt(environment: CapEnvironment) {
         if (provider.isInitialized() && services.environment == environment) return
