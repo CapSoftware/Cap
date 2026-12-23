@@ -85,7 +85,9 @@ class StudioExportSheetTest {
         exports.progressed(0, 0.62f)
         showing {
             compose.onNodeWithText("62%").assertExists()
-            compose.onNodeWithText("Rendering 0:42 at 1080p. Keep Cap open.").assertExists()
+            compose
+                .onNodeWithText("Rendering 0:42 at 1080p. You can leave Cap, it keeps going.")
+                .assertExists()
             compose.onNodeWithTag("export-progress").assertExists()
             compose.onNodeWithText("Cancel").performClick()
             compose.runOnIdle { assertEquals(StudioExportModel.Stage.EXPORTING, exports.stage) }

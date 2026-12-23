@@ -55,7 +55,7 @@ class HideEditorTest {
     fun record() {
         val projects = app.services.studioProjects
         id = projects.create()
-        listVideo(app, projects.screen(id), ROWS, SECONDS) { time ->
+        listVideo(projects.screen(id), ROWS, SECONDS) { time ->
             (time / SECONDS * 4 * LIST_ROW).toInt()
         }
         projects.save(

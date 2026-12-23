@@ -134,6 +134,11 @@
     <string name="studio_back_to_tools">Back to tools</string>
     <string name="studio_split">Split</string>
     <string name="studio_speed">Speed</string>
+    <string name="studio_speed_quiet">Speed up the quiet parts</string>
+    <plurals name="studio_speed_quiet_saves">
+        <item quantity="one">Saves %1$d second</item>
+        <item quantity="other">Saves %1$d seconds</item>
+    </plurals>
     <string name="studio_delete">Delete</string>
     <string name="studio_seconds">%1$.1f s</string>
     <string name="studio_step_back">Previous frame</string>

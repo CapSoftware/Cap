@@ -1,33 +1,15 @@
 package so.cap.mobile
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
-import android.net.Uri
 import androidx.core.graphics.createBitmap
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.Crop
-import androidx.media3.effect.MatrixTransformation
-import androidx.media3.transformer.Composition
-import androidx.media3.transformer.DefaultEncoderFactory
-import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.EditedMediaItemSequence
-import androidx.media3.transformer.Effects
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.Transformer
-import androidx.media3.transformer.VideoEncoderSettings
-import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlin.random.Random
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.runBlocking
+import so.cap.kit.StudioRect
+import so.cap.mobile.features.studio.Picture
+import so.cap.mobile.features.studio.PictureFormat
 
 internal const val LIST_WIDTH = 540
 internal const val LIST_HEIGHT = 1080
@@ -51,75 +33,19 @@ internal fun drawList(into: Bitmap, random: Random) {
 }
 
 /** A recording of a list [rows] long, [scroll] pixels up at each second of it. */
-@UnstableApi
-internal fun listVideo(
-    context: Context,
-    out: File,
-    rows: Int,
-    seconds: Int,
-    scroll: (Double) -> Int,
-) {
+internal fun listVideo(out: File, rows: Int, seconds: Int, scroll: (Double) -> Int) {
     val page = createBitmap(LIST_WIDTH, rows * LIST_ROW).also { drawList(it, Random(3)) }
-    val image = File(context.cacheDir, "page.png")
-    image.outputStream().use { page.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    val move = MatrixTransformation { timeUs ->
-        Matrix().apply { setTranslate(0f, 2f * scroll(timeUs / 1_000_000.0) / page.height) }
+    val times = List(seconds * 30) { it * 1_000_000L / 30 }
+    var picture: Picture? = null
+    drawnVideo(
+        out,
+        PictureFormat(LIST_WIDTH, LIST_HEIGHT, 8_000_000, 30),
+        times,
+        seconds * 1_000_000L,
+    ) { canvas, frame ->
+        val shown = picture ?: canvas.upload(page).also { picture = it }
+        val top = -scroll(times[frame] / 1_000_000.0).toDouble()
+        val at = StudioRect(0.0, top, page.width.toDouble(), page.height.toDouble())
+        canvas.draw(shown, at, opaque = true)
     }
-    val item =
-        EditedMediaItem.Builder(
-                MediaItem.Builder()
-                    .setUri(Uri.fromFile(image))
-                    .setImageDurationMs(seconds * 1000L)
-                    .build()
-            )
-            .setFrameRate(30)
-            .setEffects(
-                Effects(
-                    emptyList(),
-                    listOf(move, Crop(-1f, 1f, 1f - 2f * LIST_HEIGHT / page.height, 1f)),
-                )
-            )
-            .build()
-    val done = CompletableDeferred<ExportException?>()
-    InstrumentationRegistry.getInstrumentation().runOnMainSync {
-        Transformer.Builder(context)
-            .setVideoMimeType(MimeTypes.VIDEO_H264)
-            .setEncoderFactory(
-                DefaultEncoderFactory.Builder(context)
-                    .setRequestedVideoEncoderSettings(
-                        VideoEncoderSettings.Builder()
-                            .setBitrate(8_000_000)
-                            .setiFrameIntervalSeconds(1f)
-                            .build()
-                    )
-                    .build()
-            )
-            .addListener(
-                object : Transformer.Listener {
-                    override fun onCompleted(composition: Composition, result: ExportResult) {
-                        done.complete(null)
-                    }
-
-                    override fun onError(
-                        composition: Composition,
-                        result: ExportResult,
-                        exception: ExportException,
-                    ) {
-                        done.complete(exception)
-                    }
-                }
-            )
-            .build()
-            .start(
-                Composition.Builder(
-                        EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                            .addItem(item)
-                            .build()
-                    )
-                    .build(),
-                out.path,
-            )
-    }
-    runBlocking { done.await() }?.let { throw it }
-    image.delete()
 }

@@ -137,6 +137,7 @@ private fun StudioSession(
         StudioSpeech(initial.id, projects, WorkManager.getInstance(context.applicationContext))
     }
     LaunchedEffect(speech) { speech.follow() }
+    LaunchedEffect(speech.analysis) { model.quietParts = speech.analysis?.silences.orEmpty() }
     val modelStatus by speechModels.status.collectAsState(SpeechModelStatus.Absent)
     val words = speech.analysis?.transcript?.words
     val captionTimeline = model.project.timeline

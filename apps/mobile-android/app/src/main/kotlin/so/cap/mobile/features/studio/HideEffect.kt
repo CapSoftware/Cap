@@ -35,7 +35,7 @@ internal class HideEffect(private val covers: (timeUs: Long) -> List<HideCover>)
 internal class HiddenPictures
 private constructor(private val areas: List<HiddenArea>, private val samples: SampleTimes) :
     PictureEffect {
-    private var shader: HideShader? = null
+    private val shader = HideShader()
 
     private fun covers(shot: ExportFrame): List<HideCover> {
         val time = samples.times[shot.screen] / 1_000_000.0
@@ -45,14 +45,10 @@ private constructor(private val areas: List<HiddenArea>, private val samples: Sa
     override fun active(shot: ExportFrame): Boolean = covers(shot).isNotEmpty()
 
     override fun draw(picture: Int, width: Int, height: Int, shot: ExportFrame) {
-        val drawn = shader ?: HideShader().also { shader = it }
-        drawn.draw(picture, width, height, false, covers(shot))
+        shader.draw(picture, width, height, false, covers(shot))
     }
 
-    override fun release() {
-        shader?.release()
-        shader = null
-    }
+    override fun release() = shader.release()
 
     companion object {
         fun of(project: StudioProject, samples: SampleTimes): HiddenPictures? {

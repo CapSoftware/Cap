@@ -41,16 +41,19 @@ internal fun writeSound(context: Context, recording: File, timeline: EditTimelin
 private fun copySound(reader: TrackReader, out: Mp4Output) {
     out.startSound(reader.format)
     val buffer = ByteBuffer.allocateDirect(MAXIMUM_PACKET)
-    var endUs = 0L
+    val startUs = reader.timeUs
+    var lastUs = startUs
     while (!reader.ended) {
         buffer.clear()
         buffer.limit(reader.read(buffer).coerceAtLeast(0))
-        endUs = reader.timeUs
-        out.sound(buffer, endUs)
+        lastUs = reader.timeUs
+        out.sound(buffer, lastUs)
         reader.advance()
     }
-    val rate = reader.format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-    out.endSound(endUs + PACKET * 1_000_000L / rate)
+    // The last packet can be shorter than the others.
+    val wholeUs = lastUs + PACKET * 1_000_000L / reader.format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+    val saidUs = startUs + reader.format.getLong(MediaFormat.KEY_DURATION)
+    out.endSound(if (saidUs > lastUs) minOf(wholeUs, saidUs) else wholeUs)
 }
 
 /** A clip's sound in frames: [first] until [end] of the recording fill [length] frames. */
@@ -253,7 +256,7 @@ private class SoundDecoder(private val reader: TrackReader) : Closeable {
             }
             val data = checkNotNull(codec.getOutputBuffer(index))
             data.position(info.offset).limit(info.offset + info.size)
-            val stamped = (info.presentationTimeUs * rate + 500_000) / 1_000_000
+            val stamped = Math.floorDiv(info.presentationTimeUs * rate + 500_000, 1_000_000L)
             if (position < 0 || stamped - position > PACKET || position - stamped > PACKET)
                 position = stamped
             held = index

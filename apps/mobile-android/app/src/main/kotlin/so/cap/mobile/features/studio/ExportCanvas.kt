@@ -21,7 +21,7 @@ import so.cap.kit.StudioRect
 
 /**
  * Something drawn over the recorded picture, in its own pixels, before it is placed, zoomed and
- * blurred.
+ * blurred. Made and used on the export's GL thread, so its programs can be fields.
  */
 internal interface PictureEffect {
     /** Whether there is anything to draw on [shot]. */
@@ -29,7 +29,7 @@ internal interface PictureEffect {
 
     /**
      * Draws the whole result into the bound framebuffer. [picture] is an upright 2D texture of
-     * [width] by [height] pixels. Runs on the export's GL thread, so programs can be made here.
+     * [width] by [height] pixels.
      */
     fun draw(picture: Int, width: Int, height: Int, shot: ExportFrame)
 

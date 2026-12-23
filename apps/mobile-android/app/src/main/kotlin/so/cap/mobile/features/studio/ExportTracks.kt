@@ -20,8 +20,9 @@ private constructor(
     val isSync: Boolean
         get() = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
 
+    /** Sound can start before zero, so its time doesn't say this. */
     val ended: Boolean
-        get() = extractor.sampleTime < 0
+        get() = extractor.sampleTrackIndex < 0
 
     fun read(into: ByteBuffer): Int = extractor.readSampleData(into, 0)
 

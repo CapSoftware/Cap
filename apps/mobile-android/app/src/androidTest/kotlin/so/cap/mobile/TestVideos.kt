@@ -18,6 +18,7 @@ import so.cap.media.VideoFormat
 import so.cap.mobile.features.studio.EncodedPictures
 import so.cap.mobile.features.studio.ExportCanvas
 import so.cap.mobile.features.studio.Mp4Output
+import so.cap.mobile.features.studio.Picture
 import so.cap.mobile.features.studio.PictureEncoder
 import so.cap.mobile.features.studio.PictureFormat
 import so.cap.mobile.features.studio.isSync
@@ -53,6 +54,40 @@ fun pictureVideo(
     asRecorded: Boolean = false,
 ): File {
     val file = File(context.cacheDir, "$name.mp4").apply { delete() }
+    val whole = StudioRect(0.0, 0.0, width.toDouble(), height.toDouble())
+    val starts = stretches.runningFold(0L) { start, (_, millis) -> start + millis }
+    val frames = stretches.flatMapIndexed { index, (_, millis) ->
+        (0 until millis * 30 / 1_000).map { index to starts[index] * 1_000 + it * 1_000_000 / 30 }
+    }
+    val uploaded = arrayOfNulls<Picture>(stretches.size)
+    drawnVideo(
+        file,
+        PictureFormat(
+            width,
+            height,
+            VideoFormat.screenBitrate(width, height),
+            30,
+            asRecorded = asRecorded,
+        ),
+        frames.map { it.second },
+        starts.last() * 1_000,
+    ) { canvas, frame ->
+        val index = frames[frame].first
+        val picture =
+            uploaded[index] ?: canvas.upload(stretches[index].first).also { uploaded[index] = it }
+        canvas.draw(picture, whole, opaque = true)
+    }
+    return file
+}
+
+/** A video with a picture at each of [timesUs], drawn by [draw], that ends at [endUs]. */
+internal fun drawnVideo(
+    file: File,
+    format: PictureFormat,
+    timesUs: List<Long>,
+    endUs: Long,
+    draw: (canvas: ExportCanvas, frame: Int) -> Unit,
+) {
     val out = Mp4Output(FileOutputStream(file))
     val sink =
         object : EncodedPictures {
@@ -61,30 +96,21 @@ fun pictureVideo(
             override fun encoded(data: ByteBuffer, info: MediaCodec.BufferInfo) =
                 out.picture(data, info.presentationTimeUs, info.isSync)
         }
-    val whole = StudioRect(0.0, 0.0, width.toDouble(), height.toDouble())
-    val bitrate = VideoFormat.screenBitrate(width, height)
-    val format = PictureFormat(width, height, bitrate, 30, asRecorded = asRecorded)
-    var startMs = 0L
     ExportCanvas().use { canvas ->
         PictureEncoder(format, softwareOnly = false, sink).use { encoder ->
-            canvas.attach(encoder.input, width, height)
-            for ((bitmap, millis) in stretches) {
-                val picture = canvas.upload(bitmap)
-                for (frame in 0 until millis * 30 / 1_000) {
-                    encoder.check()
-                    canvas.begin()
-                    canvas.draw(picture, whole, opaque = true)
-                    canvas.show(startMs * 1_000 + frame * 1_000_000 / 30)
-                }
-                startMs += millis
+            canvas.attach(encoder.input, format.width, format.height)
+            timesUs.forEachIndexed { frame, timeUs ->
+                encoder.check()
+                canvas.begin()
+                draw(canvas, frame)
+                canvas.show(timeUs)
             }
             encoder.finish()
             canvas.detach()
         }
     }
-    out.endPictures(startMs * 1_000)
+    out.endPictures(endUs)
     out.close()
-    return file
 }
 
 /** The same [video] with a steady 440 Hz tone, in the format the app records sound in. */
