@@ -2809,7 +2809,7 @@ fn render_track_content(
         }
         // Key presses linger after the key goes up, so one often runs past
         // the next press; the overlay then shows the newer one. Each is drawn
-        // only as far as `keyboard_visible_ends` puts it, so the row reads
+        // only as far as `keyboard_visible_end` puts it, so the row reads
         // like the video.
         let end = keyboard_next_starts
             .as_deref()
@@ -3137,8 +3137,7 @@ pub fn keyboard_visible_end(
 /// press to start before its own end and outlast it. A later press that ends
 /// first hands the screen back, so it ends nothing unless this box would be
 /// painted over it. Never shorter than a few pixels, so a burst of presses
-/// stays clickable, and never past the press's own end. One sort, so hovering
-/// a long track stays cheap.
+/// stays clickable, and never past the press's own end.
 pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<Option<f64>> {
     keyboard_next_starts(segments)
         .into_iter()
