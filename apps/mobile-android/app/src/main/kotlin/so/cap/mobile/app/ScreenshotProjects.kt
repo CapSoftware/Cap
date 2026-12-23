@@ -184,7 +184,7 @@ class ScreenshotProjects(
         counted.update { it + 1 }
     }
 
-    fun source(id: String): File = File(directory(id), "source.png")
+    fun source(id: String): File = File(directory(id), SOURCE)
 
     fun export(id: String, name: String = "Screenshot.png"): File =
         File(File(File(exports, id), UUID.randomUUID().toString()).apply { mkdirs() }, name)
@@ -231,11 +231,12 @@ class ScreenshotProjects(
             counted.update { it + 1 }
         }
 
-    private companion object {
-        const val PROJECT = "project.json"
-        const val COVER = "cover-"
-        const val COVER_QUALITY = 88
-        const val UPLOADED = "uploaded.json"
-        val WRITES = Any()
+    companion object {
+        internal const val SOURCE = "source.png"
+        private const val PROJECT = "project.json"
+        private const val COVER = "cover-"
+        private const val COVER_QUALITY = 88
+        private const val UPLOADED = "uploaded.json"
+        private val WRITES = Any()
     }
 }

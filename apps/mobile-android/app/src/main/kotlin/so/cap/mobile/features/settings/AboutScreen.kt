@@ -10,6 +10,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import so.cap.mobile.R
 import so.cap.mobile.app.AppVersion
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.LocalCapEnvironment
@@ -21,11 +22,12 @@ fun AboutScreen(version: AppVersion, onLicences: () -> Unit, onBack: (() -> Unit
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
     SettingsPage(stringResource(R.string.about_title), onBack) {
+        ContentMark("settings-about")
         SettingsNote(stringResource(R.string.about_version, version.name, version.build))
-        SettingsGroup(stringResource(R.string.about_group_new)) {
+        SettingsGroup(title = stringResource(R.string.about_group_new)) {
             whatsNew.forEach { SettingsRow(stringResource(it)) }
         }
-        SettingsGroup(stringResource(R.string.about_group_app)) {
+        SettingsGroup(title = stringResource(R.string.about_group_app)) {
             SettingsRow(stringResource(R.string.about_permissions), leavesApp = true) {
                 openSystemSettings(context, ::openAppSettings)
             }
@@ -34,7 +36,7 @@ fun AboutScreen(version: AppVersion, onLicences: () -> Unit, onBack: (() -> Unit
             }
             SettingsRow(stringResource(R.string.about_licences), onClick = onLicences)
         }
-        SettingsGroup(stringResource(R.string.about_group_legal)) {
+        SettingsGroup(title = stringResource(R.string.about_group_legal)) {
             SettingsRow(stringResource(R.string.settings_privacy), leavesApp = true) {
                 openInAppBrowser(context, environment.privacyUrl)
             }
