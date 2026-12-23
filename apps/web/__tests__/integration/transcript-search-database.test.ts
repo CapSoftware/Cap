@@ -25,6 +25,7 @@ const fixture = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 vi.mock("@cap/database", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@cap/database")>()),
 	db: () => {
@@ -54,6 +55,8 @@ vi.mock("@cap/web-backend/src/Storage/index", async (importOriginal) => {
 							await fixture.beforeRead?.(key);
 							return Option.fromNullable(fixture.objects.get(key));
 						}),
+					putObject: (key: string, content: string) =>
+						Effect.sync(() => fixture.objects.set(key, content)),
 				},
 			]),
 	});
@@ -75,7 +78,7 @@ const id = () => randomUUID().replaceAll("-", "").slice(0, 15);
 const database = () => fixture.database as MySql2Database;
 
 const vtt = (...cues: [string, string][]) =>
-	`WEBVTT\n\n${cues.map(([start, text]) => `${start} --> 00:59:59.000\n${text}\n`).join("\n")}`;
+	`WEBVTT\n\n${cues.map(([start, text], index) => `${index + 1}\n${start} --> 00:59:59.000\n${text}\n`).join("\n")}`;
 
 const createUser = async (orgId: string) => {
 	const userId = id();
@@ -178,12 +181,16 @@ const searchRow = async (videoId: Video.VideoId) => {
 	return row;
 };
 
-const searchDashboard = async (userId: string, query: string) => {
+const searchDashboard = async (
+	userId: string,
+	query: string,
+	shownOrgId?: string,
+) => {
 	const { searchDashboardVideos } = await import(
 		"@/app/(org)/dashboard/_components/Navbar/search"
 	);
 	fixture.sessionUserId = userId;
-	return searchDashboardVideos(query);
+	return searchDashboardVideos(query, shownOrgId as never);
 };
 
 const search = async (userId: string, query: string) =>
@@ -330,13 +337,12 @@ describe.runIf(Boolean(databaseUrl))(
 			},
 		);
 
-		it("logs why a transcript was not indexed and forgets what it said before", async () => {
+		it("logs why a transcript was not indexed", async () => {
 			const { indexTranscriptForSearchSafely } = await import(
 				"@/lib/transcript-search-index"
 			);
 			const { orgId, ownerId } = await createOrg();
 			const videoId = await createVideo(ownerId, orgId);
-			await indexVideo(videoId, webhookTranscript);
 			const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 			vi.spyOn(database(), "transaction").mockRejectedValue(
 				new DrizzleQueryError(
@@ -347,7 +353,6 @@ describe.runIf(Boolean(databaseUrl))(
 			);
 
 			await indexTranscriptForSearchSafely({ id: videoId }, webhookTranscript);
-			expect(await searchRow(videoId)).toBeUndefined();
 			await drainBackfill(50);
 
 			for (const task of ["index", "backfill"])
@@ -356,6 +361,35 @@ describe.runIf(Boolean(databaseUrl))(
 					{ videoId, error: "Lock wait timeout exceeded" },
 				);
 		});
+
+		it.each([
+			["the old words can't be taken out", "delete", false, 1],
+			["the new ones can't be added", "transaction", true, 0],
+		] as const)(
+			"keeps an edited caption and search in step when %s",
+			async (_label, step, saved, found) => {
+				const { editTranscriptEntry } = await import(
+					"@/actions/videos/edit-transcript"
+				);
+				const { orgId, ownerId } = await createOrg();
+				const videoId = await createVideo(ownerId, orgId);
+				const key = `${ownerId}/${videoId}/transcription.vtt`;
+				fixture.objects.set(key, webhookTranscript);
+				fixture.sessionUserId = ownerId;
+				await indexVideo(videoId, webhookTranscript);
+				vi.spyOn(console, "error").mockImplementation(() => {});
+				vi.spyOn(database(), step).mockImplementationOnce(() => {
+					throw new Error("Lock wait timeout exceeded");
+				});
+
+				const { success } = await editTranscriptEntry(videoId, 1, "It retries");
+				expect(success).toBe(saved);
+				expect(fixture.objects.get(key)?.includes("It retries")).toBe(saved);
+				expect(await search(ownerId, "stripe webhook keeps")).toHaveLength(
+					found,
+				);
+			},
+		);
 
 		it("returns a colleague's video only once it is shared with the organization", async () => {
 			const { orgId, ownerId } = await createOrg();
@@ -376,14 +410,41 @@ describe.runIf(Boolean(databaseUrl))(
 			const second = await createOrg();
 			const videoId = await createVideo(first.ownerId, first.orgId);
 			await indexVideo(videoId, webhookTranscript);
+			await shareWithOrganization(videoId, first.orgId, first.ownerId);
 
-			expect(await search(second.ownerId, "stripe webhook")).toEqual([]);
+			for (const orgId of [first.orgId, second.orgId])
+				for (const query of ["weekly", "stripe webhook"])
+					expect(
+						await searchDashboard(second.ownerId, query, orgId),
+					).toMatchObject({ videos: [], transcripts: [] });
 
 			await database()
 				.update(Db.videos)
 				.set({ orgId: second.orgId as never, ownerId: second.ownerId as never })
 				.where(eq(Db.videos.id, videoId));
 			expect(await search(second.ownerId, "stripe webhook")).toEqual([]);
+		});
+
+		it("searches the organization on the page after switching in another tab", async () => {
+			const shown = await createOrg();
+			const current = await createOrg();
+			const videoId = await createVideo(shown.ownerId, shown.orgId);
+			await indexVideo(videoId, webhookTranscript);
+			await database()
+				.update(Db.users)
+				.set({ activeOrganizationId: current.orgId as never })
+				.where(eq(Db.users.id, shown.ownerId as never));
+
+			for (const query of ["weekly", "stripe webhook"]) {
+				const { videos, transcripts } = await searchDashboard(
+					shown.ownerId,
+					query,
+					shown.orgId,
+				);
+				expect([...videos, ...transcripts].map(({ id }) => id)).toEqual([
+					videoId,
+				]);
+			}
 		});
 
 		it("asks a colleague for the video password before showing what was said", async () => {
@@ -482,6 +543,23 @@ describe.runIf(Boolean(databaseUrl))(
 				expect(results.transcripts).toHaveLength(1);
 				expect(results.transcriptsTruncated).toBe(videosLeft);
 			}
+		});
+
+		it("counts the time it takes to open a transcript", async () => {
+			const { orgId, ownerId } = await createOrg();
+			for (let index = 0; index < 2; index += 1)
+				await indexVideo(await createVideo(ownerId, orgId), webhookTranscript);
+			let now = 0;
+			const parse = JSON.parse;
+			vi.spyOn(performance, "now").mockImplementation(() => now);
+			vi.spyOn(JSON, "parse").mockImplementation((...values) => {
+				now += 60_000;
+				return parse(...values);
+			});
+
+			const results = await searchDashboard(ownerId, "stripe webhook");
+			expect(results.transcripts).toHaveLength(1);
+			expect(results.transcriptsTruncated).toBe(true);
 		});
 
 		it("leaves out videos whose transcript is disabled", async () => {

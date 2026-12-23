@@ -110,8 +110,5 @@ export async function indexTranscriptForSearchSafely(
 			videoId: video.id,
 			error: transcriptSearchFailure(error),
 		});
-		// Words edited out of a transcript must not stay searchable. The backfill
-		// adds the video back.
-		await removeTranscriptFromSearch(video.id).catch(() => {});
 	}
 }

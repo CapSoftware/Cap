@@ -653,6 +653,7 @@ async function rewriteTranscriptObjectsForEdit(
 				Boolean(object.Key) && object.Key !== transcriptKey,
 		);
 
+	await removeTranscriptFromSearch(video.id);
 	if (objects.length > 0) {
 		await bucket.deleteObjects(objects).pipe(runWorkflowPromise);
 	}

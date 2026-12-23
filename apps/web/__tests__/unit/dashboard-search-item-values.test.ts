@@ -318,6 +318,10 @@ describe("dashboard search results", () => {
 		await type("");
 		await type("stripe");
 		expect(document.body.textContent).not.toContain("Stripe review");
+		expect(mocks.searchDashboardVideos).toHaveBeenLastCalledWith(
+			"stripe",
+			"org-2",
+		);
 	});
 
 	it("skips searches that went out of date while another was running", async () => {
@@ -330,13 +334,13 @@ describe("dashboard search results", () => {
 		);
 		await openSearch();
 		for (const query of ["st", "stri", "stripe"]) await type(query);
-		expect(mocks.searchDashboardVideos.mock.calls).toEqual([["st"]]);
+		expect(mocks.searchDashboardVideos.mock.calls).toEqual([["st", "org"]]);
 
 		finish({ videos: [], transcripts: [] });
 		await settle();
 		expect(mocks.searchDashboardVideos.mock.calls).toEqual([
-			["st"],
-			["stripe"],
+			["st", "org"],
+			["stripe", "org"],
 		]);
 	});
 });

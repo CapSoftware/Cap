@@ -358,7 +358,10 @@ export function DashboardSearch({
 			// that is sent anyway holds up the current one.
 			await lastSearchRef.current;
 			if (requestIdRef.current !== requestId) return;
-			lastSearchRef.current = searchDashboardVideos(normalizedQuery)
+			lastSearchRef.current = searchDashboardVideos(
+				normalizedQuery,
+				organizationId,
+			)
 				.then((results) => {
 					if (requestIdRef.current !== requestId) return;
 

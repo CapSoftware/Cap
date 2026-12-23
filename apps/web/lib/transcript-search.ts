@@ -20,15 +20,17 @@ export type TranscriptMoment = {
 const collapseWhitespace = (value: string) => value.replace(/\s+/g, " ").trim();
 
 // Composing a letter with thousands of accents on it can take a minute, so the
-// extra ones are dropped first.
+// extra ones are dropped first. So is the dot that some software leaves on an i
+// when it lowercases İ, unless there is another accent above it.
 const compose = (value: string) =>
 	value
 		.replace(/(\p{M}{30})\p{M}+/gu, "$1")
-		.replace(/i\u0307/g, "i")
+		.replace(/i\u0307(?!\p{M})/gu, "i")
 		.normalize("NFC");
 
 // İ is the only letter that gets longer in lowercase, so with it folded to a
-// plain i every index still lines up with the original.
+// plain i every index still lines up with the original. ı is folded as well, or
+// "ışık" would miss "Işık", which lowercases to "işık".
 const foldCase = (value: string) => value.replace(/[İı]/g, "i").toLowerCase();
 
 export const transcriptSearchWords = (value: string) =>

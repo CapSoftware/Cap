@@ -268,6 +268,9 @@ in İZMİR and the STRIPE WEBHOOK recovered
 			expect(moments.map((moment) => moment.match)).toEqual(["İZMİR"]);
 			expect(moments[0]?.after).toBe(" and the STRIPE WEBHOOK recovered");
 		}
+		expect(transcriptSearchWords("ışık")).toEqual(
+			transcriptSearchWords("Işık"),
+		);
 	});
 
 	it("highlights whole characters while the last word is being typed", () => {
@@ -291,6 +294,15 @@ Send me the re\u0301sume\u0301
 		}
 		expect(transcriptSearchWords(document.content)).not.toContain("re");
 		expect(findTranscriptMoments(document, "re", 3).total).toBe(0);
+	});
+
+	it("ignores the dot some software adds to i, but not one under an accent", () => {
+		const document = buildTranscriptSearchDocument(
+			"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\ni\u0307stanbul and li\u0307\u0301nas\n",
+		);
+		expect(document.content).toBe("istanbul and li\u0307\u0301nas");
+		for (const query of ["İstanbul", "i\u0307stanbul", "li\u0307\u0301nas"])
+			expect(findTranscriptMoments(document, query, 3).total).toBe(1);
 	});
 
 	it("drops the thousands on one letter that would be slow to compose", () => {

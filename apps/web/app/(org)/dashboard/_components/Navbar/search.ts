@@ -18,7 +18,7 @@ import {
 	resolveEffectiveVideoRules,
 	VideosPolicy,
 } from "@cap/web-backend";
-import type { Video } from "@cap/web-domain";
+import type { Organisation, Video } from "@cap/web-domain";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect, Logger, LogLevel, Option } from "effect";
 import { runPromise } from "@/lib/server";
@@ -82,14 +82,16 @@ const escapeLikePattern = (value: string) =>
 
 export async function searchDashboardVideos(
 	query: string,
+	shownOrganizationId?: Organisation.OrganisationId,
 ): Promise<DashboardSearchResults> {
 	const user = await getCurrentUser();
-	const activeOrganizationId = user?.activeOrganizationId;
+	const activeOrganizationId =
+		shownOrganizationId ?? user?.activeOrganizationId;
 	const normalizedQuery = normalizeSearchQuery(query);
 
 	if (
 		!user ||
-		!activeOrganizationId ||
+		typeof activeOrganizationId !== "string" ||
 		normalizedQuery.length < MIN_VIDEO_QUERY_LENGTH
 	) {
 		return { videos: [], ...noTranscriptResults };
@@ -310,20 +312,20 @@ export async function searchDashboardVideos(
 					break;
 				}
 				const sealed = sealedById.get(candidate.id);
-				const document = sealed
-					? openTranscriptSearchDocument(
-							sealed,
-							activeOrganizationId,
-							candidate.id,
-						)
-					: null;
-				if (!document) continue;
+				if (!sealed) continue;
 				const startedAt = performance.now();
-				const { moments, total } = findTranscriptMoments(
-					document,
-					normalizedQuery,
-					MAX_MOMENTS_PER_VIDEO,
+				const document = openTranscriptSearchDocument(
+					sealed,
+					activeOrganizationId,
+					candidate.id,
 				);
+				const { moments, total } = document
+					? findTranscriptMoments(
+							document,
+							normalizedQuery,
+							MAX_MOMENTS_PER_VIDEO,
+						)
+					: { moments: [], total: 0 };
 				matchingMs += performance.now() - startedAt;
 				if (moments.length === 0) continue;
 				transcripts.push({
