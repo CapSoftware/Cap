@@ -967,6 +967,15 @@ pub fn synchronize_legacy_keyboard(
         else {
             continue;
         };
+        if let [key] = segment.keys.as_slice()
+            && matches!(key.key.as_str(), "Space" | "Backspace")
+            && !source
+                .keys
+                .iter()
+                .any(|old| old.key == key.key || is_modifier_key(&old.key))
+        {
+            continue;
+        }
         let Some(previous) = timeline
             .keyboard_segments
             .iter()
@@ -2662,6 +2671,44 @@ mod timing_tests {
             .write_to_file(&directory.path().join("keyboard.bin"))
             .unwrap();
         assert!(project_has_keyboard_capture(&meta));
+    }
+
+    #[test]
+    fn an_editing_shortcut_does_not_inherit_the_lingering_letters_color() {
+        let directory = tempfile::tempdir().unwrap();
+        let captured = events(&[("a", 1.0), ("LControl", 1.1), ("Backspace", 1.2)]);
+        captured
+            .write_to_file(&directory.path().join("keyboard.bin"))
+            .unwrap();
+        let mut meta: crate::RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "legacy", "segments": [
+                {"display":{"path":"display.mp4","fps":30,"start_time":0.0},"keyboard":"keyboard.bin"}
+            ], "cursors": {}
+        })).unwrap();
+        meta.project_path = directory.path().to_path_buf();
+        let settings = typing_settings();
+        let mut timeline = timeline(serde_json::json!([{"start":0.0,"end":5.0,"timescale":1.0}]));
+        timeline.keyboard_segments = group_keys(
+            &captured,
+            settings.grouping_threshold_ms,
+            f64::from(settings.linger_duration) * 1000.,
+            true,
+            true,
+            EditingShortcuts::Legacy,
+        );
+        assert_eq!(timeline.keyboard_segments.len(), 1);
+        timeline.keyboard_segments[0].color_override = Some("#123456".into());
+        let mut project = crate::ProjectConfiguration {
+            keyboard: Some(crate::KeyboardData { settings }),
+            timeline: Some(timeline),
+            ..Default::default()
+        };
+        synchronize_legacy_keyboard(&meta, &mut project);
+        let segments = &project.timeline.as_ref().unwrap().keyboard_segments;
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
+        assert_eq!(segments[1].display_text, "⌃⌫");
+        assert_eq!(segments[1].color_override, None);
     }
 
     #[test]
