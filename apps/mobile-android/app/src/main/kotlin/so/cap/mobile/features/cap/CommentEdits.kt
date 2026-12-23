@@ -1,5 +1,6 @@
 package so.cap.mobile.features.cap
 
+import kotlinx.coroutines.sync.Mutex
 import so.cap.kit.CapComment
 
 class CommentEdits {
@@ -34,4 +35,14 @@ class CommentEdits {
     fun recordDeleted(id: String) {
         deleted = deleted + id
     }
+
+    fun recordRestored(id: String) {
+        deleted = deleted - id
+    }
+
+    internal val sending = Mutex()
+
+    internal var unsent = CommentDraft()
+
+    internal var failed = emptyList<CapComment>()
 }

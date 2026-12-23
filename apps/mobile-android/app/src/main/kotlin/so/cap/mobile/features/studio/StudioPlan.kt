@@ -35,7 +35,7 @@ internal class StudioPlan(
         else
             (height - header - transport - row - screen / 2).coerceIn(
                 64.dp,
-                if (tight) 96.dp else 120.dp,
+                if (tight) 104.dp else 144.dp,
             )
     val pane = if (beside) (width * 0.42f).coerceIn(300.dp, 440.dp) else 0.dp
     private val bench = timeline + row
