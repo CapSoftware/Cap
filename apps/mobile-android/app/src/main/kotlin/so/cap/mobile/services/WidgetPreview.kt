@@ -44,8 +44,7 @@ class WidgetPreview(
             )
     }
 
-    private fun idle() =
-        RecorderSurfaceState(RecorderSurfaceStatus.Idle, mode(), modeChosen = true, active = null)
+    private fun idle() = RecorderSurfaceState(RecorderSurfaceStatus.Idle, mode(), active = null)
 
     private companion object {
         const val ROWS = 2

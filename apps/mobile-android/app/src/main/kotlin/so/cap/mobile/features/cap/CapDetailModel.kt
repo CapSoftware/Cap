@@ -1,16 +1,19 @@
 package so.cap.mobile.features.cap
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import kotlin.random.Random
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
@@ -19,9 +22,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import so.cap.kit.CapAccessStatus
@@ -38,16 +45,20 @@ import so.cap.kit.CommentAuthor
 import so.cap.kit.CommentKind
 import so.cap.kit.CommentThread
 import so.cap.kit.CommentThreads
+import so.cap.kit.Discussion
+import so.cap.kit.DiscussionRow
 import so.cap.kit.PlaybackKind
 import so.cap.kit.SafeUrl
 import so.cap.kit.ShareTarget
 import so.cap.kit.TimelineMarker
 import so.cap.kit.TranscriptCue
+import so.cap.kit.TranscriptText
 import so.cap.kit.TranscriptionStatus
 import so.cap.kit.WebVtt
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.Toast
+import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.text
 import so.cap.mobile.designsystem.CapIcons
 
@@ -61,7 +72,11 @@ class CapDetailModel(
 ) {
     init {
         edits.pages += this
-        scope.coroutineContext[Job]?.invokeOnCompletion { edits.pages -= this }
+        scope.coroutineContext[Job]?.invokeOnCompletion {
+            edits.pages -= this
+            edits.unsent = currentDraft
+            edits.failed += failedComments()
+        }
     }
 
     sealed interface Content {
@@ -81,7 +96,7 @@ class CapDetailModel(
 
         data object Loading : Transcript
 
-        data class Loaded(val cues: List<TranscriptCue>) : Transcript
+        data class Loaded(val cues: List<TranscriptCue>, val text: TranscriptText) : Transcript
 
         data class Unavailable(@StringRes val message: Int) : Transcript
     }
@@ -131,7 +146,9 @@ class CapDetailModel(
 
     var section by mutableStateOf(Section.Comments)
 
-    var commentOrder by mutableStateOf(CommentOrder.Oldest)
+    var commentOrder by mutableStateOf(CommentOrder.Video)
+
+    private var expandedThreads by mutableStateOf(emptySet<String>())
 
     val threads: List<CommentThread> by derivedStateOf {
         CommentThreads.build(detail?.comments.orEmpty())
@@ -139,33 +156,46 @@ class CapDetailModel(
 
     val threadedCommentCount: Int by derivedStateOf { threads.sumOf { 1 + it.replies.size } }
 
-    var draft by mutableStateOf("")
+    val composerText = TextFieldState()
+
+    var draft: String
+        get() = composerText.text.toString()
+        set(value) = composerText.setTextAndPlaceCursorAtEnd(value)
 
     var composerTimestamp: Double? by mutableStateOf(null)
 
     var replyingTo: CapComment? by mutableStateOf(null)
         private set
 
-    private data class CommentDraft(
-        val text: String,
-        val parent: CapComment?,
-        val timestamp: Double?,
-    )
+    var editing: CapComment? by mutableStateOf(null)
+        private set
 
-    private val otherDrafts = mutableStateListOf<CommentDraft>()
+    private var setAside: CommentDraft? = null
 
-    internal val hasOtherDraft: Boolean
-        get() = otherDrafts.isNotEmpty()
-
-    private val hasCurrentDraft: Boolean
-        get() = draft.isNotEmpty() || replyingTo != null || composerTimestamp != null
+    internal val currentDraft: CommentDraft
+        get() = CommentDraft(draft, replyingTo, composerTimestamp, editing)
 
     var highlightedCommentId: String? by mutableStateOf(target.commentId)
 
-    var isSendingComment by mutableStateOf(false)
+    enum class Delivery {
+        Sending,
+        Failed,
+    }
+
+    var deliveries by mutableStateOf(emptyMap<String, Delivery>())
         private set
 
-    var pendingCommentIds by mutableStateOf(emptySet<String>())
+    val pendingCommentIds: Set<String> by derivedStateOf {
+        deliveries.filterValues { it == Delivery.Sending }.keys
+    }
+
+    private val replaced = mutableMapOf<String, CapComment>()
+
+    private val rowKeys = mutableMapOf<String, String>()
+
+    internal fun rowKey(commentId: String): String = rowKeys[commentId] ?: commentId
+
+    var undoableCommentId: String? by mutableStateOf(null)
         private set
 
     var bursts by mutableStateOf(emptyList<ReactionBurst>())
@@ -185,6 +215,26 @@ class CapDetailModel(
                 )
             }
             .sortedWith(compareByDescending<ReactionCount> { it.count }.thenBy { it.emoji })
+    }
+
+    internal val flights = ReactionFlightState()
+
+    val reactions: List<CapComment> by derivedStateOf {
+        detail
+            ?.comments
+            .orEmpty()
+            .filter { it.type == CommentKind.EMOJI }
+            .sortedWith(compareBy({ it.timestamp ?: Double.POSITIVE_INFINITY }, { it.createdAt }))
+    }
+
+    val favouriteReaction: String by derivedStateOf {
+        detail
+            ?.comments
+            .orEmpty()
+            .filter { it.type == CommentKind.EMOJI && isMine(it) }
+            .sortedBy { it.createdAt }
+            .lastOrNull()
+            ?.content ?: DEFAULT_REACTION
     }
 
     private var burstCount = 0L
@@ -266,19 +316,48 @@ class CapDetailModel(
             section.takeIf { it in available } ?: available.firstOrNull()
         }
 
-    val orderedThreads: List<CommentThread>
-        get() =
-            when (commentOrder) {
-                CommentOrder.Oldest -> threads
-                CommentOrder.Newest -> threads.asReversed()
-                CommentOrder.Video ->
-                    threads.sortedWith(
-                        compareBy(
-                            { it.root.timestamp ?: Double.POSITIVE_INFINITY },
-                            { it.root.createdAt },
-                        )
+    val orderedThreads: List<CommentThread> by derivedStateOf {
+        when (commentOrder) {
+            CommentOrder.Oldest -> threads
+            CommentOrder.Newest -> threads.asReversed()
+            CommentOrder.Video ->
+                threads.sortedWith(
+                    compareBy(
+                        { it.root.timestamp ?: Double.POSITIVE_INFINITY },
+                        { it.root.createdAt },
                     )
-            }
+                )
+        }
+    }
+
+    internal val discussion: List<DiscussionRow> by derivedStateOf {
+        Discussion.rows(orderedThreads, expandedThreads)
+    }
+
+    internal val moments: List<CapComment> by derivedStateOf {
+        if (isScreenshot) emptyList()
+        else threads.map { it.root }.filter { it.timestamp != null }.sortedBy { it.timestamp }
+    }
+
+    fun expandThread(rootId: String) {
+        expandedThreads = expandedThreads + rootId
+    }
+
+    internal fun revealRow(commentId: String): Int? {
+        val thread =
+            threads.firstOrNull { thread ->
+                thread.id == commentId || thread.replies.any { it.id == commentId }
+            } ?: return null
+        val shown = discussion.indexOfFirst { it.key == commentId }
+        if (shown >= 0) return shown
+        expandThread(thread.id)
+        return discussion.indexOfFirst { it.key == commentId }.takeIf { it >= 0 }
+    }
+
+    internal fun momentAt(time: Double): CapComment? =
+        moments
+            .lastOrNull { (it.timestamp ?: 0.0) <= time }
+            ?.takeIf { time < (it.timestamp ?: 0.0) + MOMENT_SECONDS }
 
     val captions: List<TranscriptCue>?
         get() {
@@ -309,7 +388,20 @@ class CapDetailModel(
                 return
             }
         apply(fresh, asked)
+        restoreFailedComments()
         attachPlaybackIfNeeded(fresh)
+    }
+
+    private fun failedComments(): List<CapComment> =
+        detail?.comments.orEmpty().filter {
+            deliveries[it.id] == Delivery.Failed && it.id !in replaced
+        }
+
+    private fun restoreFailedComments() {
+        val failed = edits.failed
+        edits.failed = emptyList()
+        failed.forEach(::addLocal)
+        deliveries = deliveries + failed.associate { it.id to Delivery.Failed }
     }
 
     private suspend fun accessContent(): Content {
@@ -331,15 +423,15 @@ class CapDetailModel(
     private fun show(fresh: CapDetail, asked: Int) {
         val deleted = edits.deleted
         val served = fresh.comments.mapTo(HashSet()) { it.id }
-        val pending = detail?.comments.orEmpty().filter { it.id in pendingCommentIds }
+        val local = detail?.comments.orEmpty().filter { it.id in deliveries }
         val createdSince = edits.createdSince(asked, served)
         val comments =
-            (fresh.comments + createdSince + pending).filter {
+            (fresh.comments.filter { it.id !in deliveries } + createdSince + local).filter {
                 it.id !in deleted && it.parentCommentId !in deleted
             }
-        val local = detail?.cap
-        val stale = local != null && edits.capEditedAt > asked
-        val cap = if (stale) fresh.cap.keepingEdits(local) else fresh.cap
+        val shown = detail?.cap
+        val stale = shown != null && edits.capEditedAt > asked
+        val cap = if (stale) fresh.cap.keepingEdits(shown) else fresh.cap
         content = Content.Loaded(fresh.copy(cap = cap, comments = comments))
         if (cap.isOwned(session.credentials.userId))
             session.capChanged(cap.id) { if (stale) fresh.cap.keepingEdits(it) else fresh.cap }
@@ -452,14 +544,20 @@ class CapDetailModel(
         val generation = transcriptGeneration
         val loaded =
             try {
-                val cues = withContext(Dispatchers.Default) { WebVtt.parse(media.text(url)) }
-                if (cues.isEmpty()) Transcript.Unavailable(R.string.transcript_empty)
-                else Transcript.Loaded(cues)
+                val source = media.text(url)
+                withContext(Dispatchers.Default) {
+                    val cues = WebVtt.parse(source)
+                    if (cues.isEmpty()) Transcript.Unavailable(R.string.transcript_empty)
+                    else Transcript.Loaded(cues, TranscriptText.of(cues, headings(detail)))
+                }
             } catch (_: IOException) {
                 Transcript.Unavailable(R.string.transcript_failed)
             }
         if (generation == transcriptGeneration) transcript = loaded
     }
+
+    private fun headings(detail: CapDetail) =
+        if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters
 
     fun feedbackTimestamp(playbackTime: Double): Double? = playbackTime.takeIf {
         !viewer.isScreenshot && it > MIN_FEEDBACK_TIME
@@ -469,66 +567,202 @@ class CapDetailModel(
         if (composerTimestamp == null) composerTimestamp = feedbackTimestamp(playbackTime)
     }
 
+    var composerRequests by mutableIntStateOf(0)
+        private set
+
+    fun requestComposer() {
+        composerRequests += 1
+    }
+
     fun startReply(comment: CapComment) {
+        cancelEditing()
         replyingTo = comment
+        requestComposer()
     }
 
     fun cancelReply() {
         replyingTo = null
     }
 
-    internal fun switchDraft() {
-        if (!hasOtherDraft || isSendingComment) return
-        if (hasCurrentDraft) otherDrafts.add(CommentDraft(draft, replyingTo, composerTimestamp))
-        restoreDraft(otherDrafts.removeAt(0))
+    internal suspend fun restoreDraft() {
+        val kept = edits.unsent
+        if (currentDraft.isEmpty && !kept.isEmpty) {
+            edits.unsent = CommentDraft()
+            use(kept)
+        }
+        if (!currentDraft.isEmpty) return
+        val saved = session.commentDrafts.read(id) ?: return
+        val parent = threads.firstOrNull { it.id == saved.parentId }?.root
+        if (currentDraft.isEmpty) {
+            use(CommentDraft(saved.text, parent, saved.timestamp.takeIf { parent == null }))
+        }
     }
 
-    private fun restoreDraft(saved: CommentDraft) {
+    internal suspend fun keepDraft() {
+        restoreDraft()
+        try {
+            snapshotFlow { currentDraft }
+                .drop(1)
+                .collectLatest { draft ->
+                    delay(DRAFT_PAUSE)
+                    session.commentDrafts.write(id, draft)
+                }
+        } finally {
+            withContext(NonCancellable) { session.commentDrafts.write(id, currentDraft) }
+        }
+    }
+
+    private fun use(saved: CommentDraft) {
         draft = saved.text
         replyingTo = saved.parent
         composerTimestamp = saved.timestamp
+        editing = saved.editing
+    }
+
+    fun canEdit(comment: CapComment): Boolean =
+        commentsEnabled &&
+            isMine(comment) &&
+            deliveries[comment.id] != Delivery.Sending &&
+            (deliveries[comment.id] == null || comment.id in replaced || currentDraft.isEmpty) &&
+            detail?.comments.orEmpty().none { it.parentCommentId == comment.id }
+
+    fun startEditing(comment: CapComment) {
+        if (!canEdit(comment)) return
+        if (deliveries[comment.id] == Delivery.Failed && comment.id !in replaced) {
+            removeLocal(comment.id)
+            use(comment.asDraft())
+            requestComposer()
+            return
+        }
+        requestComposer()
+        if (editing == null) setAside = currentDraft
+        use(CommentDraft(comment.content, null, comment.timestamp, comment))
+    }
+
+    private fun CapComment.asDraft() =
+        CommentDraft(
+            content,
+            threads.firstOrNull { it.id == parentCommentId }?.root,
+            timestamp,
+        )
+
+    fun cancelEditing() {
+        if (editing == null) return
+        use(setAside ?: CommentDraft())
+        setAside = null
     }
 
     fun sendComment(): Job? {
-        val detail = detail ?: return null
+        if (detail == null || !commentsEnabled) return null
         val text = draft.trim().clippedToComment()
-        if (!commentsEnabled || text.isEmpty() || isSendingComment) return null
-        isSendingComment = true
+        if (text.isEmpty()) return null
+        editing?.let { original ->
+            cancelEditing()
+            return if (text == original.content) null else replaceComment(original, text)
+        }
         val parent = replyingTo
         val timestamp = if (parent == null) composerTimestamp else null
+        use(CommentDraft())
         val placeholder = localComment(CommentKind.TEXT, text, timestamp, parent?.id)
-        content = Content.Loaded(detail.copy(comments = detail.comments + placeholder))
-        pendingCommentIds = pendingCommentIds + placeholder.id
-        draft = ""
-        replyingTo = null
-        composerTimestamp = null
+        addLocal(placeholder)
+        highlightedCommentId = placeholder.id
+        return deliver(placeholder)
+    }
+
+    fun retryComment(comment: CapComment): Job? {
+        if (deliveries[comment.id] != Delivery.Failed) return null
+        val original = replaced[comment.id] ?: return deliver(comment)
+        return replaceComment(original, comment.content)
+    }
+
+    private fun deliver(comment: CapComment): Job {
+        deliveries = deliveries + (comment.id to Delivery.Sending)
         return session.scope.launch {
             try {
-                val created = api.createComment(id, text, timestamp, parent?.id)
+                val created =
+                    edits.sending.withLock {
+                        api.createComment(
+                            id,
+                            comment.content,
+                            comment.timestamp,
+                            comment.parentCommentId,
+                        )
+                    }
                 edits.recordCreated(created)
-                edits.pages.toList().forEach { it.replaceLocal(placeholder.id, created) }
-                if (scope.isActive) highlightedCommentId = created.id
+                keepRow(comment.id, created.id)
+                if (highlightedCommentId == comment.id) highlightedCommentId = created.id
+                edits.pages.toList().forEach { it.replaceLocal(comment.id, created) }
+                if (scope.isActive) {
+                    offerUndo(created.id)
+                }
             } catch (failure: CapApiException) {
                 if (scope.isActive) {
-                    removeLocal(placeholder.id)
-                    val failed = CommentDraft(text, parent, timestamp)
-                    if (hasCurrentDraft) otherDrafts.add(failed) else restoreDraft(failed)
+                    deliveries = deliveries + (comment.id to Delivery.Failed)
+                } else {
+                    edits.failed += comment
                 }
                 session.toasts.show(failure.error)
-            } finally {
-                isSendingComment = false
+            }
+        }
+    }
+
+    private fun keepRow(from: String, to: String) {
+        rowKeys[to] = rowKey(from)
+    }
+
+    private fun offerUndo(commentId: String) {
+        undoableCommentId = commentId
+        scope.launch {
+            delay(UNDO_WINDOW)
+            if (undoableCommentId == commentId) undoableCommentId = null
+        }
+    }
+
+    fun undoSend(comment: CapComment): Job? {
+        if (undoableCommentId != comment.id) return null
+        undoableCommentId = null
+        if (currentDraft.isEmpty) {
+            use(comment.asDraft())
+        }
+        return remove(comment, after = Duration.ZERO)
+    }
+
+    private fun replaceComment(original: CapComment, text: String): Job {
+        val edited = original.copy(content = text)
+        replaced[original.id] = original
+        replaceLocal(original.id, edited)
+        deliveries = deliveries + (original.id to Delivery.Sending)
+        return session.scope.launch {
+            var created: CapComment? = null
+            try {
+                created = api.createComment(id, text, original.timestamp, original.parentCommentId)
+                api.deleteComment(original.id)
+                edits.recordCreated(created)
+                edits.recordDeleted(original.id)
+                keepRow(original.id, created.id)
+                replaced -= original.id
+                edits.pages.toList().forEach { it.replaceLocal(original.id, created) }
+            } catch (failure: CapApiException) {
+                deliveries = deliveries + (original.id to Delivery.Failed)
+                session.toasts.show(failure.error)
+                val copy = created ?: return@launch
+                edits.recordDeleted(copy.id)
+                try {
+                    api.deleteComment(copy.id)
+                } catch (_: CapApiException) {
+                    edits.recordRestored(copy.id)
+                }
             }
         }
     }
 
     fun react(emoji: String, playbackTime: Double): Job? {
-        val detail = detail ?: return null
-        if (!reactionsEnabled) return null
-        burst(emoji)
+        if (detail == null || !reactionsEnabled) return null
         val placeholder =
             localComment(CommentKind.EMOJI, emoji, feedbackTimestamp(playbackTime), null)
-        content = Content.Loaded(detail.copy(comments = detail.comments + placeholder))
-        pendingCommentIds = pendingCommentIds + placeholder.id
+        if (!flights.launch(emoji, placeholder.timestamp)) burst(emoji)
+        addLocal(placeholder)
+        deliveries = deliveries + (placeholder.id to Delivery.Sending)
         return session.scope.launch {
             try {
                 val created = api.createReaction(id, emoji, placeholder.timestamp)
@@ -540,6 +774,8 @@ class CapDetailModel(
             }
         }
     }
+
+    fun removeReaction(reaction: CapComment): Job = remove(reaction, after = Duration.ZERO)
 
     fun burst(emoji: String) {
         val last = lastBurst
@@ -585,17 +821,59 @@ class CapDetailModel(
 
     fun deleteComment(comment: CapComment): Job? {
         if (detail == null) return null
-        return session.scope.launch {
-            try {
-                api.deleteComment(comment.id)
-            } catch (failure: CapApiException) {
-                session.toasts.show(failure.error)
-                return@launch
-            }
-            edits.recordDeleted(comment.id)
-            edits.pages.toList().forEach { it.removeDeleted(comment.id) }
-            session.toasts.show("Comment deleted", CapIcons.Delete)
+        if (deliveries[comment.id] == Delivery.Failed && comment.id !in replaced) {
+            removeLocal(comment.id)
+            return null
         }
+        replaced.remove(comment.id)?.let { replaceLocal(comment.id, it) }
+        if (editing?.id == comment.id) cancelEditing()
+        return remove(comment, after = UNDO_WINDOW)
+    }
+
+    private fun remove(comment: CapComment, after: Duration): Job {
+        val removed =
+            detail?.comments.orEmpty().filter {
+                it.id == comment.id || it.parentCommentId == comment.id
+            }
+        edits.recordDeleted(comment.id)
+        edits.pages.toList().forEach { it.removeDeleted(comment.id) }
+        fun restore() {
+            edits.recordRestored(comment.id)
+            edits.pages.toList().forEach { it.putBack(removed) }
+        }
+        var asked = false
+        val deletion =
+            session.scope.launch {
+                delay(after)
+                asked = true
+                try {
+                    api.deleteComment(comment.id)
+                } catch (failure: CapApiException) {
+                    restore()
+                    session.toasts.show(failure.error)
+                }
+            }
+        if (after > Duration.ZERO) {
+            session.toasts.show(
+                COMMENT_DELETED,
+                CapIcons.Delete,
+                action =
+                    Toast.Action(UNDO) {
+                        if (!asked) {
+                            deletion.cancel()
+                            restore()
+                        }
+                    },
+            )
+        }
+        return deletion
+    }
+
+    private fun putBack(comments: List<CapComment>) {
+        val detail = detail ?: return
+        val present = detail.comments.mapTo(HashSet()) { it.id }
+        val missing = comments.filter { it.id !in present }
+        content = Content.Loaded(detail.copy(comments = detail.comments + missing))
     }
 
     private fun localComment(
@@ -619,12 +897,17 @@ class CapDetailModel(
         )
     }
 
+    private fun addLocal(comment: CapComment) {
+        val detail = detail ?: return
+        content = Content.Loaded(detail.copy(comments = detail.comments + comment))
+    }
+
     private fun replaceLocal(localId: String, comment: CapComment) {
         if (comment.id in edits.deleted || comment.parentCommentId in edits.deleted) {
             removeLocal(localId)
             return
         }
-        pendingCommentIds = pendingCommentIds - localId
+        deliveries = deliveries - localId
         val detail = detail ?: return
         val others = detail.comments.filter { it.id != comment.id }
         val index = others.indexOfFirst { it.id == localId }
@@ -647,7 +930,7 @@ class CapDetailModel(
     }
 
     private fun removeLocal(localId: String) {
-        pendingCommentIds = pendingCommentIds - localId
+        deliveries = deliveries - localId
         val detail = detail ?: return
         content =
             Content.Loaded(detail.copy(comments = detail.comments.filter { it.id != localId }))
@@ -765,18 +1048,24 @@ class CapDetailModel(
         } catch (_: CapApiException) {}
     }
 
-    private companion object {
-        const val MIN_FEEDBACK_TIME = 0.5
-        const val MAX_BURSTS = 12
-        const val MAX_BURSTS_PER_STEP = 3
-        const val MAX_BURST_STEP = 1.5
-        const val BURST_LANE_START = 0.15
-        const val BURST_LANE_END = 0.85
-        val BURST_GAP = 80.milliseconds
-        const val POLL_ATTEMPTS = 34
-        val POLL_FIRST = 6.seconds
-        val POLL_LONGEST = 30.seconds
-        val viewSession: String by lazy {
+    companion object {
+        val UNDO_WINDOW = ToastCenter.ACTION_DURATION
+        private val DRAFT_PAUSE = 400.milliseconds
+        private const val DEFAULT_REACTION = "👍"
+        private const val UNDO = "Undo"
+        private const val COMMENT_DELETED = "Comment deleted"
+        private const val MIN_FEEDBACK_TIME = 0.5
+        private const val MOMENT_SECONDS = 5.0
+        private const val MAX_BURSTS = 12
+        private const val MAX_BURSTS_PER_STEP = 3
+        private const val MAX_BURST_STEP = 1.5
+        private const val BURST_LANE_START = 0.15
+        private const val BURST_LANE_END = 0.85
+        private val BURST_GAP = 80.milliseconds
+        private const val POLL_ATTEMPTS = 34
+        private val POLL_FIRST = 6.seconds
+        private val POLL_LONGEST = 30.seconds
+        private val viewSession: String by lazy {
             val alphabet = ('a'..'z') + ('A'..'Z') + ('0'..'9')
             String(CharArray(24) { alphabet.random() })
         }

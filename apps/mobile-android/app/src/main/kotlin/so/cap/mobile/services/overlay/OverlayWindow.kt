@@ -23,6 +23,7 @@ internal class OverlayWindow(
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT,
             )
@@ -33,15 +34,13 @@ internal class OverlayWindow(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                    flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                     setFitInsetsTypes(0)
                 } else {
                     layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
                 // Without this the window manager slides a window to each new position over 250 ms,
-                // so it trails the finger, and a resize shows one frame of the old picture at the
-                // new place.
+                // so it trails the finger.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     setCanPlayMoveAnimation(false)
                 }
@@ -87,14 +86,20 @@ internal class OverlayWindow(
         return true
     }
 
-    fun touchable(touchable: Boolean, alpha: Float = 1f) {
-        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        val flags = if (touchable) params.flags and flag.inv() else params.flags or flag
+    // A window that takes the keyboard's focus also takes Back, but must leave the keyboard itself
+    // to the app underneath.
+    fun touchable(touchable: Boolean, alpha: Float = 1f, takesBack: Boolean = false) {
+        var flags = params.flags
+        flags = flags.with(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, !touchable)
+        flags = flags.with(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, !takesBack)
+        flags = flags.with(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM, takesBack)
         if (flags == params.flags && alpha == params.alpha) return
         params.flags = flags
         params.alpha = alpha
         update()
     }
+
+    private fun Int.with(flag: Int, on: Boolean) = if (on) this or flag else this and flag.inv()
 
     private fun update() {
         if (added) windows.updateViewLayout(root, params)
