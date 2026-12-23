@@ -38,6 +38,8 @@ import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.TranscriptionWorker
 import so.cap.mobile.services.UploadWorker
+import so.cap.mobile.services.capture.CaptureCards
+import so.cap.mobile.services.capture.CaptureNotices
 
 class AppVersion(val name: String, val build: Long)
 
@@ -100,6 +102,10 @@ class AppServices(
             context.cacheDir.resolve("exports/screenshots"),
         )
 
+    val captureCards by lazy { CaptureCards(context, screenshotProjects, settings.appearance) }
+
+    val captureNotices by lazy { CaptureNotices(context, notifications, screenshotProjects) }
+
     val recordingUploads: RecordingUploads by lazy {
         val origin = environment.baseUrl.toHttpUrl()
         RecordingUploads(
@@ -161,6 +167,7 @@ class AppServices(
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
         withTimeoutOrNull(DISCARD_TIMEOUT) { StudioRecordingService.discard(context) }
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenshotService.discard(context) }
+        captureCards.dismiss()
         cache.removeAll()
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
         workManager.cancelAllWorkByTag(TranscriptionWorker.TAG).await()

@@ -129,6 +129,9 @@
         <receiver
             android:name=".services.UploadActionReceiver"
             android:exported="false" />
+        <receiver
+            android:name=".services.capture.CaptureNoticeReceiver"
+            android:exported="false" />
         <service
             android:name=".services.ScreenRecordingService"
             android:exported="false"

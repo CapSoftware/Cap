@@ -20,6 +20,7 @@ import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -259,7 +260,16 @@ class ScreenRecordingService : Service() {
                         VideoFormat.screenBitrate(format.width, format.height),
                     ),
                     audio = true,
-                    onSegment = { uploads.add(it.recorded(), job.id) },
+                    onSegment = {
+                        if (it.track == SegmentTrack.VIDEO) {
+                            services.captureCards.keepFirstFrame(
+                                job.id,
+                                it.index,
+                                File(uploads.directory(job.id), it.fileName),
+                            )
+                        }
+                        uploads.add(it.recorded(), job.id)
+                    },
                     onFailure = { main.post { stop(ScreenRecordingStop.FAILED) } },
                 )
             } catch (_: SegmentWriterException) {
@@ -488,6 +498,12 @@ class ScreenRecordingService : Service() {
                     (result.exceptionOrNull() as? SegmentWriterException)?.reason ==
                         SegmentWriterException.Reason.UNFINISHED
                 saved(finished, reason, duration.takeIf { unfinished })
+                services.captureCards.recording(
+                    job.id,
+                    duration,
+                    finished?.capId,
+                    finished?.shareUrl,
+                )
             } else if (
                 reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION
             ) {

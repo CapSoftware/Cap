@@ -25,6 +25,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +39,7 @@ import so.cap.kit.StatusBars
 import so.cap.kit.StudioTrack
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
+import so.cap.mobile.services.capture.capOnScreen
 
 sealed interface ScreenshotState {
     data object Idle : ScreenshotState
@@ -150,42 +152,37 @@ class ScreenshotService : Service() {
 
     private fun save(bitmap: Bitmap, insets: ScreenInsets?) {
         saving = scope.launch {
-            val project =
-                withContext(Dispatchers.IO) {
-                    try {
-                        val barColor =
-                            insets
-                                ?.let {
-                                    StatusBars.geometry(
-                                        it,
-                                        StudioTrack(bitmap.width, bitmap.height),
-                                    )
-                                }
-                                ?.let { ScreenInsetsProbe.barColor(bitmap, it.bar) }
-                        services.screenshotProjects.create(
-                            bitmap.width,
-                            bitmap.height,
-                            insets,
-                            barColor,
-                        ) {
-                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
-                        }
-                    } catch (_: IOException) {
-                        null
-                    } finally {
-                        bitmap.recycle()
-                    }
-                }
-            if (project == null) return@launch finish(failed = true)
-            services.notifications.post(
-                READY_NOTIFICATION_ID,
-                services.notifications.screenshotReady(project.id),
-            )
-            state.value = ScreenshotState.Captured(project.id)
+            val id = async(Dispatchers.IO) { store(bitmap, insets) }
+            val carded = services.captureCards.screenshot(bitmap, id)
+            val saved = id.await() ?: return@launch finish(failed = true)
+            if (carded || capOnScreen()) {
+                services.notifications.post(
+                    READY_NOTIFICATION_ID,
+                    services.notifications.screenshotReady(saved),
+                )
+            } else {
+                withContext(Dispatchers.IO) { services.captureNotices.screenshot(saved, bitmap) }
+            }
+            state.value = ScreenshotState.Captured(saved)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
+
+    private fun store(bitmap: Bitmap, insets: ScreenInsets?): String? =
+        try {
+            val barColor =
+                insets
+                    ?.let { StatusBars.geometry(it, StudioTrack(bitmap.width, bitmap.height)) }
+                    ?.let { ScreenInsetsProbe.barColor(bitmap, it.bar) }
+            services.screenshotProjects
+                .create(bitmap.width, bitmap.height, insets, barColor) {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+                .id
+        } catch (_: IOException) {
+            null
+        }
 
     private fun discard() {
         release()

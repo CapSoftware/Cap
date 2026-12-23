@@ -590,6 +590,10 @@ class StudioRecordingService : Service() {
                             services.notifications.studioSaved()
                         },
                     )
+                    services.captureCards.recording(
+                        projects.screen(outcome.project.id),
+                        outcome.project.recording.duration,
+                    )
                 }
                 StudioAssembled.Unfinished -> {
                     state.value = StudioRecordingState.Idle

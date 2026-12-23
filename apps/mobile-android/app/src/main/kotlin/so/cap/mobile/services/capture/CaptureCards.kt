@@ -1,0 +1,529 @@
+package so.cap.mobile.services.capture
+
+import android.animation.ValueAnimator
+import android.content.ComponentCallbacks
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import so.cap.kit.CapId
+import so.cap.mobile.MainActivity
+import so.cap.mobile.R
+import so.cap.mobile.app.Appearance
+import so.cap.mobile.app.ScreenshotProjects
+import so.cap.mobile.app.capLink
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.services.ScreenshotService
+
+/**
+ * The card a capture leaves in the corner, over whatever app is open. Each function returns whether
+ * a card was shown: it isn't when Cap may not draw over other apps or is already on screen.
+ */
+class CaptureCards(
+    private val context: Context,
+    private val screenshots: ScreenshotProjects,
+    private val appearance: Flow<Appearance>,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main)
+    private var current: Shown? = null
+
+    /** [saved] is the project the picture ends up in, or null if it couldn't be kept. */
+    fun screenshot(picture: Bitmap, saved: Deferred<String?>): Boolean {
+        picture.setHasMipMap(true)
+        val state = CardState(picture.asImageBitmap())
+        return show(state) { card ->
+            val exported = { act: suspend (File) -> Unit ->
+                scope.launch {
+                    val id = saved.await() ?: return@launch card.close()
+                    ScreenshotService.opened(id)
+                    val file =
+                        withContext(Dispatchers.IO) {
+                            try {
+                                screenshots.source(id).copyTo(screenshots.export(id))
+                            } catch (_: IOException) {
+                                null
+                            }
+                        } ?: return@launch card.close()
+                    act(file)
+                }
+            }
+            scope.launch { if (saved.await() == null) card.close() }
+            CardText(
+                title = context.getString(R.string.capture_card_screenshot),
+                openLabel = context.getString(R.string.capture_card_edit),
+                actions =
+                    listOf(
+                        CardAction(
+                            R.drawable.ic_cap_share,
+                            context.getString(R.string.capture_card_share),
+                        ) {
+                            exported { file ->
+                                val uri = PictureOutput.uri(context, file)
+                                card.leaveFor(PictureOutput.shareSheet(uri))
+                            }
+                        },
+                        CardAction(
+                            R.drawable.ic_cap_copy,
+                            context.getString(R.string.capture_card_copy),
+                            context.getString(R.string.capture_card_copied),
+                        ) {
+                            exported { file ->
+                                PictureOutput.copy(context, PictureOutput.uri(context, file))
+                                card.finish(1)
+                            }
+                        },
+                        CardAction(
+                            R.drawable.ic_download,
+                            context.getString(R.string.capture_card_save),
+                            context.getString(R.string.capture_card_saved),
+                            context.getString(R.string.capture_card_not_saved),
+                        ) {
+                            exported { file ->
+                                val kept =
+                                    withContext(Dispatchers.IO) {
+                                        PictureOutput.save(context, file)
+                                    }
+                                card.finish(2, kept)
+                            }
+                        },
+                    ),
+                onOpen = {
+                    scope.launch {
+                        val id = saved.await() ?: return@launch card.close()
+                        card.leaveFor(
+                            Intent(context, MainActivity::class.java)
+                                .setAction(MainActivity.OPEN_SCREENSHOT)
+                                .putExtra(MainActivity.OPEN_SCREENSHOT, id)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                },
+                onDismissed = {
+                    scope.launch { saved.await()?.let(ScreenshotService::opened) }
+                },
+            )
+        }
+    }
+
+    @Volatile private var beginning: Pair<String, Deferred<Bitmap?>>? = null
+
+    /**
+     * Takes the first frame of recording [jobId] out of its first [segment]s while they are still
+     * on the phone: they go as soon as they are uploaded.
+     */
+    fun keepFirstFrame(jobId: String, index: Int, segment: File) {
+        if (index > 1) return
+        val start = File(context.cacheDir, "first-frame.mp4")
+        try {
+            FileOutputStream(start, index == 1).use { out ->
+                segment.inputStream().use { it.copyTo(out) }
+            }
+        } catch (_: IOException) {
+            return
+        }
+        if (index == 1) {
+            val frame = scope.async(Dispatchers.IO) { firstFrame(start).also { start.delete() } }
+            beginning = jobId to frame
+        }
+    }
+
+    /** An Instant recording. It has a [link] unless the phone was offline. */
+    suspend fun recording(jobId: String, seconds: Double, capId: String?, link: String?): Boolean =
+        recording(beginning?.takeIf { it.first == jobId }?.second?.await(), seconds, capId, link)
+
+    /** A recording that stays on the phone, in [video]. */
+    suspend fun recording(video: File, seconds: Double): Boolean =
+        recording(withContext(Dispatchers.IO) { firstFrame(video) }, seconds, null, null)
+
+    private fun firstFrame(video: File): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(video.path)
+            retriever.getFrameAtTime(0)?.let {
+                val scale = FRAME_PIXELS.toFloat() / minOf(it.width, it.height)
+                it.scale((it.width * scale).roundToInt(), (it.height * scale).roundToInt())
+            }
+        } catch (_: RuntimeException) {
+            null
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun recording(
+        picture: Bitmap?,
+        seconds: Double,
+        capId: String?,
+        link: String?,
+    ): Boolean {
+        val open =
+            capId?.let(CapId::parse)?.let {
+                Intent(
+                    Intent.ACTION_VIEW,
+                    capLink(it).toUri(),
+                    context,
+                    MainActivity::class.java,
+                )
+            } ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
+        val state = CardState(picture?.asImageBitmap(), clock(seconds))
+        return show(state) { card ->
+            val openIt = {
+                card.leaveFor(checkNotNull(open).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            CardText(
+                title = context.getString(R.string.capture_card_recording),
+                openLabel = context.getString(R.string.capture_card_open_recording),
+                status =
+                    context.getString(
+                        if (link != null) R.string.capture_card_link_copied
+                        else R.string.capture_card_on_phone
+                    ),
+                actions =
+                    listOfNotNull(
+                        CardAction(
+                            R.drawable.ic_cap_play,
+                            context.getString(R.string.capture_card_open),
+                            run = openIt,
+                        ),
+                        link?.let {
+                            CardAction(
+                                R.drawable.ic_cap_share,
+                                context.getString(R.string.capture_card_share),
+                            ) {
+                                card.leaveFor(
+                                    Intent.createChooser(
+                                            Intent(Intent.ACTION_SEND)
+                                                .setType("text/plain")
+                                                .putExtra(Intent.EXTRA_TEXT, it),
+                                            null,
+                                        )
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        },
+                    ),
+                reached = 1,
+                onOpen = openIt,
+            )
+        }
+    }
+
+    fun dismiss() {
+        current?.close()
+    }
+
+    private fun show(state: CardState, text: (Shown) -> CardText): Boolean {
+        val overlay = if (context.capOnScreen()) null else overlayContext(context)
+        if (overlay == null) return false
+        current?.close()
+        val card = Shown(overlay, state, text)
+        current = card
+        return card.open().also { if (!it) card.close() }
+    }
+
+    private fun clock(seconds: Double): String {
+        val whole = seconds.roundToInt()
+        return if (whole < 3600) "%d:%02d".format(whole / 60, whole % 60)
+        else "%d:%02d:%02d".format(whole / 3600, whole / 60 % 60, whole % 60)
+    }
+
+    private class CardText(
+        val title: String,
+        val openLabel: String,
+        val actions: List<CardAction>,
+        val status: String? = null,
+        /** The action that swiping up takes. */
+        val reached: Int = 0,
+        val onOpen: () -> Unit,
+        val onDismissed: () -> Unit = {},
+    )
+
+    private inner class Shown(
+        private val overlay: Context,
+        private val state: CardState,
+        text: (Shown) -> CardText,
+    ) : CardHand, ComponentCallbacks {
+        val scope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main)
+        private val density = overlay.resources.displayMetrics.density
+        private val moves = ValueAnimator.areAnimatorsEnabled()
+        private val text = text(this)
+        private val place = Animatable(Offset.Zero, Offset.VectorConverter)
+        private var timer: Job? = null
+        private var dragged = Offset.Zero
+        private var closed = false
+
+        private val card =
+            OverlayWindow(overlay, TITLE, frame = { CardFrame(it, this) }) {
+                Themed {
+                    CaptureCard(
+                        state,
+                        this.text.title,
+                        this.text.openLabel,
+                        this.text.status,
+                        this.text.actions,
+                        this.text.actions.getOrNull(this.text.reached),
+                        this.text.onOpen,
+                        ::keep,
+                        ::dismiss,
+                    )
+                }
+            }
+
+        private val stage =
+            state.picture
+                ?.takeIf { moves && state.length == null }
+                ?.let { picture ->
+                    OverlayWindow(overlay, STAGE_TITLE, touchable = false) {
+                            CaptureStage(picture, { state.spot }, ::landed)
+                        }
+                        .apply {
+                            params.width = WindowManager.LayoutParams.MATCH_PARENT
+                            params.height = WindowManager.LayoutParams.MATCH_PARENT
+                        }
+                }
+
+        fun open(): Boolean {
+            settle()
+            if (!card.open()) return false
+            context.registerComponentCallbacks(this)
+            card.root.feel(HapticFeedbackConstants.CONTEXT_CLICK)
+            if (stage?.open() != true) landed()
+            return true
+        }
+
+        private fun landed() {
+            state.landed = true
+            card.root.afterDrawn { stage?.close() }
+            scope.launch {
+                if (moves) state.opened.animateTo(1f, spring(0.8f, 380f))
+                else state.opened.snapTo(1f)
+            }
+            run()
+        }
+
+        private fun run() {
+            timer?.cancel()
+            if (state.kept || closed) return
+            val manager = context.getSystemService(AccessibilityManager::class.java)
+            // Someone exploring by touch needs time to find it, so it waits for them.
+            if (manager.isTouchExplorationEnabled) return
+            val millis =
+                manager.getRecommendedTimeoutMillis(
+                    TIME_MILLIS,
+                    AccessibilityManager.FLAG_CONTENT_CONTROLS or
+                        AccessibilityManager.FLAG_CONTENT_TEXT,
+                )
+            timer = scope.launch {
+                state.time.snapTo(1f)
+                if (moves) launch { state.time.animateTo(0f, tween(millis, easing = LinearEasing)) }
+                delay(millis.toLong())
+                leave()
+            }
+        }
+
+        private fun keep() {
+            state.kept = true
+            timer?.cancel()
+        }
+
+        private fun dismiss() {
+            text.onDismissed()
+            leave()
+        }
+
+        /** Says how the action at [index] went, then goes. */
+        fun finish(index: Int, worked: Boolean = true) {
+            timer?.cancel()
+            state.failed = !worked
+            state.done = text.actions[index]
+            card.root.feel(if (worked) CONFIRM else REJECT)
+            scope.launch {
+                delay(if (worked) DONE_MILLIS else FAILED_MILLIS)
+                leave()
+            }
+        }
+
+        /** Starts [intent] while the card is still there, which is what lets Android allow it. */
+        fun leaveFor(intent: Intent) {
+            context.startActivity(intent)
+            leave()
+        }
+
+        private fun leave() {
+            timer?.cancel()
+            scope.launch {
+                if (moves) state.leaving.animateTo(1f, tween(LEAVE_MILLIS))
+                close()
+            }
+        }
+
+        fun close() {
+            if (closed) return
+            closed = true
+            context.unregisterComponentCallbacks(this)
+            stage?.close()
+            card.close()
+            if (current === this) current = null
+            scope.cancel()
+        }
+
+        private fun settle() {
+            val edges = systemEdges(overlay)
+            val gap = ((EDGE - CARD_MARGIN.value) * density).roundToInt()
+            card.params.x = edges.right + gap - place.value.x.roundToInt()
+            card.params.y = edges.bottom + gap - place.value.y.roundToInt()
+            card.update()
+        }
+
+        override fun touched() {
+            timer?.cancel()
+            scope.launch { state.time.snapTo(1f) }
+        }
+
+        override fun held() {
+            if (state.done != null) return
+            card.root.feel(HapticFeedbackConstants.LONG_PRESS)
+            keep()
+        }
+
+        override fun dragged(byX: Float, byY: Float) {
+            if (state.done != null) return
+            dragged = Offset(byX, byY)
+            val reaching = byY < -REACH * density && -byY > byX
+            if (reaching != state.reaching) {
+                state.reaching = reaching
+                if (reaching) card.root.feel(HapticFeedbackConstants.CLOCK_TICK)
+            }
+            // Up is an action rather than a way out, so the card resists it.
+            val room = ROOM * density
+            val y = if (byY < 0) -room * (1 - exp(byY / room)) else byY
+            scope.launch {
+                place.snapTo(Offset(byX, y))
+                settle()
+            }
+        }
+
+        override fun released(velocityX: Float, velocityY: Float) {
+            if (closed || state.done != null) return
+            val action = text.actions.getOrNull(text.reached)
+            if (state.reaching && action != null) {
+                state.reaching = false
+                back()
+                return action.run()
+            }
+            state.reaching = false
+            val fast = maxOf(velocityX, velocityY) > THROW * density
+            val far = maxOf(dragged.x, dragged.y) > AWAY * density
+            val thrown = dragged != Offset.Zero && (fast || far)
+            dragged = Offset.Zero
+            if (!thrown) {
+                back()
+                return run()
+            }
+            text.onDismissed()
+            scope.launch {
+                val speed = maxOf(hypot(velocityX, velocityY), 900 * density)
+                val direction = if (fast) Offset(velocityX, velocityY) else place.value
+                val length = maxOf(direction.getDistance(), 1f)
+                val end = place.value + direction / length * (FLY * density)
+                if (moves) {
+                    place.animateTo(
+                        end,
+                        tween((FLY * density / speed * 1000).roundToInt().coerceIn(80, 260)),
+                    ) {
+                        settle()
+                    }
+                }
+                close()
+            }
+        }
+
+        private fun back() {
+            dragged = Offset.Zero
+            scope.launch {
+                if (moves) place.animateTo(Offset.Zero, spring(0.75f, 500f)) { settle() }
+                else place.snapTo(Offset.Zero)
+                settle()
+            }
+        }
+
+        override fun onConfigurationChanged(newConfig: Configuration) = settle()
+
+        @Deprecated("Deprecated in Java") override fun onLowMemory() = Unit
+
+        @Composable
+        private fun Themed(content: @Composable () -> Unit) {
+            val chosen by appearance.collectAsState(Appearance.System)
+            val dark =
+                when (chosen) {
+                    Appearance.System -> isSystemInDarkTheme()
+                    Appearance.Light -> false
+                    Appearance.Dark -> true
+                }
+            CapTheme(dark, content)
+        }
+    }
+
+    private companion object {
+        const val TITLE = "Cap capture"
+        const val STAGE_TITLE = "Cap capture picture"
+        const val FRAME_PIXELS = 360
+        const val TIME_MILLIS = 6_000
+        const val DONE_MILLIS = 900L
+        const val FAILED_MILLIS = 2_500L
+        const val LEAVE_MILLIS = 180
+        const val EDGE = 12f
+        const val REACH = 72f
+        const val ROOM = 120f
+        const val AWAY = 72f
+        const val THROW = 700f
+        const val FLY = 360f
+        val CONFIRM =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
+            else HapticFeedbackConstants.VIRTUAL_KEY
+        val REJECT =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.REJECT
+            else HapticFeedbackConstants.LONG_PRESS
+    }
+}
+
+private fun View.feel(effect: Int) {
+    performHapticFeedback(effect)
+}
