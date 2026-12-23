@@ -623,6 +623,20 @@ impl ScreenCaptureConfig<Direct3DCapture> {
     ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>)> {
         let crop_bounds = crop_for_target(self.config.window.as_ref(), self.config.crop_bounds);
 
+        let hdr_tonemap = match self.config.window.as_ref().and_then(Window::from_id_direct) {
+            Some(window) => scap_direct3d::window_hdr_tonemap_config(window.raw_handle().inner()),
+            None => Display::from_id(&self.config.display).and_then(|display| {
+                scap_direct3d::monitor_hdr_tonemap_config(display.raw_handle().inner())
+            }),
+        };
+
+        if let Some(hdr) = hdr_tonemap {
+            info!(
+                sdr_white_level_nits = hdr.sdr_white_level_nits,
+                "HDR display detected; enabling GPU HDR-to-SDR tone mapping for Windows capture"
+            );
+        }
+
         let mut settings = scap_direct3d::Settings {
             pixel_format: Direct3DCapture::PIXEL_FORMAT,
             crop: crop_bounds.map(|b| {
@@ -648,6 +662,7 @@ impl ScreenCaptureConfig<Direct3DCapture> {
             // Only a window target follows its item's size; display and area
             // recordings keep the pool they were created with.
             follow_item_size: self.config.window.is_some(),
+            hdr_tonemap,
             ..Default::default()
         };
 

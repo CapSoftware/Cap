@@ -1,11 +1,25 @@
-#![cfg(windows)]
+pub mod hdr;
 
+#[cfg(windows)]
 mod adapter_facts;
 mod windows_version;
 
+#[cfg(windows)]
 pub use adapter_facts::{AdapterFacts, adapter_facts};
+pub use hdr::{
+    DEFAULT_SDR_WHITE_LEVEL_NITS, HdrToneMapConfig, MAX_SDR_WHITE_LEVEL_NITS,
+    MIN_SDR_WHITE_LEVEL_NITS, SCRGB_WHITE_LEVEL_NITS, linear_to_srgb_channel,
+    sdr_white_level_nits_from_raw, tonemap_scrgb_pixel, tonemap_scrgb_to_rgba8,
+};
+#[cfg(windows)]
+pub use hdr::{
+    monitor_hdr_tonemap_config, monitor_is_hdr, monitor_sdr_white_level_nits,
+    window_hdr_tonemap_config,
+};
+#[cfg(windows)]
 pub use windows_version::WindowsVersion;
 
+#[cfg(windows)]
 use std::{
     sync::{
         Arc, Condvar, Mutex,
@@ -14,6 +28,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(windows)]
 use windows::{
     Foundation::{Metadata::ApiInformation, TimeSpan, TypedEventHandler},
     Graphics::{
@@ -49,6 +64,7 @@ use windows::{
     core::{HSTRING, IInspectable, Interface},
 };
 
+#[cfg(windows)]
 #[derive(Default, Clone, Copy, Debug)]
 #[repr(i32)]
 pub enum PixelFormat {
@@ -57,6 +73,7 @@ pub enum PixelFormat {
     B8G8R8A8Unorm,
 }
 
+#[cfg(windows)]
 impl PixelFormat {
     pub fn as_directx(&self) -> DirectXPixelFormat {
         match self {
@@ -73,13 +90,16 @@ impl PixelFormat {
     }
 }
 
+#[cfg(windows)]
 const STAGING_POOL_SIZE: usize = 3;
 
+#[cfg(windows)]
 struct CallbackActivity {
     active: Mutex<usize>,
     idle: Condvar,
 }
 
+#[cfg(windows)]
 impl CallbackActivity {
     fn new() -> Self {
         Self {
@@ -144,22 +164,26 @@ impl CallbackActivity {
     }
 }
 
+#[cfg(windows)]
 struct CallbackActivityGuard {
     activity: Arc<CallbackActivity>,
 }
 
+#[cfg(windows)]
 impl Drop for CallbackActivityGuard {
     fn drop(&mut self) {
         self.activity.leave();
     }
 }
 
+#[cfg(windows)]
 struct PooledStagingTexture {
     texture: ID3D11Texture2D,
     width: u32,
     height: u32,
 }
 
+#[cfg(windows)]
 pub struct StagingTexturePool {
     textures: Mutex<Vec<PooledStagingTexture>>,
     d3d_device: ID3D11Device,
@@ -167,6 +191,7 @@ pub struct StagingTexturePool {
     next_index: AtomicUsize,
 }
 
+#[cfg(windows)]
 impl StagingTexturePool {
     fn new(d3d_device: ID3D11Device, pixel_format: PixelFormat) -> Self {
         Self {
@@ -238,6 +263,7 @@ impl StagingTexturePool {
     }
 }
 
+#[cfg(windows)]
 pub fn is_supported() -> windows::core::Result<bool> {
     Ok(ApiInformation::IsApiContractPresentByMajor(
         &HSTRING::from("Windows.Foundation.UniversalApiContract"),
@@ -245,6 +271,7 @@ pub fn is_supported() -> windows::core::Result<bool> {
     )? && GraphicsCaptureSession::IsSupported()?)
 }
 
+#[cfg(windows)]
 fn create_d3d_device_with_type(
     driver_type: D3D_DRIVER_TYPE,
     flags: D3D11_CREATE_DEVICE_FLAG,
@@ -265,6 +292,7 @@ fn create_d3d_device_with_type(
     }
 }
 
+#[cfg(windows)]
 fn create_d3d_device_on_pinned_adapter(
     flags: D3D11_CREATE_DEVICE_FLAG,
     device: *mut Option<ID3D11Device>,
@@ -296,6 +324,7 @@ fn create_d3d_device_on_pinned_adapter(
     Ok(selected.description)
 }
 
+#[cfg(windows)]
 fn create_d3d_device_with_warp_fallback() -> windows::core::Result<(ID3D11Device, bool)> {
     let mut device = None;
     let flags = D3D11_CREATE_DEVICE_FLAG::default();
@@ -330,6 +359,7 @@ fn create_d3d_device_with_warp_fallback() -> windows::core::Result<(ID3D11Device
     }
 }
 
+#[cfg(windows)]
 fn create_copy_texture(
     d3d_device: &ID3D11Device,
     width: u32,
@@ -360,14 +390,17 @@ fn create_copy_texture(
 /// Textures for frames cropped or trimmed down from their surface. A frame
 /// hands its texture back when it is dropped, so a texture is only written
 /// again once no queued frame still reads it.
+#[cfg(windows)]
 #[derive(Default)]
 struct TrimPool {
     free: Mutex<Vec<(ID3D11Texture2D, u32, u32)>>,
 }
 
 /// Enough for frames waiting on the encoder; more are dropped when returned.
+#[cfg(windows)]
 const TRIM_POOL_SIZE: usize = 8;
 
+#[cfg(windows)]
 impl TrimPool {
     fn take(
         &self,
@@ -401,6 +434,7 @@ impl TrimPool {
     }
 }
 
+#[cfg(windows)]
 #[derive(Clone, Default, Debug)]
 pub struct Settings {
     pub is_border_required: Option<bool>,
@@ -417,8 +451,13 @@ pub struct Settings {
     /// at the new size, and drop frames a `crop` box no longer fits inside.
     /// Off by default so display and area captures behave as they always have.
     pub follow_item_size: bool,
+    /// When `Some`, capture WGC frames as 16-bit float scRGB
+    /// (`R16G16B16A16Float`) and tone-map them on the GPU into `pixel_format`
+    /// using the display's Windows SDR white level.
+    pub hdr_tonemap: Option<HdrToneMapConfig>,
 }
 
+#[cfg(windows)]
 impl Settings {
     pub fn can_is_border_required() -> windows::core::Result<bool> {
         ApiInformation::IsPropertyPresent(
@@ -442,6 +481,7 @@ impl Settings {
     }
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum NewCapturerError {
     #[error("Screen capture requires Windows 10 version 1903 (build 18362) or later")]
@@ -482,6 +522,7 @@ pub enum NewCapturerError {
     Other(#[from] windows::core::Error),
 }
 
+#[cfg(windows)]
 pub struct Capturer {
     settings: Settings,
     d3d_device: ID3D11Device,
@@ -494,6 +535,7 @@ pub struct Capturer {
     is_using_warp: bool,
 }
 
+#[cfg(any(windows, test))]
 fn admit_before_copy<T, E>(
     admit: Option<&mut impl FnMut(T) -> bool>,
     read_time: impl FnOnce() -> Result<T, E>,
@@ -507,6 +549,7 @@ fn admit_before_copy<T, E>(
     admit(time)
 }
 
+#[cfg(windows)]
 impl Capturer {
     pub fn new(
         item: GraphicsCaptureItem,
@@ -641,9 +684,28 @@ impl Capturer {
 
         let item_size = item.Size().map_err(NewCapturerError::ItemSize)?;
 
+        let hdr_tonemapper = settings.hdr_tonemap.and_then(|hdr_config| {
+            match hdr::HdrTonemapper::new(&d3d_device) {
+                Ok(tonemapper) => Some((tonemapper, hdr_config)),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "scap-direct3d: failed to initialize HDR-to-SDR tonemapper, falling back to 8-bit SDR capture"
+                    );
+                    None
+                }
+            }
+        });
+
+        let capture_pixel_format = if hdr_tonemapper.is_some() {
+            DirectXPixelFormat::R16G16B16A16Float
+        } else {
+            settings.pixel_format.as_directx()
+        };
+
         let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &direct3d_device,
-            settings.pixel_format.as_directx(),
+            capture_pixel_format,
             frame_pool_size,
             item_size,
         )
@@ -747,7 +809,7 @@ impl Capturer {
                                         .cast::<IDirect3DDevice>()?;
                                 frame_pool.Recreate(
                                     &direct3d_device,
-                                    pixel_format.as_directx(),
+                                    capture_pixel_format,
                                     frame_pool_size,
                                     size,
                                 )?;
@@ -790,7 +852,63 @@ impl Capturer {
                             return Ok(());
                         }
 
-                        let frame = if let Some(crop) = crop_data {
+                        let frame = if let Some((ref tonemapper, hdr_config)) = hdr_tonemapper {
+                            let (crop_left, crop_top, width, height) = if let Some(crop) = crop_data
+                            {
+                                if crop.right > surface_desc.Width
+                                    || crop.bottom > surface_desc.Height
+                                    || (follow_item_size
+                                        && (crop.right > content_width
+                                            || crop.bottom > content_height))
+                                {
+                                    return Ok(());
+                                }
+                                (
+                                    crop.left,
+                                    crop.top,
+                                    crop.right - crop.left,
+                                    crop.bottom - crop.top,
+                                )
+                            } else {
+                                let mut width = content_width.min(surface_desc.Width);
+                                let mut height = content_height.min(surface_desc.Height);
+                                if even_dimensions {
+                                    width &= !1;
+                                    height &= !1;
+                                }
+                                (0, 0, width, height)
+                            };
+
+                            if width == 0 || height == 0 {
+                                return Ok(());
+                            }
+
+                            let tonemapped_texture =
+                                trim.take(&d3d_device, width, height, pixel_format)?;
+                            tonemapper.convert(
+                                &d3d_device,
+                                &d3d_context,
+                                &texture,
+                                &tonemapped_texture,
+                                crop_left,
+                                crop_top,
+                                width,
+                                height,
+                                hdr_config,
+                            )?;
+
+                            Frame {
+                                width,
+                                height,
+                                pixel_format: settings.pixel_format,
+                                inner: frame,
+                                texture: tonemapped_texture,
+                                d3d_context: d3d_context.clone(),
+                                d3d_device: d3d_device.clone(),
+                                staging_pool: staging_pool.clone(),
+                                recycle: Some(trim.clone()),
+                            }
+                        } else if let Some(crop) = crop_data {
                             // A shrunk item leaves the crop box hanging off the
                             // edge of the source texture, which copies nothing
                             // and would vend a stale surface as if it were live.
@@ -953,12 +1071,14 @@ impl Capturer {
     }
 }
 
+#[cfg(windows)]
 impl Capturer {
     pub fn start(&mut self) -> windows::core::Result<()> {
         self.session.StartCapture()
     }
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum StopCapturerError {
     #[error("NotStarted")]
@@ -969,6 +1089,7 @@ pub enum StopCapturerError {
     ThreadJoinFailed,
 }
 
+#[cfg(windows)]
 impl Capturer {
     pub fn stop(&mut self) -> windows::core::Result<()> {
         if self.stop_flag.swap(true, Ordering::SeqCst) {
@@ -981,12 +1102,14 @@ impl Capturer {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Capturer {
     fn drop(&mut self) {
         let _ = self.stop();
     }
 }
 
+#[cfg(windows)]
 pub struct Frame {
     width: u32,
     height: u32,
@@ -1001,6 +1124,7 @@ pub struct Frame {
     recycle: Option<Arc<TrimPool>>,
 }
 
+#[cfg(windows)]
 impl Drop for Frame {
     fn drop(&mut self) {
         if let Some(pool) = self.recycle.take() {
@@ -1009,6 +1133,7 @@ impl Drop for Frame {
     }
 }
 
+#[cfg(windows)]
 impl std::fmt::Debug for Frame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Frame")
@@ -1018,6 +1143,7 @@ impl std::fmt::Debug for Frame {
     }
 }
 
+#[cfg(windows)]
 impl Frame {
     pub fn width(&self) -> u32 {
         self.width
@@ -1087,6 +1213,7 @@ impl Frame {
     }
 }
 
+#[cfg(windows)]
 pub struct FrameBuffer<'a> {
     data: &'a [u8],
     width: u32,
@@ -1097,6 +1224,7 @@ pub struct FrameBuffer<'a> {
     d3d_context: ID3D11DeviceContext,
 }
 
+#[cfg(windows)]
 impl Drop for FrameBuffer<'_> {
     fn drop(&mut self) {
         unsafe {
@@ -1105,6 +1233,7 @@ impl Drop for FrameBuffer<'_> {
     }
 }
 
+#[cfg(windows)]
 impl FrameBuffer<'_> {
     pub fn width(&self) -> u32 {
         self.width
