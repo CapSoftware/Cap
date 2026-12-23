@@ -10,6 +10,7 @@ import java.io.IOException
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -22,9 +23,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import so.cap.kit.CapJson
 import so.cap.kit.CaptionTrack
+import so.cap.kit.EditRange
+import so.cap.kit.HideFollowing
 import so.cap.kit.RemainingTime
 import so.cap.kit.SocialAspect
 import so.cap.kit.StudioProject
+import so.cap.kit.changingHidden
 import so.cap.kit.fixedWith
 import so.cap.mobile.R
 import so.cap.mobile.app.Notifications
@@ -106,13 +110,22 @@ class StudioExports(
     // One at a time, so a request is written before it is removed.
     private val files = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val current = MutableStateFlow<StudioExportState?>(null)
+    private var begun: Job? = null
     private var batch: StudioBatch? = null
     private var delivering: Job? = null
     private var watched: String? = null
 
     val state: StateFlow<StudioExportState?> = current.asStateFlow()
 
-    fun start(request: StudioExportRequest, captions: CaptionTrack?): StudioExportHandle {
+    /**
+     * [followed] is the project once its editor has followed what is hidden in it. If the editor
+     * closes first, the following is done here.
+     */
+    fun start(
+        request: StudioExportRequest,
+        captions: CaptionTrack?,
+        followed: Deferred<StudioProject>? = null,
+    ): StudioExportHandle {
         cancel()
         val id = request.project.id
         notifications.cancel(tag(id))
@@ -122,15 +135,54 @@ class StudioExports(
             } catch (_: IOException) {}
             StudioExportWorker.start(work, id)
         }
-        return run(request, captions)
+        return run(request, captions, followed)
     }
 
-    private fun run(request: StudioExportRequest, captions: CaptionTrack?): StudioExportHandle {
-        val project = request.project
+    private fun run(
+        request: StudioExportRequest,
+        captions: CaptionTrack?,
+        followed: Deferred<StudioProject>? = null,
+    ): StudioExportHandle {
+        current.value = StudioExportState.Running(request, 0, 0f, null)
+        val beginning = scope.launch {
+            val project = followed?.orNull() ?: follow(request.project)
+            export(request, project, captions)
+        }
+        begun = beginning
+        return StudioExportHandle { if (begun === beginning) cancel() }
+    }
+
+    /** Null when the editor closed before it was done. */
+    private suspend fun Deferred<StudioProject>.orNull(): StudioProject? {
+        join()
+        return if (isCancelled) null else await()
+    }
+
+    private suspend fun follow(project: StudioProject): StudioProject {
+        val frames = recordedFrames(projects.screen(project.id))
+        return project.hidden
+            .filter { it.needsFollowing }
+            .fold(project) { done, area ->
+                try {
+                    val found =
+                        withContext(Dispatchers.Default) { HideFollowing.follow(area, frames) }
+                    done.changingHidden(area.id) {
+                        it.following(EditRange(area.start, area.end), found.path)
+                    }
+                } catch (_: IOException) {
+                    done
+                }
+            }
+    }
+
+    private fun export(
+        request: StudioExportRequest,
+        project: StudioProject,
+        captions: CaptionTrack?,
+    ) {
         val started = SystemClock.elapsedRealtime()
         val remaining = RemainingTime()
-        current.value = StudioExportState.Running(request, 0, 0f, null)
-        val begun =
+        batch =
             startStudioBatch(
                 context,
                 project,
@@ -149,8 +201,6 @@ class StudioExports(
                 },
                 onFinished = { finished(request, it) },
             )
-        batch = begun
-        return StudioExportHandle { if (batch === begun) cancel() }
     }
 
     private fun finished(request: StudioExportRequest, result: StudioBatchResult) {
@@ -207,6 +257,7 @@ class StudioExports(
 
     fun cancel() {
         val running = current.value as? StudioExportState.Running
+        begun?.cancel()
         batch?.cancel()
         batch = null
         delivering?.cancel()

@@ -46,6 +46,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -264,25 +265,20 @@ private fun StudioSession(
     val beginExport: (ExportDestination) -> Unit = { destination ->
         exportFailure = null
         exports.start(destination) { aspects ->
-            var begun: StudioExportHandle? = null
-            val beginning = scope.launch {
-                hide.followed()
-                begun =
-                    studioExports.start(
-                        StudioExportRequest(
-                            model.project,
-                            aspects,
-                            exports.quality,
-                            exports.motionBlur,
-                            destination,
-                        ),
-                        captionTrack?.takeIf { model.project.captions.enabled },
-                    )
-            }
-            StudioExportHandle {
-                beginning.cancel()
-                begun?.cancel()
-            }
+            studioExports.start(
+                StudioExportRequest(
+                    model.project,
+                    aspects,
+                    exports.quality,
+                    exports.motionBlur,
+                    destination,
+                ),
+                captionTrack?.takeIf { model.project.captions.enabled },
+                scope.async {
+                    hide.followed()
+                    model.project
+                },
+            )
         }
     }
     val sendLink = {

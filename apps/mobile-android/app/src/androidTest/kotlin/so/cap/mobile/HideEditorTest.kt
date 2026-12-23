@@ -39,6 +39,9 @@ import so.cap.kit.StudioTrack
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.studio.StudioBatchResult
+import so.cap.mobile.features.studio.StudioDelivery
+import so.cap.mobile.features.studio.StudioExportState
 import so.cap.mobile.features.studio.StudioRoute
 
 /** Hiding by hand in the real editor, on a recording of a list that scrolls up by four rows. */
@@ -142,6 +145,23 @@ class HideEditorTest {
         compose.onNodeWithTag("hidden-area-1").assertExists()
         compose.onNode(hasContentDescription("Undo hidden area")).performClick()
         compose.waitUntil { hidden.isEmpty() }
+    }
+
+    @Test
+    fun anExportAskedForRightAfterDrawingABoxGoesOnWhenTheEditorCloses() {
+        val exports = app.services.studioExports
+        hiding {
+            drag(at(0.2, 7.1), at(0.8, 7.9))
+            compose.onNodeWithTag("studio-export").performClick()
+            compose.onNodeWithTag("export-save").performClick()
+            compose.runOnIdle { assertTrue(exports.state.value is StudioExportState.Running) }
+        }
+
+        compose.waitUntil(FOLLOWING_MILLIS) { exports.state.value is StudioExportState.Finished }
+        val finished = exports.state.value as StudioExportState.Finished
+        assertTrue(finished.result is StudioBatchResult.Done)
+        assertEquals(StudioDelivery.Phone, finished.delivery)
+        compose.runOnUiThread { exports.seen() }
     }
 
     @Test
