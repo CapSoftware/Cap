@@ -1268,7 +1268,7 @@ class StudioTest {
             }
         assertTrue("The held frame at $held is too close to the end", held < output - ramp)
         val softened = moving.map { detail(blurred, it) / detail(sharp, it) }
-        assertTrue("$softened", softened.average() < 0.9)
+        assertTrue("$softened", softened.average() < 0.7)
         val kept = detail(blurred, held) / detail(sharp, held)
         assertEquals(1.0, kept, 0.05)
     }
