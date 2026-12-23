@@ -12,10 +12,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -26,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -45,6 +42,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlin.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
@@ -79,7 +78,9 @@ import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.screenshot.importScreenshot
 import so.cap.mobile.services.AppStatusBar
+import so.cap.mobile.services.LiveRecordings
 import so.cap.mobile.services.RecorderSurfaceAvailability
+import so.cap.mobile.services.RecordingKind
 import so.cap.mobile.services.ScreenCaptureConsent
 import so.cap.mobile.services.ScreenInsetsProbe
 import so.cap.mobile.services.ScreenRecordingService
@@ -371,6 +372,11 @@ internal fun RecordScreen(
         }
     }
     LaunchedEffect(model) { ScreenRecordingService.current.collect(model::screenChanged) }
+    if (current)
+        ExplainEndings(
+            session,
+            spoken = captureMode == CaptureMode.INSTANT && model.mode == RecordMode.CAMERA,
+        )
     val countingDown =
         countdown.endsAtMillis != null ||
             model.screen is ScreenRecordingState.Counting ||
@@ -686,27 +692,13 @@ internal fun RecordScreen(
     val still = animationsAreOff()
     RecorderNight(recorderDark, still, { motion.space?.seat?.center?.plus(motion.origin) }) {
         if (confirmingDiscard) {
-            AlertDialog(
-                onDismissRequest = { confirmingDiscard = false },
-                title = { Text(stringResource(R.string.recorder_discard_title)) },
-                text = { Text(stringResource(R.string.recorder_discard_message)) },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            confirmingDiscard = false
-                            model.discard()
-                        }
-                    ) {
-                        Text(
-                            stringResource(R.string.recorder_discard),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { confirmingDiscard = false }) {
-                        Text(stringResource(R.string.recorder_keep))
-                    }
+            DiscardRecordingSheet(
+                label = null,
+                warning = stringResource(R.string.recorder_discard_message),
+                onDismiss = { confirmingDiscard = false },
+                onDiscard = {
+                    confirmingDiscard = false
+                    model.discard()
                 },
             )
         }
@@ -803,6 +795,40 @@ internal fun RecordScreen(
             )
         } else {
             RuntimePermissionPrimeSheet(permissions)
+        }
+    }
+}
+
+/** Says why a recording stopped by itself or never began, once, when Cap is next in front. */
+@Composable
+private fun ExplainEndings(session: SessionModel, spoken: Boolean) {
+    val owner = LocalLifecycleOwner.current
+    val resources = LocalResources.current
+    val alreadySpoken by rememberUpdatedState(spoken)
+    LaunchedEffect(owner, session) {
+        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            launch {
+                LiveRecordings.ended.collect { ended ->
+                    val message = ended?.end?.message ?: return@collect
+                    LiveRecordings.seen()
+                    if (ended.kind == RecordingKind.CAMERA) return@collect
+                    session.toasts.show(
+                        resources.getString(message),
+                        CapIcons.Record,
+                        Toast.Style.Info,
+                    )
+                }
+            }
+            LiveRecordings.blocked.collect { blocker ->
+                if (blocker == null) return@collect
+                LiveRecordings.seen()
+                if (!alreadySpoken)
+                    session.toasts.show(
+                        resources.getString(blocker.message),
+                        CapIcons.Warning,
+                        Toast.Style.Error,
+                    )
+            }
         }
     }
 }

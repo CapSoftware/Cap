@@ -22,13 +22,10 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerInputChange
@@ -46,6 +43,7 @@ import so.cap.kit.StartDelay
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.drawCapHand
 import so.cap.mobile.designsystem.rememberCapHaptics
 
 /**
@@ -229,6 +227,8 @@ private const val MINOR = .042f
 private const val MAJOR = .082f
 private const val VOICE = .13f
 private const val TICKS = 60
+private const val HAND = .2f
+private const val HAND_HEAD = 28f / 72f
 
 private fun polar(degrees: Float, radius: Float): Offset {
     val radians = Math.toRadians(degrees.toDouble())
@@ -256,7 +256,6 @@ private fun CacheDrawScope.dial(
     val uploaded = Ticks(TICKS, ink.wait, 2.25.dp.toPx())
     val spoken = Ticks(TICKS, ink.passed, 1.75.dp.toPx())
     val groups = arrayOf(minor, major, passed, uploaded, spoken)
-    val marker = handPath(radius * .2f)
     val arc = Stroke(3.dp.toPx(), cap = StrokeCap.Round)
     return onDrawBehind {
         groups.forEach(Ticks::clear)
@@ -314,56 +313,28 @@ private fun CacheDrawScope.dial(
                 )
             }
         }
-        if (state.hand > .01f) drawHand(marker, angle, radius, state.lift, state.hand, ink.hand)
+        if (state.hand > .01f) drawHand(angle, radius, state.lift, state.hand, ink.hand)
     }
 }
 
 private const val SAMPLES_PER_TICK = 1.6f
 
+/** Cap's time marker with its head on the rim, pointing in. */
 private fun DrawScope.drawHand(
-    marker: Path,
     angle: Float,
     radius: Float,
     lift: Float,
     presence: Float,
     color: Color,
 ) {
-    rotate(angle) {
-        val tip = Offset(center.x, center.y - radius * 1.02f)
-        scale((1f + lift * .16f) * (.6f + .4f * presence), pivot = tip) {
-            translate(tip) { drawPath(marker, color, alpha = presence) }
-        }
-    }
-}
-
-private inline fun DrawScope.translate(offset: Offset, block: DrawScope.() -> Unit) {
-    drawContext.transform.translate(offset.x, offset.y)
-    try {
-        block()
-    } finally {
-        drawContext.transform.translate(-offset.x, -offset.y)
-    }
-}
-
-/** Cap's time marker: a flat head on the rim, a point, and a needle, standing on the origin. */
-private fun handPath(height: Float): Path {
-    val unit = height / 72f
-    fun x(value: Float) = (value - 14f) * unit
-    fun y(value: Float) = value * unit
-    return Path().apply {
-        moveTo(x(0f), y(5f))
-        quadraticTo(x(0f), y(0f), x(5f), y(0f))
-        lineTo(x(23f), y(0f))
-        quadraticTo(x(28f), y(0f), x(28f), y(5f))
-        lineTo(x(28f), y(22f))
-        lineTo(x(16f), y(33.3f))
-        lineTo(x(16f), y(70f))
-        quadraticTo(x(16f), y(72f), x(14f), y(72f))
-        quadraticTo(x(12f), y(72f), x(12f), y(70f))
-        lineTo(x(12f), y(33.3f))
-        lineTo(x(0f), y(22f))
-        close()
-    }
+    val length = radius * HAND * (1f + lift * .16f) * (.6f + .4f * presence)
+    drawCapHand(
+        tip = center + polar(angle, radius * 1.02f - length),
+        length = length,
+        color = color.copy(alpha = presence),
+        headWidth = (length * HAND_HEAD).toDp(),
+        angle = angle,
+    )
 }
 
 /** One colour of ticks, drawn with a single call. */

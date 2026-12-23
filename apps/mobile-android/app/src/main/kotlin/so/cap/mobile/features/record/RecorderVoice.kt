@@ -4,7 +4,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
-import so.cap.kit.VoiceLevel
 import so.cap.kit.VoiceTrail
 
 /**
@@ -14,8 +13,6 @@ import so.cap.kit.VoiceTrail
 internal class RecorderVoice {
     private val trail = VoiceTrail(SAMPLES)
     private var version by mutableIntStateOf(0)
-
-    fun heard(pcm: ByteArray) = heard(VoiceLevel.of(pcm))
 
     fun heard(level: Float) {
         val wasStill = trail.isStill

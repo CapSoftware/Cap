@@ -110,8 +110,9 @@ internal fun rememberResult(
     }
     var discarding by rememberSaveable(item.jobId) { mutableStateOf(false) }
     if (discarding) {
-        DiscardFailedDialog(
-            item,
+        DiscardRecordingSheet(
+            recordingLabel(item),
+            stringResource(R.string.discard_failed_warning),
             onDismiss = { discarding = false },
             onDiscard = {
                 discarding = false
