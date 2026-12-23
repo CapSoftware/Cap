@@ -3,10 +3,10 @@ package so.cap.mobile.features.analytics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -32,9 +32,11 @@ import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.features.home.copyLink
 
+private val ReadingWidth = 520.dp
+
 @Composable
 private fun Message(title: String, body: String, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier.widthIn(max = ReadingWidth), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             title,
             modifier = Modifier.semantics { heading() },
@@ -123,7 +125,7 @@ internal fun NeedsPro(model: AnalyticsModel) {
     )
     Text(
         stringResource(R.string.analytics_pro_where),
-        modifier = Modifier.padding(top = 12.dp),
+        modifier = Modifier.padding(top = 12.dp).widthIn(max = ReadingWidth),
         color = CapTheme.colors.onCanvas,
         style = CapType.bodyText,
     )

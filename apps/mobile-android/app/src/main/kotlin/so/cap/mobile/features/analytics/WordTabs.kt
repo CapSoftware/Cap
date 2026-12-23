@@ -36,6 +36,7 @@ import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
@@ -66,12 +67,14 @@ internal fun <T> WordTabs(
         val room = constraints.maxWidth
         val fit =
             remember(labels, room, density) {
-                val total = labels.sumOf { measurer.measure(it, CapType.control).size.width }
+                fun width(size: Float) = labels.sumOf {
+                    measurer.measure(it, CapType.control.sized(size)).size.width
+                }
                 with(density) {
-                    TabFit.of(total, labels.size, room, 24.dp.roundToPx(), 14.dp.roundToPx())
+                    TabFit.of(labels.size, room, 24.dp.roundToPx(), 14.dp.roundToPx(), ::width)
                 }
             }
-        val style = CapType.control.copy(fontSize = CapType.control.fontSize * fit.size)
+        val style = CapType.control.sized(fit.size)
         val scroll = rememberScrollState()
         if (fit.scrolls) {
             LaunchedEffect(index, room) {
@@ -143,19 +146,21 @@ internal fun <T> WordTabs(
 // in view. Past that the tabs scroll and fade at the side where there are more.
 internal class TabFit(val size: Float, val gap: Int, val scrolls: Boolean) {
     companion object {
-        private const val SMALLEST = 0.86f
+        private val sizes = listOf(1f, 0.97f, 0.94f, 0.91f, 0.88f, 0.86f)
 
-        fun of(total: Int, count: Int, room: Int, gap: Int, tightGap: Int): TabFit {
+        // Android scales large text by a curve, so each size is measured, not worked out.
+        fun of(count: Int, room: Int, gap: Int, tightGap: Int, width: (Float) -> Int): TabFit {
             val gaps = (count - 1).coerceAtLeast(1)
-            if (total + gap * gaps <= room) return TabFit(1f, gap, false)
-            val left = (room - total) / gaps
-            if (left >= tightGap) return TabFit(1f, left, false)
-            val size = (room - tightGap * gaps).toFloat() / total
-            return if (size >= SMALLEST) TabFit(size * 0.99f, tightGap, false)
-            else TabFit(1f, gap, true)
+            for (size in sizes) {
+                val left = (room - width(size)) / gaps
+                if (left >= tightGap) return TabFit(size, minOf(gap, left), false)
+            }
+            return TabFit(1f, gap, true)
         }
     }
 }
+
+private fun TextStyle.sized(size: Float) = copy(fontSize = fontSize * size)
 
 private fun Modifier.fadingSides(scroll: ScrollState): Modifier = graphicsLayer {
     compositingStrategy = CompositingStrategy.Offscreen

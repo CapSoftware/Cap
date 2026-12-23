@@ -3,6 +3,7 @@ package so.cap.mobile.features.analytics
 import java.time.Duration
 import java.time.Instant
 import kotlin.math.abs
+import kotlin.math.ceil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -147,7 +148,10 @@ class TrendShapeTest {
 
     @Test
     fun tabsCloseUpThenShrinkALittleBeforeTheyScroll() {
-        fun fit(total: Int) = TabFit.of(total, count = 4, room = 370, gap = 24, tightGap = 14)
+        fun fit(total: Int) =
+            TabFit.of(count = 4, room = 370, gap = 24, tightGap = 14) { size ->
+                ceil(total * size).toInt()
+            }
 
         assertEquals(24, fit(290).gap)
         assertEquals(1f, fit(320).size, 0f)
