@@ -30,7 +30,7 @@ object TrackFile {
             .toByteArray()
 
     fun hasVideo(file: File): Boolean =
-        file.isFile &&
+        file.length() >= DATA_AT &&
             RandomAccessFile(file, "r").use { input ->
                 scan(input).tracks.any { it.video && it.count > 0 }
             }
