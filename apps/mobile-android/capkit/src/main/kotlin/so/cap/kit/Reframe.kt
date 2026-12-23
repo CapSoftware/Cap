@@ -15,6 +15,7 @@ data class ReframeOverride(
     val padding: Double? = null,
     val cameraPosition: CameraPosition? = null,
     val cameraSize: Double? = null,
+    val cameraPlace: CameraPlace? = null,
 )
 
 object Reframe {
@@ -37,7 +38,14 @@ object Reframe {
         val size =
             if (aspect == SocialAspect.SQUARE) minOf(camera.size, CORNER_CAMERA_SIZE)
             else camera.size
-        return ReframeOverride(project.background.padding, position, size)
+        val place =
+            camera.place?.let { place ->
+                val middle = place.x > 1.0 / 3 && place.x < 2.0 / 3
+                val corner =
+                    aspect == SocialAspect.SQUARE || (aspect == SocialAspect.WIDE && portrait)
+                if (corner && middle) place.copy(x = 1.0) else place
+            }
+        return ReframeOverride(project.background.padding, position, size, place)
     }
 
     private fun CameraXPosition.corner(): CameraXPosition =
@@ -54,6 +62,9 @@ fun StudioProject.reframed(aspect: SocialAspect?): StudioProject {
         camera =
             camera.copy(
                 position = override?.cameraPosition ?: checkNotNull(preset.cameraPosition),
+                place =
+                    if (override?.cameraPosition == null) preset.cameraPlace
+                    else override.cameraPlace,
                 size = override?.cameraSize ?: checkNotNull(preset.cameraSize),
             ),
     )
@@ -63,21 +74,26 @@ fun StudioProject.editingReframe(aspect: SocialAspect?, edited: StudioProject): 
     if (aspect == null) return edited
     val shown = reframed(aspect)
     val previous = reframes[aspect] ?: ReframeOverride()
+    val moved = edited.camera.spot != shown.camera.spot
     val override =
         ReframeOverride(
             padding =
                 edited.background.padding.takeIf { it != shown.background.padding }
                     ?: previous.padding,
-            cameraPosition =
-                edited.camera.position.takeIf { it != shown.camera.position }
-                    ?: previous.cameraPosition,
+            cameraPosition = if (moved) edited.camera.position else previous.cameraPosition,
             cameraSize =
                 edited.camera.size.takeIf { it != shown.camera.size } ?: previous.cameraSize,
+            cameraPlace = if (moved) edited.camera.place else previous.cameraPlace,
         )
     return edited.copy(
         aspectRatio = aspectRatio,
         background = edited.background.copy(padding = background.padding),
-        camera = edited.camera.copy(position = camera.position, size = camera.size),
+        camera =
+            edited.camera.copy(
+                position = camera.position,
+                size = camera.size,
+                place = camera.place,
+            ),
         reframes =
             if (override == ReframeOverride()) reframes - aspect
             else reframes + (aspect to override),
