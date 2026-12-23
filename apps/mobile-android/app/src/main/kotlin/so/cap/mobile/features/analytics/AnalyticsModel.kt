@@ -157,7 +157,7 @@ class AnalyticsModel(
 
     private fun wider(key: Key): Key? =
         when (key.range) {
-            AnalyticsRange.DAY -> AnalyticsRange.WEEK
+            AnalyticsRange.DAY,
             AnalyticsRange.WEEK -> AnalyticsRange.MONTH
             AnalyticsRange.MONTH -> AnalyticsRange.LIFETIME
             AnalyticsRange.LIFETIME -> null

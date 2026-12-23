@@ -28,7 +28,17 @@ class TrendTest {
         )
 
     private fun daily(days: Int, views: (Int) -> Int) =
-        snapshot((days downTo 0).map { AnalyticsPoint(daysAgo(it).toString(), views = views(it)) })
+        snapshot(
+            (days downTo 0).map {
+                AnalyticsPoint(
+                    daysAgo(it).toString(),
+                    caps = views(it),
+                    views = views(it),
+                    comments = views(it),
+                    reactions = views(it),
+                )
+            }
+        )
 
     private fun views(snapshot: AnalyticsSnapshot, range: AnalyticsRange) =
         Trend.of(snapshot, range, AnalyticsMetric.VIEWS)
@@ -196,7 +206,7 @@ class TrendTest {
     }
 
     @Test
-    fun aDayIsSetAgainstTheWeeksDailyAverage() {
+    fun aDayIsSetAgainstTheDailyAverageOfTheSevenWholeDaysBeforeIt() {
         val day =
             snapshot(
                 (24 downTo 0).map {
@@ -205,14 +215,90 @@ class TrendTest {
                             .minus(Duration.ofHours(it.toLong()))
                             .toString(),
                         views = 1,
+                        comments = 1,
                     )
                 }
             )
+        val month = daily(30) { if (it == 0) 3 else if (it <= 7) 20 else 90 }
+
+        for (metric in listOf(AnalyticsMetric.VIEWS, AnalyticsMetric.COMMENTS)) {
+            assertEquals(
+                TrendComparison.DailyAverage(20.0),
+                TrendComparison.of(AnalyticsRange.DAY, metric, day, month),
+            )
+        }
+    }
+
+    @Test
+    fun theFirstDayIsCutWhereTheServerCountsFromThisMomentAndWholeWhereItCountsDays() {
+        for (range in listOf(AnalyticsRange.WEEK, AnalyticsRange.MONTH)) {
+            val days = daily(if (range == AnalyticsRange.WEEK) 7 else 30) { 4 }
+            for (metric in AnalyticsMetric.entries) {
+                val cut = Trend.of(days, range, metric).points.map { it.isCut }
+                assertEquals("$range $metric", metric != AnalyticsMetric.VIEWS, cut.first())
+                assertFalse(cut.drop(1).any { it })
+            }
+            val midnight = days.copy(fetchedAt = today)
+            assertFalse(Trend.of(midnight, range, AnalyticsMetric.COMMENTS).points[0].isCut)
+        }
+        val hours =
+            snapshot(
+                (24 downTo 0).map {
+                    val hour = Instant.parse("2026-12-23T12:00:00Z")
+                    AnalyticsPoint(hour.minus(Duration.ofHours(it.toLong())).toString())
+                }
+            )
+        assertTrue(views(hours, AnalyticsRange.DAY).points[0].isCut)
+        val lifetime = Trend.of(daily(60) { 4 }, AnalyticsRange.LIFETIME, AnalyticsMetric.COMMENTS)
+        assertFalse(lifetime.points[0].isCut)
+    }
+
+    @Test
+    fun aWeekOfCommentsIsComparedByWholeDaysThoughItsFirstDayIsCut() {
+        val month = daily(30) { if (it == 0) 5 else if (it <= 7) 28 else 25 }
+        val week = daily(7) { if (it == 0) 5 else if (it == 7) 1 else 28 }
 
         assertEquals(
-            TrendComparison.DailyAverage(20.0),
-            compare(AnalyticsRange.DAY, day, daily(7) { if (it == 0) 3 else 20 }),
+            TrendComparison.Percent(12, TrendBaseline.WEEK_BEFORE),
+            TrendComparison.of(AnalyticsRange.WEEK, AnalyticsMetric.COMMENTS, week, month),
         )
+    }
+
+    @Test
+    fun onlyAWholeDayCanBeTheBusiest() {
+        fun busiest(metric: AnalyticsMetric, value: (Int) -> Int) =
+            Trend.of(daily(7, value), AnalyticsRange.WEEK, metric).busiest
+
+        assertEquals(0, busiest(AnalyticsMetric.VIEWS) { if (it == 7) 9 else it })
+        assertNull(busiest(AnalyticsMetric.COMMENTS) { if (it == 7) 9 else it })
+        assertEquals(1, busiest(AnalyticsMetric.COMMENTS) { if (it == 7) 2 else it })
+        assertNull(busiest(AnalyticsMetric.VIEWS) { if (it == 0) 9 else it })
+    }
+
+    @Test
+    fun allTimeViewsStartWhereTheServerStillHasThem() {
+        val kept = daysAgo(89)
+        fun start(days: Int, step: Int, views: (Int) -> Int) =
+            views(
+                    snapshot(
+                        (days downTo 0 step step).map {
+                            AnalyticsPoint(daysAgo(it).toString(), views = views(it))
+                        }
+                    ),
+                    AnalyticsRange.LIFETIME,
+                )
+                .fromFirstKept(now)
+                .points
+                .first()
+
+        val straddling = start(209, step = 3) { if (it < 90) 5 else 0 }
+        assertEquals(kept, straddling.start)
+        assertTrue(straddling.isCut)
+        val later = start(60, step = 1) { if (it < 20) 5 else 0 }
+        assertEquals(daysAgo(19), later.start)
+        assertFalse(later.isCut)
+        assertEquals(kept, start(209, step = 3) { 0 }.start)
+        assertEquals(daysAgo(60), start(60, step = 1) { 0 }.start)
     }
 
     @Test
@@ -225,14 +311,10 @@ class TrendTest {
     }
 
     @Test
-    fun aMonthIsComparedWithTheAverageOnceAllTimeIsAddedUp() {
+    fun aMonthHasNoComparisonOnceAllTimeIsAddedUp() {
         val weeks = (52 downTo 0).map { AnalyticsPoint(daysAgo(it * 7).toString(), views = 70) }
-        val month = daily(30) { 20 }
 
-        assertEquals(
-            TrendComparison.Percent(120, TrendBaseline.AVERAGE_MONTH),
-            compare(AnalyticsRange.MONTH, month, snapshot(weeks)),
-        )
+        assertNull(compare(AnalyticsRange.MONTH, daily(30) { 20 }, snapshot(weeks)))
     }
 
     @Test

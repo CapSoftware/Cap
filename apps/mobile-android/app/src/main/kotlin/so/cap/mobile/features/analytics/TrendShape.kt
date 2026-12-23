@@ -23,7 +23,12 @@ internal class TrendScene(
     val isAwaited: Boolean = false,
 ) {
     val total: Int? = if (isAwaited) null else metric.total(snapshot.data.counts)
-    val trend = Trend.of(snapshot, range, metric)
+    val trend =
+        Trend.of(snapshot, range, metric).let {
+            val hidesLostViews =
+                range == AnalyticsRange.LIFETIME && metric == AnalyticsMetric.VIEWS && !isAwaited
+            if (hidesLostViews) it.fromFirstKept(snapshot.fetchedAt) else it
+        }
     val axis = TrendAxis.of(trend.largest)
     val times = DoubleArray(trend.points.size) { trend.points[it].at.toEpochMilli().toDouble() }
     val heights = FloatArray(trend.points.size) { trend.points[it].value.toFloat() / axis.top }
@@ -33,7 +38,9 @@ internal class TrendScene(
     val end: Double
     val positions: FloatArray
 
-    // The last point is still being counted, so the line is only sure up to the one before it.
+    // The last point is still being counted and the first can be the end of a day, so the line
+    // is only sure between the whole ones.
+    val began: Double
     val finished: Double
 
     init {
@@ -41,6 +48,8 @@ internal class TrendScene(
         val margin = Duration.ofHours(12).toMillis()
         start = if (lone != null) lone - margin else times.firstOrNull() ?: 0.0
         end = if (lone != null) lone + margin else times.lastOrNull() ?: 1.0
+        val isCut = times.size > 1 && trend.points.first().isCut
+        began = if (isCut) times[1] else start
         val isCounting = times.size > 1 && trend.points.last().isUnfinished
         finished = if (isCounting) times[times.lastIndex - 1] else end
         positions = FloatArray(times.size) { ((times[it] - start) / (end - start)).toFloat() }

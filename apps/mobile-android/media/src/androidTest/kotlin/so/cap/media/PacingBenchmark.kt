@@ -37,7 +37,7 @@ class PacingBenchmark {
         val renderer = GlFrameRenderer()
         val writer = pacedWriter(directory, VideoFormat(width, height, fps, 8_000_000), segments)
         val source = CompletableFuture<Surface>()
-        renderer.attachScreen(width, height, fps, repeatsStillFrames = false, source::complete)
+        renderer.attachScreen(width, height, fps, source::complete)
         startPaced(renderer, writer, width, height)
         val surface = source.get(20, TimeUnit.SECONDS)
         val painted = CompletableFuture<Pair<Int, Long>>()
@@ -100,6 +100,77 @@ class PacingBenchmark {
                 "p99=${gaps[gaps.size * 99 / 100]} max=${gaps.last()} " +
                 "late=${gaps.count { it > 1_500.0 / fps }} saved=${saved}ms " +
                 "allocated=${allocated / 1024 / seconds}KB/s cpu(ms/s)=$cpu",
+        )
+    }
+
+    // A plain picture, then one full of detail that stays. Reports how soon it is sharp and what
+    // keeping it costs.
+    @Test
+    fun still() {
+        val width = number("width", 720)
+        val height = number("height", 1280)
+        val fps = number("fps", 30)
+        val seconds = number("seconds", 10)
+        val directory = outputDirectory("still")
+        val segments = Collections.synchronizedList(ArrayList<Segment>())
+        val renderer = GlFrameRenderer()
+        val writer =
+            pacedWriter(
+                directory,
+                VideoFormat(width, height, fps, VideoFormat.screenBitrate(width, height, fps)),
+                segments,
+            )
+        val source = CompletableFuture<Surface>()
+        renderer.attachScreen(width, height, fps, source::complete)
+        startPaced(renderer, writer, width, height)
+        val painter = SensorPainter(source.get(20, TimeUnit.SECONDS))
+        painter.grid(1, 1, listOf(Color.DKGRAY), System.nanoTime())
+        SystemClock.sleep(1_000)
+        val random = java.util.Random(1)
+        val columns = width / 8
+        val rows = height / 8
+        val detail = List(columns * rows) { if (random.nextBoolean()) Color.WHITE else Color.BLACK }
+        painter.grid(columns, rows, detail, System.nanoTime())
+        val changed = CaptureClock.nowUs()
+        SystemClock.sleep(1_000)
+        val before = threads()
+        SystemClock.sleep(seconds * 1_000L)
+        val cpu =
+            threads()
+                .mapValues { (name, ticks) -> (ticks - (before[name] ?: 0)).toDouble() / seconds }
+                .filterValues { it >= 0.5 }
+        val finished = CompletableFuture<Result<Double>>()
+        renderer.stopEncoding { writer.finish(null, finished::complete) }
+        finished.get(60, TimeUnit.SECONDS).getOrThrow()
+        painter.release()
+        renderer.release()
+        val video = RecordedTrack(directory, segments.filter { it.track == SegmentTrack.VIDEO })
+        val file = video.joined("video.mp4")
+        val errors =
+            decodedFrames(file) { picture ->
+                var error = 0L
+                var count = 0
+                for (row in 0 until rows) for (column in 0 until columns) for (edge in
+                    1..7 step 2) {
+                    val x = column * 8 + edge
+                    val y = row * 8 + edge
+                    val shown = Color.green(picture.raw((x + 0.5f) / width, (y + 0.5f) / height))
+                    val off = shown - Color.green(detail[row * columns + column])
+                    error += off * off
+                    count++
+                }
+                error.toDouble() / count
+            }
+        val first = errors.indexOfFirst { it.second < errors.first().second / 2 }
+        val from = errors[first].first
+        Log.i(
+            "PacingBenchmark",
+            "still encoded=${errors.size} bytes=${file.length()} changed=$changed cpu(ms/s)=$cpu " +
+                "psnr=" +
+                errors.drop(first).take(40).joinToString {
+                    "+${(it.first - from) / 1_000}:" +
+                        "%.1f".format(10 * kotlin.math.log10(65_025 / it.second))
+                },
         )
     }
 

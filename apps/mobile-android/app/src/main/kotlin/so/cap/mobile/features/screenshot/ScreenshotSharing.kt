@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -12,6 +13,10 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import so.cap.mobile.R
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapIcons
@@ -85,3 +90,12 @@ internal fun saveImage(context: Context, file: File): Boolean {
         false
     }
 }
+
+/** What a screenshot is called once it leaves the phone, in the way recordings are. */
+internal fun Resources.takenTitle(takenAt: Instant): String =
+    getString(
+        R.string.screenshot_taken_title,
+        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+            .withZone(ZoneId.systemDefault())
+            .format(takenAt),
+    )
