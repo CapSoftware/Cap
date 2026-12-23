@@ -8,12 +8,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -63,6 +62,7 @@ import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapNavMotion
+import so.cap.mobile.designsystem.CapPageEdge
 import so.cap.mobile.designsystem.CapScreen
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -235,9 +235,10 @@ fun MainShell(
         CapTheme.isDark ||
             editing ||
             (afterItem == null && capturing && (top == Route.Main || top is Route.Record))
+    val capInFront = top is Route.Cap && !twoPane && afterItem == null
     SystemBarIcons(
-        darkStatusBar = darkBars || (top is Route.Cap && !twoPane && afterItem == null),
-        darkNavigationBar = darkBars,
+        darkStatusBar = darkBars || capInFront,
+        darkNavigationBar = darkBars || (capInFront && navigationBarIsAtTheSide()),
     )
     val deferShare = editing || waitingForInput || afterItem != null || captureBlocksShare
     LaunchedEffect(shareLink, deferShare) {
@@ -337,11 +338,7 @@ fun MainShell(
         LibraryDisplay(
             backStack = backStack,
             twoPane = twoPane,
-            modifier =
-                Modifier.fillMaxSize()
-                    .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                    ),
+            modifier = Modifier.fillMaxSize(),
             onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
             entryProvider =
                 entryProvider {
@@ -419,6 +416,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Cap>(metadata = CapNavMotion.open) { route ->
+                        CapPageEdge(CapTheme.colors.viewer)
                         WhileShown(route, shown)
                         val model = capModels.model(route, session)
                         CapDetailScreen(
@@ -444,6 +442,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Studio>(metadata = CapNavMotion.rise) { route ->
+                        CapPageEdge(CapTheme.colors.viewer)
                         StudioRoute(
                             projectId = route.id,
                             projects = studioProjects,
@@ -455,6 +454,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Screenshot>(metadata = CapNavMotion.rise) { route ->
+                        CapPageEdge(CapTheme.colors.viewer)
                         ScreenshotRoute(
                             id = route.id,
                             projects = screenshotProjects,
@@ -464,6 +464,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Edit>(metadata = CapNavMotion.rise) { route ->
+                        CapPageEdge(CapTheme.colors.viewer)
                         WhileShown(route, shown)
                         val id = checkNotNull(CapId.parse(route.id))
                         val state =
@@ -625,6 +626,14 @@ fun MainShell(
         }
         RuntimePermissionPrimeSheet(notificationPermissions)
     }
+}
+
+@Composable
+private fun navigationBarIsAtTheSide(): Boolean {
+    val bars = WindowInsets.navigationBars
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    return bars.getLeft(density, direction) + bars.getRight(density, direction) > 0
 }
 
 internal fun ShareTarget.toCapRoute() = Route.Cap(id.rawValue, startTime, commentId)

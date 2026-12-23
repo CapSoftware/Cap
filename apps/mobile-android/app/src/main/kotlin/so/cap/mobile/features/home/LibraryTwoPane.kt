@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
@@ -154,10 +155,17 @@ fun LibraryDisplay(
             val library =
                 if (cap == null) maxWidth
                 else (maxWidth * SIDEBAR_FRACTION).coerceIn(300.dp, 412.dp)
+            val sides = WindowInsets.safeDrawing
             Row(Modifier.fillMaxSize()) {
                 NavDisplay(
                     backStack = path.library.filterNot { it is Route.Main },
-                    modifier = Modifier.width(library).fillMaxHeight(),
+                    modifier =
+                        Modifier.width(library)
+                            .fillMaxHeight()
+                            .then(
+                                if (cap == null) Modifier
+                                else Modifier.consumeWindowInsets(sides.only(WindowInsetsSides.End))
+                            ),
                     entryDecorators = entryDecorators,
                     onBack = { backStack.removeAt(path.library.lastIndex) },
                     transitionSpec = CapNavMotion.push,
@@ -170,7 +178,10 @@ fun LibraryDisplay(
                     VerticalDivider(color = CapTheme.colors.hairline)
                     NavDisplay(
                         backStack = (listOf(cap) + path.trailing).filterNot { it is Route.Main },
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        modifier =
+                            Modifier.weight(1f)
+                                .fillMaxHeight()
+                                .consumeWindowInsets(sides.only(WindowInsetsSides.Start)),
                         entryDecorators = entryDecorators,
                         onBack = { backStack.removeLastOrNull() },
                         transitionSpec =

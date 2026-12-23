@@ -14,17 +14,27 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntryDecorator
@@ -111,6 +121,8 @@ object CapNavMotion {
 @Composable
 internal fun <T : Any> rememberCapPageDecorator(): NavEntryDecorator<T> = remember {
     NavEntryDecorator { entry ->
+        val edge = remember { mutableStateOf(Color.Unspecified) }
+        val canvas = CapTheme.colors.canvas
         val shade = CapColorTokens.Midnight.copy(alpha = if (CapTheme.isDark) 0.5f else 0.1f)
         Box(
             Modifier.fillMaxSize()
@@ -135,9 +147,22 @@ internal fun <T : Any> rememberCapPageDecorator(): NavEntryDecorator<T> = rememb
                         size = Size(reach, size.height),
                     )
                 }
-                .background(CapTheme.colors.canvas)
+                .drawBehind { drawRect(edge.value.takeOrElse { canvas }) }
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
         ) {
-            entry.Content()
+            CompositionLocalProvider(LocalPageEdge provides edge) { entry.Content() }
         }
     }
+}
+
+private val LocalPageEdge = staticCompositionLocalOf<MutableState<Color>?> { null }
+
+/**
+ * The colour a page continues in beside a camera or navigation bar on the long side, where its
+ * content doesn't go. Without it that strip is canvas.
+ */
+@Composable
+fun CapPageEdge(color: Color) {
+    val edge = LocalPageEdge.current ?: return
+    SideEffect { edge.value = color }
 }

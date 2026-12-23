@@ -1,5 +1,8 @@
 package so.cap.mobile
 
+import android.view.View
+import android.view.Window
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -8,32 +11,52 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import so.cap.mobile.app.Toast
+import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapColorSwatch
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapScopeSegmentedControl
+import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapSlider
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapTopBar
+import so.cap.mobile.designsystem.ToastHost
 
 class DesignSystemReviewTest {
     @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
@@ -174,4 +197,66 @@ class DesignSystemReviewTest {
             assertTrue("$label is squeezed to ${node.size.width}px", node.size.width >= fullWidth)
         }
     }
+
+    @Test
+    fun aSheetKeepsTheStatusBarIconsThePageBehindItNeeds() {
+        lateinit var sheet: Window
+        compose.runOnUiThread {
+            compose.activity.window.insetsController().isAppearanceLightStatusBars = false
+        }
+        compose.setContent {
+            CapTheme(darkTheme = false) {
+                CapSheet(onDismiss = {}, title = "Share") {
+                    val view = LocalView.current
+                    sheet =
+                        generateSequence<Any>(view) { (it as? View)?.parent }
+                            .filterIsInstance<DialogWindowProvider>()
+                            .first()
+                            .window
+                    Text("Copy link")
+                }
+            }
+        }
+
+        compose.onNodeWithText("Copy link").assertIsDisplayed()
+        compose.runOnIdle {
+            assertFalse(sheet.insetsController().isAppearanceLightStatusBars)
+            assertTrue(sheet.insetsController().isAppearanceLightNavigationBars)
+        }
+    }
+
+    @Test
+    fun aToastLeavesTheWayOutUncovered() {
+        val scope = CoroutineScope(Dispatchers.Main)
+        val toasts = ToastCenter(scope)
+        var undone = false
+        compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
+        compose.setContent {
+            CapTheme {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    CapTopBar("Library", onBack = {})
+                    ToastHost(toasts)
+                }
+            }
+        }
+        compose.runOnUiThread {
+            toasts.show(
+                "Cap deleted",
+                CapIcons.Delete,
+                action = Toast.Action("Undo") { undone = true },
+            )
+        }
+
+        val back =
+            compose
+                .onNodeWithContentDescription(compose.activity.getString(R.string.navigate_back))
+                .getUnclippedBoundsInRoot()
+        val undo = compose.onNodeWithText("Undo")
+        assertTrue(undo.getUnclippedBoundsInRoot().top >= back.bottom)
+        undo.performClick()
+        compose.runOnIdle { assertTrue(undone) }
+        scope.cancel()
+    }
 }
+
+private fun Window.insetsController() = WindowCompat.getInsetsController(this, decorView)
