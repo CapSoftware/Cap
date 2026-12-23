@@ -26,6 +26,7 @@ vi.mock("@cap/database/schema", () => ({
 	},
 	videoEdits: { table: "edits" },
 	videoProcessingJobs: { table: "jobs", videoId: "videoId" },
+	videoTranscriptSearch: { table: "search", videoId: "videoId" },
 	comments: { table: "comments" },
 }));
 vi.mock("drizzle-orm", () => ({ and: vi.fn(), eq: vi.fn() }));
@@ -310,6 +311,7 @@ describe("desktop reupload publication", () => {
 			"lock-video",
 			"lock-upload",
 			"retire-job",
+			"delete-search",
 		]);
 		expect(mocks.retire).toHaveBeenCalledWith(tx, {
 			videoId: "video",
@@ -397,6 +399,7 @@ describe("desktop reupload publication", () => {
 			"lock-video",
 			"lock-upload",
 			"retire-job",
+			"delete-search",
 		]);
 	});
 
@@ -495,6 +498,7 @@ describe("desktop reupload publication", () => {
 			"lock-video",
 			"lock-upload",
 			"retire-job",
+			"delete-search",
 			"publication-failed",
 			"rollback",
 		]);

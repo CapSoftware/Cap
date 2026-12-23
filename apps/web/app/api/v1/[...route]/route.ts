@@ -8178,6 +8178,12 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								) {
 									return { state: "conflict" };
 								}
+								await indexTranscriptForSearch(
+									video,
+									normalized.vtt,
+									"replace",
+									tx,
+								);
 								if (currentRevision !== desiredRevision) {
 									await Effect.runPromise(
 										bucket.putObject(transcriptKey, normalized.vtt, {
@@ -8185,12 +8191,6 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 										}),
 									);
 								}
-								await indexTranscriptForSearch(
-									video,
-									normalized.vtt,
-									"replace",
-									tx,
-								);
 								const now = new Date();
 								await tx
 									.update(Db.videos)

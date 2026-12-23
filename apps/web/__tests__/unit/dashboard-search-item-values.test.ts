@@ -70,6 +70,7 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+	vi.useFakeTimers();
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal(
 		"ResizeObserver",
@@ -94,12 +95,13 @@ beforeEach(() => {
 afterEach(async () => {
 	await act(async () => root.unmount());
 	container.remove();
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
 const settle = (ms = 0) =>
 	act(async () => {
-		await new Promise((resolve) => setTimeout(resolve, ms));
+		await vi.advanceTimersByTimeAsync(ms);
 	});
 
 const items = () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")];
@@ -325,18 +327,14 @@ describe("dashboard search results", () => {
 	});
 
 	it("skips searches that went out of date while another was running", async () => {
-		let finish = (_results: unknown) => {};
+		const first = Promise.withResolvers<unknown>();
 		mocks.searchDashboardVideos.mockClear();
-		mocks.searchDashboardVideos.mockReturnValueOnce(
-			new Promise((resolve) => {
-				finish = resolve;
-			}),
-		);
+		mocks.searchDashboardVideos.mockReturnValueOnce(first.promise);
 		await openSearch();
 		for (const query of ["st", "stri", "stripe"]) await type(query);
 		expect(mocks.searchDashboardVideos.mock.calls).toEqual([["st", "org"]]);
 
-		finish({ videos: [], transcripts: [] });
+		first.resolve({ videos: [], transcripts: [] });
 		await settle();
 		expect(mocks.searchDashboardVideos.mock.calls).toEqual([
 			["st", "org"],

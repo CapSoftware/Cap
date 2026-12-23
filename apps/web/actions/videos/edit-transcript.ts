@@ -9,10 +9,8 @@ import { eq } from "drizzle-orm";
 import { Option } from "effect";
 import { revalidatePath } from "next/cache";
 import { runPromise } from "@/lib/server";
-import {
-	indexTranscriptForSearchSafely,
-	removeTranscriptFromSearch,
-} from "@/lib/transcript-search-index";
+import { transcriptSearchFailure } from "@/lib/transcript-search";
+import { indexTranscriptForSearch } from "@/lib/transcript-search-index";
 import { updateVttEntryText } from "@/lib/transcript-vtt";
 import { decodeStorageVideo } from "@/lib/video-storage";
 
@@ -74,15 +72,15 @@ export async function editTranscriptEntry(
 			return { success: false, message: "Transcript entry not found" };
 		}
 
-		// Goes first, so words edited out can't stay searchable if a later step fails.
-		await removeTranscriptFromSearch(video.id);
-		await bucket
-			.putObject(transcriptKey, updatedVttContent, {
-				contentType: "text/vtt",
-			})
-			.pipe(runPromise);
-
-		await indexTranscriptForSearchSafely(video, updatedVttContent);
+		// If either step fails, the old captions and their search row both stay.
+		await db().transaction(async (tx) => {
+			await indexTranscriptForSearch(video, updatedVttContent, "replace", tx);
+			await bucket
+				.putObject(transcriptKey, updatedVttContent, {
+					contentType: "text/vtt",
+				})
+				.pipe(runPromise);
+		});
 
 		revalidatePath(`/s/${videoId}`);
 
@@ -92,7 +90,7 @@ export async function editTranscriptEntry(
 		};
 	} catch (error) {
 		console.error("Error updating transcript entry:", {
-			error: error instanceof Error ? error.message : error,
+			error: transcriptSearchFailure(error),
 			videoId,
 			entryId,
 			userId,

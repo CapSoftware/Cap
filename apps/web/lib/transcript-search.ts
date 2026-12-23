@@ -1,7 +1,9 @@
 import { parseAgentVtt } from "@/lib/agent-api";
 
 export const MAX_TRANSCRIPT_SEARCH_CONTENT_LENGTH = 400_000;
-const SNIPPET_CONTEXT_LENGTH = 48;
+// A result is cut to one line, so on a phone a longer lead-in hides the match.
+const SNIPPET_LEAD_LENGTH = 24;
+const SNIPPET_TAIL_LENGTH = 48;
 
 export type TranscriptSearchCues = { offsets: number[]; starts: number[] };
 
@@ -104,14 +106,14 @@ const cueIndexAt = (offsets: number[], position: number) => {
 };
 
 const snippetStart = (content: string, position: number) => {
-	const from = Math.max(0, position - SNIPPET_CONTEXT_LENGTH);
+	const from = Math.max(0, position - SNIPPET_LEAD_LENGTH);
 	if (from === 0) return 0;
 	const space = content.indexOf(" ", from);
 	return space === -1 || space >= position ? from : space + 1;
 };
 
 const snippetEnd = (content: string, position: number) => {
-	const to = Math.min(content.length, position + SNIPPET_CONTEXT_LENGTH);
+	const to = Math.min(content.length, position + SNIPPET_TAIL_LENGTH);
 	if (to === content.length) return to;
 	const space = content.lastIndexOf(" ", to);
 	return space <= position ? to : space;

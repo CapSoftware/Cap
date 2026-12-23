@@ -8,6 +8,7 @@ import {
 	comments,
 	videoEdits,
 	videos,
+	videoTranscriptSearch,
 	videoUploads,
 } from "@cap/database/schema";
 import type {
@@ -653,7 +654,6 @@ async function rewriteTranscriptObjectsForEdit(
 				Boolean(object.Key) && object.Key !== transcriptKey,
 		);
 
-	await removeTranscriptFromSearch(video.id);
 	if (objects.length > 0) {
 		await bucket.deleteObjects(objects).pipe(runWorkflowPromise);
 	}
@@ -868,6 +868,10 @@ export async function saveEditResultAndComplete(
 					...(duration === undefined ? {} : { duration }),
 				})
 				.where(eq(videos.id, videoId as Video.VideoId));
+
+			await tx
+				.delete(videoTranscriptSearch)
+				.where(eq(videoTranscriptSearch.videoId, lockedVideo.id));
 
 			await tx
 				.insert(videoEdits)

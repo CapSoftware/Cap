@@ -78,7 +78,7 @@ describe("findTranscriptMoments", () => {
 		expect(moments).toEqual([
 			{
 				seconds: 72,
-				before: "…everyone to the weekly sync The Stripe webhook ",
+				before: "…The Stripe webhook ",
 				match: "keeps retrying",
 				after: " after the deploy so we should fix the Stripe…",
 			},
@@ -255,9 +255,7 @@ in İZMİR and the STRIPE WEBHOOK recovered
 			"STRIPE WEBHOOK",
 		]);
 		expect(moments[0]?.before).toBe("İstanbul office. The ");
-		expect(moments[1]?.before).toBe(
-			"…The Stripe webhook failed in İZMİR and the ",
-		);
+		expect(moments[1]?.before).toBe("…in İZMİR and the ");
 	});
 
 	it("matches the lengthened characters themselves, dotted or not", () => {

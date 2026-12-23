@@ -57,6 +57,16 @@ vi.mock("@cap/web-backend/src/Storage/index", async (importOriginal) => {
 						}),
 					putObject: (key: string, content: string) =>
 						Effect.sync(() => fixture.objects.set(key, content)),
+					listObjects: ({ prefix }: { prefix: string }) =>
+						Effect.sync(() => ({
+							Contents: [...fixture.objects.keys()]
+								.filter((key) => key.startsWith(prefix))
+								.map((Key) => ({ Key })),
+						})),
+					deleteObjects: (objects: { Key: string }[]) =>
+						Effect.sync(() => {
+							for (const { Key } of objects) fixture.objects.delete(Key);
+						}),
 				},
 			]),
 	});
@@ -195,6 +205,19 @@ const searchDashboard = async (
 
 const search = async (userId: string, query: string) =>
 	(await searchDashboard(userId, query)).transcripts;
+
+const refuseWritesIn = (transactionNumber: number) => {
+	const transaction = database().transaction.bind(database());
+	const spy = vi.spyOn(database(), "transaction");
+	for (let index = 1; index < transactionNumber; index += 1)
+		spy.mockImplementationOnce(transaction);
+	spy.mockImplementationOnce((run) =>
+		transaction(run, {
+			isolationLevel: "repeatable read",
+			accessMode: "read only",
+		}),
+	);
+};
 
 const drainBackfill = async (limit: number) => {
 	const { backfillTranscriptSearchBatch } = await import(
@@ -362,12 +385,9 @@ describe.runIf(Boolean(databaseUrl))(
 				);
 		});
 
-		it.each([
-			["the old words can't be taken out", "delete", false, 1],
-			["the new ones can't be added", "transaction", true, 0],
-		] as const)(
-			"keeps an edited caption and search in step when %s",
-			async (_label, step, saved, found) => {
+		it.each(["search row", "caption file"])(
+			"changes nothing when an edit can't save its %s, and both when it can",
+			async (part) => {
 				const { editTranscriptEntry } = await import(
 					"@/actions/videos/edit-transcript"
 				);
@@ -377,19 +397,157 @@ describe.runIf(Boolean(databaseUrl))(
 				fixture.objects.set(key, webhookTranscript);
 				fixture.sessionUserId = ownerId;
 				await indexVideo(videoId, webhookTranscript);
-				vi.spyOn(console, "error").mockImplementation(() => {});
-				vi.spyOn(database(), step).mockImplementationOnce(() => {
-					throw new Error("Lock wait timeout exceeded");
-				});
+				const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+				if (part === "search row") refuseWritesIn(1);
+				else
+					vi.spyOn(fixture.objects, "set").mockImplementationOnce(() => {
+						throw new Error("Storage is down");
+					});
+				const edit = async () =>
+					(await editTranscriptEntry(videoId, 1, "It retries")).success;
+				const found = async () => [
+					(await search(ownerId, "stripe webhook keeps")).length,
+					(await search(ownerId, "it retries")).length,
+				];
 
-				const { success } = await editTranscriptEntry(videoId, 1, "It retries");
-				expect(success).toBe(saved);
-				expect(fixture.objects.get(key)?.includes("It retries")).toBe(saved);
-				expect(await search(ownerId, "stripe webhook keeps")).toHaveLength(
-					found,
-				);
+				expect(await edit()).toBe(false);
+				expect(logged).toHaveBeenCalledOnce();
+				expect(JSON.stringify(logged.mock.calls)).not.toContain("insert into");
+				expect(fixture.objects.get(key)).toBe(webhookTranscript);
+				expect(await found()).toEqual([1, 0]);
+
+				expect(await edit()).toBe(true);
+				expect(fixture.objects.get(key)).toContain("It retries");
+				expect(await found()).toEqual([0, 1]);
 			},
 		);
+
+		it("forgets what was said once a recording is replaced", async () => {
+			const { prepareDesktopReupload } = await import("@/lib/desktop-reupload");
+			const {
+				createDesktopReuploadKey,
+				createDesktopReuploadToken,
+				decodeDesktopReuploadToken,
+			} = await import("@/lib/desktop-reupload-token");
+			const { orgId, ownerId } = await createOrg();
+			const source = { type: "desktopMP4" as const };
+			const videoId = await createVideo(ownerId, orgId, { source });
+			await indexVideo(videoId, webhookTranscript);
+			const video = {
+				id: videoId,
+				ownerId: ownerId as never,
+				bucketId: Option.none(),
+				storageIntegrationId: Option.none(),
+				source,
+			};
+			const outputKey = createDesktopReuploadKey(video);
+			const token = decodeDesktopReuploadToken(
+				createDesktopReuploadToken(video, {
+					uploadId: "upload",
+					provider: "s3",
+					outputKey,
+				}),
+			);
+			if (!token) throw new Error("Expected a reupload token.");
+			await database()
+				.insert(Db.videoUploads)
+				.values({ videoId, rawFileKey: outputKey });
+
+			await database().transaction((tx) =>
+				prepareDesktopReupload(tx as never, video, token),
+			);
+			expect(await searchRow(videoId)).toBeUndefined();
+		});
+
+		it.each([
+			["moves what was said to its new time", 0, [12]],
+			["never keeps the old time, or loses captions, if search fails", 2, []],
+		])("after a cut, %s", async (_label, refused, seconds) => {
+			const { saveEditResultAndComplete } = await import(
+				"@/workflows/edit-video"
+			);
+			const { encryptEditTranscriptObject } = await import(
+				"@/lib/edit-transcript-storage"
+			);
+			const { orgId, ownerId } = await createOrg();
+			const source = { type: "desktopMP4" as const };
+			const sourceKey = `${ownerId}/edit-original.mp4`;
+			const operation = {
+				token: randomUUID(),
+				startedAt: "2026-09-08T12:00:00.000Z",
+			};
+			const editProcessing = {
+				...operation,
+				ownerId,
+				bucket: null,
+				storageIntegrationId: null,
+				sourceKey,
+				source: JSON.stringify(source),
+				dispatch: "accepted",
+			};
+			const videoId = await createVideo(ownerId, orgId, {
+				source,
+				metadata: { editProcessing } as never,
+			});
+			await database()
+				.insert(Db.videoUploads)
+				.values({
+					videoId,
+					rawFileKey: sourceKey,
+					startedAt: new Date(operation.startedAt),
+					phase: "complete",
+				});
+			const words = ["Stripe", "webhook"].map((text, index) => ({
+				id: `${index}`,
+				text,
+				startMs: 72_000 + index * 500,
+				endMs: 72_400 + index * 500,
+				confidence: 1,
+				speaker: null,
+				channel: null,
+			}));
+			fixture.objects.set(
+				`${ownerId}/${videoId}/transcription.edit.v3.json`,
+				encryptEditTranscriptObject(
+					JSON.stringify({
+						version: 3,
+						speechModelUsed: "test",
+						durationMs: 100_000,
+						languageCode: "en",
+						words,
+					}),
+					ownerId,
+					videoId,
+				),
+			);
+			await indexVideo(videoId, webhookTranscript);
+			vi.spyOn(console, "error").mockImplementation(() => {});
+			if (refused) refuseWritesIn(refused);
+			const keepFrom = (start: number) => ({
+				version: 1 as const,
+				sourceDuration: 100,
+				keepRanges: [{ start, end: 100 }],
+			});
+
+			expect(
+				await saveEditResultAndComplete(
+					videoId,
+					sourceKey,
+					keepFrom(0),
+					keepFrom(60),
+					{ duration: 40, width: 1280, height: 720, fps: 30 },
+					operation,
+				),
+			).toEqual({ transcriptRemapped: true });
+			expect(
+				fixture.objects.get(`${ownerId}/${videoId}/transcription.vtt`),
+			).toContain("Stripe webhook");
+			expect(
+				(await search(ownerId, "stripe webhook")).flatMap(({ moments }) =>
+					moments.map((moment) => moment.seconds),
+				),
+			).toEqual(seconds);
+		});
 
 		it("returns a colleague's video only once it is shared with the organization", async () => {
 			const { orgId, ownerId } = await createOrg();
