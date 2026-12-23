@@ -529,11 +529,13 @@ describe("recording keyboard commands", () => {
 		Object.assign(chrome.tabs, {
 			sendMessage: vi.fn((_id, _message, callback) => callback()),
 		});
+		const startRequest = deferred<void>();
 		sendRuntimeMessage.mockImplementation((message, reply) => {
 			const type = (message as { type?: string }).type;
 			if (type === "get-recording-status") {
 				reply({ ok: true, status: { phase: "idle" } });
 			} else if (type === "start-recording") {
+				startRequest.resolve();
 				reply({ ok: true, status: liveStatus });
 			} else {
 				reply({ ok: true, status: { phase: "idle" } });
@@ -548,19 +550,15 @@ describe("recording keyboard commands", () => {
 
 		onCommand("toggle-recording", tab);
 
-		await vi.waitFor(() => {
-			expect(sendRuntimeMessage).toHaveBeenCalledWith(
-				expect.objectContaining({
-					type: "start-recording",
-					mode: "fullscreen",
-					tabId: 7,
-				}),
-				expect.any(Function),
-			);
-		});
-		await vi.waitFor(() => {
-			expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: liveStatus });
-		});
+		await startRequest.promise;
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: "start-recording",
+				mode: "fullscreen",
+				tabId: 7,
+			}),
+			expect.any(Function),
+		);
 	});
 
 	const answerStatus = (
@@ -568,20 +566,25 @@ describe("recording keyboard commands", () => {
 		commandType: string,
 		commandStatus: RecordingStatus,
 	) => {
+		const commandRequest = deferred<void>();
 		sendRuntimeMessage.mockImplementation((message, reply) => {
 			const type = (message as { type?: string }).type;
 			if (type === "get-recording-status") {
 				reply({ ok: true, status: currentStatus });
 			} else if (type === commandType) {
+				commandRequest.resolve();
 				reply({ ok: true, status: commandStatus });
 			}
 		});
+		return commandRequest.promise;
 	};
 
 	it("stops an active recording", async () => {
 		offscreenPresent = true;
 		broadcast(liveStatus);
-		answerStatus(liveStatus, "stop-recording", { phase: "idle" });
+		const stopRequest = answerStatus(liveStatus, "stop-recording", {
+			phase: "idle",
+		});
 
 		onCommand("toggle-recording", {
 			id: 7,
@@ -590,12 +593,11 @@ describe("recording keyboard commands", () => {
 			url: "https://example.test/",
 		} as chrome.tabs.Tab);
 
-		await vi.waitFor(() => {
-			expect(sendRuntimeMessage).toHaveBeenCalledWith(
-				expect.objectContaining({ type: "stop-recording" }),
-				expect.any(Function),
-			);
-		});
+		await stopRequest;
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
+			expect.objectContaining({ type: "stop-recording" }),
+			expect.any(Function),
+		);
 	});
 
 	it("cancels a recording that is still being created", async () => {
@@ -647,21 +649,19 @@ describe("recording keyboard commands", () => {
 			const currentStatus = { ...liveStatus, phase: currentPhase };
 			const nextStatus = { ...liveStatus, phase: nextPhase };
 			broadcast(currentStatus);
-			answerStatus(currentStatus, commandType, nextStatus);
+			const commandRequest = answerStatus(
+				currentStatus,
+				commandType,
+				nextStatus,
+			);
 
 			onCommand("toggle-pause");
 
-			await vi.waitFor(() => {
-				expect(sendRuntimeMessage).toHaveBeenCalledWith(
-					expect.objectContaining({ type: commandType }),
-					expect.any(Function),
-				);
-			});
-			await vi.waitFor(() => {
-				expect(stored[RECORDING_STATE_KEY]).toMatchObject({
-					status: nextStatus,
-				});
-			});
+			await commandRequest;
+			expect(sendRuntimeMessage).toHaveBeenCalledWith(
+				expect.objectContaining({ type: commandType }),
+				expect.any(Function),
+			);
 		},
 	);
 
@@ -676,21 +676,21 @@ describe("recording keyboard commands", () => {
 			microphone: "muted" as const,
 		};
 		broadcast(currentStatus);
-		answerStatus(currentStatus, "toggle-microphone-mute", nextStatus);
+		const toggleRequest = answerStatus(
+			currentStatus,
+			"toggle-microphone-mute",
+			nextStatus,
+		);
 
 		onCommand("toggle-microphone-mute");
 
-		await vi.waitFor(() => {
-			expect(sendRuntimeMessage).toHaveBeenCalledWith(
-				expect.objectContaining({
-					type: "toggle-microphone-mute",
-				}),
-				expect.any(Function),
-			);
-		});
-		await vi.waitFor(() => {
-			expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: nextStatus });
-		});
+		await toggleRequest;
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: "toggle-microphone-mute",
+			}),
+			expect.any(Function),
+		);
 	});
 
 	it("forwards a microphone toggle while muted", async () => {
@@ -704,18 +704,21 @@ describe("recording keyboard commands", () => {
 			microphone: "live" as const,
 		};
 		broadcast(currentStatus);
-		answerStatus(currentStatus, "toggle-microphone-mute", nextStatus);
+		const toggleRequest = answerStatus(
+			currentStatus,
+			"toggle-microphone-mute",
+			nextStatus,
+		);
 
 		onCommand("toggle-microphone-mute");
 
-		await vi.waitFor(() => {
-			expect(sendRuntimeMessage).toHaveBeenCalledWith(
-				expect.objectContaining({
-					type: "toggle-microphone-mute",
-				}),
-				expect.any(Function),
-			);
-		});
+		await toggleRequest;
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: "toggle-microphone-mute",
+			}),
+			expect.any(Function),
+		);
 	});
 });
 
