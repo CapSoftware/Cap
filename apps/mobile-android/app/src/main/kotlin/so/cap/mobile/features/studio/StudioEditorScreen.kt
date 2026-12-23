@@ -78,6 +78,7 @@ class StudioPicture(
 /** The parts of the editor that are built elsewhere. Each lays out from the size it is given. */
 class StudioSlots(
     val timeline: @Composable (Modifier) -> Unit,
+    /** Draws its own title row: search, progress and the way back share it. */
     val words: @Composable (Modifier) -> Unit,
     val captions: @Composable (Modifier) -> Unit,
     val export: @Composable (Modifier) -> Unit,
@@ -383,7 +384,7 @@ private fun Bench(
                 shown == StudioEditorModel.Tool.BACKGROUND ->
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
-                shown == StudioEditorModel.Tool.WORDS -> TallTray(model, shown, fill, slots.words)
+                shown == StudioEditorModel.Tool.WORDS -> slots.words(fill)
                 shown == StudioEditorModel.Tool.CAPTIONS ->
                     TallTray(model, shown, fill, slots.captions)
             }

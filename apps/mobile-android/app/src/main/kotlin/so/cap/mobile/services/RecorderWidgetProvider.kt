@@ -26,7 +26,7 @@ class RecorderWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray,
     ) =
         redrawing(context) { services ->
-            if (recentsShown(context)) {
+            if (capsShown(context) > 0) {
                 withTimeoutOrNull(REFRESH_LIMIT) { services.latestCaps.refresh() }
                 redraw(context, services)
             }
@@ -75,13 +75,13 @@ class RecorderWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        fun recentsShown(context: Context): Boolean {
+        fun capsShown(context: Context): Int {
             val manager = AppWidgetManager.getInstance(context)
-            return placed(context, manager).any { id ->
-                sizes(manager.getAppWidgetOptions(id)).any {
-                    widgetShape(it.width, it.height).caps > 0
+            return placed(context, manager).maxOfOrNull { id ->
+                sizes(manager.getAppWidgetOptions(id)).maxOf {
+                    widgetShape(it.width, it.height).caps
                 }
-            }
+            } ?: 0
         }
 
         private fun placed(context: Context, manager: AppWidgetManager): IntArray =
