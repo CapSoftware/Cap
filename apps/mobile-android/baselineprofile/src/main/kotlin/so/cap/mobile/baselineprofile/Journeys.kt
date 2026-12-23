@@ -124,10 +124,27 @@ internal object Journeys {
         device.waitForIdle()
     }
 
-    fun MacrobenchmarkScope.back() {
-        device.pressBack()
+    /**
+     * Opens the first Cap. A tap while the list still glides only stops it, so this waits first.
+     */
+    fun MacrobenchmarkScope.openFirstCap() {
+        find(firstCap)
+        device.waitForIdle()
+        tapFirstCap()
+        check(device.wait(Until.gone(By.res("library")), CONTENT_TIMEOUT)) { "The Cap didn't open" }
         device.waitForIdle()
     }
 
+    fun MacrobenchmarkScope.returnHome() {
+        repeat(MOST_BACKS) {
+            // The library's own title also reads "Library", so only the tag tells home apart.
+            if (device.hasObject(By.res("recorder-library"))) return
+            device.pressBack()
+            device.waitForIdle()
+        }
+        find(library)
+    }
+
     private const val FLING_STEPS = 8
+    private const val MOST_BACKS = 4
 }

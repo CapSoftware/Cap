@@ -3,6 +3,7 @@ package so.cap.mobile.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.getValue
@@ -228,7 +229,9 @@ internal suspend fun withPreparationNotice(
 class UploadCenter(private val services: AppServices, context: Context) {
     private val applicationContext = context.applicationContext
     private val resolver = context.contentResolver
-    private val notifications = services.notifications
+    private val notifications
+        get() = services.notifications
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val queue = UploadQueue(scope, services.vault)
     private var attached: SessionModel? = null
@@ -240,6 +243,10 @@ class UploadCenter(private val services: AppServices, context: Context) {
 
     val visibleJob: UploadJob?
         get() = jobs.lastOrNull { it.isActive } ?: jobs.lastOrNull()
+
+    // A frame of the file on this device, for the time before the server has made a thumbnail.
+    suspend fun picture(capId: String): Bitmap? =
+        withContext(Dispatchers.IO) { notifications.art.of(capId) }
 
     fun attach(session: SessionModel) {
         own(session.credentials.userId)
@@ -268,8 +275,14 @@ class UploadCenter(private val services: AppServices, context: Context) {
         if (!job.isActive) jobs.remove(job)
     }
 
-    fun enqueue(uri: Uri, source: UploadSource, folderId: String?, copyShareLink: Boolean = false) {
-        val session = session ?: return
+    /** Null when nobody is signed in. */
+    fun enqueue(
+        uri: Uri,
+        source: UploadSource,
+        folderId: String?,
+        copyShareLink: Boolean = false,
+    ): UploadJob? {
+        val session = session ?: return null
         val name =
             try {
                 readPicked {
@@ -299,6 +312,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         val title = name.takeIf { source == UploadSource.Photos }
         val owner = UploadOwner(session.credentials.userId, session.organizationId)
         start(job, owner, uri, title, folderId, kind, copyShareLink)
+        return job
     }
 
     fun share(

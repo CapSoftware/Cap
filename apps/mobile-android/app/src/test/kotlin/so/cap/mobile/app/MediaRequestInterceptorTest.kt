@@ -45,7 +45,7 @@ class MediaRequestInterceptorTest {
     ): OkHttpClient {
         val environment =
             checkNotNull(CapEnvironment.parse(cap.origin, allowInsecureLocalhost = true))
-        return mediaHttpClient(MediaRequestInterceptor(environment, headers))
+        return mediaHttpClient(OkHttpClient(), MediaRequestInterceptor(environment, headers))
             .newBuilder()
             .sslSocketFactory(certificate.context.socketFactory, certificate.trustManager)
             .build()

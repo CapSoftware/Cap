@@ -2,6 +2,12 @@ package so.cap.mobile.features.studio
 
 import android.content.Intent
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
@@ -17,6 +23,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -39,6 +47,7 @@ class StudioTimelineTest {
     @get:Rule val compose = createEmptyComposeRule()
 
     private lateinit var model: StudioEditorModel
+    private var room by mutableStateOf(Dp.Infinity)
 
     private fun editing(test: () -> Unit) {
         val intent =
@@ -46,20 +55,22 @@ class StudioTimelineTest {
         ActivityScenario.launch<GalleryActivity>(intent).use { scenario ->
             scenario.onActivity {
                 it.setContent {
-                    StudioEditorSample(
-                        tool = null,
-                        prepare = { made ->
-                            model = made
-                            made.change(
-                                made.project
-                                    .editing(EditTimeline(made.timeline.sourceDuration))
-                                    .copy(zoomSegments = listOf(ZoomSegment(9.0, 11.0)))
-                            )
-                            made.splitAt(8.0)
-                            made.clearSelection()
-                            made.seek(8.0)
-                        },
-                    )
+                    Box(Modifier.heightIn(max = room)) {
+                        StudioEditorSample(
+                            tool = null,
+                            prepare = { made ->
+                                model = made
+                                made.change(
+                                    made.project
+                                        .editing(EditTimeline(made.timeline.sourceDuration))
+                                        .copy(zoomSegments = listOf(ZoomSegment(9.0, 11.0)))
+                                )
+                                made.splitAt(8.0)
+                                made.clearSelection()
+                                made.seek(8.0)
+                            },
+                        )
+                    }
                 }
             }
             test()
@@ -192,6 +203,18 @@ class StudioTimelineTest {
         }
         assertTrue(scale() > before * 1.5f)
         compose.runOnIdle { assertEquals(8.0, model.outputTime, 0.001) }
+    }
+
+    @Test
+    fun aShorterWindowPutsTheLanesAwayAndATallerOneBringsThemBack() = editing {
+        val zoom = compose.onNode(hasContentDescription("Zoom, ", substring = true))
+        zoom.assertExists()
+
+        room = 480.dp
+        zoom.assertDoesNotExist()
+
+        room = Dp.Infinity
+        zoom.assertExists()
     }
 
     @Test
