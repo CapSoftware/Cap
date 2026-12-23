@@ -9,7 +9,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -141,7 +143,11 @@ private fun Choosing(
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val above = if (sizesFitHeader()) 0.dp else 56.dp * fontScale
-        val strip = (maxHeight - 76.dp - above).coerceIn(100.dp, 200.dp)
+        val strip =
+            (maxHeight - 80.dp - above).coerceIn(
+                84.dp * fontScale,
+                if (maxHeight < 440.dp) 200.dp else maxHeight,
+            )
         Column(Modifier.fillMaxSize()) {
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()),
@@ -165,20 +171,22 @@ private fun Choosing(
                 Shapes(model, exports, stills, Modifier.height(strip))
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 CapButton(
                     stringResource(R.string.export_save),
                     { actions.onExport(ExportDestination.PHONE) },
-                    Modifier.weight(1f).testTag("export-save"),
+                    Modifier.weight(1f).fillMaxHeight().testTag("export-save"),
                     if (exports.canLink) CapButtonStyle.Quiet else CapButtonStyle.Primary,
                 )
                 if (exports.canLink)
                     CapButton(
                         stringResource(R.string.export_link),
                         { actions.onExport(ExportDestination.LINK) },
-                        Modifier.weight(1f).testTag("export-link"),
+                        Modifier.weight(1f).fillMaxHeight().testTag("export-link"),
                     )
             }
         }

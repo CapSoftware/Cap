@@ -130,8 +130,11 @@ fun StudioEditorScreen(
     val tray =
         when {
             export.isOpen ->
-                if (export.stage == StudioExportModel.Stage.CHOOSING) StudioTraySize.TALL
-                else StudioTraySize.COVER
+                when {
+                    export.stage != StudioExportModel.Stage.CHOOSING -> StudioTraySize.COVER
+                    sizesFitHeader() -> StudioTraySize.TALL
+                    else -> StudioTraySize.TEXT
+                }
             else -> model.tool?.tray ?: StudioTraySize.ROW
         }
     CapMediaTheme {
@@ -406,6 +409,8 @@ private fun Bench(
                     is BenchRow.Selected -> StudioSelectionRow(model, shown.selection, fill)
                 }
             }
+            if (plan.beside && !plan.filmBesidePicture && rest == BenchRow.Tools)
+                Looks(model, picture.stills, Modifier.weight(1f))
         }
         AnimatedContent(
             if (export.isOpen) null to true else over to false,

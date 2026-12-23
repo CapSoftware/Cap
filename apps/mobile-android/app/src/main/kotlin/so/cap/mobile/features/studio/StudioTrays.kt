@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -159,20 +161,7 @@ internal fun BackgroundTray(
             "studio-background",
         )
         when (tab) {
-            BackgroundTab.Looks ->
-                MiniatureStrip(
-                    StudioLook.entries.map { look ->
-                        MiniatureChoice(
-                            stringResource(look.label),
-                            listOf(project.copy(background = look.on(background))),
-                            StudioLook.of(background) == look,
-                            "studio-look-${look.name.lowercase(Locale.ROOT)}",
-                        ) {
-                            change(look.on(background))
-                        }
-                    },
-                    stills,
-                )
+            BackgroundTab.Looks -> Looks(model, stills)
             BackgroundTab.Colour ->
                 MiniatureStrip(
                     sources().map { (source, label) ->
@@ -221,6 +210,28 @@ internal fun BackgroundTray(
             BackgroundTab.Frame -> FrameTab(model, project, stills, ::change)
         }
     }
+}
+
+/** Complete looks, each on the person's own recording. */
+@Composable
+internal fun Looks(model: StudioEditorModel, stills: StudioStills, modifier: Modifier = Modifier) {
+    val project = model.shown
+    val background = project.background
+    MiniatureStrip(
+        StudioLook.entries.map { look ->
+            val next = project.copy(background = look.on(background))
+            MiniatureChoice(
+                stringResource(look.label),
+                listOf(next),
+                StudioLook.of(background) == look,
+                "studio-look-${look.name.lowercase(Locale.ROOT)}",
+            ) {
+                model.changeShown(next)
+            }
+        },
+        stills,
+        modifier,
+    )
 }
 
 private val StudioLook.label: Int
@@ -414,55 +425,73 @@ internal fun MiniatureStrip(
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         val wide = choices.first().projects.first().shape
+        val chosen = choices.indexOfFirst { it.selected }.coerceAtLeast(0)
+        if (maxHeight >= 360.dp) {
+            val columns = if (wide > 1.2f) 2 else 3
+            val cell = (maxWidth - 32.dp - MiniatureGap * (columns - 1)) / columns
+            LazyVerticalGrid(
+                GridCells.Fixed(columns),
+                Modifier.fillMaxSize().selectableGroup(),
+                state = rememberLazyGridState((chosen - columns).coerceAtLeast(0)),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(MiniatureGap),
+                verticalArrangement = Arrangement.spacedBy(MiniatureGap),
+            ) {
+                items(
+                    choices,
+                    span = { GridItemSpan(if (it.projects.size > 1) maxLineSpan else 1) },
+                ) { choice ->
+                    val first = choice.projects.first().shape
+                    MiniatureItem(choice, stills, min(160.dp, (cell - MiniatureRing * 2) / first))
+                }
+            }
+            return@BoxWithConstraints
+        }
         val rows = if (wide > 1.2f && maxHeight / LocalDensity.current.fontScale >= 184.dp) 2 else 1
         val room = maxHeight / rows - if (rows > 1) 36.dp else 40.dp
         val picture = min(room.coerceIn(56.dp, 160.dp), max(56.dp, MiniatureWidth / wide))
-        val chosen = choices.indexOfFirst { it.selected }.coerceAtLeast(0)
-        val grid = rememberLazyGridState((chosen - rows).coerceAtLeast(0))
         LazyHorizontalGrid(
             GridCells.Fixed(rows),
             Modifier.fillMaxSize().selectableGroup(),
-            state = grid,
+            state = rememberLazyGridState((chosen - rows).coerceAtLeast(0)),
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(MiniatureGap),
         ) {
-            items(choices) { choice ->
-                Column(
-                    Modifier.clip(RoundedCornerShape(10.dp))
-                        .selectable(
-                            choice.selected,
-                            role = Role.RadioButton,
-                            onClick = choice.onChoose,
-                        )
-                        .testTag(choice.tag),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Box(
-                        Modifier.then(
-                                if (choice.selected)
-                                    Modifier.border(
-                                        2.dp,
-                                        Color.White,
-                                        RoundedCornerShape(6.dp + MiniatureRing),
-                                    )
-                                else Modifier
-                            )
-                            .padding(MiniatureRing)
-                    ) {
-                        Miniatures(choice.projects, stills, picture)
-                    }
-                    Text(
-                        choice.label,
-                        Modifier.padding(top = 2.dp),
-                        style = CapType.caption,
-                        color =
-                            if (choice.selected) Color.White else CapTheme.colors.onCanvasSecondary,
-                        maxLines = 1,
-                    )
-                }
-            }
+            items(choices) { MiniatureItem(it, stills, picture) }
         }
+    }
+}
+
+@Composable
+private fun MiniatureItem(choice: MiniatureChoice, stills: StudioStills, picture: Dp) {
+    Column(
+        Modifier.clip(RoundedCornerShape(10.dp))
+            .selectable(choice.selected, role = Role.RadioButton, onClick = choice.onChoose)
+            .testTag(choice.tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            Modifier.then(
+                    if (choice.selected)
+                        Modifier.border(
+                            2.dp,
+                            Color.White,
+                            RoundedCornerShape(6.dp + MiniatureRing),
+                        )
+                    else Modifier
+                )
+                .padding(MiniatureRing)
+        ) {
+            Miniatures(choice.projects, stills, picture)
+        }
+        Text(
+            choice.label,
+            Modifier.padding(top = 2.dp),
+            style = CapType.caption,
+            color = if (choice.selected) Color.White else CapTheme.colors.onCanvasSecondary,
+            maxLines = 1,
+        )
     }
 }
 
@@ -574,7 +603,7 @@ internal fun TrayStatus(
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text,
-            Modifier.width(width),
+            Modifier.width(width * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)),
             style = CapType.caption,
             color = CapTheme.colors.onCanvasSecondary,
             maxLines = 3,
