@@ -132,22 +132,20 @@ fn cell_average(uv: vec2<f32>) -> vec4<f32> {
     return color / 16.0;
 }
 
-const BLUR_CENTER_WEIGHT: f32 = 0.099908358;
-const BLUR_PAIR_WEIGHTS: array<f32, 6> = array<f32, 6>(
-    0.185003318,
-    0.136012268,
-    0.078176874,
-    0.035127824,
-    0.012338327,
-    0.003387211,
-);
-const BLUR_PAIR_OFFSETS: array<f32, 6> = array<f32, 6>(
-    1.476579651,
-    3.445529535,
-    5.414898846,
-    7.384912144,
-    9.355774894,
-    11.327668301,
+const BLUR_WEIGHTS: array<f32, 13> = array<f32, 13>(
+    0.099908358,
+    0.096834501,
+    0.088168817,
+    0.075414785,
+    0.060597482,
+    0.045741379,
+    0.032435495,
+    0.021606698,
+    0.013521126,
+    0.007948660,
+    0.004389667,
+    0.002277329,
+    0.001109882,
 );
 
 // `effect_size` is the reach in source texels; the layer picks a reduced copy
@@ -158,11 +156,11 @@ fn blur_sample(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     let radius = max(uniforms.effect_size, 1.0);
     let sample_step = direction * radius * texel / 12.0;
 
-    var color = sample_clamped(uv, bounds) * BLUR_CENTER_WEIGHT;
-    for (var i = 0; i < 6; i++) {
-        let delta = sample_step * BLUR_PAIR_OFFSETS[i];
-        let weight = BLUR_PAIR_WEIGHTS[i];
-        color += (sample_clamped(uv - delta, bounds) + sample_clamped(uv + delta, bounds)) * weight;
+    var color = sample_clamped(uv, bounds) * BLUR_WEIGHTS[0];
+    for (var i = 1; i <= 12; i++) {
+        let delta = sample_step * f32(i);
+        color += (sample_clamped(uv - delta, bounds) + sample_clamped(uv + delta, bounds))
+            * BLUR_WEIGHTS[i];
     }
     return color;
 }
