@@ -118,7 +118,7 @@ class RecorderSurfaceUiTest {
                 )
                 assertTrue(root.requireViewById<View>(R.id.widget_stop).hasOnClickListeners())
             }
-            assertEquals("0:08", root.requireViewById<TextView>(R.id.widget_clock).text.toString())
+            assertEquals("00:08", root.requireViewById<TextView>(R.id.widget_clock).text.toString())
 
             widget(idle).reapply(context, root)
             assertEquals(View.VISIBLE, starts.visibility)

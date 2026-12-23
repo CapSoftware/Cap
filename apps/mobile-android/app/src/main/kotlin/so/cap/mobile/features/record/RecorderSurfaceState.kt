@@ -26,7 +26,6 @@ data class ActiveCapture(
 data class RecorderSurfaceState(
     val status: RecorderSurfaceStatus,
     val mode: RecorderLaunchMode,
-    val modeChosen: Boolean,
     val active: ActiveCapture?,
 ) {
     fun elapsedMillis(nowMillis: Long): Long = active?.elapsedNow(nowMillis) ?: 0L
@@ -60,7 +59,6 @@ fun recorderSurfaceState(
                 else -> RecorderSurfaceStatus.Idle
             },
         mode = mode,
-        modeChosen = recorderLaunchMode(chosenMode) != null,
         active = active,
     )
 }
