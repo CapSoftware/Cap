@@ -1,0 +1,156 @@
+package so.cap.mobile.features.analytics
+
+import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import so.cap.kit.AnalyticsMetric
+import so.cap.kit.CapId
+import so.cap.kit.CapSummary
+import so.cap.kit.SafeUrl
+import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.RemoteImage
+import so.cap.mobile.designsystem.RemoteImageRequest
+import so.cap.mobile.designsystem.capShared
+import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.thumbnailBucket
+
+internal data class WatchedCap(
+    val id: String,
+    val title: String,
+    val views: Int?,
+    val summary: CapSummary?,
+)
+
+@Composable
+internal fun CapPicture(
+    id: String,
+    summary: CapSummary?,
+    size: DpSize,
+    modifier: Modifier = Modifier,
+) {
+    val environment = LocalCapEnvironment.current
+    val shape = RoundedCornerShape(10.dp)
+    val width = with(LocalDensity.current) { size.width.toPx() }
+    val address =
+        if (summary != null) summary.thumbnailUrl
+        else CapId.parse(id)?.let { "/api/mobile/caps/${it.rawValue}/thumbnail" }
+    RemoteImage(
+        request =
+            SafeUrl.media(address, environment)?.let { url ->
+                RemoteImageRequest(
+                    url = url,
+                    cacheKey =
+                        summary?.let {
+                            it.thumbnailCacheKey
+                                ?: "cap-thumbnail:$id:${it.updatedAt.toEpochMilli()}"
+                        } ?: "cap-thumbnail:$id:latest",
+                    maxPixelSize = thumbnailBucket(width),
+                )
+            },
+        modifier = modifier.capShared("cap-thumb-$id", shape).size(size).clip(shape),
+    ) {
+        Box(Modifier.fillMaxSize().background(CapTheme.colors.panel))
+    }
+}
+
+private const val CAPS_AT_FIRST = 5
+
+@Composable
+internal fun WatchedCaps(
+    @StringRes title: Int,
+    caps: List<WatchedCap>,
+    total: Int?,
+    format: TrendFormat,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var isOpen by rememberSaveable { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SectionTitle(title, Modifier.padding(bottom = 6.dp))
+        val shown = if (isOpen) caps else caps.take(CAPS_AT_FIRST)
+        shown.forEach { cap -> WatchedRow(cap, total, format) { onOpen(cap.id) } }
+        if (caps.size > CAPS_AT_FIRST) ShowMore(caps.size, isOpen) { isOpen = it }
+    }
+}
+
+@Composable
+internal fun WatchedRow(
+    cap: WatchedCap,
+    total: Int?,
+    format: TrendFormat,
+    onClick: () -> Unit,
+) {
+    val colors = CapTheme.colors
+    val name = cap.title.ifBlank { stringResource(R.string.cap_untitled) }
+    val views = cap.views?.let { format.counted(AnalyticsMetric.VIEWS, it) }
+    val description =
+        if (views == null) name else stringResource(R.string.analytics_top_cap, name, views)
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(onClick = onClick)
+            .heightIn(min = 76.dp)
+            .padding(vertical = 6.dp)
+            .clearAndSetSemantics {
+                contentDescription = description
+                role = Role.Button
+                onClick {
+                    onClick()
+                    true
+                }
+            },
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CapPicture(cap.id, cap.summary, DpSize(112.dp, 63.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                name,
+                color = colors.onCanvas,
+                style = CapType.rowTitle,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (cap.views != null && views != null) {
+                Text(
+                    if (total == null || total <= 0) views
+                    else "$views · ${format.share(cap.views, total)}",
+                    color = colors.onCanvasSecondary,
+                    style = CapType.secondary.monospacedDigit(),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
