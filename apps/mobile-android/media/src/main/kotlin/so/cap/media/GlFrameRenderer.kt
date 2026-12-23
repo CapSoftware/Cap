@@ -161,6 +161,7 @@ class GlFrameRenderer {
     private var settleNs = 0L
     private var current: EGLSurface? = null
     private var lastEncodedNs = Long.MIN_VALUE
+    @Volatile private var handingOverNs = 0L
     private var viewfinder: Viewfinder? = null
     private var released = false
 
@@ -240,6 +241,9 @@ class GlFrameRenderer {
     fun encodeInto(writer: SegmentWriter, width: Int, height: Int, held: Boolean = true) {
         writer.follow(
             object : SegmentWriter.Input {
+                override val handingOverNs: Long
+                    get() = this@GlFrameRenderer.handingOverNs
+
                 override fun encodeTo(surface: Surface) = moveEncoding(surface)
 
                 override fun pace(divisor: Int) {
@@ -441,6 +445,7 @@ class GlFrameRenderer {
         val output = encoder ?: return false
         val frame = frame
         if (frame == null || timeNs <= lastEncodedNs) return false
+        val startedNs = System.nanoTime()
         val drawn =
             draw(
                 frame,
@@ -452,6 +457,7 @@ class GlFrameRenderer {
                 EGLExt.eglPresentationTimeANDROID(display, output.surface, timeNs) &&
                 EGL14.eglSwapBuffers(display, output.surface) &&
                 output.relay?.forward() != false
+        handingOverNs += System.nanoTime() - startedNs
         if (!drawn) {
             dropEncoder()
             output.target.lost(output.input)

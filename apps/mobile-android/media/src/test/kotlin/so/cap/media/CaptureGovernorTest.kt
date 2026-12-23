@@ -6,59 +6,76 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CaptureGovernorTest {
-    private val governor = CaptureGovernor()
+    private val governor = CaptureGovernor(60)
     private var now = 0L
+    private var handingOver = 0L
 
-    private fun run(millis: Long, latencyMillis: Long) {
+    private fun run(millis: Long, fps: Int, busy: Double) {
         val until = now + millis * 1_000
         while (now < until) {
-            now += 16_667
-            governor.encoded(latencyMillis * 1_000, now)
+            now += 1_000_000L / fps
+            handingOver += (1_000_000L / fps * busy).toLong()
+            governor.encoded(now, handingOver)
         }
     }
 
     @Test
     fun anEncoderThatKeepsUpIsLeftAlone() {
-        run(60_000, 60)
+        run(60_000, fps = 60, busy = 0.5)
         assertEquals(1.0, governor.step.bitrate, 0.0)
         assertEquals(1, governor.step.divisor)
     }
 
     @Test
-    fun aSingleSlowFrameChangesNothing() {
-        assertFalse(governor.encoded(900_000, 1))
-        assertFalse(governor.encoded(20_000, 16_668))
-        run(5_000, 20)
+    fun oneLongWaitChangesNothing() {
+        run(2_000, fps = 60, busy = 0.1)
+        now += 900_000
+        handingOver += 900_000
+        assertFalse(governor.encoded(now, handingOver))
+        run(5_000, fps = 60, busy = 0.1)
+        assertEquals(1.0, governor.step.bitrate, 0.0)
+    }
+
+    @Test
+    fun aStillScreenIsNotAStrugglingEncoder() {
+        run(60_000, fps = 2, busy = 0.02)
         assertEquals(1.0, governor.step.bitrate, 0.0)
     }
 
     @Test
     fun bitrateGoesBeforeTheFrameRate() {
-        run(1_000, 400)
+        run(1_600, fps = 25, busy = 0.95)
         assertTrue(governor.step.bitrate < 1.0)
         assertEquals(1, governor.step.divisor)
-        run(1_000, 400)
+        run(1_200, fps = 25, busy = 0.95)
         assertEquals(2, governor.step.divisor)
-        run(60_000, 400)
+        run(60_000, fps = 12, busy = 0.95)
         assertEquals(3, governor.step.divisor)
     }
 
     @Test
+    fun theFrameRateIsNotLoweredWhileMorePicturesAreGettingThrough() {
+        run(60_000, fps = 45, busy = 0.95)
+        assertTrue(governor.step.bitrate < 1.0)
+        assertEquals(1, governor.step.divisor)
+    }
+
+    @Test
     fun qualityComesBackOnceTheEncoderIsCalmAgain() {
-        run(1_600, 400)
+        run(2_800, fps = 25, busy = 0.95)
         assertEquals(2, governor.step.divisor)
-        run(20_000, 30)
+        run(20_000, fps = 30, busy = 0.1)
         assertEquals(1.0, governor.step.bitrate, 0.0)
     }
 
     @Test
     fun aPhoneThatCannotHoldTheRateStopsBouncing() {
-        run(1_000, 400)
+        run(1_600, fps = 25, busy = 0.95)
         var changes = 0
         repeat(20) {
             val before = governor.step
-            run(9_000, 30)
-            run(1_000, 400)
+            run(9_000, fps = 60, busy = 0.1)
+            run(1_600, fps = 25, busy = 0.95)
             if (governor.step !== before) changes += 1
         }
         assertTrue("changed $changes times", changes <= 6)
@@ -68,7 +85,7 @@ class CaptureGovernorTest {
     fun heatHoldsQualityDownUntilThePhoneCools() {
         assertTrue(governor.heated(CaptureHeat.relief(4)))
         assertEquals(2, governor.step.divisor)
-        run(20_000, 20)
+        run(20_000, fps = 30, busy = 0.1)
         assertEquals(2, governor.step.divisor)
         assertTrue(governor.heated(CaptureHeat.relief(1)))
         assertEquals(1.0, governor.step.bitrate, 0.0)

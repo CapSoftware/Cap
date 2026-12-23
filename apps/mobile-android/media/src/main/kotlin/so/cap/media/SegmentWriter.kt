@@ -52,6 +52,8 @@ class SegmentWriter(
     private val onStart: (originUs: Long) -> Unit = {},
 ) {
     interface Input {
+        val handingOverNs: Long
+
         fun encodeTo(surface: Surface)
 
         fun pace(divisor: Int)
@@ -72,7 +74,7 @@ class SegmentWriter(
     private val interval = segmentInterval
     private val videoTimeline = VideoTimeline(video.fps)
     private val audioTimeline = AudioTimeline(AudioEncoder.SAMPLE_RATE)
-    private val governor = CaptureGovernor()
+    private val governor = CaptureGovernor(video.fps)
     @Volatile private var videoEncoder: VideoEncoder
     private var parameters: Pair<ByteArray, ByteArray>? = null
     private var restarts = 0
@@ -299,9 +301,9 @@ class SegmentWriter(
         if (starting) onStart(timeUs)
         writer.append(data, time, sync)
         duration = videoTimeline.endUs / MICROS
+        val input = input
         if (input != null && !finishing) {
-            val nowUs = CaptureClock.nowUs()
-            if (governor.encoded(nowUs - timeUs, nowUs)) applyPace()
+            if (governor.encoded(CaptureClock.nowUs(), input.handingOverNs / 1_000)) applyPace()
         }
         val offset = videoTimeline.offsetUs
         while (offset != null && earlyAudio.isNotEmpty()) {
