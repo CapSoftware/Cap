@@ -58,7 +58,6 @@ fun rememberLatestCap(session: SessionModel): CapSummary? {
 @Composable
 internal fun RecorderLibraryTile(
     latest: CapSummary?,
-    saved: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -97,16 +96,6 @@ internal fun RecorderLibraryTile(
                         }
                     }
                 }
-            }
-            if (saved) {
-                Box(
-                    Modifier.align(Alignment.TopEnd)
-                        .offset(x = 3.dp, y = (-3).dp)
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(colors.action)
-                        .testTag("recorder-library-new")
-                )
             }
         }
         Text(

@@ -14,10 +14,14 @@ import kotlinx.coroutines.withContext
 
 class RecordingCountdown(
     private val scope: CoroutineScope,
-    private val tickMillis: Long = 900,
+    private val tickMillis: Long = 1_000,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     var remaining by mutableStateOf<Int?>(null)
+        private set
+
+    /** When the recording starts. Null once it has. */
+    var endsAtMillis by mutableStateOf<Long?>(null)
         private set
 
     private var job: Job? = null
@@ -28,6 +32,8 @@ class RecordingCountdown(
         val version = ++generation
         job =
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                // Held until the action is done, so the clock runs into the recording without a gap.
+                endsAtMillis = System.currentTimeMillis() + seconds * tickMillis
                 if (seconds > 0) {
                     remaining = seconds
                     // Playback and camera frames can monopolise the main looper for longer than
@@ -43,6 +49,7 @@ class RecordingCountdown(
                 }
                 if (version != generation) return@launch
                 action()
+                if (version == generation) endsAtMillis = null
             }
         return true
     }
@@ -52,5 +59,6 @@ class RecordingCountdown(
         job?.cancel()
         job = null
         remaining = null
+        endsAtMillis = null
     }
 }

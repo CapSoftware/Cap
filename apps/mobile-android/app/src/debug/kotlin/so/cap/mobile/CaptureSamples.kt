@@ -57,64 +57,6 @@ import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
 import so.cap.mobile.features.studio.StudioBatch
 
-@Composable
-fun RecordModeSample(initial: CaptureMode) {
-    var mode by remember { mutableStateOf(initial) }
-    var camera by remember { mutableStateOf(true) }
-    var microphone by remember { mutableStateOf(true) }
-    var delay by remember { mutableStateOf(ScreenshotDelay.THREE) }
-    CapTheme(darkTheme = true) {
-        Column(
-            Modifier.fillMaxSize()
-                .background(Color.Black)
-                .windowInsetsPadding(WindowInsets.safeDrawing),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier.size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_close),
-                        null,
-                        Modifier.size(20.dp),
-                        tint = Color.White,
-                    )
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    CaptureModeSwitch(mode, compact = true, onChoose = { mode = it })
-                }
-                Spacer(Modifier.size(44.dp))
-            }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                when (mode) {
-                    CaptureMode.STUDIO ->
-                        StudioModePanel(
-                            camera = camera,
-                            microphone = microphone,
-                            onToggleCamera = { camera = !camera },
-                            onToggleMicrophone = { microphone = !microphone },
-                            cameraPreview = { SampleCamera(it) },
-                        )
-                    CaptureMode.SCREENSHOT ->
-                        ScreenshotModePanel(delay, { delay = it }, onImport = {})
-                    CaptureMode.INSTANT -> Unit
-                }
-            }
-            Box(Modifier.padding(bottom = 24.dp)) {
-                if (mode == CaptureMode.SCREENSHOT) ShutterButton(isBusy = false, enabled = true) {}
-                else RecordButton(isRecording = false, isBusy = false, enabled = true) {}
-            }
-        }
-    }
-}
-
 fun sampleScreenshotBitmap(): Bitmap {
     val bitmap = createBitmap(1080, 2340)
     val canvas = android.graphics.Canvas(bitmap)

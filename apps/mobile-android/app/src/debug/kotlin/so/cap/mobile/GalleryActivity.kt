@@ -167,8 +167,6 @@ enum class GallerySection(
     EmptyStates("Empty state", content = { EmptyStateSamples() }),
     Skeletons("Skeleton", content = { SkeletonSamples() }),
     Charts("Trend chart", content = { ChartSamples() }),
-    RecordStudio("Record, Studio mode", true, { RecordModeSample(CaptureMode.STUDIO) }),
-    RecordScreenshot("Record, Screenshot mode", true, { RecordModeSample(CaptureMode.SCREENSHOT) }),
     StudioExport("Studio export", true, { StudioExportSample() }),
     StudioExporting(
         "Studio exporting",

@@ -51,6 +51,13 @@ class VoiceTrail(val size: Int) {
 
     operator fun get(age: Int): Float = if (age in 0 until size) levels[(head + age) % size] else 0f
 
+    /** Between samples, so a level can travel smoothly over marks that are not one sample apart. */
+    fun at(age: Float): Float {
+        val index = age.toInt()
+        val share = age - index
+        return this[index] * (1f - share) + this[index + 1] * share
+    }
+
     private companion object {
         const val RELEASE = 0.86f
         const val SILENT = 0.02f

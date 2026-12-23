@@ -44,52 +44,27 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
 @Composable
-internal fun FailedRecordingsButton(items: List<RecentRecording>, onOpen: (String) -> Unit) {
-    if (items.isEmpty()) return
-    var choosing by rememberSaveable { mutableStateOf(false) }
-    val label = pluralStringResource(R.plurals.failed_recordings, items.size, items.size)
+internal fun FailedRecordingsDialog(
+    items: List<RecentRecording>,
+    onDismiss: () -> Unit,
+    onOpen: (String) -> Unit,
+) {
     val colors = CapTheme.colors
-    BoxWithConstraints {
-        val compact = maxWidth < 256.dp
-        RecorderRow(
-            label,
-            modifier =
-                Modifier.clip(RoundedCornerShape(12.dp)).testTag("failedRecordings").clickable(
-                    role = Role.Button,
-                    onClickLabel = stringResource(R.string.review_failed_uploads),
-                ) {
-                    val item = items.singleOrNull()
-                    if (item != null) onOpen(item.jobId) else choosing = true
-                },
-            color = colors.link,
-            leading = { RecorderIcon(R.drawable.ic_upload_file, colors.link) },
-            trailing = { if (!compact) RecorderIcon(R.drawable.ic_cap_chevron_right, colors.link) },
-        )
-    }
-    RecorderDivider()
-    if (choosing) {
-        RecoveryDialog(
-            stringResource(R.string.failed_uploads_title),
-            onDismiss = { choosing = false },
-        ) {
-            for (item in items) {
-                key(item.jobId) {
-                    Text(
-                        recordingLabel(item),
-                        modifier =
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.panel)
-                                .clickable(role = Role.Button) {
-                                    choosing = false
-                                    onOpen(item.jobId)
-                                }
-                                .defaultMinSize(minHeight = 48.dp)
-                                .padding(12.dp),
-                        style = CapType.control,
-                        color = colors.link,
-                    )
-                }
+    RecoveryDialog(stringResource(R.string.failed_uploads_title), onDismiss = onDismiss) {
+        for (item in items) {
+            key(item.jobId) {
+                Text(
+                    recordingLabel(item),
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.panel)
+                            .clickable(role = Role.Button) { onOpen(item.jobId) }
+                            .defaultMinSize(minHeight = 48.dp)
+                            .padding(12.dp),
+                    style = CapType.control,
+                    color = colors.link,
+                )
             }
         }
     }
@@ -109,50 +84,32 @@ internal fun recordingLabel(item: RecentRecording): String {
 }
 
 @Composable
-internal fun DiscardFailedRecording(item: RecentRecording, onDiscard: (String) -> Unit) {
-    var confirming by rememberSaveable { mutableStateOf(false) }
-    val discard = stringResource(R.string.discard_failed_recording)
-    TextButton(
-        onClick = { confirming = true },
-        modifier =
-            Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("afterDiscard"),
-    ) {
-        Text(
-            discard,
-            color = MaterialTheme.colorScheme.error,
-            style = CapType.control,
-            textAlign = TextAlign.Center,
+internal fun DiscardFailedDialog(
+    item: RecentRecording,
+    onDismiss: () -> Unit,
+    onDiscard: () -> Unit,
+) {
+    RecoveryDialog(stringResource(R.string.recorder_discard_title), onDismiss = onDismiss) {
+        Text(recordingLabel(item), style = CapType.control)
+        Text(stringResource(R.string.discard_failed_warning), style = CapType.bodyText)
+        CapPrimaryButton(
+            text = stringResource(R.string.recorder_keep),
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
         )
-    }
-    if (confirming) {
-        RecoveryDialog(
-            stringResource(R.string.recorder_discard_title),
-            onDismiss = { confirming = false },
+        TextButton(
+            onClick = onDiscard,
+            modifier =
+                Modifier.fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("confirmDiscardRecording"),
         ) {
-            Text(recordingLabel(item), style = CapType.control)
-            Text(stringResource(R.string.discard_failed_warning), style = CapType.bodyText)
-            CapPrimaryButton(
-                text = stringResource(R.string.recorder_keep),
-                onClick = { confirming = false },
-                modifier = Modifier.fillMaxWidth(),
+            Text(
+                stringResource(R.string.record_discard_permanently),
+                color = MaterialTheme.colorScheme.error,
+                style = CapType.control,
+                textAlign = TextAlign.Center,
             )
-            TextButton(
-                onClick = {
-                    confirming = false
-                    onDiscard(item.jobId)
-                },
-                modifier =
-                    Modifier.fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("confirmDiscardRecording"),
-            ) {
-                Text(
-                    stringResource(R.string.record_discard_permanently),
-                    color = MaterialTheme.colorScheme.error,
-                    style = CapType.control,
-                    textAlign = TextAlign.Center,
-                )
-            }
         }
     }
 }

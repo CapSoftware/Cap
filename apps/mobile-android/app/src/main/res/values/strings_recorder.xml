@@ -95,4 +95,33 @@
     <string name="surface_mode_instant">Instant</string>
     <string name="surface_mode_studio">Studio</string>
     <string name="surface_mode_screenshot">Screenshot</string>
+    <string name="recorder_starts_in">Starts in</string>
+    <string name="recorder_starts_now">Starts straight away</string>
+    <string name="recorder_captures_in">Captures in</string>
+    <string name="recorder_countdown_hint">Open what you want to show.</string>
+    <string name="recorder_countdown_shot">Open what you want to capture.</string>
+    <string name="recorder_delay">Start delay</string>
+    <string name="recorder_delay_none">No delay</string>
+    <string name="recorder_delay_clear">start straight away</string>
+    <plurals name="recorder_delay_seconds">
+        <item quantity="one">%1$d second</item>
+        <item quantity="other">%1$d seconds</item>
+    </plurals>
+    <string name="recorder_camera_off">No camera</string>
+    <string name="recorder_mic_off">Mic off</string>
+    <string name="recorder_app_sound">App sound</string>
+    <string name="recorder_no_sound">No sound</string>
+    <string name="recorder_front">Front</string>
+    <string name="recorder_back">Back</string>
+    <string name="recorder_bubble">Your camera in the recording</string>
+    <string name="recorder_bubble_flip">switch camera</string>
+    <string name="recorder_bubble_top_left">Move to the top left</string>
+    <string name="recorder_bubble_top_right">Move to the top right</string>
+    <string name="recorder_bubble_bottom_left">Move to the bottom left</string>
+    <string name="recorder_bubble_bottom_right">Move to the bottom right</string>
+    <plurals name="recorder_storage_low">
+        <item quantity="one">About %1$d minute of space left</item>
+        <item quantity="other">About %1$d minutes of space left</item>
+    </plurals>
+    <string name="screenshot_import_short">Import a picture</string>
 </resources>
