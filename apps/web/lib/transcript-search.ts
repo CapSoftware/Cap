@@ -153,8 +153,9 @@ export function findTranscriptMoments(
 	if (!phrase || cues.offsets.length === 0) return { moments, total };
 
 	const folded = fold(content);
-	const positionOf = unfold(content, folded);
+	let positionOf: ReturnType<typeof unfold> | undefined;
 	for (const found of folded.matchAll(phrase)) {
+		positionOf ??= unfold(content, folded);
 		const position = positionOf(found.index);
 		const cue = cueIndexAt(cues.offsets, position);
 		if (cue === lastCue) continue;
