@@ -15,6 +15,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import so.cap.kit.NotificationPreferences
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapSecondaryButton
 import so.cap.mobile.features.permissions.openNotificationSettings
 
@@ -66,7 +67,7 @@ fun NotificationSettingsScreen(model: NotificationSettingsModel, onBack: () -> U
                 onClick = { openSystemSettings(context, ::openNotificationSettings) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(painterResource(R.drawable.ic_open_in_new), null, Modifier.size(18.dp))
+                Icon(painterResource(CapIcons.External), null, Modifier.size(18.dp))
                 Text(stringResource(R.string.notifications_android))
             }
         },
@@ -82,12 +83,11 @@ fun NotificationSettingsScreen(model: NotificationSettingsModel, onBack: () -> U
                         checked = preferences[row.kind],
                         icon =
                             when (row.kind) {
-                                NotificationPreferences.Kind.COMMENTS -> R.drawable.ic_chat_bubble
-                                NotificationPreferences.Kind.REPLIES -> R.drawable.ic_reply
-                                NotificationPreferences.Kind.VIEWS -> R.drawable.ic_visibility
-                                NotificationPreferences.Kind.ANONYMOUS_VIEWS -> R.drawable.ic_public
-                                NotificationPreferences.Kind.REACTIONS ->
-                                    R.drawable.ic_settings_bell
+                                NotificationPreferences.Kind.COMMENTS -> CapIcons.Comment
+                                NotificationPreferences.Kind.REPLIES -> CapIcons.Reply
+                                NotificationPreferences.Kind.VIEWS -> CapIcons.Eye
+                                NotificationPreferences.Kind.ANONYMOUS_VIEWS -> CapIcons.Globe
+                                NotificationPreferences.Kind.REACTIONS -> CapIcons.Bell
                             },
                         detail = stringResource(row.detail),
                         onChange = { model.set(row.kind, it) },

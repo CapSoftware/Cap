@@ -18,19 +18,28 @@ data class Transcript(
     val model: String,
     val language: String,
     val words: List<SpokenWord>,
+    val aligned: Boolean = false,
 ) {
     val text: String
         get() = words.joinToString(" ") { it.text }
 }
 
 @Serializable
-data class SpeechAnalysis(val silences: List<EditRange>, val transcript: Transcript? = null)
+data class SpeechAnalysis(
+    val silences: List<EditRange>,
+    val transcript: Transcript? = null,
+    val speech: List<EditRange> = emptyList(),
+    val heardUntil: Double? = null,
+) {
+    val finished: Boolean
+        get() = transcript != null && transcript.aligned && heardUntil == null
+}
 
 interface SpeechEngine {
     val id: String
     val model: String
 
-    suspend fun transcribe(audio: FloatArray, onProgress: (Int) -> Unit = {}): Transcript
+    suspend fun transcribe(audio: FloatArray): List<HeardWord>
 }
 
 class SpeechTokens(
@@ -51,19 +60,20 @@ class SpeechTokens(
         }
     }
 
-    fun words(): List<SpokenWord> {
-        val words = mutableListOf<SpokenWord>()
+    fun words(): List<HeardWord> {
+        val words = mutableListOf<HeardWord>()
         var bytes = ByteArrayOutputStream()
-        var start = 0.0
-        var end = 0.0
+        var first = 0.0
+        var last = 0.0
         var confidence = 1.0
         var segment = -1
         var timed = false
+        var heard = 0.0
 
         fun flush() {
             val word = bytes.toByteArray().decodeToString().trim()
             if (word.any { it.isLetterOrDigit() } && !annotation.matches(word)) {
-                words += SpokenWord(word, start, maxOf(start, end), confidence)
+                words += HeardWord(word, first, maxOf(first, last), confidence)
             }
             bytes = ByteArrayOutputStream()
             confidence = 1.0
@@ -73,30 +83,43 @@ class SpeechTokens(
         var from = 0
         for (index in 0 until count) {
             val to = layout[index * FIELDS]
-            val tokenStart = layout[index * FIELDS + 1] / MILLIS
-            val tokenEnd = layout[index * FIELDS + 2] / MILLIS
-            val tokenSegment = layout[index * FIELDS + 3]
+            layout[index * FIELDS + 1].takeIf { it >= 0 }?.let { heard = it / MILLIS }
+            val tokenSegment = layout[index * FIELDS + 2]
             val piece = text.copyOfRange(from, to)
             from = to
-            val opensWord = piece.firstOrNull() == SPACE || tokenSegment != segment
+            val opensWord =
+                piece.firstOrNull() == SPACE || tokenSegment != segment || opensUnspaced(piece)
             val spoken = piece.decodeToString().any { it.isLetterOrDigit() }
             if (opensWord) flush()
             segment = tokenSegment
             bytes.write(piece)
             if (!spoken) continue
             if (!timed) {
-                start = tokenStart
+                first = heard
                 timed = true
             }
-            end = tokenEnd
+            last = heard
             confidence = minOf(confidence, probabilities[index].toDouble())
         }
         flush()
-        return SpeechCleanup.collapseRepeats(words)
+        return words
+    }
+
+    // Chinese, Japanese, Thai and Lao have no spaces, so each token there is a word of its own. A
+    // token can hold part of a character, so this reads the first bytes instead of decoding them.
+    private fun opensUnspaced(piece: ByteArray): Boolean {
+        val lead = (piece.getOrNull(0) ?: return false).toInt() and 0xFF
+        val next = (piece.getOrNull(1) ?: 0).toInt() and 0xFF
+        return when (lead) {
+            0xE0 -> next in 0xB8..0xBB
+            0xE3 -> next != 0x80
+            in 0xE4..0xE9 -> true
+            else -> false
+        }
     }
 
     companion object {
-        const val FIELDS = 4
+        const val FIELDS = 3
         private val annotation = Regex("""^[\[(].*[\])]\W*$""")
         private const val MILLIS = 1000.0
         private const val SPACE = ' '.code.toByte()

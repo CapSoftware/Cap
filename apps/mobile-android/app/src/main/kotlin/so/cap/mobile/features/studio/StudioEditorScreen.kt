@@ -50,6 +50,7 @@ import so.cap.kit.StatusBars
 import so.cap.kit.StudioFrame
 import so.cap.kit.StudioZoom
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
@@ -116,7 +117,7 @@ fun StudioEditorScreen(
                     actionLabel = stringResource(R.string.studio_export),
                     actionTag = "studio-export",
                     onAction = onExport.takeUnless { export.isOpen },
-                    actionIcon = R.drawable.ic_arrow_upward,
+                    actionIcon = CapIcons.ArrowUp,
                 )
         },
         media = { layout ->
@@ -124,7 +125,7 @@ fun StudioEditorScreen(
                 val opacity by
                     animateFloatAsState(
                         targetValue = if (exporting) 0.45f else 1f,
-                        animationSpec = CapMotion.colour(),
+                        animationSpec = CapMotion.fade(),
                         label = "studio preview export opacity",
                     )
                 PreviewFrame(
@@ -317,7 +318,7 @@ private fun PlaybackRow(
                         ),
             ) {
                 Icon(
-                    painterResource(if (play) R.drawable.ic_cap_play else R.drawable.ic_cap_pause),
+                    painterResource(if (play) CapIcons.Play else CapIcons.Pause),
                     stringResource(if (play) R.string.player_play else R.string.player_pause),
                     Modifier.size(24.dp).alpha(if (model.previewUnavailable) 0.35f else 1f),
                     tint = if (model.tool == null) CapTheme.colors.viewer else Color.White,
@@ -343,7 +344,7 @@ private fun PlaybackRow(
         }
         if (!output)
             EditorIcon(
-                if (expanded) R.drawable.ic_cap_close else R.drawable.ic_fullscreen,
+                if (expanded) CapIcons.Close else CapIcons.Fullscreen,
                 stringResource(
                     if (expanded) R.string.player_close_fullscreen else R.string.player_fullscreen
                 ),
@@ -369,7 +370,7 @@ private fun RootToolRow(model: StudioEditorModel) {
     val clips =
         EditorTool(
             stringResource(R.string.studio_tool_clips),
-            R.drawable.ic_content_cut,
+            CapIcons.Cut,
             "studio-tool-clips",
         ) {
             if (model.isPlaying) model.pause()
@@ -473,7 +474,7 @@ private fun ClipActions(model: StudioEditorModel) {
                 model::split,
                 Modifier.weight(1f).testTag("studio-split"),
                 enabled = model.canSplit && model.timeline.locate(model.outputTime)?.index == index,
-                icon = R.drawable.ic_content_cut,
+                icon = CapIcons.Cut,
                 background = CapTheme.colors.selectedTray,
             )
             EditorAction(
@@ -481,7 +482,7 @@ private fun ClipActions(model: StudioEditorModel) {
                 model::deleteSelected,
                 Modifier.weight(1f).testTag("studio-delete-clip"),
                 enabled = model.canDelete,
-                icon = R.drawable.ic_delete,
+                icon = CapIcons.Delete,
                 foreground = Color(0xFFFFCDD7),
             )
         }
@@ -564,12 +565,12 @@ private fun toolLabel(tool: StudioEditorModel.Tool): String =
 @DrawableRes
 private fun toolIcon(tool: StudioEditorModel.Tool): Int =
     when (tool) {
-        StudioEditorModel.Tool.BACKGROUND -> R.drawable.ic_studio_background
-        StudioEditorModel.Tool.CAMERA -> R.drawable.ic_studio_camera
-        StudioEditorModel.Tool.ZOOM -> R.drawable.ic_studio_zoom
-        StudioEditorModel.Tool.FRAME -> R.drawable.ic_studio_frame
-        StudioEditorModel.Tool.REFRAME -> R.drawable.ic_studio_reframe
-        StudioEditorModel.Tool.CAPTIONS -> R.drawable.ic_studio_captions
-        StudioEditorModel.Tool.CLEANUP -> R.drawable.ic_studio_cleanup
-        StudioEditorModel.Tool.HIDE -> R.drawable.ic_studio_hide
+        StudioEditorModel.Tool.BACKGROUND -> CapIcons.Background
+        StudioEditorModel.Tool.CAMERA -> CapIcons.CameraBubble
+        StudioEditorModel.Tool.ZOOM -> CapIcons.Zoom
+        StudioEditorModel.Tool.FRAME -> CapIcons.Frame
+        StudioEditorModel.Tool.REFRAME -> CapIcons.Reframe
+        StudioEditorModel.Tool.CAPTIONS -> CapIcons.Captions
+        StudioEditorModel.Tool.CLEANUP -> CapIcons.Cleanup
+        StudioEditorModel.Tool.HIDE -> CapIcons.EyeOff
     }

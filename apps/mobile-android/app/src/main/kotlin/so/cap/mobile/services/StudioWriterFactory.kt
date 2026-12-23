@@ -20,6 +20,7 @@ interface StudioWriterFactory {
         onFailure: (SegmentWriterException) -> Unit,
         videoEndOfInput: VideoEndOfInput = VideoEndOfInput.SIGNAL,
         onSegment: (Segment) -> Unit = {},
+        onStart: (Long) -> Unit = {},
     ): SegmentWriter =
         SegmentWriter(
             directory,
@@ -28,6 +29,7 @@ interface StudioWriterFactory {
             onSegment = onSegment,
             onFailure = onFailure,
             videoEndOfInput = videoEndOfInput,
+            onStart = onStart,
         )
 
     companion object {

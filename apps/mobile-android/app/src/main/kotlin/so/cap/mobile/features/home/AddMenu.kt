@@ -20,16 +20,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapType
 
 enum class AddAction(@StringRes val label: Int, @DrawableRes val icon: Int) {
-    Record(R.string.add_record, R.drawable.ic_radio_button_checked),
-    OpenLink(R.string.add_open_link, R.drawable.ic_link),
-    NewFolder(R.string.add_new_folder, R.drawable.ic_create_new_folder),
-    UploadPhotos(R.string.add_upload_photos, R.drawable.ic_photo_library),
-    UploadFiles(R.string.add_upload_files, R.drawable.ic_upload_file),
-    ImportLoom(R.string.add_import_loom, R.drawable.ic_download),
+    Record(R.string.add_record, CapIcons.Record),
+    OpenLink(R.string.add_open_link, CapIcons.Link),
+    NewFolder(R.string.add_new_folder, CapIcons.FolderAdd),
+    UploadPhotos(R.string.add_upload_photos, CapIcons.Image),
+    UploadFiles(R.string.add_upload_files, CapIcons.Upload),
+    ImportLoom(R.string.add_import_loom, CapIcons.Download),
 }
 
 @Composable
@@ -46,12 +47,12 @@ fun AddMenu(
             onClick = { expanded = true },
             modifier = modifier.fillMaxWidth().semantics { contentDescription = label },
         ) {
-            Icon(painterResource(R.drawable.ic_add), contentDescription = null)
+            Icon(painterResource(CapIcons.Add), contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text(label, style = CapType.control)
         }
     } else {
-        CapIconButton(R.drawable.ic_add, label, onClick = { expanded = true }, modifier = modifier)
+        CapIconButton(CapIcons.Add, label, onClick = { expanded = true }, modifier = modifier)
     }
     if (!expanded) return
     LibrarySheet(title = label, onDismiss = { expanded = false }) {

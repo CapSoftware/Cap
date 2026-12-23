@@ -3,10 +3,8 @@ package so.cap.mobile.features.studio
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector4D
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.TwoWayConverter
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -48,10 +46,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -77,9 +73,11 @@ import so.cap.kit.HideSnapping
 import so.cap.kit.StudioFrame
 import so.cap.kit.StudioRect
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 /**
  * A finger on a hidden area. The box follows the finger exactly, and a spring pulls it the last bit
@@ -143,7 +141,7 @@ private class HideDrag(
                 snapped.right - next.right,
                 snapped.bottom - next.bottom,
             )
-        scope.launch { pull.animateTo(wanted, spring(stiffness = PULL_STIFFNESS)) }
+        scope.launch { pull.animateTo(wanted, CapMotion.snappy()) }
     }
 
     private fun caught(free: HideBox, snapped: HideBox): Int =
@@ -166,7 +164,7 @@ private class HideDrag(
                 end.bottom - free.bottom,
             )
         settling = scope.launch {
-            pull.animateTo(wanted, spring(stiffness = PULL_STIFFNESS))
+            pull.animateTo(wanted, CapMotion.snappy())
             finish()
         }
     }
@@ -192,8 +190,6 @@ private class HideDrag(
     }
 
     private companion object {
-        const val PULL_STIFFNESS = 900f
-
         // Times the snapping distance: 24 dp, about a line of body text.
         const val THINNEST = 3.0
 
@@ -228,7 +224,7 @@ internal fun HideStage(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberCapHaptics()
     val scope = rememberCoroutineScope()
     val display = frame.display
     val snap = with(density) { SNAP.toPx() }
@@ -239,7 +235,7 @@ internal fun HideStage(
                 scope,
                 Offset((snap / display.width).toFloat(), (snap / display.height).toFloat()),
             ) {
-                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                haptics.detent()
             }
         }
     val visible = hide.areas.mapNotNull { area -> hide.shown(area)?.let { area to it } }
@@ -287,7 +283,7 @@ internal fun HideStage(
                         awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
                     if (moved == null) {
                         if (currentEvent.changes.any { it.pressed }) return@awaitEachGesture
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        haptics.detent()
                         val line = HideSnapping.line(x, y, hide.lines, TAP.toPx() / display.height)
                         when {
                             held != null -> hide.select(held.first.id)
@@ -350,7 +346,7 @@ private fun TextHints(hide: HideModel, display: StudioRect, shown: Boolean) {
     val strength by
         animateFloatAsState(
             if (shown) 1f else 0f,
-            CapMotion.colour(),
+            CapMotion.fade(),
             label = "text that can be hidden",
         )
     val colour = CapTheme.colors.focus
@@ -383,13 +379,13 @@ private fun HiddenOutline(
     val handles by
         animateFloatAsState(
             if (selected) 1f else 0f,
-            spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+            CapMotion.bouncy(),
             label = "corner handles",
         )
     val line by
         animateFloatAsState(
             if (quiet) 0f else if (selected) 1f else 0.6f,
-            CapMotion.colour(),
+            CapMotion.fade(),
             label = "outline",
         )
     val colour = CapTheme.colors.focus
@@ -445,7 +441,7 @@ private fun RemoveButton(
             Modifier.size(34.dp).background(CapTheme.colors.tray, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(painterResource(R.drawable.ic_delete), null, Modifier.size(18.dp), Color.White)
+            Icon(painterResource(CapIcons.Delete), null, Modifier.size(18.dp), Color.White)
         }
     }
 }
@@ -550,7 +546,7 @@ private fun BoxScope.HideStatus(editor: StudioEditorModel, hide: HideModel) {
         notice(hide),
         Modifier.align(Alignment.TopCenter).padding(8.dp),
         transitionSpec = {
-            fadeIn(CapMotion.colour()) togetherWith fadeOut(CapMotion.colour())
+            fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade())
         },
         contentAlignment = Alignment.Center,
         contentKey = { it?.javaClass },

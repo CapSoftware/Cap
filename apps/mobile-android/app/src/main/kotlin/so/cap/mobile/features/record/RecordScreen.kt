@@ -7,6 +7,7 @@ import android.provider.Settings
 import android.view.Surface
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.ReportDrawn
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -90,6 +91,7 @@ import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.permissions.PermissionContextSheet
@@ -183,6 +185,7 @@ internal fun RecordScreen(
             value = settings.recordingDefaults() to capture.selection()
         }
     val (defaults, selection) = initial ?: return
+    ReportDrawn()
     val countdown = remember(scope) { RecordingCountdown(scope) }
     val cancelCountdown: () -> Unit = {
         countdown.cancel()
@@ -491,7 +494,7 @@ internal fun RecordScreen(
                 } else {
                     session.toasts.show(
                         resources.getString(R.string.screenshot_import_failed),
-                        R.drawable.ic_warning,
+                        CapIcons.Warning,
                         Toast.Style.Error,
                     )
                 }
@@ -1286,10 +1289,10 @@ private fun Controls(
                                 .clickable(role = Role.Button, onClick = overlay.onTurnOnOverlay),
                         color = CapTheme.colors.link,
                         leading = {
-                            RecorderIcon(R.drawable.ic_picture_in_picture_alt, CapTheme.colors.link)
+                            RecorderIcon(CapIcons.PictureInPicture, CapTheme.colors.link)
                         },
                         trailing = {
-                            RecorderIcon(R.drawable.ic_cap_chevron_right, CapTheme.colors.link)
+                            RecorderIcon(CapIcons.ChevronRight, CapTheme.colors.link)
                         },
                     )
                     RecorderDivider()
@@ -1323,7 +1326,7 @@ private fun RecordingSource(mode: RecordMode, onChoose: (RecordMode) -> Unit) {
                     expanded = true
                 },
             leading = {
-                RecorderIcon(if (camera) R.drawable.ic_photo_camera else R.drawable.ic_smartphone)
+                RecorderIcon(if (camera) CapIcons.PhotoCamera else CapIcons.Phone)
             },
         ) {
             Row(
@@ -1331,7 +1334,7 @@ private fun RecordingSource(mode: RecordMode, onChoose: (RecordMode) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(selected, style = CapType.control, color = colors.link)
-                RecorderIcon(R.drawable.ic_cap_chevron_down, colors.link)
+                RecorderIcon(CapIcons.ChevronDown, colors.link)
             }
         }
         DropdownMenu(
@@ -1379,7 +1382,7 @@ internal fun ModePicker(
                     style = CapType.control,
                     color = if (chosen) colors.link else colors.onCanvas,
                 )
-                if (chosen) RecorderIcon(R.drawable.ic_cap_check, colors.link)
+                if (chosen) RecorderIcon(CapIcons.Check, colors.link)
             }
         }
     }

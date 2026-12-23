@@ -10,14 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,25 +20,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.kit.HiddenArea
 import so.cap.kit.HideStyle
 import so.cap.kit.Rgb
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMediaTheme
+import so.cap.mobile.designsystem.CapMenu
+import so.cap.mobile.designsystem.CapMenuItem
+import so.cap.mobile.designsystem.CapSegmented
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.monospacedDigit
 
 @Composable
 internal fun hideStyleLabel(style: HideStyle): String =
@@ -60,73 +55,46 @@ internal fun hideStyleLabel(style: HideStyle): String =
 /** One row under the video: what to do first, then how the picked area looks and when it is on. */
 @Composable
 internal fun HideRow(editor: StudioEditorModel, hide: HideModel, modifier: Modifier = Modifier) {
-    val area = hide.current
-    Box(modifier.heightIn(min = 72.dp), contentAlignment = Alignment.CenterStart) {
-        if (area == null) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    stringResource(
-                        if (hide.areas.isEmpty()) R.string.hide_hint else R.string.hide_hint_more
-                    ),
-                    style = CapType.bodyText,
-                    color = Color.White,
-                )
-                Text(
-                    stringResource(R.string.hide_for_good),
-                    style = CapType.secondary,
-                    color = CapTheme.colors.onCanvasSecondary,
-                )
-            }
-            return@Box
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            StylePicker(area, { hide.restyle(area.id, it) }, Modifier.weight(1f))
-            if (area.style == HideStyle.SOLID) ColourButton(area) { hide.recolour(area.id, it) }
-            WhenButton(editor, hide, area)
+    CapMediaTheme {
+        val area = hide.current
+        Box(modifier.heightIn(min = 72.dp), contentAlignment = Alignment.CenterStart) {
+            if (area == null) HideHint(hide.areas.isEmpty())
+            else
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CapSegmented(
+                        HideStyle.entries,
+                        area.style,
+                        { hide.restyle(area.id, it) },
+                        Modifier.weight(1f).testTag("hide-style"),
+                        role = Role.RadioButton,
+                    ) {
+                        hideStyleLabel(it)
+                    }
+                    if (area.style == HideStyle.SOLID)
+                        ColourButton(area) { hide.recolour(area.id, it) }
+                    WhenButton(editor, hide, area)
+                }
         }
     }
 }
 
 @Composable
-private fun StylePicker(
-    area: HiddenArea,
-    onPick: (HideStyle) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val haptics = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(CapTheme.controlRadius)
-    Row(
-        modifier.clip(shape).background(CapTheme.colors.viewer).padding(4.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        for (style in HideStyle.entries) {
-            val picked = style == area.style
-            Box(
-                Modifier.weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (picked) CapTheme.colors.selectedTray else Color.Transparent)
-                    .selectable(picked, role = Role.RadioButton) {
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        onPick(style)
-                    }
-                    .testTag("hide-style-" + style.name.lowercase()),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    hideStyleLabel(style),
-                    Modifier.padding(horizontal = 4.dp),
-                    style = CapType.control,
-                    color = if (picked) Color.White else CapTheme.colors.onCanvasSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+private fun HideHint(first: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            stringResource(if (first) R.string.hide_hint else R.string.hide_hint_more),
+            style = CapType.control,
+            color = CapTheme.colors.onCanvas,
+        )
+        Text(
+            stringResource(R.string.hide_for_good),
+            style = CapType.secondary,
+            color = CapTheme.colors.onCanvasSecondary,
+        )
     }
 }
 
@@ -159,19 +127,18 @@ private fun WhenButton(editor: StudioEditorModel, hide: HideModel, area: HiddenA
     var open by remember { mutableStateOf(false) }
     val from = CapFormat.timestamp(editor.timeline.outputTime(area.start))
     val to = CapFormat.timestamp(editor.timeline.outputTime(area.end))
-    val label = stringResource(R.string.hide_when)
     Box {
-        IconButton(
-            onClick = { open = true },
-            Modifier.size(48.dp).semantics { contentDescription = label }.testTag("hide-when"),
-        ) {
-            Icon(painterResource(R.drawable.ic_schedule), null, Modifier.size(24.dp), Color.White)
-        }
-        DropdownMenu(open, { open = false }, containerColor = CapTheme.colors.selectedTray) {
+        CapIconButton(
+            CapIcons.Clock,
+            stringResource(R.string.hide_when),
+            { open = true },
+            Modifier.testTag("hide-when"),
+        )
+        CapMenu(open, { open = false }) {
             Text(
                 stringResource(R.string.hide_range, from, to),
-                Modifier.padding(horizontal = 16.dp, vertical = 8.dp).widthIn(min = 140.dp),
-                style = CapType.secondary,
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                style = CapType.secondary.monospacedDigit(),
                 color = CapTheme.colors.onCanvasSecondary,
             )
             for ((text, act) in
@@ -180,9 +147,9 @@ private fun WhenButton(editor: StudioEditorModel, hide: HideModel, area: HiddenA
                     R.string.hide_until_here to hide::endHere,
                     R.string.hide_throughout to hide::hideThroughout,
                 )) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(text), style = CapType.bodyText) },
-                    onClick = {
+                CapMenuItem(
+                    stringResource(text),
+                    {
                         open = false
                         act(area.id)
                     },

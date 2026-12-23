@@ -11,41 +11,49 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import so.cap.kit.RecordingUploads
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
+import so.cap.mobile.app.Notifications
 
 class RecordingUploadWorker(context: Context, parameters: WorkerParameters) :
     CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        val uploads = (applicationContext as CapApplication).services.recordingUploads
+        val services = (applicationContext as CapApplication).services
+        val uploads = services.recordingUploads
+        withContext(Dispatchers.Main) { services.recordingCoordinator.start() }
         return upload(promote = { setForeground(getForegroundInfo()) }) {
             uploads.resumeAll()
             uploads.awaitNoUnfinishedJobs()
+            services.refreshLatestCaps()
         }
     }
 
-    override suspend fun getForegroundInfo(): ForegroundInfo =
-        ForegroundInfo(
-            NOTIFICATION_ID,
-            (applicationContext as CapApplication)
-                .services
-                .notifications
-                .upload(
-                    applicationContext.getString(R.string.recording_upload_title),
-                    LiveKind.Recording,
-                    LiveState(LivePhase.Finishing),
-                    stale = false,
-                ),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val notifications = (applicationContext as CapApplication).services.notifications
+        val starting =
+            notifications.upload(
+                applicationContext.getString(R.string.recording_upload_title),
+                LiveKind.Recording,
+                LiveState(LivePhase.Finishing),
+                stale = false,
+            )
+        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        return if (ScreenRecordingService.isCapturing()) {
+            ForegroundInfo(QUIET_NOTIFICATION, starting, type)
+        } else {
+            ForegroundInfo(Notifications.CAPTURE, notifications.upload ?: starting, type)
+        }
+    }
 
     companion object {
         private const val WORK_NAME = "recording-uploads"
-        private const val NOTIFICATION_ID = 2
+        private const val QUIET_NOTIFICATION = 2
 
         internal suspend fun upload(
             promote: suspend () -> Unit,
