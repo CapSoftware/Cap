@@ -3339,15 +3339,14 @@ pub fn write_caption_edit_to_source(
         return;
     };
 
-    if !source.words.is_empty() && track_id != source_id {
-        if track_text != caption_text_from_words(&track_segment.words) {
-            // Two pieces can show the very same source word. Editing its source
-            // would change both captions and split the transcript's cut target.
-            let piece = &mut project.timeline.as_mut().unwrap().caption_segments[index];
-            piece.words =
-                sync_caption_words_with_text(&track_text, &piece.words, track_start, track_end);
-            piece.piece_text = Some(track_text);
-        }
+    let split_transcript = !source.words.is_empty() && track_id != source_id;
+    if split_transcript && track_text != caption_text_from_words(&track_segment.words) {
+        // Two pieces can show the very same source word. Editing its source
+        // would change both captions and split the transcript's cut target.
+        let piece = &mut project.timeline.as_mut().unwrap().caption_segments[index];
+        piece.words =
+            sync_caption_words_with_text(&track_text, &piece.words, track_start, track_end);
+        piece.piece_text = Some(track_text);
         return;
     }
 
@@ -3380,7 +3379,7 @@ pub fn write_caption_edit_to_source(
                 (source.start, source.end) = (start, end);
             }
         }
-    } else {
+    } else if !split_transcript {
         let source_range = Some((f64::from(source.start), f64::from(source.end)));
         let map = |time| {
             map_edited_time_to_piece(time, timeline, recording_durations, source_range, None)
@@ -3414,6 +3413,9 @@ pub fn write_caption_edit_to_source(
                 recording_durations,
             );
         }
+    }
+    if split_transcript {
+        return;
     }
     source.text = track_text;
     if !is_manual_caption(source) {
