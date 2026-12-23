@@ -57,7 +57,8 @@ class ImageRequestInterceptorTest {
         api: CapApi = api(cap),
     ): OkHttpClient {
         return imageHttpClient(
-                ImageRequestInterceptor(environment(cap), maxDownloadBytes, api::mediaHeaders)
+                OkHttpClient(),
+                ImageRequestInterceptor(environment(cap), maxDownloadBytes, api::mediaHeaders),
             )
             .newBuilder()
             .sslSocketFactory(certificate.context.socketFactory, certificate.trustManager)

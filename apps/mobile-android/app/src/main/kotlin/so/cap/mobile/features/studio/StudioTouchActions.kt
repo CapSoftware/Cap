@@ -44,3 +44,10 @@ class StudioTouchActions(private val model: StudioEditorModel) : StageTouch {
     private fun adjust(edit: (StudioProject) -> StudioProject) =
         model.adjustShown(edit(model.shown))
 }
+
+/**
+ * While a shape is being chosen the picture can still be framed for it, but nothing is selected.
+ */
+internal class FramingTouch(private val touch: StageTouch) : StageTouch by touch {
+    override fun tap(target: StageTarget, x: Double, y: Double) = Unit
+}

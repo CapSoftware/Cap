@@ -29,11 +29,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
@@ -86,6 +89,7 @@ internal class WordsStyle(
     val line = with(density) { 36.sp.toPx() }
     private val size = with(density) { 22.sp.toPx() }
     private val small = with(density) { 14.sp.toPx() }
+    val pauseRoom = small / 2
     private val second = with(density) { 118.dp.toPx() } * density.fontScale
     private val shortest = with(density) { 8.dp.toPx() }
     val spacing = with(density) { 20.dp.toPx() }
@@ -118,7 +122,7 @@ internal class WordsStyle(
             val token = page.tokens[index]
             when (token.kind) {
                 PageToken.Kind.WORD -> words.measureText(labels[index])
-                PageToken.Kind.PAUSE -> pauses.measureText(labels[index]) + small / 2
+                PageToken.Kind.PAUSE -> pauses.measureText(labels[index]) + pauseRoom
                 PageToken.Kind.SPEECH -> (token.duration * second).toFloat().coerceAtLeast(shortest)
             }
         }
@@ -143,6 +147,11 @@ internal class WordsView(
                 ?.flows
                 ?.get(index) ?: WordFlow.lay(page.tokens, paragraph, gone, widths, style.metrics)
         }
+
+    /** How wide the text of a token is, without measuring it again for every frame. */
+    fun natural(token: Int) =
+        if (page.tokens[token].kind == PageToken.Kind.PAUSE) widths[token] - style.pauseRoom
+        else widths[token]
 
     fun with(gone: BooleanArray) = WordsView(page, gone, style, labels, widths, this)
 
@@ -543,8 +552,7 @@ private fun Paragraph(
                     bands.lastOrNull()?.takeIf { selection!!.last in paragraph }
             }
         }
-    val wordPaint = remember(style) { style.words() }
-    val pausePaint = remember(style) { style.pauses() }
+    val ink = remember(style) { WordsInk(style) }
     val text = remember(view.page, paragraph) { view.page.text(paragraph) }
     val cutLabel = stringResource(R.string.words_cut_paragraph)
     val restoreLabel = stringResource(R.string.words_restore)
@@ -583,45 +591,60 @@ private fun Paragraph(
                 val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
                 layout(placeable.width, height) { placeable.place(0, 0) }
             }
-            .drawBehind {
-                drawContext.canvas.nativeCanvas.save()
-                drawContext.canvas.nativeCanvas.translate(margin, 0f)
+            .drawWithContent {
                 val moving = motion.from != null
                 if (!moving) {
-                    here?.let { token ->
-                        val box = motion.to.flow.box(token)
-                        if (
-                            box != null &&
-                                !box.cut &&
-                                picked.isEmpty() &&
-                                motion.to.view.page.tokens[token].kind != PageToken.Kind.SPEECH
-                        ) {
-                            band(FlowBand(box.line, box.left, box.right), style.line, colors.now)
+                    translate(margin) {
+                        here?.let { token ->
+                            val box = motion.to.flow.box(token)
+                            if (
+                                box != null &&
+                                    !box.cut &&
+                                    picked.isEmpty() &&
+                                    motion.to.view.page.tokens[token].kind != PageToken.Kind.SPEECH
+                            ) {
+                                band(
+                                    FlowBand(box.line, box.left, box.right),
+                                    style.line,
+                                    colors.now,
+                                )
+                            }
+                        }
+                        found.forEach { (band, strong) ->
+                            band(band, style.line, if (strong) colors.mark else colors.found)
+                        }
+                        picked.forEach { band(it, style.line, colors.picked) }
+                    }
+                }
+                drawContent()
+                if (!moving) {
+                    translate(margin) {
+                        ends.first?.let {
+                            handle(it.left, it.line * style.line + 2.dp.toPx(), colors)
+                        }
+                        ends.second?.let {
+                            handle(it.right, (it.line + 1) * style.line - 2.dp.toPx(), colors)
+                        }
+                        here?.let {
+                            hand(it, motion.to.flow, motion.to.view.page, editor, style, colors)
                         }
                     }
-                    found.forEach { (band, strong) ->
-                        band(band, style.line, if (strong) colors.mark else colors.found)
-                    }
-                    picked.forEach { band(it, style.line, colors.picked) }
                 }
-                val strong = found.filter { it.second }.map { it.first }
-                words(motion, style, wordPaint, pausePaint, colors) { box ->
-                    when {
-                        strong.any { it.covers(box) } -> DARK_ON_FOUND
-                        picked.any { it.covers(box) } -> colors.text
-                        else -> null
-                    }
-                }
-                if (!moving) {
-                    ends.first?.let { handle(it.left, it.line * style.line + 2.dp.toPx(), colors) }
-                    ends.second?.let {
-                        handle(it.right, (it.line + 1) * style.line - 2.dp.toPx(), colors)
-                    }
-                    here?.let {
-                        hand(it, motion.to.flow, motion.to.view.page, editor, style, colors)
+            }
+            // The words have a layer of their own, so the hand moves over them without them being
+            // drawn again.
+            .graphicsLayer {}
+            .drawBehind {
+                translate(margin) {
+                    val strong = found.filter { it.second }.map { it.first }
+                    words(motion, ink, colors) { box ->
+                        when {
+                            strong.any { it.covers(box) } -> DARK_ON_FOUND
+                            picked.any { it.covers(box) } -> colors.text
+                            else -> null
+                        }
                     }
                 }
-                drawContext.canvas.nativeCanvas.restore()
             }
     )
 }
@@ -672,72 +695,67 @@ private fun DrawScope.hand(
     )
 }
 
+private class WordsInk(val style: WordsStyle) {
+    private val words = style.words()
+    private val pauses = style.pauses()
+
+    fun paint(token: PageToken) = if (token.kind == PageToken.Kind.PAUSE) pauses else words
+}
+
 private fun DrawScope.words(
     motion: ParagraphMotion,
-    style: WordsStyle,
-    wordPaint: TextPaint,
-    pausePaint: TextPaint,
+    ink: WordsInk,
     colors: WordsColors,
     tint: (FlowBox) -> Color?,
 ) {
     val from = motion.from
     val to = motion.to
+    val view = to.view
     val progress = if (from == null) 1f else motion.progress.value
-    val page = to.view.page
-    val labels = to.view.labels
     for ((index, box) in to.flow.boxes.withIndex()) {
-        val before = from?.flow?.box(box.tokens.first)
+        val token = box.tokens.first
+        val before = from?.flow?.box(token)
         if (box.cut) {
             val known = from == null || (before?.cut == true && before.tokens == box.tokens)
-            mark(box, style, colors.mark, if (known) 1f else progress)
+            mark(box, ink.style, colors.mark, if (known) 1f else progress)
             if (from == null) continue
-            for (token in box.tokens) {
-                val old = from.flow.box(token)?.takeUnless { it.cut } ?: continue
-                val left = old.left + (box.middle - old.left) * progress
+            for (gone in box.tokens) {
+                val old = from.flow.box(gone)?.takeUnless { it.cut } ?: continue
                 word(
-                    page.tokens[token],
-                    labels[token],
-                    old.copy(left = left),
-                    style,
-                    if (page.tokens[token].kind == PageToken.Kind.PAUSE) pausePaint else wordPaint,
+                    view,
+                    gone,
+                    old.copy(left = old.left + (box.middle - old.left) * progress),
+                    ink,
                     colors,
-                    null,
                     alpha = (1 - progress * 1.4f).coerceAtLeast(0f),
                     squeeze = 1 - progress,
                 )
             }
             continue
         }
-        val token = page.tokens[box.tokens.first]
-        val text = labels[box.tokens.first]
-        val paint = if (token.kind == PageToken.Kind.PAUSE) pausePaint else wordPaint
         when {
-            before == null -> word(token, text, box, style, paint, colors, tint(box))
+            before == null -> word(view, token, box, ink, colors, tint(box))
             before.cut ->
                 word(
+                    view,
                     token,
-                    text,
                     box.copy(left = before.middle + (box.left - before.middle) * progress),
-                    style,
-                    paint,
+                    ink,
                     colors,
-                    null,
                     alpha = progress,
                     squeeze = progress,
                 )
             before.line != box.line && progress < LEAVE ->
-                word(token, text, before, style, paint, colors, null, 1 - progress / LEAVE)
+                word(view, token, before, ink, colors, alpha = 1 - progress / LEAVE)
             before.line != box.line && progress < ARRIVE -> Unit
             else ->
                 word(
+                    view,
                     token,
-                    text,
                     box.copy(left = box.left + motion.shifts[index] * (1 - progress)),
-                    style,
-                    paint,
+                    ink,
                     colors,
-                    null,
-                    if (before.line == box.line) 1f else (progress - ARRIVE) / (1 - ARRIVE),
+                    alpha = if (before.line == box.line) 1f else (progress - ARRIVE) / (1 - ARRIVE),
                 )
         }
     }
@@ -757,17 +775,18 @@ private fun DrawScope.mark(box: FlowBox, style: WordsStyle, color: Color, alpha:
 }
 
 private fun DrawScope.word(
-    token: PageToken,
-    text: String,
+    view: WordsView,
+    index: Int,
     box: FlowBox,
-    style: WordsStyle,
-    paint: TextPaint,
+    ink: WordsInk,
     colors: WordsColors,
-    tint: Color?,
+    tint: Color? = null,
     alpha: Float = 1f,
     squeeze: Float = 1f,
 ) {
     if (alpha <= 0f || squeeze <= 0f) return
+    val style = ink.style
+    val token = view.page.tokens[index]
     val top = box.line * style.line
     if (token.kind == PageToken.Kind.SPEECH) {
         val height = style.line * 0.28f
@@ -780,9 +799,11 @@ private fun DrawScope.word(
         return
     }
     val pause = token.kind == PageToken.Kind.PAUSE
+    val text = view.labels[index]
+    val paint = ink.paint(token)
     val base = tint ?: if (pause) colors.quiet else colors.text
     paint.color = base.copy(alpha = alpha).toArgb()
-    val natural = paint.measureText(text)
+    val natural = view.natural(index)
     val room = if (natural > box.width && natural > 0f) box.width / natural else 1f
     paint.textScaleX = (squeeze * room).coerceAtLeast(0.01f)
     drawContext.canvas.nativeCanvas.drawTextRun(

@@ -5,7 +5,9 @@ import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -47,9 +49,11 @@ class CapApi(
     private val userAgent: String,
     private val credentials: () -> CredentialSnapshot?,
     private val onUnauthorized: (CredentialSnapshot) -> Unit = {},
+    http: Lazy<OkHttpClient> = lazy { OkHttpClient() },
 ) {
-    private val client =
-        OkHttpClient.Builder()
+    private val client by lazy {
+        http.value
+            .newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
@@ -69,6 +73,12 @@ class CapApi(
                 }
             }
             .build()
+    }
+
+    /** Builds the client, which loads the trusted certificates. Call it off the main thread. */
+    fun prepare() {
+        client
+    }
 
     private val videoAccessTokens = mutableMapOf<CapId, CapUnlock>()
 
@@ -139,10 +149,12 @@ class CapApi(
 
     internal suspend inline fun <reified Response> fetch(request: ApiRequest): Response {
         val body = send(request)
-        return try {
-            CapJson.json.decodeFromString(serializer<Response>(), body)
-        } catch (error: IllegalArgumentException) {
-            throw CapApiException(CapApiError.InvalidResponse, error)
+        return withContext(Dispatchers.Default) {
+            try {
+                CapJson.json.decodeFromString(serializer<Response>(), body)
+            } catch (error: IllegalArgumentException) {
+                throw CapApiException(CapApiError.InvalidResponse, error)
+            }
         }
     }
 

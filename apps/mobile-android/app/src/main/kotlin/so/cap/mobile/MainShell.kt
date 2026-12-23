@@ -61,6 +61,7 @@ import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.designsystem.CapColorTokens
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapNavMotion
@@ -212,6 +213,7 @@ fun MainShell(
     }
 
     val afterItem = recordings.afterItem()
+    val recorderInFront = top == Route.Main || top is Route.Record
     val inLibrary = backStack.canSplitLibrary()
     val twoPane = isLargeWindow() && inLibrary
     var libraryOrganization by rememberSaveable { mutableStateOf(session.organizationId) }
@@ -224,15 +226,12 @@ fun MainShell(
     val waitingForInput = loomSheetOpen || session.folderDraft != null
     val surface by surfaces.state.collectAsState()
     val screenRecording by ScreenRecordingService.current.collectAsState()
-    val capturing by remember(surfaces) { derivedStateOf { surface.active != null } }
+    var recorderDark by remember { mutableStateOf(false) }
     val captureBlocksShare by
         remember(surfaces) {
             derivedStateOf { surface.blocksShare(screenRecording, studioRecording) }
         }
-    val darkBars =
-        CapTheme.isDark ||
-            editing ||
-            (afterItem == null && capturing && (top == Route.Main || top is Route.Record))
+    val darkBars = CapTheme.isDark || editing || (recorderDark && recorderInFront)
     val capInFront = top is Route.Cap && !twoPane && afterItem == null
     SystemBarIcons(
         darkStatusBar = darkBars || capInFront,
@@ -263,7 +262,14 @@ fun MainShell(
     val notificationPermissions = rememberRuntimePermissionRequester(firstRun)
     val askForNotifications = {
         if (!RuntimeAppPermission.Notifications.granted(context)) {
-            notificationPermissions.ask(RuntimeAppPermission.Notifications) {}
+            notificationPermissions.askOnce(RuntimeAppPermission.Notifications) {}
+        }
+    }
+    val dismissAfter = {
+        recordings.dismissAfter()
+        if (afterItem != null && afterItem.status !is RecentStatus.Failed) {
+            if (RuntimeAppPermission.Notifications.granted(context)) offerTile(context, firstRun)
+            askForNotifications()
         }
     }
     val leaveHome = {
@@ -356,6 +362,9 @@ fun MainShell(
                 entryProvider {
                     val recorder: @Composable (Route) -> Unit = { route ->
                         val current = backStack.lastOrNull() == route
+                        CapPageEdge(
+                            if (recorderDark) CapColorTokens.Midnight else CapTheme.colors.canvas
+                        )
                         RecordScreen(
                             session = session,
                             coordinator = recordings,
@@ -368,6 +377,7 @@ fun MainShell(
                             screenshotProjects = screenshotProjects,
                             surfaces = surfaces,
                             current = current,
+                            onDark = { recorderDark = it },
                             onOpenSettings = {
                                 if (backStack.lastOrNull() == route) {
                                     backStack.add(Route.Settings)
@@ -384,6 +394,7 @@ fun MainShell(
                             onOpenCap = { id -> backStack.add(Route.Cap(id)) },
                             failedRecordings = recordings.failedRecordings,
                             onOpenFailedRecording = recordings::openAfter,
+                            onCloseResult = dismissAfter,
                         )
                     }
                     entry<Route.Main> { recorder(it) }
@@ -566,16 +577,8 @@ fun MainShell(
                     }
                 },
         )
-        val dismissAfter = {
-            recordings.dismissAfter()
-            if (afterItem != null && afterItem.status !is RecentStatus.Failed) {
-                if (RuntimeAppPermission.Notifications.granted(context))
-                    offerTile(context, firstRun)
-                askForNotifications()
-            }
-        }
         AnimatedVisibility(
-            visible = afterItem != null && !editing,
+            visible = afterItem != null && !editing && !recorderInFront,
             enter = slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it },
             exit = slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it },
         ) {
