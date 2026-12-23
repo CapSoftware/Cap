@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
@@ -74,6 +75,7 @@ import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.analytics.AnalyticsScreen
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapDetailScreen
+import so.cap.mobile.features.cap.ViewerGeometry
 import so.cap.mobile.features.edit.EditorOutcome
 import so.cap.mobile.features.edit.EditorPoster
 import so.cap.mobile.features.edit.EditorScreen
@@ -439,7 +441,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Cap>(metadata = CapNavMotion.open) { route ->
-                        CapPageEdge(CapTheme.colors.viewer)
+                        CapEdge()
                         WhileShown(route, shown)
                         val model = capModels.model(route, session)
                         CapDetailScreen(
@@ -601,6 +603,23 @@ fun MainShell(
         }
         RuntimePermissionPrimeSheet(notificationPermissions)
     }
+}
+
+// The conversation sits beside the video on a wide page, and under it on any other.
+@Composable
+private fun CapEdge() {
+    val video = CapTheme.colors.viewer
+    val conversation = CapTheme.colors.canvas
+    val density = LocalDensity.current.density
+    val end =
+        remember(video, conversation, density) {
+            { page: IntSize ->
+                val width = page.width.toFloat()
+                val beside = ViewerGeometry.besideWidth(width, page.height.toFloat(), density)
+                if (beside > 0f) conversation else video
+            }
+        }
+    CapPageEdge(video, end)
 }
 
 @Composable
