@@ -1,5 +1,6 @@
 package so.cap.mobile.features.screenshot
 
+import kotlin.math.floor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -57,5 +58,28 @@ class ScreenshotGeometryTest {
         val imported =
             project.copy(insets = null, crop = ScreenshotRect(0.0, 300.0, 1080.0, 2100.0))
         assertNull(geometry(imported).punchHole(imported))
+    }
+
+    @Test
+    fun aFramedPictureKeepsItsPixelsAndStartsOnAWholeOne() {
+        for (padding in listOf(0.0, 7.0, 33.3)) for (crop in listOf(null, 999.0, 1080.0)) {
+            val framed =
+                project.copy(
+                    background = project.background.copy(padding = padding),
+                    crop = crop?.let { ScreenshotRect(0.0, 11.0, it, 1201.0) },
+                )
+            val exact = ScreenshotGeometry.exact(framed)
+
+            assertEquals(1.0, exact.scale, 0.0)
+            assertEquals(exact.display.x, floor(exact.display.x), 0.0)
+            assertEquals(exact.display.y, floor(exact.display.y), 0.0)
+            assertEquals(
+                exact.output.width - exact.display.width,
+                2 * exact.display.x,
+                1.0,
+            )
+        }
+        val bare = ScreenshotGeometry.exact(ScreenshotProject("bare", 1080, 2400))
+        assertEquals(StudioSize(1080.0, 2400.0), bare.output)
     }
 }
