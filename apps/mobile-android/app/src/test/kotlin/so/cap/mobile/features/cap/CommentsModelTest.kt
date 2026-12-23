@@ -327,17 +327,19 @@ class CommentsModelTest {
         assertNull(session.commentDrafts.read(model.id))
     }
 
-    private fun editable(edited: () -> Reply, deleted: () -> Reply = { json("{}") }) =
-        { request: RecordedRequest ->
-            when (request.method) {
-                "POST" -> edited()
-                "DELETE" -> deleted()
-                else ->
-                    serving(
-                        listOf(comment("c1", content = "Old", at = 5.0, author = "user_richie"))
-                    )(request)
-            }
+    private fun editable(
+        edited: () -> Reply,
+        deleted: () -> Reply = { json("""{"success":true}""") },
+    ) = { request: RecordedRequest ->
+        when (request.method) {
+            "POST" -> edited()
+            "DELETE" -> deleted()
+            else ->
+                serving(listOf(comment("c1", content = "Old", at = 5.0, author = "user_richie")))(
+                    request
+                )
         }
+    }
 
     @Test
     fun editingYourCommentReplacesItAndKeepsItsMoment() = runBlocking {
@@ -762,7 +764,7 @@ class CommentsModelTest {
         delete.join()
 
         assertFalse(delete.isCancelled)
-        assertEquals("Comment deleted", session.toasts.current.value?.message)
+        assertNull(session.toasts.current.value)
     }
 
     @Test
