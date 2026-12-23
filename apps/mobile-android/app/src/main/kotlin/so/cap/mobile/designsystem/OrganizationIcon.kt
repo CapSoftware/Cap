@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -12,9 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import so.cap.kit.SafeUrl
@@ -35,23 +33,22 @@ fun OrganizationIcon(
                 maxPixelSize = with(density) { size.toPx() }.roundToInt(),
             )
         }
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     RemoteImage(
         request = request,
         modifier =
             modifier.size(size).clip(RoundedCornerShape(size * 0.28f)).clearAndSetSemantics {},
     ) {
         Box(
-            modifier = Modifier.background(secondary.copy(alpha = 0.18f)),
+            modifier = Modifier.background(CapTheme.colors.quietFill),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = name.firstCharacter().uppercase(),
-                color = secondary,
+                color = CapTheme.colors.onCanvas,
                 style =
-                    TextStyle(
-                        fontSize = with(density) { (size * 0.48f).toSp() },
-                        fontWeight = FontWeight.Medium,
+                    CapType.label.copy(
+                        fontSize = with(density) { (size * 0.46f).toSp() },
+                        lineHeight = TextUnit.Unspecified,
                     ),
             )
         }

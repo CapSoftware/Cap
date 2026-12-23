@@ -23,29 +23,88 @@ class OverlayTest {
     }
 
     @Test
-    fun aDroppedBubbleSnapsToTheNearerEdge() {
+    fun aBubbleLetGoSettlesInTheNearestCorner() {
         assertEquals(
-            BubbleSpot(OverlaySide.LEFT, 0.5, 100.0),
-            BubbleLayout.snap(300, 1100, 200, phone),
+            BubbleSpot(OverlaySide.LEFT, 0.0, 100.0),
+            BubbleLayout.land(300.0, 700.0, 200.0, 0.0, 0.0, phone),
         )
         assertEquals(
-            BubbleSpot(OverlaySide.RIGHT, 0.5, 100.0),
-            BubbleLayout.snap(500, 1100, 200, phone),
+            BubbleSpot(OverlaySide.RIGHT, 1.0, 100.0),
+            BubbleLayout.land(500.0, 1500.0, 200.0, 0.0, 0.0, phone),
         )
     }
 
     @Test
-    fun aBubbleDraggedPastTheTopOrBottomIsHeldInside() {
-        assertEquals(0.0, BubbleLayout.snap(800, -400, 200, phone).along, 0.0)
-        assertEquals(1.0, BubbleLayout.snap(800, 5000, 200, phone).along, 0.0)
+    fun aThrownBubbleGoesWhereItWasThrownNotWhereItWasLetGo() {
+        assertEquals(
+            BubbleSpot(OverlaySide.LEFT, 0.0, 100.0),
+            BubbleLayout.land(800.0, 1500.0, 200.0, -2_500.0, -3_000.0, phone),
+        )
     }
 
     @Test
-    fun snappingAndPlacingAgainGivesTheSamePlace() {
-        val spot = BubbleLayout.snap(900, 1400, 200, phone)
-        val placed = BubbleLayout.place(spot, phone)
-        assertEquals(BubbleLayout.snap(placed.x, placed.y, placed.size, phone), spot)
-        assertEquals(1400, placed.y)
+    fun aDoubleTapGoesBetweenTheTwoSizes() {
+        val large = BubbleLayout.step(BubbleSpot.DEFAULT, phone)
+        assertEquals(BubbleSpot.LARGE, large.size, 0.0)
+        assertEquals(BubbleSpot.DEFAULT, BubbleLayout.step(large, phone))
+    }
+
+    @Test
+    fun aThrownDialGlidesAlongItsEdgeAndCrossesOnlyWhenThrownAcross() {
+        val gentle = DockLayout.land(900.0, 1000.0, 112, 0.0, 1_000.0, phone)
+        assertEquals(OverlaySide.RIGHT, gentle.side)
+        assertTrue(DockLayout.place(gentle, 112, phone).y in 1270..1290)
+        assertEquals(
+            OverlaySide.LEFT,
+            DockLayout.land(900.0, 1000.0, 112, -3_000.0, 0.0, phone).side,
+        )
+    }
+
+    @Test
+    fun aDialThrownPastTheEndStopsInsideTheArea() {
+        assertEquals(1.0, DockLayout.land(900.0, 2_000.0, 112, 0.0, 9_000.0, phone).along, 0.0)
+        assertEquals(0.0, DockLayout.land(900.0, 200.0, 112, 0.0, -9_000.0, phone).along, 0.0)
+    }
+
+    @Test
+    fun placingAndLandingAgainGivesTheSameDial() {
+        val placed = DockLayout.place(DockSpot(OverlaySide.LEFT, 0.4), 112, phone)
+        val again = DockLayout.land(placed.x.toDouble(), placed.y.toDouble(), 112, 0.0, 0.0, phone)
+        assertEquals(placed, DockLayout.place(again, 112, phone))
+    }
+
+    @Test
+    fun theDialMovesOffTheCameraBubble() {
+        val bubble = BubbleLayout.place(BubbleSpot(OverlaySide.RIGHT, 1.0, 116.0), phone).bounds
+        val wanted = DockLayout.place(DockSpot(OverlaySide.RIGHT, 0.95), 112, phone)
+        assertTrue(wanted.bounds.touches(bubble, 0))
+        val moved = DockLayout.place(DockSpot(OverlaySide.RIGHT, 0.95), 112, phone, bubble)
+        assertFalse(moved.bounds.touches(bubble, 16))
+        assertEquals(wanted.x, moved.x)
+    }
+
+    @Test
+    fun theDialStaysPutWhenTheBubbleIsOnTheOtherSide() {
+        val bubble = BubbleLayout.place(BubbleSpot(OverlaySide.LEFT, 1.0, 116.0), phone).bounds
+        val spot = DockSpot(OverlaySide.RIGHT, 1.0)
+        assertEquals(
+            DockLayout.place(spot, 112, phone),
+            DockLayout.place(spot, 112, phone, bubble),
+        )
+    }
+
+    @Test
+    fun aKeyboardTakesTheBottomOfTheAreaAndTheDialComesUp() {
+        val typing = phone.copy(bottom = 1_400)
+        val placed = DockLayout.place(DockSpot(OverlaySide.RIGHT, 1.0), 112, typing)
+        assertEquals(1_400 - 12 - 112, placed.y)
+    }
+
+    @Test
+    fun theCardOpensUpOnlyWhereItWouldNotFitBelow() {
+        assertFalse(DockLayout.opensUp(1_000, 112, 260, phone))
+        assertTrue(DockLayout.opensUp(2_150, 112, 260, phone))
+        assertFalse(DockLayout.opensUp(120, 112, 260, phone.copy(bottom = 300)))
     }
 
     @Test
@@ -53,7 +112,6 @@ class OverlayTest {
         val spot = BubbleSpot(OverlaySide.RIGHT, 0.5, 100.0)
         val placed = BubbleLayout.place(spot, landscape)
         assertEquals(OverlayPlacement(2300 - 24 - 200, 24 + (1080 - 48 - 200) / 2, 200), placed)
-        assertEquals(spot, BubbleLayout.snap(placed.x, placed.y, placed.size, landscape))
     }
 
     @Test
@@ -72,39 +130,6 @@ class OverlayTest {
         assertEquals(BubbleSpot.MIN_SIZE, BubbleLayout.resize(spot, 0.1, phone).size, 0.0)
         assertEquals(BubbleSpot.MAX_SIZE, BubbleLayout.resize(spot, 9.0, phone).size, 0.0)
         assertEquals(0.3, BubbleLayout.resize(spot, 1.5, phone).along, 0.0)
-    }
-
-    @Test
-    fun theControlsSitBesideTheBubbleTowardsTheMiddle() {
-        val right = BubbleLayout.place(BubbleSpot(OverlaySide.RIGHT, 0.5, 100.0), phone)
-        val spot = BubbleSpot(OverlaySide.RIGHT, 0.5, 100.0)
-        assertEquals(
-            right.x - 16 - 300 to right.y + (200 - 96) / 2,
-            BubbleLayout.controls(right, spot, 300, 96, phone),
-        )
-        val leftSpot = BubbleSpot(OverlaySide.LEFT, 0.5, 100.0)
-        val left = BubbleLayout.place(leftSpot, phone)
-        assertEquals(
-            left.x + left.size + 16 to left.y + (200 - 96) / 2,
-            BubbleLayout.controls(left, leftSpot, 300, 96, phone),
-        )
-    }
-
-    @Test
-    fun withoutABubbleTheControlsHugTheEdge() {
-        val spot = BubbleSpot(OverlaySide.LEFT, 1.0, 100.0)
-        assertEquals(0 to 2300 - 24 - 96, BubbleLayout.controls(null, spot, 48, 96, phone))
-        val right = spot.copy(side = OverlaySide.RIGHT, along = 0.0)
-        assertEquals(1080 - 48 to 124, BubbleLayout.controls(null, right, 48, 96, phone))
-    }
-
-    @Test
-    fun controlsThatWouldLeaveTheScreenAreHeldInside() {
-        val cover = OverlayArea(0, 0, 400, 600, 2.0)
-        val spot = BubbleSpot(OverlaySide.RIGHT, 0.5, 100.0)
-        val bubble = BubbleLayout.place(spot, cover)
-        val (x, _) = BubbleLayout.controls(bubble, spot, 300, 96, cover)
-        assertEquals(0, x)
     }
 
     @Test
@@ -182,5 +207,20 @@ class OverlayTest {
     fun onAndroid10ACutoutOnTheLeftInLandscapeIsLeftOut() {
         val area = BubbleLayout.legacyArea(2028, 1080, 120, 0, statusBar = 66, density = 2.75)
         assertEquals(OverlayArea(120, 66, 2148, 1080, 2.75), area)
+    }
+
+    @Test
+    fun theKeyboardLiftsOnlyWhatItWouldCover() {
+        val open = OverlayArea(0, 100, 1080, 2300, 2.0, keyboardTop = 1500)
+        val shut = open.copy(keyboardTop = 2300)
+        val high = DockSpot(OverlaySide.RIGHT, 0.3)
+
+        assertEquals(DockLayout.place(high, 112, shut), DockLayout.place(high, 112, open))
+        assertEquals(
+            1500 - 12 - 112,
+            DockLayout.place(DockSpot(OverlaySide.RIGHT, 1.0), 112, open).y,
+        )
+        val bubble = BubbleLayout.place(BubbleSpot(OverlaySide.LEFT, 1.0, 116.0), open)
+        assertEquals(1500 - 24, bubble.y + bubble.size)
     }
 }
