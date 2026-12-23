@@ -218,7 +218,7 @@ class StudioEditorModel(
             if (outputTime < settled || outputTime > range.end - (settled - range.start))
                 seek(settled)
         } else if (outputTime < range.start) seek(range.start)
-        else if (outputTime >= range.end)
+        else if (outputTime > range.end)
             seek(if (isPlaying) range.start else maxOf(range.start, range.end - FRAME))
     }
 

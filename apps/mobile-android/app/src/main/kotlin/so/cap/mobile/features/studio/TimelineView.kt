@@ -5,6 +5,7 @@ import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.DecayAnimationSpec
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -403,9 +404,9 @@ internal class TimelineView(
 
     private suspend fun play() {
         val running = PlaybackClock(time)
-        var last = withFrameNanos { it }
+        var last = withInfiniteAnimationFrameNanos { it }
         while (true) {
-            withFrameNanos { now ->
+            withInfiniteAnimationFrameNanos { now ->
                 time = running.advance((now - last) / 1e9, model.outputTime, duration)
                 last = now
             }

@@ -108,12 +108,12 @@ class StudioTimelineTest {
         val handle = bounds("Trim start")
         timeline().performTouchInput {
             down(handle.center)
-            repeat(10) { moveBy(Offset(scale * 0.15f, 0f), delayMillis = 32) }
+            repeat(10) { moveBy(Offset(scale * 0.2f, 0f), delayMillis = 32) }
             up()
         }
         compose.runOnIdle {
             assertEquals(8.0, model.timeline.clips[0].end, 0.001)
-            assertEquals(9.5, model.timeline.clips[1].start, 0.3)
+            assertEquals(10.0, model.timeline.clips[1].start, 0.3)
             assertFalse(model.isTrimming)
         }
         compose

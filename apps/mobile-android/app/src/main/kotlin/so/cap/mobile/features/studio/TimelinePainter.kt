@@ -13,6 +13,7 @@ import androidx.collection.MutableIntObjectMap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.withClip
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -123,6 +124,7 @@ internal class TimelinePainter(
         val end = view.spans.lastOrNull()?.end ?: return
         val step = ruler.step
         val middle = RULER_MIDDLE * d
+        val hand = (HEAD + HEAD_GROWN * view.clock.value) * d
         var index = ruler.first(view.timeAt(0f))
         while (true) {
             val at = index * step
@@ -130,19 +132,25 @@ internal class TimelinePainter(
             val x = view.position(at)
             if (x > view.width + LABEL_SPACING * d) break
             val label = timeLabel(at, step)
+            val half = small.measureText(label) / 2
             small.color = dim
-            small.alpha = (255 * shown).toInt()
-            canvas.drawText(label, x - small.measureText(label) / 2, middle + smallDrop, small)
+            small.alpha = (255 * shown * besideHand(x, half, hand)).toInt()
+            canvas.drawText(label, x - half, middle + smallDrop, small)
             fill.color = dim
-            fill.alpha = (110 * shown).toInt()
             for (mark in 1 until ruler.marks) {
                 val between = at + step * mark / ruler.marks
                 if (between > end) break
-                canvas.drawCircle(view.position(between), middle, d, fill)
+                val spot = view.position(between)
+                fill.alpha = (110 * shown * besideHand(spot, d, hand)).toInt()
+                canvas.drawCircle(spot, middle, d, fill)
             }
             index++
         }
     }
+
+    /** Nothing on the ruler is cut in half by the hand: it fades out as the head reaches it. */
+    private fun besideHand(x: Float, half: Float, hand: Float): Float =
+        ((abs(x - view.centre.toFloat()) - half - hand) / (HEAD_ROOM * d)).coerceIn(0f, 1f)
 
     private fun timeLabel(at: Double, step: Double): String {
         val tenths = (at * 10).roundToInt()
@@ -342,6 +350,11 @@ internal class TimelinePainter(
         fill.color = WHITE
         fill.alpha = (255 * shown).toInt()
         canvas.drawDoubleRoundRect(to, outerRadii, inner, innerRadii, fill)
+        line.color = ground
+        line.alpha = (255 * shown).toInt()
+        line.strokeWidth = d
+        inner.inset(d / 2, d / 2)
+        canvas.drawRoundRect(inner, innerRadii[0], innerRadii[0], line)
         val middle = (top + bottom) / 2
         fill.color = ground
         fill.alpha = (255 * shown).toInt()
@@ -553,5 +566,8 @@ internal class TimelinePainter(
         const val LABEL_SPACING = 72f
         const val RULER_MIDDLE = 11f
         const val HAND_TOP = 1f
+        const val HEAD = 7f
+        const val HEAD_GROWN = 18f
+        const val HEAD_ROOM = 8f
     }
 }
