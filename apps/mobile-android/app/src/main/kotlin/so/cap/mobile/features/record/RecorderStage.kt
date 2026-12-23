@@ -164,6 +164,11 @@ internal fun RecorderStage(
                 )
                 Box(
                     Modifier.fillMaxSize()
+                        .graphicsLayer { alpha = 1f - (motion.pose()?.docked ?: 1f) }
+                        .background(Color.Black.copy(alpha = .42f))
+                )
+                Box(
+                    Modifier.fillMaxSize()
                         .graphicsLayer { alpha = motion.pose()?.docked ?: 0f }
                         .background(TopShade)
                 )

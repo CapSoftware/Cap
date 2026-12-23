@@ -13,9 +13,6 @@ import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.hardware.camera2.CameraAccessException
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
@@ -317,10 +314,7 @@ class RecordingOverlay(
             root.setOnClickListener { expand() }
             listenForGestures()
             rotate()
-            camera?.open(
-                if (hasFrontCamera(context)) CameraCapture.Facing.FRONT
-                else CameraCapture.Facing.BACK
-            )
+            camera?.open(BubbleCamera.available(context))
         }
 
         fun place(placement: OverlayPlacement): OverlayPlacement {
@@ -728,18 +722,6 @@ class RecordingOverlay(
         private const val BORDER = 0x300A0C10
         private const val HANDLE_COLOUR = 0xB3FFFFFF.toInt()
         private const val STOP_COLOUR = 0xFFC51D43.toInt()
-    }
-}
-
-fun hasFrontCamera(context: Context): Boolean {
-    val manager = context.getSystemService(CameraManager::class.java)
-    return try {
-        manager.cameraIdList.any {
-            manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
-                CameraCharacteristics.LENS_FACING_FRONT
-        }
-    } catch (_: CameraAccessException) {
-        false
     }
 }
 

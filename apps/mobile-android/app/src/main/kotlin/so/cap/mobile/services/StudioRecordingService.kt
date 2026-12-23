@@ -411,9 +411,7 @@ class StudioRecordingService : Service() {
                 targetHeight = format.width,
                 targetFrameRate = format.fps,
             ) {}
-        capture.open(
-            if (hasFrontCamera(this)) CameraCapture.Facing.FRONT else CameraCapture.Facing.BACK
-        )
+        capture.open(BubbleCamera.available(this))
         renderer.startEncoding(writer.inputSurface, format.width, format.height) {}
         return CameraTrack(renderer, capture, writer, format.width, format.height)
     }

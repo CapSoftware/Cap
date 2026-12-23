@@ -55,6 +55,7 @@ import so.cap.mobile.features.permissions.PermissionOutcome
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionRequester
 import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
@@ -489,7 +490,7 @@ internal fun RecorderControls(
             )
         }
     val corner = rememberBubbleCorner(capture)
-    var bubbleBack by rememberSaveable { mutableStateOf(false) }
+    val bubbleFacing by BubbleCamera.facing.collectAsState()
     val withCamera =
         idle &&
             ((screenMode && overlay.screenCamera) ||
@@ -547,8 +548,8 @@ internal fun RecorderControls(
                 CameraSeat(
                     corner.value,
                     onCorner = corner::choose,
-                    onFlip = { bubbleBack = !bubbleBack },
-                    flipped = bubbleBack,
+                    onFlip = BubbleCamera::flip,
+                    flipped = bubbleFacing == Facing.BACK,
                     preview = preview,
                 ),
         finder = if (cameraMode && notice == null && result == null && !saving) finder else null,

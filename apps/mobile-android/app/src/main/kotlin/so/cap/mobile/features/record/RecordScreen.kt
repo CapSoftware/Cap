@@ -371,7 +371,7 @@ internal fun RecordScreen(
     }
     LaunchedEffect(model) { ScreenRecordingService.current.collect(model::screenChanged) }
     val countingDown =
-        countdown.remaining != null ||
+        countdown.endsAtMillis != null ||
             model.screen is ScreenRecordingState.Counting ||
             studio is StudioRecordingState.Counting
     var cameraPrimeShown by rememberSaveable { mutableStateOf(false) }
