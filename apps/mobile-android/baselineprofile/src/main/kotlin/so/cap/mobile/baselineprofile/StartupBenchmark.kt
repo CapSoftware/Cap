@@ -1,5 +1,6 @@
 package so.cap.mobile.baselineprofile
 
+import android.os.SystemClock
 import androidx.benchmark.macro.CompilationMode
 import androidx.benchmark.macro.StartupMode
 import androidx.benchmark.macro.StartupTimingMetric
@@ -35,5 +36,11 @@ class StartupBenchmark {
             setupBlock = { pressHome() },
         ) {
             launchApp()
+            // Home's content can come a few frames after the first one. This only has to outlast it.
+            SystemClock.sleep(CONTENT_WINDOW)
         }
+
+    private companion object {
+        const val CONTENT_WINDOW = 1_000L
+    }
 }
