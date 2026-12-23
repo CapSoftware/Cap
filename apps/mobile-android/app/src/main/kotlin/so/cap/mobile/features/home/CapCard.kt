@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.kit.CapSummary
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapThumbnail
 import so.cap.mobile.designsystem.CapType
@@ -70,11 +71,11 @@ fun CapCard(
                         text = cap.title.ifEmpty { stringResource(R.string.cap_untitled) },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        style = CapType.headline,
+                        style = CapType.control,
                     )
                     CompositionLocalProvider(
                         LocalContentColor provides secondary,
-                        LocalTextStyle provides CapType.subheadline,
+                        LocalTextStyle provides CapType.secondary,
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -99,13 +100,12 @@ fun CapCard(
                             if (owned) {
                                 val size =
                                     with(LocalDensity.current) {
-                                        CapType.subheadline.fontSize.toDp()
+                                        CapType.secondary.fontSize.toDp()
                                     }
                                 Icon(
                                     painter =
                                         painterResource(
-                                            if (cap.isPublic) R.drawable.ic_public
-                                            else R.drawable.ic_lock
+                                            if (cap.isPublic) CapIcons.Globe else CapIcons.Lock
                                         ),
                                     contentDescription =
                                         stringResource(
@@ -120,7 +120,7 @@ fun CapCard(
                 }
                 CompositionLocalProvider(
                     LocalContentColor provides secondary,
-                    LocalTextStyle provides CapType.footnote.copy(fontWeight = FontWeight.Medium),
+                    LocalTextStyle provides CapType.caption.copy(fontWeight = FontWeight.Medium),
                 ) {
                     Row(
                         modifier = Modifier.padding(top = 2.dp),
@@ -129,21 +129,21 @@ fun CapCard(
                         if (owned) {
                             StatLabel(
                                 cap.viewCount,
-                                R.drawable.ic_visibility,
+                                CapIcons.Eye,
                                 stringResource(R.string.stat_views),
                             )
                         }
                         if (cap.commentCount > 0) {
                             StatLabel(
                                 cap.commentCount,
-                                R.drawable.ic_chat_bubble,
+                                CapIcons.Comment,
                                 stringResource(R.string.stat_comments),
                             )
                         }
                         if (cap.reactionCount > 0) {
                             StatLabel(
                                 cap.reactionCount,
-                                R.drawable.ic_mood,
+                                CapIcons.Reaction,
                                 stringResource(R.string.stat_reactions),
                             )
                         }

@@ -270,6 +270,7 @@
     <string name="thumbnail_duration_label">Duration %1$s</string>
     <string name="thumbnail_protected">Protected</string>
     <string name="toast_dismiss">Dismiss</string>
+    <string name="action_done">Done</string>
     <string name="transcript_clear">Clear search</string>
     <string name="transcript_copied">Transcript copied</string>
     <string name="transcript_copy">Copy text</string>

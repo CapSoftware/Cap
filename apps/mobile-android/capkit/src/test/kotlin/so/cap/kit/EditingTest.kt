@@ -606,4 +606,102 @@ class EditingTest {
         assertTrue(repeated.canUndo)
         assertSame(whole, repeated.undone()!!.timeline)
     }
+
+    @Test
+    fun speedChangesHowLongAClipPlaysButNotItsFootage() {
+        val timeline = cut.settingSpeed(clipAt = 1, speed = 2.0)
+        assertEquals(
+            listOf(EditRange(0.0, 10.0), EditRange(30.0, 60.0, 2.0)),
+            timeline.clips,
+        )
+        assertEquals(25.0, timeline.outputDuration, 1e-9)
+        assertEquals(listOf(0.0, 10.0), timeline.outputStarts)
+        assertEquals(EditTimeline.Location(1, 10.0), timeline.locate(15.0))
+        assertEquals(40.0, timeline.sourceTime(15.0), 1e-9)
+        assertEquals(15.0, timeline.outputTime(40.0), 1e-9)
+        assertEquals(2.0, timeline.speed(atOutput = 15.0), 0.0)
+        assertEquals(1.0, timeline.speed(atOutput = 5.0), 0.0)
+    }
+
+    @Test
+    fun everyOutputTimeMapsBackToItselfWhateverTheSpeeds() {
+        val timeline =
+            EditTimeline(
+                60.0,
+                listOf(EditRange(0.0, 7.3, 0.5), EditRange(12.0, 31.7, 4.0), EditRange(31.7, 60.0)),
+            )
+        var output = 0.0
+        while (output < timeline.outputDuration) {
+            assertEquals(output, timeline.outputTime(timeline.sourceTime(output)), 1e-9)
+            output += 0.137
+        }
+    }
+
+    @Test
+    fun speedStaysBetweenHalfAndFour() {
+        val timeline = EditTimeline(60.0)
+        assertEquals(4.0, timeline.settingSpeed(0, 9.0).clips.single().speed, 0.0)
+        assertEquals(0.5, timeline.settingSpeed(0, 0.1).clips.single().speed, 0.0)
+        assertEquals(1.0, timeline.settingSpeed(0, Double.NaN).clips.single().speed, 0.0)
+        assertFalse(timeline.settingSpeed(0, 2.0).isUnchanged)
+        assertTrue(timeline.settingSpeed(0, 2.0).settingSpeed(1.0).isUnchanged)
+    }
+
+    @Test
+    fun splittingAndTrimmingKeepTheSpeed() {
+        val fast = EditTimeline(60.0).settingSpeed(2.0)
+        val split = fast.splitting(atOutput = 10.0)!!
+        assertEquals(listOf(EditRange(0.0, 20.0, 2.0), EditRange(20.0, 60.0, 2.0)), split.clips)
+        assertTrue(split.playsSame(fast))
+        assertEquals(EditRange(5.0, 20.0, 2.0), split.trimmingStart(0, 5.0).clips[0])
+        assertEquals(EditRange(20.0, 50.0, 2.0), split.trimmingEnd(1, 50.0).clips[1])
+        assertFalse(split.settingSpeed(1, 1.0).playsSame(split))
+    }
+
+    @Test
+    fun speedingUpSplitsClipsAroundTheRangesAndLosesNothing() {
+        val timeline = EditTimeline(20.0).splitting(10.0)!!.settingSpeed(1, 0.5)
+        val faster = timeline.speedingUp(listOf(EditRange(4.0, 6.0), EditRange(9.0, 12.0)), 4.0)
+        assertEquals(
+            listOf(
+                EditRange(0.0, 4.0),
+                EditRange(4.0, 6.0, 4.0),
+                EditRange(6.0, 9.0),
+                EditRange(9.0, 10.0, 4.0),
+                EditRange(10.0, 12.0, 4.0),
+                EditRange(12.0, 20.0, 0.5),
+            ),
+            faster.clips,
+        )
+        assertEquals(20.0, faster.clips.sumOf { it.duration }, 1e-9)
+        assertEquals(emptyList<EditRange>(), faster.removedRanges)
+    }
+
+    @Test
+    fun speedingUpTakesInSliversAndLeavesFasterClips() {
+        val timeline = EditTimeline(10.0)
+        val whole = listOf(EditRange(0.0, 10.0, 2.0))
+        assertEquals(whole, timeline.speedingUp(listOf(EditRange(0.05, 9.95)), 2.0).clips)
+        val fast = timeline.settingSpeed(4.0)
+        assertEquals(fast, fast.speedingUp(listOf(EditRange(2.0, 5.0)), 2.0))
+        assertEquals(timeline, timeline.speedingUp(listOf(EditRange(2.0, 2.05)), 2.0))
+    }
+
+    @Test
+    fun speedIsLeftOutOfTheJsonWhenItIsOne() {
+        val plain = CapJson.json.encodeToString(EditRange(1.0, 2.0))
+        assertEquals("""{"start":1.0,"end":2.0}""", plain)
+        assertEquals(EditRange(1.0, 2.0), CapJson.json.decodeFromString<EditRange>(plain))
+        val fast = EditRange(1.0, 2.0, 4.0)
+        assertEquals(
+            fast,
+            CapJson.json.decodeFromString<EditRange>(CapJson.json.encodeToString(fast)),
+        )
+    }
+
+    @Test
+    fun overlappingClipsWithDifferentSpeedsPlayTheirFootageOnce() {
+        val timeline = EditTimeline(10.0, listOf(EditRange(0.0, 5.0), EditRange(4.0, 8.0, 2.0)))
+        assertEquals(listOf(EditRange(0.0, 5.0), EditRange(5.0, 8.0, 2.0)), timeline.clips)
+    }
 }

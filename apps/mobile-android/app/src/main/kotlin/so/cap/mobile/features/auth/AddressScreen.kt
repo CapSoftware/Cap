@@ -18,7 +18,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -85,7 +84,9 @@ import so.cap.mobile.features.auth.SignInModel.Step
 internal val ENTRY_HEIGHT = 72.dp
 internal val CODE_GAP = 10.dp
 
-/** The address and its code share one line: the address leaves and the line parts for six digits. */
+/**
+ * The address and its code share one line: the address leaves and the line parts for six digits.
+ */
 @Composable
 internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
     val sent = model.step as? Step.Code
@@ -135,8 +136,7 @@ private fun AddressHeading(model: SignInModel, sent: Step.Code?) {
         Column(Modifier.fillMaxWidth()) {
             Text(
                 stringResource(
-                    if (shown == null) R.string.sign_in_email_title
-                    else R.string.sign_in_code_title
+                    if (shown == null) R.string.sign_in_email_title else R.string.sign_in_code_title
                 ),
                 Modifier.semantics { heading() },
                 style = CapType.opening,
@@ -361,11 +361,9 @@ private fun CodeActions(model: SignInModel) {
 }
 
 @Composable
-private fun ColumnScope.SecondAction(content: @Composable () -> Unit) {
+private fun SecondAction(content: @Composable () -> Unit) {
     Box(
-        Modifier.align(Alignment.CenterHorizontally)
-            .padding(top = 6.dp)
-            .heightIn(min = CapTheme.touchTarget),
+        Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = CapTheme.touchTarget),
         contentAlignment = Alignment.Center,
     ) {
         content()

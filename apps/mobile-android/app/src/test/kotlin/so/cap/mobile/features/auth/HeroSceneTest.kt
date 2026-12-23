@@ -10,8 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HeroSceneTest {
-    private val frames =
-        (0..(HeroScene.DURATION * 60).toInt()).map { HeroScene.at(it / 60f) }
+    private val frames = (0..(HeroScene.DURATION * 60).toInt()).map { HeroScene.at(it / 60f) }
 
     @Test
     fun startsAtNoughtAndRestsOnTheLinkAndItsReply() {

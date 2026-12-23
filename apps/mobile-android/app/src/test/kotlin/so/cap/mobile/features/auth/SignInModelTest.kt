@@ -66,7 +66,7 @@ class SignInModelTest {
         return SignInModel(
             api = CapApi(environment, "Cap-Android/test", credentials = { null }),
             scope = clock.scope,
-            memory = SignInMemory(memoryFile),
+            memory = SignInMemory(memoryFile, clock.dispatcher),
             now = { WALL_CLOCK + clock.elapsedMillis },
             pending = restored,
             draft = draft,
@@ -658,6 +658,7 @@ class SignInModelTest {
     }
 
     private fun messageAfterVerifying(status: Int): String? = runBlocking {
+        draft = null
         val model = model(codeFlow(json("{}", status)))
         model.reachTheCodeStep()
         model.code.setTextAndPlaceCursorAtEnd("654321")

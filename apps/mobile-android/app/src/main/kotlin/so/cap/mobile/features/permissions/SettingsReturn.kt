@@ -20,18 +20,17 @@ internal fun Context.openSettingsFor(op: String, granted: () -> Boolean, setting
     startActivity(settings)
     val activity = activity() ?: return
     val ops = getSystemService(AppOpsManager::class.java)
-    val changed =
-        AppOpsManager.OnOpChangedListener { _, _ ->
-            activity.lifecycleScope.launch {
-                delay(SWITCH_SETTLES_MILLIS)
-                if (!granted() || activity.lifecycle.currentState == Lifecycle.State.RESUMED)
-                    return@launch
-                activity.startActivity(
-                    Intent(activity, activity.javaClass)
-                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                )
-            }
+    val changed = AppOpsManager.OnOpChangedListener { _, _ ->
+        activity.lifecycleScope.launch {
+            delay(SWITCH_SETTLES_MILLIS)
+            if (!granted() || activity.lifecycle.currentState == Lifecycle.State.RESUMED)
+                return@launch
+            activity.startActivity(
+                Intent(activity, activity.javaClass)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            )
         }
+    }
     ops.startWatchingMode(op, packageName, changed)
     activity.lifecycle.addObserver(
         object : DefaultLifecycleObserver {

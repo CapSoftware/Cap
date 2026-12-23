@@ -301,4 +301,40 @@ class StudioTest {
 
         assertEquals(BackgroundSource.None, decoded.background.source)
     }
+
+    @Test
+    fun aZoomStaysOnItsFootageWhenTheSpeedChanges() {
+        val zoomed =
+            project.copy(zoomSegments = listOf(ZoomSegment(4.0, 8.0), ZoomSegment(10.0, 12.0)))
+        val fast = zoomed.changingSpeed(2.0)
+        assertEquals(listOf(ZoomSegment(2.0, 4.0), ZoomSegment(5.0, 6.0)), fast.zoomSegments)
+        assertEquals(zoomed, fast.changingSpeed(1.0))
+    }
+
+    @Test
+    fun speedingUpTheQuietPartsKeepsEverySecondOfFootage() {
+        val quiet = listOf(EditRange(4.0, 8.0), EditRange(9.0, 9.3), EditRange(12.0, 14.0))
+        val zoomed = project.copy(zoomSegments = listOf(ZoomSegment(3.0, 10.0)))
+        val fast = zoomed.speedingUpQuietParts(quiet)
+        assertEquals(
+            listOf(
+                EditRange(0.0, 4.0),
+                EditRange(4.0, 8.0, 4.0),
+                EditRange(8.0, 12.0),
+                EditRange(12.0, 14.0, 4.0),
+                EditRange(14.0, 20.0),
+            ),
+            fast.clips,
+        )
+        assertEquals(4.5, zoomed.quietSecondsSaved(quiet), 1e-9)
+        assertEquals(15.5, fast.timeline.outputDuration, 1e-9)
+        assertEquals(listOf(ZoomSegment(3.0, 7.0)), fast.zoomSegments)
+        assertEquals(0.0, fast.quietSecondsSaved(quiet), 1e-9)
+    }
+
+    @Test
+    fun cuttingAFastClipKeepsItsSpeed() {
+        val fast = project.changingSpeed(2.0).cutting(listOf(EditRange(5.0, 7.0)))
+        assertEquals(listOf(EditRange(0.0, 5.0, 2.0), EditRange(7.0, 20.0, 2.0)), fast.clips)
+    }
 }

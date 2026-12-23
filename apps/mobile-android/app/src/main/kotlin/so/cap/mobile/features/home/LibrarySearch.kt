@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.kit.CapApiError
 import so.cap.mobile.R
 import so.cap.mobile.app.LibraryModel
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -51,7 +52,7 @@ import so.cap.mobile.designsystem.CapType
 internal fun SearchLibraryButton(inFolder: Boolean, onClick: () -> Unit) {
     TextButton(onClick = onClick) {
         Icon(
-            painterResource(R.drawable.ic_cap_search),
+            painterResource(CapIcons.Search),
             contentDescription =
                 stringResource(
                     if (inFolder) R.string.library_search_folder else R.string.library_search_list
@@ -114,7 +115,7 @@ internal fun LibrarySearchBar(
         if (compact) {
             IconButton(onClick = onClose) {
                 Icon(
-                    painterResource(R.drawable.ic_arrow_back),
+                    painterResource(CapIcons.Back),
                     contentDescription = stringResource(R.string.library_close_search),
                 )
             }
@@ -128,7 +129,7 @@ internal fun LibrarySearchBar(
             leadingIcon =
                 if (compact) null
                 else {
-                    { Icon(painterResource(R.drawable.ic_cap_search), contentDescription = null) }
+                    { Icon(painterResource(CapIcons.Search), contentDescription = null) }
                 },
             trailingIcon =
                 if (query.isEmpty()) null
@@ -136,7 +137,7 @@ internal fun LibrarySearchBar(
                     {
                         IconButton(onClick = { onQuery("") }) {
                             Icon(
-                                painterResource(R.drawable.ic_cap_close),
+                                painterResource(CapIcons.Close),
                                 contentDescription = stringResource(R.string.library_clear_search),
                             )
                         }
@@ -213,7 +214,7 @@ internal fun LibrarySearchEmpty(library: LibraryModel, scope: String, compact: B
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painterResource(R.drawable.ic_cap_search),
+                    painterResource(CapIcons.Search),
                     contentDescription = null,
                     modifier = Modifier.size(30.dp),
                     tint = CapTheme.colors.link,

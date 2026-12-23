@@ -362,7 +362,9 @@ class SignInTest {
         launch()
         reachTheCodeStep()
 
-        compose.onNode(code).performTextInput("Cap 2026. Your code is 123 456. It lasts 10 minutes.")
+        compose
+            .onNode(code)
+            .performTextInput("Cap 2026. Your code is 123 456. It lasts 10 minutes.")
 
         compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         assertEquals(richie, app.services.vault.credentials)
@@ -515,9 +517,7 @@ class SignInTest {
             assertNull(app.services.vault.credentials)
             assertNull(credentialStore(app, app.services.environment).load())
             assertNull(signIn?.activity)
-            error(
-                    "Google sign-in couldn't finish in this browser. Try Chrome, or use your email."
-                )
+            error("Google sign-in couldn't finish in this browser. Try Chrome, or use your email.")
                 .assertIsDisplayed()
         }
     }

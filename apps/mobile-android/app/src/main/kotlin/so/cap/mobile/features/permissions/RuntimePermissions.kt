@@ -111,7 +111,6 @@ fun RuntimeAppPermission.shouldShowRationale(activity: Activity?): Boolean =
     required() && activity?.shouldShowRequestPermissionRationale(manifestPermission) == true
 
 private fun RuntimeAppPermission.openSettings(context: Context) {
-    val notifications = this == RuntimeAppPermission.Notifications
     context.openSettingsFor(
         op =
             when (this) {
@@ -121,13 +120,20 @@ private fun RuntimeAppPermission.openSettings(context: Context) {
             },
         granted = { granted(context) },
         settings =
-            if (notifications) {
-                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            if (this == RuntimeAppPermission.Notifications) {
+                context.notificationSettings()
             } else {
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, context.packageUri())
+                context.appSettings()
             },
     )
+}
+
+fun openNotificationSettings(context: Context) {
+    context.startActivity(context.notificationSettings())
+}
+
+fun openAppSettings(context: Context) {
+    context.startActivity(context.appSettings())
 }
 
 fun openOverlaySettings(context: Context) {
@@ -137,6 +143,13 @@ fun openOverlaySettings(context: Context) {
         settings = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, context.packageUri()),
     )
 }
+
+private fun Context.notificationSettings() =
+    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+
+private fun Context.appSettings() =
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri())
 
 private fun Context.packageUri() = Uri.fromParts("package", packageName, null)
 

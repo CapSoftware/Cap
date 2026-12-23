@@ -25,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.home.SheetHeader
@@ -64,7 +65,7 @@ internal fun PasswordSheet(
                         else R.string.cap_action_add_password
                     ),
                 confirmLabel = stringResource(R.string.action_save),
-                confirmIcon = R.drawable.ic_check,
+                confirmIcon = CapIcons.Check,
                 confirmEnabled = password.text.isNotBlank() && !tooLong,
                 isWorking = isSaving,
                 onCancel = onDismiss,

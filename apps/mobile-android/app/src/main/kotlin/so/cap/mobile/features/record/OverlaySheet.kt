@@ -83,8 +83,7 @@ private fun SettingsSwitch() {
                     drawCircle(
                         colors.onAction,
                         radius = size.height * .38f,
-                        center =
-                            Offset(inset + (size.width - inset * 2) * travel, size.height / 2),
+                        center = Offset(inset + (size.width - inset * 2) * travel, size.height / 2),
                     )
                 }
             ) {}

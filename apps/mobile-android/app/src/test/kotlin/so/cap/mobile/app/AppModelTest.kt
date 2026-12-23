@@ -98,7 +98,7 @@ class AppModelTest {
             rejectedSessions.receiveAsFlow(),
             removeLocalData = removeLocalData,
             saved = saved,
-            memory = SignInMemory(folder.root.resolve("sign-in.json")),
+            memory = SignInMemory(folder.root.resolve("sign-in.json"), clock.dispatcher),
             now = { wallClock },
             discardUnfinishedRecordings = discardUnfinishedRecordings,
             io = io,

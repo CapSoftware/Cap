@@ -2,8 +2,12 @@ package so.cap.mobile.services
 
 import android.content.Context
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import so.cap.kit.ModelDownloadException
 import so.cap.kit.ModelFailure
 import so.cap.kit.ModelState
@@ -12,7 +16,8 @@ import so.cap.mobile.CapApplication
 class SpeechModelWorker(context: Context, parameters: WorkerParameters) :
     CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        val models = (applicationContext as CapApplication).services.speechModels
+        val services = (applicationContext as CapApplication).services
+        val models = services.speechModels
         return try {
             models.store.download(models.model) { state ->
                 if (state is ModelState.Downloading) {
@@ -20,6 +25,14 @@ class SpeechModelWorker(context: Context, parameters: WorkerParameters) :
                 }
             }
             models.refresh()
+            for (project in
+                withContext(Dispatchers.IO) { services.studioProjects.wantingSpeech() }) {
+                TranscriptionWorker.start(
+                    WorkManager.getInstance(applicationContext),
+                    project,
+                    ExistingWorkPolicy.APPEND_OR_REPLACE,
+                )
+            }
             Result.success()
         } catch (failure: ModelDownloadException) {
             if (failure.failure == ModelFailure.NETWORK && runAttemptCount < MAX_RETRIES) {
