@@ -25,7 +25,7 @@
     <shortcut
         android:icon="@mipmap/ic_shortcut_screenshot"
         android:shortcutId="screenshot"
-        android:shortcutLongLabel="@string/widget_take_screenshot"
+        android:shortcutLongLabel="@string/surface_mode_screenshot"
         android:shortcutShortLabel="@string/surface_mode_screenshot">
         <intent
             android:action="android.intent.action.VIEW"

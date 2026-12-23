@@ -2,6 +2,7 @@ package so.cap.mobile.services
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
@@ -236,10 +237,14 @@ class StudioRecordingService : Service() {
             if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             if (withCamera) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         }
+        val countdownSeen = intent.getBooleanExtra(EXTRA_COUNTDOWN_SEEN, true)
+        val counting = { seen: Boolean ->
+            services.notifications.recordingCountdown(recordingAt, stopFromNotification(this), seen)
+        }
         startForeground(
             NOTIFICATION_ID,
             if (seconds > ZERO) {
-                services.notifications.recordingCountdown(recordingAt, stopFromNotification(this))
+                counting(countdownSeen)
             } else {
                 recordingNotification(recordingAt, withCamera)
             },
@@ -260,6 +265,10 @@ class StudioRecordingService : Service() {
                 val opened =
                     opening(::abandon) { prepare(intent, projection, withCamera, status) }
                         .also { prepared = it }
+                if (countdown.counts && !countdownSeen) {
+                    delay(countdown.untilNoticeGoes())
+                    services.notifications.post(NOTIFICATION_ID, counting(true))
+                }
                 delay(countdown.untilMicrophone())
                 opened.audio =
                     startScreenAudio(
@@ -672,7 +681,6 @@ class StudioRecordingService : Service() {
         )
         when (outcome) {
             is StudioAssembled.Saved -> {
-                state.value = StudioRecordingState.Saved(outcome.project.id)
                 val unfinished = screen.isFailure || camera?.isFailure == true
                 val kept = outcome.project.recording.duration.toInt()
                 services.notifications.post(
@@ -686,7 +694,10 @@ class StudioRecordingService : Service() {
                         services.notifications.studioSaved(outcome.project.id)
                     },
                 )
+                // Opening it takes the notice away, so the notice has to be there first.
+                state.value = StudioRecordingState.Saved(outcome.project.id)
                 services.captureCards.recording(
+                    outcome.project.id,
                     projects.screen(outcome.project.id),
                     outcome.project.recording.duration,
                 )
@@ -802,6 +813,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_QUALITY = "quality"
         private const val EXTRA_FPS = "fps"
         private const val EXTRA_COUNTDOWN = "countdown"
+        private const val EXTRA_COUNTDOWN_SEEN = "countdown-seen"
         private const val NOTIFICATION_ID = 5
         private const val SAVED_NOTIFICATION_ID = 6
         private const val MICROS = 1_000_000.0
@@ -820,6 +832,7 @@ class StudioRecordingService : Service() {
             quality: Int,
             framesPerSecond: Int,
             countdownSeconds: Int,
+            countdownSeen: Boolean = true,
         ) {
             if (countdownSeconds > 0) countdownRequested.set(true)
             context.startForegroundService(
@@ -834,6 +847,7 @@ class StudioRecordingService : Service() {
                     .putExtra(EXTRA_QUALITY, quality)
                     .putExtra(EXTRA_FPS, framesPerSecond)
                     .putExtra(EXTRA_COUNTDOWN, countdownSeconds)
+                    .putExtra(EXTRA_COUNTDOWN_SEEN, countdownSeen)
             )
         }
 
@@ -879,6 +893,11 @@ class StudioRecordingService : Service() {
 
         fun opened(projectId: String) {
             state.compareAndSet(StudioRecordingState.Saved(projectId), StudioRecordingState.Idle)
+        }
+
+        fun opened(context: Context, projectId: String) {
+            context.getSystemService(NotificationManager::class.java).cancel(SAVED_NOTIFICATION_ID)
+            opened(projectId)
         }
 
         fun reopen(projectId: String) {

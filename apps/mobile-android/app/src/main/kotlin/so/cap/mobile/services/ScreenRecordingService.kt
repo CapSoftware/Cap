@@ -196,10 +196,14 @@ class ScreenRecordingService : Service() {
         if (microphone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
+        val countdownSeen = intent.getBooleanExtra(EXTRA_COUNTDOWN_SEEN, true)
+        val counting = { seen: Boolean ->
+            notifications.recordingCountdown(recordingAt, stopFromNotification(this), seen)
+        }
         startForeground(
             NOTIFICATION_ID,
             if (seconds > ZERO) {
-                notifications.recordingCountdown(recordingAt, stopFromNotification(this))
+                counting(countdownSeen)
             } else {
                 notifications.recording(recordingAt, withCamera = false, stopping = false)
             },
@@ -221,6 +225,10 @@ class ScreenRecordingService : Service() {
                 val opened =
                     opening(::abandon) { prepare(intent, projection, userId, live) }
                         .also { prepared = it }
+                if (countdown.counts && !countdownSeen) {
+                    delay(countdown.untilNoticeGoes())
+                    notifications.post(NOTIFICATION_ID, counting(true))
+                }
                 delay(countdown.untilMicrophone())
                 opened.audio =
                     startScreenAudio(
@@ -692,6 +700,7 @@ class ScreenRecordingService : Service() {
         private const val ACTION_CANCEL_COUNTDOWN =
             "so.cap.mobile.screen-recording.cancel-countdown"
         private const val EXTRA_COUNTDOWN = "countdown"
+        private const val EXTRA_COUNTDOWN_SEEN = "countdown-seen"
         private const val EXTRA_FOLDER = "folder"
         private const val EXTRA_JOB = "job"
         private const val EXTRA_MESSAGE = "message"
@@ -717,6 +726,7 @@ class ScreenRecordingService : Service() {
             quality: Int,
             framesPerSecond: Int,
             countdownSeconds: Int,
+            countdownSeen: Boolean = true,
         ) {
             if (countdownSeconds > 0) countdownRequested.set(true)
             context.startForegroundService(
@@ -730,6 +740,7 @@ class ScreenRecordingService : Service() {
                     .putExtra(EXTRA_QUALITY, quality)
                     .putExtra(EXTRA_FPS, framesPerSecond)
                     .putExtra(EXTRA_COUNTDOWN, countdownSeconds)
+                    .putExtra(EXTRA_COUNTDOWN_SEEN, countdownSeen)
             )
         }
 

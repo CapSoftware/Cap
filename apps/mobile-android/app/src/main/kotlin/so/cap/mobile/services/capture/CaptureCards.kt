@@ -44,6 +44,7 @@ import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.capLink
 import so.cap.mobile.app.capOnScreen
+import so.cap.mobile.app.studioIntent
 import so.cap.mobile.designsystem.CapHaptics
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
@@ -150,11 +151,21 @@ class CaptureCards(
 
     /** An Instant recording. It has a [link] unless the phone was offline. */
     suspend fun recording(jobId: String, seconds: Double, capId: String?, link: String?): Boolean =
-        recording(notices.picture(jobId), seconds, capId, link)
+        recording(notices.picture(jobId), seconds, link, openCap(capId))
 
-    /** A recording that stays on the phone, in [video]. */
-    suspend fun recording(video: File, seconds: Double): Boolean =
-        recording(withContext(Dispatchers.IO) { firstFrame(video) }, seconds, null, null)
+    /** A recording that stays on the phone, in [video], and opens in Studio. */
+    suspend fun recording(projectId: String, video: File, seconds: Double): Boolean =
+        recording(
+            withContext(Dispatchers.IO) { firstFrame(video) },
+            seconds,
+            link = null,
+            studioIntent(context, projectId),
+        )
+
+    private fun openCap(capId: String?): Intent =
+        capId?.let(CapId::parse)?.let {
+            Intent(Intent.ACTION_VIEW, capLink(it).toUri(), context, MainActivity::class.java)
+        } ?: checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
 
     private fun firstFrame(video: File): Bitmap? {
         val retriever = MediaMetadataRetriever()
@@ -174,18 +185,9 @@ class CaptureCards(
     private fun recording(
         picture: Bitmap?,
         seconds: Double,
-        capId: String?,
         link: String?,
+        open: Intent,
     ): Boolean {
-        val open =
-            capId?.let(CapId::parse)?.let {
-                Intent(
-                    Intent.ACTION_VIEW,
-                    capLink(it).toUri(),
-                    context,
-                    MainActivity::class.java,
-                )
-            } ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
         val state = CardState(picture?.asImageBitmap(), clock(seconds))
         val status =
             context.getString(
@@ -194,12 +196,12 @@ class CaptureCards(
             )
         val share = link?.let(::shareLink)
         val notice = {
-            notices.recording(picture, state.length.orEmpty(), status, checkNotNull(open), share)
+            notices.recording(picture, state.length.orEmpty(), status, open, share)
         }
         val shown =
             show(state) { card ->
                 val openIt = {
-                    card.leaveFor(checkNotNull(open).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    card.leaveFor(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
                 scope.launch { if (card.hidden()) notice() }
                 CardText(

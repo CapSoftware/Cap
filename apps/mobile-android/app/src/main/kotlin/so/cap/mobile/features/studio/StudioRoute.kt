@@ -226,7 +226,7 @@ private fun StudioSession(
     val suggest = { model.suggestZooms(find) }
     LaunchedEffect(Unit) { model.suggestZoomsOnOpen(find) }
     val exports = remember {
-        StudioExportModel(model, screenFile.length()) { saveToMovies(context, it) }
+        StudioExportModel(model, screenFile.length()) { saveToMovies(context, it) != null }
     }
     val studioExports = remember {
         (context.applicationContext as CapApplication).services.studioExports
@@ -509,7 +509,7 @@ fun shareIntent(uris: List<Uri>): Intent =
         .setType("video/mp4")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
-internal fun saveToMovies(context: Context, file: File): Boolean {
+internal fun saveToMovies(context: Context, file: File): Uri? {
     val resolver = context.contentResolver
     val values =
         ContentValues().apply {
@@ -522,7 +522,7 @@ internal fun saveToMovies(context: Context, file: File): Boolean {
         resolver.insert(
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
             values,
-        ) ?: return false
+        ) ?: return null
     return try {
         resolver.openOutputStream(uri)?.use { output ->
             file.inputStream().use { it.copyTo(output) }
@@ -533,10 +533,10 @@ internal fun saveToMovies(context: Context, file: File): Boolean {
             null,
             null,
         )
-        true
+        uri
     } catch (_: IOException) {
         resolver.delete(uri, null, null)
-        false
+        null
     }
 }
 
