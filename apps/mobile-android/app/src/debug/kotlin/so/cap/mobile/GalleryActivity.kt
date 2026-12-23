@@ -327,12 +327,14 @@ enum class GallerySection(
         true,
         { StudioCaptionsSmallPhoneSample() },
     ),
-    StudioTidy("Studio clean up", true, { StudioCleanupSample(fillersUnavailable = false) }),
-    StudioTidySmallPhone(
-        "Studio clean up on a small phone",
+    StudioWords("Studio editor, words", true, { StudioWordsSample() }),
+    StudioWordsUnread("Studio editor, words not read yet", true, { StudioWordsUnreadSample() }),
+    StudioWordsWaiting(
+        "Studio editor, words waiting for Wi-Fi",
         true,
-        { StudioCleanupSample(fillersUnavailable = true) },
+        { StudioWordsUnreadSample(SpeechModelStatus.Waiting) },
     ),
+    StudioWordsSilent("Studio editor, nobody speaks", true, { StudioWordsSilentSample() }),
     CaptionSettings(
         "Caption settings",
         true,
