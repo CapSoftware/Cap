@@ -284,12 +284,19 @@ class EditorModel(
         if (abs(length - timeline.sourceDuration) < SAME_LENGTH) return
         trimPreview = null
         drag = null
-        selection = null
         history = history.fitting(length)
+        selection = selection?.takeIf(::isThere)
         outputTime = outputTime.coerceIn(0.0, timeline.outputDuration)
         leftAt = outputTime
         preview?.show(timeline, outputTime)
     }
+
+    private fun isThere(selection: Selection): Boolean =
+        when (selection) {
+            is Selection.Part ->
+                timeline.clips.size > 1 && selection.index in timeline.clips.indices
+            is Selection.Cut -> seams.any { it.removed == selection.removed }
+        }
 
     override fun played(output: Double) {
         if (isScrubbing || isTrimming || !isPlaying) return

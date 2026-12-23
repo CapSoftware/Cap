@@ -329,6 +329,29 @@ class EditorModelTest {
     }
 
     @Test
+    fun aPartStaysPickedOutWhenTheFileIsMeasuredIfItIsStillThere() {
+        val model = model(duration = 312.0)
+        model.seek(5.0)
+        model.split()
+        model.seek(100.0)
+        model.split()
+
+        model.select(0)
+        model.previewMeasured(80.0)
+        assertEquals(EditorModel.Selection.Part(0), model.selection)
+        assertTrue(model.canRemove)
+
+        val far = model(duration = 312.0)
+        far.seek(5.0)
+        far.split()
+        far.seek(100.0)
+        far.split()
+        far.select(2)
+        far.previewMeasured(80.0)
+        assertNull(far.selection)
+    }
+
+    @Test
     fun thereIsAlwaysANextStepThatCanBeTaken() {
         val model = model()
         assertEquals(EditorModel.NextStep.Drag, model.nextStep)
