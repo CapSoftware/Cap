@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -149,7 +150,7 @@ internal fun CommentComposer(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        painterResource(R.drawable.ic_reply),
+                        painterResource(CapIcons.Reply),
                         null,
                         tint = colors.onCanvasSecondary,
                         modifier = Modifier.size(16.dp),
@@ -242,7 +243,7 @@ internal fun CommentComposer(
                         )
                     } else {
                         Icon(
-                            painterResource(R.drawable.ic_cap_send),
+                            painterResource(CapIcons.ArrowUp),
                             contentDescription = null,
                             modifier = Modifier.size(22.dp),
                         )
@@ -257,7 +258,7 @@ internal fun CommentComposer(
 private fun CancelReplyButton(model: CapDetailModel) {
     IconButton(onClick = model::cancelReply, modifier = Modifier.size(CapTheme.touchTarget)) {
         Icon(
-            painterResource(R.drawable.ic_cancel),
+            painterResource(CapIcons.Close),
             contentDescription = stringResource(R.string.composer_cancel_reply),
             tint = CapTheme.colors.onCanvasSecondary,
             modifier = Modifier.size(20.dp),
@@ -303,9 +304,9 @@ private fun TimestampToggle(
         Icon(
             painterResource(
                 when {
-                    shown == null -> R.drawable.ic_schedule
+                    shown == null -> CapIcons.Clock
                     iconOnly -> R.drawable.ic_cap_time_marker
-                    else -> R.drawable.ic_close
+                    else -> CapIcons.Close
                 }
             ),
             contentDescription = null,

@@ -42,6 +42,7 @@ import so.cap.kit.LookKind
 import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.record.CaptureMode
 import so.cap.mobile.features.record.CaptureModeSwitch
@@ -85,7 +86,7 @@ fun RecordModeSample(initial: CaptureMode) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        painterResource(R.drawable.ic_close),
+                        painterResource(CapIcons.Close),
                         null,
                         Modifier.size(20.dp),
                         tint = Color.White,

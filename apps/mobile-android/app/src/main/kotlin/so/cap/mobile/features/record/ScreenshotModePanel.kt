@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -72,7 +73,7 @@ fun ScreenshotModePanel(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
-                    RecorderIcon(R.drawable.ic_timer)
+                    RecorderIcon(CapIcons.Timer)
                 }
                 Text(
                     stringResource(R.string.record_delay),
@@ -130,8 +131,8 @@ fun ScreenshotModePanel(
                 .clickable(role = Role.Button, onClick = onImport)
                 .semantics { contentDescription = importLabel },
             color = colors.link,
-            leading = { RecorderIcon(R.drawable.ic_add_photo_alternate, colors.link) },
-            trailing = { RecorderIcon(R.drawable.ic_cap_chevron_right, colors.link) },
+            leading = { RecorderIcon(CapIcons.ImageAdd, colors.link) },
+            trailing = { RecorderIcon(CapIcons.ChevronRight, colors.link) },
         )
     }
 }
@@ -163,7 +164,7 @@ fun ShutterButton(isBusy: Boolean, enabled: Boolean, onClick: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painterResource(R.drawable.ic_screenshot_frame),
+                painterResource(CapIcons.Screenshot),
                 contentDescription = null,
                 modifier = Modifier.size(28.dp),
                 tint = Color.Black,

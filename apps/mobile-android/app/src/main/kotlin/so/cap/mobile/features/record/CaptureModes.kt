@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,6 +52,8 @@ import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
 import so.cap.kit.StudioZoom
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.studio.StudioStage
 
 private val ModeGlass = Color.White.copy(alpha = 0.16f)
@@ -65,13 +66,13 @@ enum class CaptureMode(
     INSTANT(
         R.string.recorder_mode_instant,
         R.string.recorder_mode_instant_short,
-        R.drawable.ic_bolt,
+        CapIcons.Instant,
     ),
-    STUDIO(R.string.recorder_mode_studio, R.string.recorder_mode_studio_short, R.drawable.ic_movie),
+    STUDIO(R.string.recorder_mode_studio, R.string.recorder_mode_studio_short, CapIcons.Studio),
     SCREENSHOT(
         R.string.recorder_mode_screenshot,
         R.string.recorder_mode_screenshot_short,
-        R.drawable.ic_screenshot_frame,
+        CapIcons.Screenshot,
     ),
 }
 
@@ -130,8 +131,8 @@ fun CaptureModeSwitch(
                 if (chosen || !compact) {
                     Text(
                         stringResource(option.shortTitle),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        style = CapType.control,
+                        fontWeight = FontWeight.Medium,
                         color = ink,
                         maxLines = 1,
                         softWrap = false,
@@ -174,8 +175,8 @@ fun StudioModePanel(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ToggleChip(
                 on = camera,
-                onIcon = R.drawable.ic_videocam,
-                offIcon = R.drawable.ic_videocam_off,
+                onIcon = CapIcons.Camera,
+                offIcon = CapIcons.CameraOff,
                 onLabel = R.string.studio_panel_camera_on,
                 offLabel = R.string.studio_panel_camera_off,
                 enabled = enabled,
@@ -183,8 +184,8 @@ fun StudioModePanel(
             )
             ToggleChip(
                 on = microphone,
-                onIcon = R.drawable.ic_graphic_eq,
-                offIcon = R.drawable.ic_mic_off,
+                onIcon = CapIcons.Waveform,
+                offIcon = CapIcons.MicOff,
                 onLabel = R.string.recorder_microphone_on,
                 offLabel = R.string.recorder_microphone_off,
                 enabled = enabled,
@@ -194,7 +195,7 @@ fun StudioModePanel(
         if (onResume != null) {
             TextButton(onClick = onResume) {
                 Icon(
-                    painterResource(R.drawable.ic_movie),
+                    painterResource(CapIcons.Studio),
                     null,
                     Modifier.size(18.dp),
                     tint = Color.White,
@@ -203,7 +204,7 @@ fun StudioModePanel(
                     stringResource(R.string.studio_panel_resume),
                     Modifier.padding(start = 8.dp),
                     color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                 )
             }
         }
@@ -224,7 +225,7 @@ private val PanelProject =
 private fun YourScreen(modifier: Modifier) {
     Box(modifier.background(Color(0xFF1C1C1E)), contentAlignment = Alignment.Center) {
         Icon(
-            painterResource(R.drawable.ic_smartphone),
+            painterResource(CapIcons.Phone),
             contentDescription = null,
             modifier = Modifier.size(30.dp),
             tint = Color.White.copy(alpha = 0.5f),
@@ -241,13 +242,13 @@ fun PanelText(@StringRes title: Int, @StringRes message: Int) {
         Text(
             stringResource(title),
             modifier = Modifier.semantics { heading() },
-            style = MaterialTheme.typography.titleLarge,
+            style = CapType.panelHeading,
             color = Color.White,
             textAlign = TextAlign.Center,
         )
         Text(
             stringResource(message),
-            style = MaterialTheme.typography.bodyMedium,
+            style = CapType.bodyText,
             color = Color.White.copy(alpha = 0.7f),
             textAlign = TextAlign.Center,
         )
@@ -288,8 +289,8 @@ fun ToggleChip(
         )
         Text(
             stringResource(if (on) onLabel else offLabel),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
+            style = CapType.secondary.copy(fontWeight = FontWeight.Medium),
+            fontWeight = FontWeight.Medium,
             color = ink,
         )
     }

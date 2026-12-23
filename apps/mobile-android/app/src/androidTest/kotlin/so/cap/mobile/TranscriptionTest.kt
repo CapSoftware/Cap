@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import java.io.File
@@ -22,7 +23,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -76,7 +76,61 @@ class TranscriptionTest {
         val transcript = checkNotNull(projects.speech(id)?.transcript)
         val words = transcript.words.map { it.text.lowercase().trim { !it.isLetter() } }
         assertTrue(transcript.text, words.containsAll(listOf("hello", "from", "quick", "test")))
+        assertTrue(checkNotNull(projects.speech(id)).finished)
         assertFalse(projects.transcribing(id).exists())
+    }
+
+    @Test
+    fun aRecordingWaitsForTheModelAndIsReadAsSoonAsItArrives() {
+        val models = app.services.speechModels
+        runBlocking { models.delete() }
+        val id = project(repeats = 1)
+        TranscriptionWorker.start(workManager, id)
+        assertEquals(WorkInfo.State.SUCCEEDED, finished(id).state)
+        val waiting = checkNotNull(projects.speech(id))
+        assertNull(waiting.transcript)
+        assertTrue(waiting.speech.isNotEmpty())
+        assertEquals(listOf(id), projects.wantingSpeech())
+
+        runBlocking { models.installFromFixture() }
+        models.refresh()
+        TranscriptionWorker.start(workManager, id, ExistingWorkPolicy.APPEND_OR_REPLACE)
+        runBlocking {
+            workManager.getWorkInfosForUniqueWorkFlow(TranscriptionWorker.name(id)).first { runs ->
+                runs.size == 2 && runs.all { it.state.isFinished }
+            }
+        }
+
+        assertTrue(checkNotNull(projects.speech(id)).finished)
+        assertEquals(emptyList<String>(), projects.wantingSpeech())
+    }
+
+    @Test
+    fun aRunThatWasKilledCarriesOnFromTheLastWordsItSaved() {
+        val id = project(repeats = 8)
+        TranscriptionWorker.start(workManager, id)
+        runBlocking {
+            workManager
+                .getWorkInfosForUniqueWorkFlow(TranscriptionWorker.name(id))
+                .mapNotNull { it.singleOrNull() }
+                .first {
+                    it.state.isFinished || it.progress.getDouble(TranscriptionWorker.HEARD, 0.0) > 0
+                }
+        }
+        workManager.cancelUniqueWork(TranscriptionWorker.name(id))
+        assertEquals(WorkInfo.State.CANCELLED, finished(id).state)
+        val partial = checkNotNull(projects.speech(id))
+        val first = checkNotNull(partial.transcript).words
+        assertTrue(first.isNotEmpty())
+        projects.markTranscribing(id, from = 0.0)
+
+        TranscriptionWorker.start(workManager, id)
+        assertEquals(WorkInfo.State.SUCCEEDED, finished(id).state)
+
+        val whole = checkNotNull(projects.speech(id)?.transcript).words
+        assertEquals(first, whole.take(first.size))
+        assertTrue(whole.size > first.size)
+        assertTrue(whole.zipWithNext().all { (a, b) -> a.end <= b.start })
     }
 
     @Test
@@ -101,7 +155,7 @@ class TranscriptionTest {
         val finished = finished(id)
 
         assertEquals(WorkInfo.State.CANCELLED, finished.state)
-        assertNull(projects.speech(id)?.transcript)
+        assertFalse(projects.speech(id)?.finished ?: false)
 
         TranscriptionWorker.start(workManager, id)
         val again = finished(id)
@@ -190,17 +244,24 @@ class TranscriptionTest {
     }
 
     @Test
-    fun pausesAreSavedBeforeTranscriptionStartsAndSurviveACancel() {
+    fun pausesAreSavedWithTheFirstWordsAndSurviveACancel() {
         val id = project(repeats = 20)
         TranscriptionWorker.start(workManager, id)
-        assertEquals(WorkInfo.State.RUNNING, phase(id, TranscriptionWorker.TRANSCRIBING).state)
-
-        val saved = checkNotNull(projects.speech(id))
-        assertNull(saved.transcript)
-
+        runBlocking {
+            workManager
+                .getWorkInfosForUniqueWorkFlow(TranscriptionWorker.name(id))
+                .mapNotNull { it.singleOrNull() }
+                .first {
+                    it.state.isFinished ||
+                        it.progress.getDouble(TranscriptionWorker.HEARD, 0.0) > 20
+                }
+        }
         workManager.cancelUniqueWork(TranscriptionWorker.name(id))
         assertEquals(WorkInfo.State.CANCELLED, finished(id).state)
-        assertEquals(saved.silences, projects.speech(id)?.silences)
+
+        val saved = checkNotNull(projects.speech(id))
+        assertTrue(saved.speech.isNotEmpty())
+        assertFalse(saved.finished)
     }
 
     @Test
@@ -224,28 +285,8 @@ class TranscriptionTest {
             TranscriptionFailure.MODEL.name,
             finished.outputData.getString(TranscriptionWorker.FAILURE),
         )
-        assertNotNull(projects.speech(id))
         assertNull(models.store.installed(models.model))
         assertNotEquals(SpeechModelStatus.Ready, runBlocking { models.status.first() })
-    }
-
-    @Test
-    fun aRecordingTooLongToHoldInMemoryFailsWithItsOwnReasonBeforeDecoding() {
-        val id = project(repeats = 1)
-        projects.save(
-            checkNotNull(projects.load(id)).let {
-                it.copy(recording = it.recording.copy(duration = 2.0 * 60 * 60))
-            }
-        )
-        TranscriptionWorker.start(workManager, id)
-
-        val finished = finished(id)
-
-        assertEquals(WorkInfo.State.FAILED, finished.state)
-        assertEquals(
-            TranscriptionFailure.TOO_LONG.name,
-            finished.outputData.getString(TranscriptionWorker.FAILURE),
-        )
     }
 
     private fun phase(id: String, phase: String): WorkInfo = runBlocking {

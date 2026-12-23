@@ -57,15 +57,4 @@ class SpeechCleanupTest {
 
         assertEquals(words, SpeechCleanup.collapseRepeats(words))
     }
-
-    @Test
-    fun tokensComeOutWithoutTheDuplicatedPhrase() {
-        val text = " So you So you can".encodeToByteArray()
-        val ends = listOf(3, 7, 10, 14, 18)
-        val times = listOf(2900 to 2900, 2900 to 2900, 2900 to 2920, 2920 to 2940, 2940 to 2960)
-        val layout = ends.indices.flatMap { listOf(ends[it], times[it].first, times[it].second, 0) }
-        val tokens = SpeechTokens(text, layout.toIntArray(), FloatArray(5) { 0.9f })
-
-        assertEquals(listOf("So", "you", "can"), tokens.words().map { it.text })
-    }
 }

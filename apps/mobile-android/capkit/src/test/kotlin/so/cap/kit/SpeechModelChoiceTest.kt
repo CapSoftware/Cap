@@ -10,63 +10,42 @@ class SpeechModelChoiceTest {
     private val base = SpeechCatalogue.BASE_EN
     private val tiny = SpeechCatalogue.TINY_EN
 
+    private fun download(memory: Long, lowRam: Boolean = false, fastCpu: Boolean = true) =
+        SpeechModelChoice.forDownload(memory, lowRam, fastCpu)
+
     @Test
     fun aPhoneWithEnoughMemoryDownloadsTheBaseModel() {
-        assertEquals(base, SpeechModelChoice.forDownload(totalMemory = 6 * gib, lowRam = false))
-        assertEquals(base, SpeechModelChoice.forDownload(totalMemory = 3 * gib, lowRam = false))
+        assertEquals(base, download(6 * gib))
+        assertEquals(base, download(3 * gib))
     }
 
     @Test
-    fun aLowMemoryPhoneDownloadsTheTinyModel() {
-        assertEquals(tiny, SpeechModelChoice.forDownload(totalMemory = 3 * gib - 1, lowRam = false))
-        assertEquals(tiny, SpeechModelChoice.forDownload(totalMemory = 8 * gib, lowRam = true))
+    fun aSmallOrSlowPhoneDownloadsTheTinyModel() {
+        assertEquals(tiny, download(3 * gib - 1))
+        assertEquals(tiny, download(8 * gib, lowRam = true))
+        assertEquals(tiny, download(8 * gib, fastCpu = false))
     }
 
     @Test
     fun aRunUsesTheBaseModelOnlyWhenThereIsRoomForIt() {
         val both = listOf(tiny, base)
-        assertEquals(base, SpeechModelChoice.forRun(both, headroom = 300 * mib, seconds = 0.0))
-        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = 300 * mib - 1, seconds = 0.0))
-        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = 100 * mib, seconds = 0.0))
-    }
-
-    @Test
-    fun aLongerRecordingNeedsMoreRoomForTheBaseModel() {
-        val both = listOf(tiny, base)
-        val hour = SpeechModelChoice.LONGEST_SECONDS.toDouble()
-        val needed = SpeechModelChoice.BASE_RUN + (hour * SpeechModelChoice.RUN_PER_SECOND).toLong()
-
-        assertEquals(base, SpeechModelChoice.forRun(both, headroom = needed, seconds = hour))
-        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = needed - 1, seconds = hour))
-        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = 300 * mib, seconds = 60.0))
+        assertEquals(base, SpeechModelChoice.forRun(both, headroom = 300 * mib))
+        assertEquals(tiny, SpeechModelChoice.forRun(both, headroom = 300 * mib - 1))
     }
 
     @Test
     fun aRunStillUsesTheOnlyInstalledModelWhenMemoryIsTight() {
-        assertEquals(
-            base,
-            SpeechModelChoice.forRun(listOf(base), headroom = 50 * mib, seconds = 0.0),
-        )
-        assertEquals(
-            tiny,
-            SpeechModelChoice.forRun(listOf(tiny), headroom = 50 * mib, seconds = 0.0),
-        )
-        assertNull(SpeechModelChoice.forRun(emptyList(), headroom = 4 * gib, seconds = 0.0))
-    }
-
-    @Test
-    fun onlyTheBaseModelIsTrustedToFindFillers() {
-        assertEquals(true, SpeechCatalogue.findsFillers("base.en-q5_1"))
-        assertEquals(false, SpeechCatalogue.findsFillers("tiny.en-q5_1"))
-        assertEquals(false, SpeechCatalogue.findsFillers("something-else"))
+        assertEquals(base, SpeechModelChoice.forRun(listOf(base), headroom = 50 * mib))
+        assertEquals(tiny, SpeechModelChoice.forRun(listOf(tiny), headroom = 50 * mib))
+        assertNull(SpeechModelChoice.forRun(emptyList(), headroom = 4 * gib))
     }
 
     @Test
     fun theBaseModelIsPinnedLikeTheTinyOne() {
-        assertEquals("ggml-base.en-q5_1.bin", base.fileName)
-        assertEquals(59_721_011, base.bytes)
+        assertEquals("ggml-base.en-q8_0.bin", base.fileName)
+        assertEquals(81_781_811, base.bytes)
         assertEquals(
-            "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
+            "a4d4a0768075e13cfd7e19df3ae2dbc4a68d37d36a7dad45e8410c9a34f8c87e",
             base.sha256,
         )
         assertEquals(tiny.url.substringBeforeLast('/'), base.url.substringBeforeLast('/'))

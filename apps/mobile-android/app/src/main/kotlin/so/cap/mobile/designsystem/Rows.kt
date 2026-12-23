@@ -1,8 +1,6 @@
 package so.cap.mobile.designsystem
 
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,39 +27,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import so.cap.mobile.R
-
-@Composable
-fun CapIconButton(
-    @DrawableRes icon: Int,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    tint: Color = LocalContentColor.current,
-) {
-    Box(
-        modifier =
-            modifier
-                .defaultMinSize(minWidth = CapTheme.touchTarget, minHeight = CapTheme.touchTarget)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = label,
-            modifier = Modifier.size(24.dp),
-            tint = if (enabled) tint else tint.copy(alpha = 0.38f),
-        )
-    }
-}
 
 @Composable
 fun CapTopBar(
@@ -177,7 +147,7 @@ fun CapRadioRow(
         }
         if (selected) {
             Icon(
-                painter = painterResource(R.drawable.ic_cap_check),
+                painter = painterResource(CapIcons.Check),
                 contentDescription = null,
                 modifier = Modifier.size(if (subtitle == null) 20.dp else 22.dp),
                 tint = CapTheme.colors.link,

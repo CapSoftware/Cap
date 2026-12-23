@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapApiError
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
@@ -116,7 +117,7 @@ internal fun PasswordGate(model: CapDetailModel) {
     val canSubmit = password.text.isNotBlank() && !model.isUnlocking
     LaunchedEffect(Unit) { focus.requestFocus() }
     ViewerMessage(
-        R.drawable.ic_lock,
+        CapIcons.Lock,
         stringResource(R.string.cap_password_title),
         stringResource(R.string.cap_password_message),
     ) {
@@ -186,7 +187,7 @@ internal fun PasswordField(
     val ring by
         animateColorAsState(
             targetValue = if (focused) focus else ink.copy(alpha = 0.18f),
-            animationSpec = CapMotion.focus(),
+            animationSpec = CapMotion.fade(),
         )
     BasicSecureTextField(
         state = password,

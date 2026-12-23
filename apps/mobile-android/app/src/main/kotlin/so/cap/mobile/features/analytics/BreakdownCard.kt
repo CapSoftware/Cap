@@ -38,6 +38,7 @@ import java.util.Locale
 import so.cap.kit.AnalyticsBreakdown
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -92,7 +93,7 @@ internal fun BreakdownCard(
                         style = CapType.secondary,
                     )
                     Icon(
-                        painterResource(R.drawable.ic_cap_chevron_down),
+                        painterResource(CapIcons.ChevronDown),
                         null,
                         tint = colors.link,
                         modifier = Modifier.size(18.dp),
@@ -109,7 +110,7 @@ internal fun BreakdownCard(
                             },
                             trailingIcon =
                                 if (index == i) {
-                                    { Icon(painterResource(R.drawable.ic_check), null) }
+                                    { Icon(painterResource(CapIcons.Check), null) }
                                 } else null,
                         )
                     }
