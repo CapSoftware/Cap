@@ -1,6 +1,7 @@
 package so.cap.kit
 
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -26,48 +27,78 @@ class ExportNeeds(
 ) {
     private val bitrates: IntArray
 
+    /** What the pictures are likely to take, in bytes. */
+    val bytes: Long
+
     init {
+        val whole = DoubleArray(frames.size)
+        val changes = DoubleArray(frames.size)
         var before: ExportFrame? = null
-        val bits =
-            DoubleArray(frames.size) { index ->
-                val frame = frames[index]
-                val recorded =
-                    screen.bytes(before?.screen, frame.screen) +
-                        (camera?.bytes(before?.camera, frame.camera) ?: 0.0)
-                before = frame
-                if (moving(frame)) max(recorded * 8, MOVING * most / rate) else recorded * 8
+        frames.forEachIndexed { index, frame ->
+            for ((source, last, now) in
+                listOf(
+                    Triple(screen, before?.screen, frame.screen),
+                    Triple(camera, before?.camera, frame.camera),
+                )) {
+                if (source == null || now == null) continue
+                val samples = source.samples
+                val group = samples.groupStart(now)
+                val picture = samples.bytes(group, group + 1) * 8 * source.share
+                whole[index] += picture * 1_000_000 / GROUP_US / rate
+                if (now == last) continue
+                changes[index] +=
+                    if (last != null && now > last && now - last <= SKIPPED)
+                        samples.bytes(max(last, group) + 1, now + 1) * 8 * source.share
+                    else picture
             }
+            if (moving(frame)) changes[index] = max(changes[index], MOVING * most / rate)
+            before = frame
+        }
+        val still = average(whole, GROUP_US / 2)
+        val motion = average(changes, MOMENT_US)
+        val wanted = DoubleArray(frames.size) { (still[it] + motion[it] * SPARE) * rate }
+        val lasting = average(wanted, GROUP_US)
+        bitrates =
+            IntArray(frames.size) { index ->
+                (wanted[index] * min(1.0, most / lasting[index]))
+                    .coerceIn(LEAST * most, BURST * most)
+                    .roundToInt()
+            }
+        bytes =
+            (frames.indices.sumOf { min(still[it] + motion[it], bitrates[it].toDouble() / rate) } /
+                    8)
+                .roundToLong()
+    }
+
+    /** What pictures get on average from [around] before each one to as long after it. */
+    private fun average(bits: DoubleArray, around: Long): DoubleArray {
         var from = 0
         var until = 0
         var sum = 0.0
-        bitrates =
-            IntArray(frames.size) { index ->
-                val now = frames[index].outputUs
-                while (until < frames.size && frames[until].outputUs <= now + AROUND_US) sum +=
-                    bits[until++]
-                while (frames[from].outputUs < now - AROUND_US) sum -= bits[from++]
-                (sum / (until - from) * rate).coerceIn(LEAST * most, most.toDouble()).roundToInt()
-            }
+        return DoubleArray(frames.size) { index ->
+            val now = frames[index].outputUs
+            while (until < frames.size && frames[until].outputUs <= now + around) sum +=
+                bits[until++]
+            while (frames[from].outputUs < now - around) sum -= bits[from++]
+            sum / (until - from)
+        }
     }
 
     /** What to ask of an encoder, in bits a second, from picture [index] on. */
     fun bitrate(index: Int): Int = bitrates[index]
 
-    val bytes: Long = bitrates.sumOf { it.toDouble() / rate / 8 }.roundToLong()
-
-    private fun ExportSource.bytes(before: Int?, now: Int?): Double =
-        when {
-            now == null || now == before -> 0.0
-            before != null && now > before && now - before <= SKIPPED ->
-                samples.bytes(before + 1, now + 1) * share
-            else -> samples.bytes(samples.groupStart(now), samples.groupStart(now) + 1) * share
-        }
-
     private companion object {
-        /** Half a group each way, so every moment counts one whole picture. */
-        const val AROUND_US = 1_000_000L
-        const val LEAST = 0.08
-        const val MOVING = 0.6
+        /** An encoder makes a whole picture this often. */
+        const val GROUP_US = 2_000_000L
+        const val MOMENT_US = 200_000L
+
+        /** Pictures that move lose detail each time they are compressed, unless they get more. */
+        const val SPARE = 1.8
+        const val LEAST = 0.05
+        const val MOVING = 0.75
+
+        /** What a fast scroll may take for a moment, as the recorder allows it to. */
+        const val BURST = 2.5
 
         /** The most samples a fast clip leaves out between two pictures. */
         const val SKIPPED = 8

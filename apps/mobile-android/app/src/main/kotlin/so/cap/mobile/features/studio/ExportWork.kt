@@ -163,10 +163,10 @@ internal class ExportWork(
 
     private companion object {
         /** What compressing a second time costs over what the recorder needed. */
-        const val AGAIN = 1.25
+        const val AGAIN = 1.2
 
         /** A picture half as large has half the pixels but more than half the detail. */
-        const val DETAIL = 0.9
+        const val DETAIL = 0.65
 
         fun share(at: StudioRect, track: VideoTrack): Double =
             AGAIN * (at.width * at.height / (track.width * track.height)).pow(DETAIL)

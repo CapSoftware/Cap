@@ -171,7 +171,8 @@ class StudioExportBenchmark {
                             face?.let(VideoTrack::of)?.let { StudioTrack(it.width, it.height) },
                             microphone = true,
                             cameraDuration = face?.let(::duration),
-                        )
+                        ),
+                    clips = listOf(EditRange(0.0, length)),
                 )
             val middle = length / 2
             val edits =
@@ -181,6 +182,20 @@ class StudioExportBenchmark {
                     "zoomed" to
                         project.copy(zoomSegments = listOf(ZoomSegment(middle, middle + 3))),
                     "background" to project.copy(background = BackgroundConfiguration()),
+                    "edited" to
+                        project.copy(
+                            background = BackgroundConfiguration(),
+                            zoomSegments = listOf(ZoomSegment(middle, middle + 3)),
+                            hidden =
+                                listOf(
+                                    HiddenArea(
+                                        "area",
+                                        2.0,
+                                        middle,
+                                        listOf(HideKey(2.0, HideBox(0.1, 0.4, 0.8, 0.12))),
+                                    )
+                                ),
+                        ),
                 )
             for ((name, edit) in edits) for (quality in ExportQuality.entries) {
                 val out = File(directory, "size.mp4")

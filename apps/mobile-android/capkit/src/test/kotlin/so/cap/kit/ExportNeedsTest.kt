@@ -40,21 +40,36 @@ class ExportNeedsTest {
     fun theSizeIsWhatWasRecordedTimesTheShareThatIsNeeded() {
         val all = recorded.bytes(0, 300).toDouble()
         val whole = frames(EditRange(0.0, 10.0))
-        assertEquals(1.0, needs(whole, most = 12_000_000).bytes / all, 0.2)
+        assertEquals(1.0, needs(whole).bytes / all, 0.15)
         assertEquals(0.5, needs(whole, share = 0.5).bytes / all, 0.1)
     }
 
     @Test
     fun onlyWhatIsKeptCounts() {
         val scrolling = needs(frames(EditRange(6.0, 9.0))).bytes
-        assertEquals(1.0, scrolling / recorded.bytes(180, 270).toDouble(), 0.1)
+        assertEquals(1.0, scrolling / recorded.bytes(180, 270).toDouble(), 0.15)
     }
 
     @Test
-    fun nothingGetsMoreThanTheMost() {
-        val needs = needs(frames(EditRange(0.0, 10.0)), share = 9.0, most = 2_000_000)
-        assertEquals(2_000_000, needs.bitrate(240))
-        assertTrue(needs.bytes <= 2_500_000)
+    fun aRecordingWithMoreWholePicturesThanAnExportMakesIsNotCountedInFull() {
+        val often =
+            SampleTimes(
+                recorded.times,
+                BooleanArray(300) { it % 15 == 0 },
+                IntArray(300) { if (it % 15 == 0) 60_000 else 100 },
+            )
+        val needs =
+            ExportNeeds(frames(EditRange(0.0, 10.0)), 30, ExportSource(often, 1.0), null, 8_000_000)
+        assertTrue("${needs.bytes}", needs.bytes in 300_000..450_000)
+    }
+
+    @Test
+    fun aBurstGetsMoreThanTheMostButNotForLong() {
+        val whole = frames(EditRange(0.0, 10.0))
+        val given = whole.indices.map { needs(whole, share = 9.0, most = 2_000_000).bitrate(it) }
+        assertTrue("${given.max()}", given.max() in 2_100_000..5_000_000)
+        assertEquals(2_000_000.0, given[240].toDouble(), 200_000.0)
+        assertTrue(needs(whole, share = 9.0, most = 2_000_000).bytes <= 3_000_000)
     }
 
     @Test
