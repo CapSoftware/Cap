@@ -434,8 +434,8 @@ class StudioEditorModel(
     /** Cuts the clip at [output] in two and picks the piece that starts there. */
     fun splitAt(output: Double): Boolean {
         val next = timeline.splitting(output) ?: return false
-        select(next.locate(output)?.index)
         edit(next, outputTime)
+        select(next.locate(output)?.index)
         return true
     }
 
