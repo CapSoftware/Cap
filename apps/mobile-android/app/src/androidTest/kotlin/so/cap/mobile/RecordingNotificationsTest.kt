@@ -148,22 +148,16 @@ class RecordingNotificationsTest {
 
     @Test
     fun closingTheRecorderAfterARecordingAsksForNotifications() {
-        val start = hasContentDescription("Start recording") and isEnabled()
-        compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(start).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNode(start).performClick()
-        await { app.services.recordingUploads.jobs.any { (it.recordedDuration ?: 0.0) >= 2.0 } }
-        compose.onNode(hasContentDescription("Stop recording")).performClick()
-        compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasTestTag("afterRecordAnother")).fetchSemanticsNodes().isNotEmpty()
-        }
+        recordWithTheCamera()
         assertFalse(device.hasObject(permissionDialog))
 
         compose.onNode(hasContentDescription("Close")).performClick()
 
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Turn on notifications?")).fetchSemanticsNodes().isNotEmpty()
+            compose
+                .onAllNodes(hasText("Keep Stop within reach?"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
         assertFalse(device.hasObject(permissionDialog))
 
@@ -171,6 +165,47 @@ class RecordingNotificationsTest {
 
         assertTrue(device.wait(Until.hasObject(permissionDialog), DIALOG_TIMEOUT))
         device.pressBack()
+    }
+
+    @Test
+    fun turningNotificationsDownIsRememberedAfterTheNextRecording() {
+        val question = hasText("Keep Stop within reach?")
+        recordWithTheCamera()
+        compose.onNode(hasContentDescription("Close")).performClick()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(question).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Not now")).performClick()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(question).fetchSemanticsNodes().isEmpty()
+        }
+
+        recordWithTheCamera()
+        compose.onNode(hasContentDescription("Close")).performClick()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(start).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        compose.onNode(question).assertDoesNotExist()
+    }
+
+    private val start = hasContentDescription("Start recording") and isEnabled()
+
+    private fun recordWithTheCamera() {
+        val before = app.services.recordingUploads.jobs.map { it.id }.toSet()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(start).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(start).performClick()
+        await {
+            app.services.recordingUploads.jobs.any {
+                it.id !in before && (it.recordedDuration ?: 0.0) >= 2.0
+            }
+        }
+        compose.onNode(hasContentDescription("Stop recording")).performClick()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasTestTag("afterRecordAnother")).fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     private fun await(signal: () -> Boolean) {
