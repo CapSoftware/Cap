@@ -37,7 +37,8 @@ import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
 import so.cap.mobile.app.LiveUpdate
-import so.cap.mobile.app.preparingTag
+import so.cap.mobile.app.Notifications
+import so.cap.mobile.app.capOnScreen
 
 val PendingUpload.kind: LiveKind
     get() = if (isImage) LiveKind.Image else LiveKind.Video
@@ -68,13 +69,16 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                     )
                 }
             live = update
-            try {
-                upload(capId, record)
-            } catch (_: IOException) {
-                Result.retry()
-            } finally {
-                update.stop()
-            }
+            val result =
+                try {
+                    upload(capId, record)
+                } catch (_: IOException) {
+                    Result.retry()
+                } finally {
+                    update.stop()
+                }
+            if (result == Result.retry()) showWaiting(record)
+            result
         }
     }
 
@@ -115,6 +119,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         }
         forget(capId)
         finish(record, record.liveState(LivePhase.Done, 1.0))
+        services.refreshLatestCaps()
         return Result.success()
     }
 
@@ -194,13 +199,25 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         try {
             setForeground(
                 ForegroundInfo(
-                    record.capId.hashCode(),
+                    Notifications.uploadId(record.capId),
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                 )
             )
-            notifications.cancel(preparingTag(record.capId))
+            notifications.cancel(record.capId)
         } catch (_: IllegalStateException) {}
+    }
+
+    private fun showWaiting(record: PendingUpload) {
+        notifications.post(
+            record.capId,
+            notifications.upload(
+                record.title,
+                record.kind,
+                record.liveState(LivePhase.Waiting),
+                stale = false,
+            ),
+        )
     }
 
     private fun failure(record: PendingUpload, message: String): Result {
@@ -210,7 +227,8 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
 
     private fun finish(record: PendingUpload, state: LiveState) {
         live?.stop()
-        notifications.cancel(preparingTag(record.capId))
+        notifications.cancel(Notifications.uploadId(record.capId))
+        if (state.phase == LivePhase.Done && applicationContext.capOnScreen()) return
         notifications.post(
             record.capId,
             notifications.upload(record.title, record.kind, state, stale = false),
