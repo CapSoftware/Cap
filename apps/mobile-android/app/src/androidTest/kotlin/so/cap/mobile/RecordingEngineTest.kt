@@ -1,9 +1,14 @@
 package so.cap.mobile
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.StatFs
 import androidx.compose.runtime.snapshotFlow
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -11,22 +16,28 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.RecordingSpace
 import so.cap.mobile.services.AppStatusBar
+import so.cap.mobile.services.EndedRecording
 import so.cap.mobile.services.LiveRecording
 import so.cap.mobile.services.LiveRecordings
 import so.cap.mobile.services.MicrophoneStatus
+import so.cap.mobile.services.RecordingBlocker
 import so.cap.mobile.services.RecordingEnd
 import so.cap.mobile.services.RecordingKind
 import so.cap.mobile.services.RecordingLink
@@ -200,8 +211,122 @@ class RecordingEngineTest {
         StudioRecordingService.opened(project.id)
     }
 
+    @Test
+    fun aMicrophoneTakenAwayIsReportedAndComesBackByItself() {
+        startStudio()
+        val live = within { LiveRecordings.current.filterNotNull().first() }
+        within { live.reaches(RecordingStage.RECORDING) }
+        assertEquals(MicrophoneStatus.ON, live.microphone)
+        try {
+            shell("cmd sensor_privacy enable 0 microphone")
+            within {
+                snapshotFlow { live.microphone }
+                    .first { it == MicrophoneStatus.TAKEN_BY_ANOTHER_APP }
+            }
+            val before = live.transfer.recordedBytes
+            within {
+                snapshotFlow { live.transfer.recordedBytes }.first { it > before + A_FRAGMENT }
+            }
+        } finally {
+            shell("cmd sensor_privacy disable 0 microphone")
+        }
+        within { snapshotFlow { live.microphone }.first { it == MicrophoneStatus.ON } }
+        StudioRecordingService.stop(app)
+        val ended = within { LiveRecordings.ended.filterNotNull().first() }
+        assertEquals(EndedRecording(RecordingKind.STUDIO, RecordingEnd.STOPPED, true), ended)
+        app.services.studioProjects.all().forEach { StudioRecordingService.opened(it.id) }
+    }
+
+    @Test
+    fun aPhoneThatFillsUpKeepsTheRecordingAndRefusesTheNext() {
+        startStudio()
+        val live = within { LiveRecordings.current.filterNotNull().first() }
+        within { live.reaches(RecordingStage.RECORDING) }
+        within { snapshotFlow { live.transfer.recordedBytes }.first { it > A_FRAGMENT } }
+        val left = RecordingSpace.RESERVE_BYTES / 2
+        val filling = StatFs(app.noBackupFilesDir.path).availableBytes - left
+        try {
+            shell("fallocate -l $filling $FILLER")
+            val ended = within { LiveRecordings.ended.filterNotNull().first() }
+            assertEquals(EndedRecording(RecordingKind.STUDIO, RecordingEnd.NO_SPACE, true), ended)
+            startStudio()
+            within { LiveRecordings.blocked.first { it == RecordingBlocker.NO_SPACE } }
+        } finally {
+            shell("rm -f $FILLER")
+        }
+        val project = app.services.studioProjects.all().single()
+        assertTrue(project.recording.duration >= 1.0)
+        StudioRecordingService.opened(project.id)
+    }
+
+    @Test
+    fun doNotDisturbIsOnOnlyWhileRecordingAndOnlyWhenAskedFor() {
+        startStudio()
+        val loud = within { LiveRecordings.current.filterNotNull().first() }
+        within { loud.reaches(RecordingStage.RECORDING) }
+        assertFalse(loud.quieted)
+        within { StudioRecordingService.discard(app) }
+
+        shell("cmd notification allow_dnd ${app.packageName}")
+        try {
+            app.services.settings.setQuietWhileRecording(true)
+            within { app.services.settings.quietWhileRecording.first { it } }
+            assertEquals(NotificationManager.INTERRUPTION_FILTER_ALL, filter())
+            startStudio(countdownSeconds = 1)
+            val quiet = within { LiveRecordings.current.filterNotNull().first() }
+            within { snapshotFlow { quiet.quieted }.first { it } }
+            awaitFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+            within { StudioRecordingService.discard(app) }
+            awaitFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+        } finally {
+            shell("cmd notification disallow_dnd ${app.packageName}")
+        }
+    }
+
+    @Test
+    fun doNotDisturbThePersonTurnedOnThemselvesOutlivesTheRecording() {
+        shell("cmd notification allow_dnd ${app.packageName}")
+        try {
+            app.services.settings.setQuietWhileRecording(true)
+            within { app.services.settings.quietWhileRecording.first { it } }
+            startStudio()
+            val live = within { LiveRecordings.current.filterNotNull().first() }
+            within { snapshotFlow { live.quieted }.first { it } }
+            shell("cmd notification set_dnd alarms")
+            awaitFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS)
+            within { StudioRecordingService.discard(app) }
+            runBlocking { app.quietRecording.settle() }
+            assertEquals(NotificationManager.INTERRUPTION_FILTER_ALARMS, filter())
+        } finally {
+            shell("cmd notification set_dnd off")
+            shell("cmd notification disallow_dnd ${app.packageName}")
+        }
+    }
+
+    private fun filter() =
+        app.getSystemService(NotificationManager::class.java).currentInterruptionFilter
+
+    private fun awaitFilter(expected: Int) = within {
+        callbackFlow {
+            val changes =
+                object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        trySend(filter())
+                    }
+                }
+            app.registerReceiver(
+                changes,
+                IntentFilter(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED),
+            )
+            send(filter())
+            awaitClose { app.unregisterReceiver(changes) }
+        }
+            .first { it == expected }
+    }
+
     private companion object {
         const val WAIT_SECONDS = 60L
         const val A_FRAGMENT = 4_000L
+        const val FILLER = "/data/local/tmp/cap-filler"
     }
 }

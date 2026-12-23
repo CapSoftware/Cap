@@ -12,4 +12,9 @@
     <string name="recording_ended_encoder">Recording stopped because the video encoder failed.</string>
     <string name="recording_ended_write">Recording stopped because the video couldn\'t be saved.</string>
     <string name="recording_ended_space_saved">Stopped because your phone is almost full. Your recording is saved in Cap.</string>
+
+    <string name="recording_quiet_label">Do Not Disturb</string>
+    <string name="recording_quiet_detail">Silence calls and notifications while you record</string>
+    <string name="recording_quiet_rule">Recording with Cap</string>
+    <string name="recording_quiet_trigger">While Cap is recording</string>
 </resources>

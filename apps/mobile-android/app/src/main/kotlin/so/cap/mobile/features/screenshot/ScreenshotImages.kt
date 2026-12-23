@@ -1,0 +1,171 @@
+package so.cap.mobile.features.screenshot
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.security.SecureRandom
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.random.asKotlinRandom
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import so.cap.kit.Cover
+import so.cap.kit.MaskType
+import so.cap.kit.PictureMap
+import so.cap.kit.PictureScanner
+import so.cap.kit.PngReader
+
+class PictureSlice(
+    val top: Int,
+    val rows: Int,
+    val bitmap: Bitmap,
+    val packed: ByteArray? = null,
+)
+
+class HiddenPicture(val bitmap: Bitmap, val scale: Double)
+
+// Everything the editor and the file need to know about one picture. A picture too large to keep
+// whole is kept at half size, with every slice packed next to it for the part being looked at.
+class ScreenshotImages(
+    val width: Int,
+    val height: Int,
+    val sample: Int,
+    val slices: List<PictureSlice>,
+    val map: PictureMap,
+    val transparent: Boolean,
+) {
+    private val covers: Map<MaskType, HiddenPicture> by lazy {
+        map.covers(SecureRandom().asKotlinRandom()).mapValues { (_, cover) -> cover.picture() }
+    }
+
+    private val sharp = mutableStateMapOf<Int, Bitmap>()
+
+    fun cover(type: MaskType): HiddenPicture = covers.getValue(type)
+
+    fun picture(slice: PictureSlice): Bitmap = sharp[slice.top] ?: slice.bitmap
+
+    fun slices(top: Double, bottom: Double): List<PictureSlice> = slices.filter {
+        it.top < bottom && it.top + it.rows > top
+    }
+
+    suspend fun sharpen(seen: List<PictureSlice>) {
+        val wanted = seen.mapTo(HashSet()) { it.top }
+        sharp.keys.filterNot { it in wanted }.forEach { sharp.remove(it) }
+        for (slice in seen) {
+            val packed = slice.packed ?: continue
+            if (slice.top in sharp) continue
+            val whole =
+                withContext(Dispatchers.Default) {
+                    BitmapFactory.decodeByteArray(packed, 0, packed.size)
+                }
+            if (whole != null) sharp[slice.top] = whole
+        }
+    }
+
+    private fun Cover.picture(): HiddenPicture =
+        HiddenPicture(Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888), scale)
+
+    companion object {
+        const val SLICE_ROWS = 1024
+        private const val WHOLE_PIXELS = 12_000_000
+        private const val WHOLE_EDGE = 4096
+        private const val STRIP_ROWS = 128
+        private const val PACKED_QUALITY = 95
+
+        fun of(bitmap: Bitmap): ScreenshotImages {
+            val scanner = PictureScanner(bitmap.width, bitmap.height)
+            val pixels = IntArray(bitmap.width * STRIP_ROWS)
+            var alpha = 0xFF
+            var top = 0
+            while (top < bitmap.height) {
+                val rows = min(STRIP_ROWS, bitmap.height - top)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, top, bitmap.width, rows)
+                if (bitmap.hasAlpha()) alpha = alpha and opacity(pixels, rows * bitmap.width)
+                scanner.add(pixels, rows)
+                top += rows
+            }
+            bitmap.setHasMipMap(true)
+            return ScreenshotImages(
+                bitmap.width,
+                bitmap.height,
+                1,
+                listOf(PictureSlice(0, bitmap.height, bitmap)),
+                scanner.finish(),
+                alpha != 0xFF,
+            )
+        }
+
+        fun open(file: File): ScreenshotImages? {
+            val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, size)
+            if (size.outWidth <= 0 || size.outHeight <= 0) return null
+            val pixels = size.outWidth.toLong() * size.outHeight
+            if (pixels <= WHOLE_PIXELS && max(size.outWidth, size.outHeight) <= WHOLE_EDGE)
+                return BitmapFactory.decodeFile(file.path)?.let(::of)
+            return try {
+                PngReader.open(file.inputStream().buffered())?.use(::stream)
+            } catch (_: IOException) {
+                null
+            }
+        }
+
+        private fun stream(reader: PngReader): ScreenshotImages {
+            val width = reader.width
+            val height = reader.height
+            val sample =
+                if (width.toLong() * height <= WHOLE_PIXELS && width <= WHOLE_EDGE) 1 else 2
+            val scanner = PictureScanner(width, height)
+            val slices = mutableListOf<PictureSlice>()
+            val pixels = IntArray(width * STRIP_ROWS)
+            var alpha = 0xFF
+            var top = 0
+            while (top < height) {
+                val rows = min(SLICE_ROWS, height - top)
+                val whole = createBitmap(width, rows)
+                var filled = 0
+                while (filled < rows) {
+                    val read = reader.read(pixels, min(STRIP_ROWS, rows - filled))
+                    if (read == 0) throw IOException("The picture ended early")
+                    alpha = alpha and opacity(pixels, read * width)
+                    scanner.add(pixels, read)
+                    whole.setPixels(pixels, 0, width, 0, filled, width, read)
+                    filled += read
+                }
+                slices +=
+                    if (sample == 1) PictureSlice(top, rows, whole.apply { setHasMipMap(true) })
+                    else reduced(whole, top, rows, sample)
+                top += rows
+            }
+            return ScreenshotImages(
+                width,
+                height,
+                sample,
+                slices,
+                scanner.finish(),
+                alpha != 0xFF,
+            )
+        }
+
+        private fun reduced(whole: Bitmap, top: Int, rows: Int, sample: Int): PictureSlice {
+            val packed =
+                ByteArrayOutputStream().also {
+                    whole.compress(Bitmap.CompressFormat.JPEG, PACKED_QUALITY, it)
+                }
+            val small = whole.scale(max(1, whole.width / sample), max(1, rows / sample))
+            whole.recycle()
+            small.setHasMipMap(true)
+            return PictureSlice(top, rows, small, packed.toByteArray())
+        }
+
+        private fun opacity(pixels: IntArray, count: Int): Int {
+            var alpha = -1
+            for (index in 0 until count) alpha = alpha and pixels[index]
+            return alpha ushr 24
+        }
+    }
+}

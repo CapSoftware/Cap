@@ -40,14 +40,20 @@ class AppModel(
     unauthorized: Flow<CredentialSnapshot>,
     private val removeLocalData: suspend () -> Unit,
     private val saved: SavedStateHandle,
+    private val memory: SignInMemory,
     private val now: () -> Long = System::currentTimeMillis,
     private val discardUnfinishedRecordings: suspend () -> Unit = {},
+    private val resumeUploads: suspend () -> Unit = {},
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel(scope) {
     private val state =
         MutableStateFlow(
             vault.credentials?.let(Phase::SignedIn)
-                ?: signedOut(notice = null, pending = restoredProvider())
+                ?: signedOut(
+                    notice = if (memory.remembered.owner == null) null else SESSION_EXPIRED,
+                    pending = restoredProvider(),
+                    draft = restoredDraft(),
+                )
         )
 
     val phase: StateFlow<Phase> = state.asStateFlow()
@@ -66,13 +72,21 @@ class AppModel(
         scope.launch { unauthorized.collect(::handleUnauthorized) }
     }
 
-    private fun signedOut(notice: String?, pending: SignInModel.Pending? = null): Phase =
+    private fun signedOut(
+        notice: String?,
+        pending: SignInModel.Pending? = null,
+        draft: SignInModel.Draft? = null,
+    ): Phase =
         Phase.SignedOut(
             SignInModel(
                 api,
                 scope,
+                memory,
+                now = now,
                 pending = pending,
+                draft = draft,
                 onProviderPending = ::rememberProvider,
+                onDraft = ::rememberDraft,
                 onSession = ::completeSignIn,
             ),
             notice,
@@ -106,19 +120,39 @@ class AppModel(
         saved[PENDING_SINCE] = now()
     }
 
-    private fun handleUnauthorized(snapshot: CredentialSnapshot) {
-        if (isSigningOut || !vault.clear(ifMatching = snapshot)) return
-        finishSignOut(notice = SESSION_EXPIRED)
+    private fun restoredDraft(): SignInModel.Draft? =
+        saved.get<String>(DRAFT_EMAIL)?.let { SignInModel.Draft(it, saved[DRAFT_SENT]) }
+
+    private fun rememberDraft(draft: SignInModel.Draft?) {
+        if (draft == null) {
+            saved.remove<String>(DRAFT_EMAIL)
+        } else {
+            saved[DRAFT_EMAIL] = draft.email
+        }
+        if (draft?.sentAt == null) {
+            saved.remove<Long>(DRAFT_SENT)
+        } else {
+            saved[DRAFT_SENT] = draft.sentAt
+        }
     }
 
-    private fun finishSignOut(notice: String?) {
+    // A session the server ended says nothing about the recordings on this phone, so they wait
+    // for the same person to come back. completeSignIn removes them for anyone else.
+    private suspend fun handleUnauthorized(snapshot: CredentialSnapshot) {
+        if (isSigningOut || !vault.clear(ifMatching = snapshot)) return
         api.clearVideoAccess()
-        state.value = signedOut(notice)
+        state.value = signedOut(notice = SESSION_EXPIRED)
+        memory.update { it.copy(owner = snapshot.userId) }
+    }
+
+    private fun finishSignOut() {
+        api.clearVideoAccess()
         val previous = removingLocalData
         removingLocalData = scope.launch {
             previous?.join()
             removeLocalData()
         }
+        state.value = signedOut(notice = null)
     }
 
     fun signOut(): Job? {
@@ -134,8 +168,9 @@ class AppModel(
                 }
             } finally {
                 vault.clear()
+                memory.update { it.copy(email = null, owner = null) }
                 isSigningOut = false
-                finishSignOut(notice = null)
+                finishSignOut()
             }
         }
     }
@@ -164,9 +199,14 @@ class AppModel(
 
     suspend fun completeSignIn(session: ApiKeySession) {
         removingLocalData?.join()
+        val owner = memory.remembered.owner
+        if (owner != null && owner != session.userId) removeLocalData()
         val credentials = CredentialSnapshot(session.apiKey, session.userId)
         withContext(io) { vault.replace(credentials) }
+        memory.update { it.copy(owner = null) }
+        rememberDraft(null)
         state.value = Phase.SignedIn(credentials)
+        resumeUploads()
     }
 
     private companion object {
@@ -176,6 +216,9 @@ class AppModel(
         const val PENDING_PROVIDER = "pendingProvider"
         const val PENDING_SINCE = "pendingProviderSince"
         const val PENDING_STATE = "pendingProviderState"
-        const val SESSION_EXPIRED = "Your session expired. Sign in again."
+        const val DRAFT_EMAIL = "signInEmail"
+        const val DRAFT_SENT = "signInCodeSent"
+        const val SESSION_EXPIRED =
+            "Your session ended. Sign in again. Your recordings are still on this phone."
     }
 }

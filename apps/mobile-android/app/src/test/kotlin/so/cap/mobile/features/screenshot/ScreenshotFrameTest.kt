@@ -5,7 +5,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import so.cap.kit.DeviceFinish
+import so.cap.kit.DeviceStyle
+import so.cap.kit.LookKind
 import so.cap.kit.ScreenInsets
+import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.ScreenshotRect
 
@@ -15,12 +18,17 @@ class ScreenshotFrameTest {
     private val saved = mutableListOf<ScreenshotProject>()
 
     private fun editor(project: ScreenshotProject) =
-        ScreenshotEditorModel(project, { saved += it }, { 0.0 to 0.0 })
+        ScreenshotEditorModel(
+            project,
+            null,
+            onChange = { saved += it },
+            measureText = { _, _ -> 0.0 to 0.0 },
+        )
 
     @Test
     fun changingTheFrameAndCleaningAreSeparateUndoableEdits() {
         val model = editor(captured)
-        model.choose(ScreenshotEditorModel.Tool.STYLE)
+        model.choose(Tool.FRAME)
         val original = captured.background.device
         assertFalse(original.frame)
         assertFalse(original.cleanStatusBar)
@@ -33,14 +41,14 @@ class ScreenshotFrameTest {
         val cleaned = framed.copy(cleanStatusBar = true)
         model.changeDevice(cleaned)
         val second = captured.copy(background = captured.background.copy(device = cleaned))
-        assertEquals(second, model.shown)
+        assertEquals(second, model.project)
         model.undo()
-        assertEquals(first, model.shown)
+        assertEquals(first, model.project)
         model.undo()
-        assertEquals(captured, model.shown)
+        assertEquals(captured, model.project)
         model.redo()
         model.redo()
-        assertEquals(second, model.shown)
+        assertEquals(second, model.project)
         assertEquals(listOf(first, second, first, captured, first, second), saved)
     }
 
@@ -81,5 +89,41 @@ class ScreenshotFrameTest {
         assertEquals(styled, model.project)
         model.undo()
         assertFalse(model.canCleanStatusBar)
+    }
+
+    @Test
+    fun aLookChangesEverythingButTheCleanStatusBar() {
+        val model = editor(captured)
+        model.changeDevice(captured.background.device.copy(cleanStatusBar = true))
+        val looks = ScreenshotLooks.all(captured.visibleTrack, emptyList(), DeviceStyle())
+
+        for (look in looks) model.use(look)
+
+        val phone = model.project.background
+        assertEquals(LookKind.PHONE, looks.last().kind)
+        assertTrue(phone.device.frame)
+        assertTrue(phone.device.cleanStatusBar)
+        assertEquals(looks.last().background.source, phone.source)
+        assertEquals(EditName(Edit.FRAME), model.undo())
+    }
+
+    @Test
+    fun aSettingBeingDraggedIsOneEditAndCanBeDropped() {
+        val model = editor(captured)
+        fun padded(padding: Double) =
+            captured.copy(background = captured.background.copy(padding = padding))
+
+        model.adjust(padded(10.0))
+        assertFalse(model.canUndo)
+        model.dropAdjusting()
+        assertEquals(captured, model.project)
+        model.adjust(padded(10.0))
+        model.adjust(padded(20.0))
+        model.finishAdjusting()
+
+        assertEquals(listOf(padded(20.0)), saved)
+        model.adjust(padded(40.0))
+        model.choose(Tool.ARROW)
+        assertEquals(padded(20.0), model.project)
     }
 }
