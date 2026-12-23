@@ -52,9 +52,9 @@ interface VideoProcessingResult {
 	};
 }
 
-// A job can stop waiting for a prefetch that is still finishing, so its files
-// are deleted only once it has written its last one.
-const PREFETCH_SETTLE_CHECKS = 20;
+// A prefetch can run for up to 4 hours (the media server's lifetime limit), so
+// wait that long, checking every 30s, before deleting its files.
+const PREFETCH_SETTLE_CHECKS = (4 * 60 * 60) / 30;
 
 function getValidDuration(duration: number) {
 	return Number.isFinite(duration) && duration > 0 ? duration : undefined;
