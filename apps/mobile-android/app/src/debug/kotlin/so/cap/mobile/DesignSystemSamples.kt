@@ -41,6 +41,7 @@ import so.cap.mobile.designsystem.CapButtonSize
 import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapChoiceRow
 import so.cap.mobile.designsystem.CapColorSwatch
+import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapField
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
@@ -50,7 +51,6 @@ import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuDivider
 import so.cap.mobile.designsystem.CapMenuItem
-import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapScreen
 import so.cap.mobile.designsystem.CapSegmented
 import so.cap.mobile.designsystem.CapSheet
@@ -258,13 +258,12 @@ fun FloatingSamples(toasts: ToastCenter) {
         )
     }
     if (deleting) {
-        CapAlert(
-            title = "Delete this Cap?",
-            confirm = "Delete",
-            onConfirm = { deleting = false },
+        CapConfirm(
+            title = "Discard this recording?",
+            body = "It will be deleted and its link will stop working.",
+            act = "Discard recording",
+            onAct = {},
             onDismiss = { deleting = false },
-            body = "Its link stops working for everyone. You can't undo this.",
-            destructive = true,
         )
     }
     if (renaming) {
@@ -397,7 +396,8 @@ fun FieldSamples() {
 fun PanelSamples() {
     var width by remember { mutableFloatStateOf(6f) }
     var picked by remember { mutableIntStateOf(0) }
-    CapPanelScaffold(title = "Arrow", onDone = {}) {
+    Column {
+        Text("Arrow", style = CapType.panelHeading)
         FlowRow(
             modifier = Modifier.padding(top = 6.dp, bottom = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

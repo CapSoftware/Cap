@@ -114,7 +114,11 @@ class ScreenshotEditorModel(
     var taste by mutableStateOf(taste)
         private set
 
-    var tool by mutableStateOf(taste.tool)
+    /** A page much longer than the screen opens with nothing in hand, so a finger scrolls it. */
+    val long: Boolean = initial.visible.let { it.height > it.width * LONG }
+
+    /** Null while there is nothing in hand and a finger moves the picture. */
+    var tool: Tool? by mutableStateOf(taste.tool.takeUnless { long })
         private set
 
     var selected: String? by mutableStateOf(null)
@@ -153,6 +157,12 @@ class ScreenshotEditorModel(
     val busy: Boolean
         get() = gesture != null
 
+    /** A mark as it stood when it was deleted, for the screen to fade out. */
+    class Departed(val project: ScreenshotProject, val id: String)
+
+    var departed: Departed? by mutableStateOf(null)
+        private set
+
     // These are derived so that a moving finger wakes only what it changes.
     val leaving: Boolean by derivedStateOf {
         val held = gesture as? Gesture.Moving
@@ -178,7 +188,9 @@ class ScreenshotEditorModel(
                 else -> false
             }
 
-    val kind: MarkKind? by derivedStateOf { selectedAnnotation?.kind ?: this.taste.kind(tool) }
+    val kind: MarkKind? by derivedStateOf {
+        selectedAnnotation?.kind ?: tool?.let(this.taste::kind)
+    }
 
     val colour: Rgb by derivedStateOf {
         selectedAnnotation?.strokeColor ?: this.taste.colour(kind?.type ?: AnnotationType.ARROW)
@@ -191,10 +203,15 @@ class ScreenshotEditorModel(
         }
     }
 
+    /** On a long page the tool in hand is put down again by choosing it twice. */
     fun choose(tool: Tool) {
         finishText()
         draft = null
         selected = null
+        if (long && tool == this.tool) {
+            this.tool = null
+            return
+        }
         if (tool.kinds.isNotEmpty()) remember(taste.copy(tool = tool))
         this.tool = tool
     }
@@ -322,7 +339,7 @@ class ScreenshotEditorModel(
             val holds = if (picked) held.covers(point, reach) else held.touches(point, reach)
             if (holds) return begin(Gesture.Moving(held, point))
         }
-        val kind = taste.kind(tool) ?: return false
+        val kind = tool?.let(taste::kind) ?: return false
         val drawing = kind == MarkKind.PEN || kind == MarkKind.HIGHLIGHTER
         val touched = if (drawing) null else project.touched(point, reach / 2)
         if (touched != null) {
@@ -607,7 +624,8 @@ class ScreenshotEditorModel(
 
     private fun finish(mark: Annotation) {
         val box = mark.bounds
-        val tiny = max(box.width, box.height) < unit * SMALLEST / 2
+        val flat = !mark.type.linear && min(box.width, box.height) < unit * SMALLEST / 4
+        val tiny = flat || max(box.width, box.height) < unit * SMALLEST / 2
         if (tiny && mark.type != AnnotationType.DRAW) {
             draft = null
             return
@@ -638,8 +656,12 @@ class ScreenshotEditorModel(
             finishText()
             return
         }
-        val kind = taste.kind(tool) ?: return
         val touched = project.touched(point, reach)
+        if (tool == null) {
+            select((touched ?: project.topmost(point, reach / 2))?.id, true)
+            return
+        }
+        val kind = tool?.let(taste::kind) ?: return
         val hit =
             when {
                 touched != null -> touched
@@ -703,7 +725,7 @@ class ScreenshotEditorModel(
 
     /** Adds the chosen mark without drawing it, for people who don't use a finger to point. */
     fun addInMiddle() {
-        val kind = taste.kind(tool) ?: return
+        val kind = tool?.let(taste::kind) ?: return
         finishText()
         val area = project.visible
         val middle = area.centre
@@ -803,6 +825,7 @@ class ScreenshotEditorModel(
 
     fun delete(id: String) {
         val mark = project.annotations.firstOrNull { it.id == id } ?: return
+        departed = Departed(project, id)
         if (selected == id) selected = null
         editingText = editingText?.takeUnless { it == id }
         draft = null
@@ -827,6 +850,18 @@ class ScreenshotEditorModel(
         if (handle == null && (rect == project.whole || !rect.contains(point))) return false
         gesture = Gesture.Cropping(rect, handle, point)
         return true
+    }
+
+    /** Brings an edge of the crop to the finger from wherever on a long page it is. */
+    fun pull(edge: BoxHandle, point: AnnotationPoint) {
+        val rect = project.visible
+        val from =
+            AnnotationPoint(
+                rect.centre.x + edge.x * rect.width / 2,
+                rect.centre.y + edge.y * rect.height / 2,
+            )
+        gesture = Gesture.Cropping(rect, edge, from)
+        crop(gesture as Gesture.Cropping, point, 0.0)
     }
 
     private fun cropDistance(
@@ -1048,6 +1083,7 @@ class ScreenshotEditorModel(
 
     private companion object {
         const val SMALLEST = 14.0
+        const val LONG = 3
         const val LENS = 110.0
         const val STRIP = 18.0
         const val EDGE = 8.0

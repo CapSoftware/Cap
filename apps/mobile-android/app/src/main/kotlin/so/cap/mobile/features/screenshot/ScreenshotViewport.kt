@@ -3,16 +3,21 @@ package so.cap.mobile.features.screenshot
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector3D
 import androidx.compose.animation.core.TwoWayConverter
+import androidx.compose.animation.core.animate
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.util.lerp
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import so.cap.kit.AnnotationPoint
 import so.cap.mobile.designsystem.CapMotion
 
@@ -29,14 +34,16 @@ class ScreenshotViewport {
     var stage by mutableStateOf(Size.Zero)
         private set
 
+    private var glide: Glide? by mutableStateOf(null)
+
     val value: ShotView
-        get() = view.value
+        get() = glide?.value ?: view.value
 
     val scale: Float
-        get() = view.value.scale
+        get() = value.scale
 
     val moving: Boolean
-        get() = view.isRunning
+        get() = glide != null || view.isRunning
 
     fun toStage(x: Double, y: Double): Offset =
         Offset(value.x + (x * scale).toFloat(), value.y + (y * scale).toFloat())
@@ -71,10 +78,16 @@ class ScreenshotViewport {
 
     // Typing keeps the picture at the size it has, and so does a person's own zoom. Only a picture
     // that was resting follows the space it is given.
-    suspend fun show(content: Rect, stage: Size, margin: Float, typing: Boolean = false) {
+    suspend fun show(
+        content: Rect,
+        stage: Size,
+        margin: Float,
+        typing: Boolean,
+        scope: CoroutineScope,
+    ) {
         val first = this.stage == Size.Zero || this.content.isEmpty
         val moved = this.content != content || this.margin != margin
-        val followed = !first && !moved && value == rest()
+        val followed = !first && !moved && glide == null && value == rest()
         val place = if (first) 0f else scrolled
         val middle = (this.stage.height / 2 - value.y) / scale
         this.content = content
@@ -84,9 +97,45 @@ class ScreenshotViewport {
         if (moved) zoomed = false
         when {
             first || followed && !typing -> view.snapTo(rest())
-            typing || zoomed -> view.snapTo(clamped(value))
-            else -> view.animateTo(kept(place, middle), CapMotion.smooth(THRESHOLD))
+            typing || zoomed -> {
+                take()
+                view.snapTo(clamped(value))
+            }
+            moved || glide == null -> glide(scope) { kept(place, middle) }
         }
+    }
+
+    // The stage can still be changing size under a picture on its way, so where it is going is
+    // worked out again for every frame.
+    private fun glide(scope: CoroutineScope, to: () -> ShotView) {
+        val next = Glide(value, to)
+        glide = next
+        scope.launch {
+            animate(0f, 1f, animationSpec = CapMotion.smooth(0.001f)) { part, _ ->
+                next.part = part
+            }
+            if (glide === next) take()
+        }
+    }
+
+    private suspend fun take() {
+        if (glide == null) return
+        view.snapTo(value)
+        glide = null
+    }
+
+    private class Glide(private val from: ShotView, private val to: () -> ShotView) {
+        var part by mutableFloatStateOf(0f)
+
+        val value: ShotView
+            get() {
+                val end = to()
+                return ShotView(
+                    lerp(from.x, end.x, part),
+                    lerp(from.y, end.y, part),
+                    lerp(from.scale, end.scale, part),
+                )
+            }
     }
 
     // A long page opens as wide as the screen with its top in view. Shrunk to fit it would be a
@@ -139,6 +188,7 @@ class ScreenshotViewport {
     }
 
     suspend fun move(around: Offset, pan: Offset, zoom: Float) {
+        take()
         val scale = (value.scale * zoom).coerceIn(whole() * 0.8f, most() * 1.2f)
         val change = scale / value.scale
         val next =
@@ -162,6 +212,7 @@ class ScreenshotViewport {
         if (abs(after) > abs(before)) before + (after - before) * PULL else after
 
     suspend fun settle(velocity: Offset) {
+        take()
         val scale = value.scale.coerceIn(whole(), most())
         val middle = Offset(stage.width / 2, stage.height / 2)
         val change = scale / value.scale
@@ -183,12 +234,20 @@ class ScreenshotViewport {
     }
 
     suspend fun scrollTo(part: Float) {
+        take()
         view.snapTo(
             clamped(value.copy(y = margin - part.coerceIn(0f, 1f) * hidden - content.top * scale))
         )
     }
 
+    suspend fun reach(y: Double) {
+        take()
+        val middle = value.copy(y = stage.height / 2 - (y * scale).toFloat())
+        view.animateTo(clamped(middle), CapMotion.smooth(THRESHOLD))
+    }
+
     suspend fun reveal(box: Rect, margin: Float) {
+        take()
         val top = value.y + box.top * scale
         val bottom = value.y + box.bottom * scale
         val by =
@@ -197,7 +256,10 @@ class ScreenshotViewport {
         view.animateTo(value.copy(y = value.y + by), CapMotion.smooth(THRESHOLD))
     }
 
-    suspend fun stop() = view.stop()
+    suspend fun stop() {
+        take()
+        view.stop()
+    }
 
     private companion object {
         const val LONG = 3f

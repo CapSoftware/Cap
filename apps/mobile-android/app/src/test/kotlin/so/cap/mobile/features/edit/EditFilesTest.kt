@@ -1,7 +1,6 @@
 package so.cap.mobile.features.edit
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -40,16 +39,5 @@ class EditFilesTest {
         files.keepOnly("cap_a", 63.5)
 
         assertEquals(listOf("cap_a-63500.film", "cap_a-63500.near", "cap_a-63500.sound"), kept())
-    }
-
-    @Test
-    fun signingOutLeavesNothing() {
-        keep("cap_a", 70.0)
-        keep("cap_b", 12.0)
-
-        files.forgetAll()
-
-        assertFalse(files.folder.exists())
-        files.forget("cap_a")
     }
 }

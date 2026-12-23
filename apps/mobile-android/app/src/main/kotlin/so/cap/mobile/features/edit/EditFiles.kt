@@ -5,7 +5,7 @@ import kotlin.math.roundToLong
 
 /**
  * Pictures and sound of uploaded Caps that were opened for editing, kept so they are there at once
- * the next time. They go with the Cap, and all of them go when somebody signs out.
+ * the next time. They go with the Cap; signing out clears the whole cache.
  */
 class EditFiles(cache: File) {
     val folder = cache.resolve("edit")
@@ -20,10 +20,6 @@ class EditFiles(cache: File) {
     }
 
     fun forget(id: String) = of(id).forEach { it.delete() }
-
-    fun forgetAll() {
-        folder.deleteRecursively()
-    }
 
     private fun of(id: String): List<File> {
         val names = Regex("${Regex.escape(id)}-\\d+\\.\\w+")

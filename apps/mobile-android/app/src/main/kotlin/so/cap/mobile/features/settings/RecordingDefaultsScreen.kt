@@ -19,14 +19,18 @@ import so.cap.kit.OverlaySide
 import so.cap.media.ScreenSize
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
+import so.cap.mobile.app.ContentMark
+import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
+import so.cap.mobile.features.record.rememberLatestCap
 
 @Composable
 fun RecordingDefaultsScreen(
     settings: SettingsPreferences,
     capture: CapturePreferences,
+    storage: PhoneStorage,
     session: SessionModel,
     onBack: (() -> Unit)?,
 ) {
@@ -37,6 +41,9 @@ fun RecordingDefaultsScreen(
         scope.launch { bubble = CameraLook(capture.bubble(), capture.bubbleRound()) }
         onStopOrDispose {}
     }
+    val use by storage.latest.collectAsState()
+    LaunchedEffect(storage) { if (storage.latest.value == null) storage.measure() }
+    val latest = rememberLatestCap(session)
     val known by PhoneFrameRates.byQuality.collectAsState()
     LaunchedEffect(Unit) { PhoneFrameRates.load() }
     val window = LocalWindowInfo.current.containerSize
@@ -50,15 +57,17 @@ fun RecordingDefaultsScreen(
         val defaults = stored ?: return@SettingsPage
         val rates = known ?: return@SettingsPage
         val user = session.bootstrap?.user
+        ContentMark("settings-recording")
         RecordingPreview(
             defaults = defaults,
             framesPerSecond = shownFrameRate(defaults, rates),
             camera = bubble,
             person = PreviewPerson(user?.displayName.orEmpty(), user?.imageUrl),
             screen = screen,
+            picture = use?.let { PreviewPicture(it.lastPicture, latest) },
             onCamera = place,
         )
-        SettingsGroup(stringResource(R.string.recording_group_picture)) {
+        SettingsGroup(title = stringResource(R.string.recording_group_picture)) {
             RecordingChoices(
                 defaults,
                 rates,
@@ -86,7 +95,7 @@ fun RecordingDefaultsScreen(
             )
         }
         SettingsGroup(
-            stringResource(R.string.recording_group_camera),
+            title = stringResource(R.string.recording_group_camera),
             note = stringResource(R.string.recording_camera_drag),
         ) {
             SettingsSwitch(
@@ -107,13 +116,13 @@ fun RecordingDefaultsScreen(
             )
         }
         SettingsGroup(
-            stringResource(R.string.recording_group_during),
+            title = stringResource(R.string.recording_group_during),
             note = stringResource(R.string.recording_screen_off),
         ) {
             QuietWhileRecording(settings)
             ShowTaps()
         }
-        SettingsGroup(stringResource(R.string.recording_group_saved)) {
+        SettingsGroup(title = stringResource(R.string.recording_group_saved)) {
             SettingsRow(
                 stringResource(R.string.recording_goes_instant),
                 value = stringResource(R.string.recording_goes_instant_value),

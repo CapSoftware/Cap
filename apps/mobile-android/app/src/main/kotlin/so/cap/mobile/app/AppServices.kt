@@ -299,6 +299,7 @@ class AppServices(
         workManager.cancelAllWorkByTag(StudioExportWorker.TAG)
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
         workManager.cancelAllWorkByTag(TranscriptionWorker.TAG).await()
+        workManager.pruneWork().await()
         withContext(Dispatchers.IO) {
             try {
                 pendingUploads.removeAll()
@@ -310,7 +311,12 @@ class AppServices(
             images.memoryCache?.clear()
             imageCache.clear()
             WatchedCache.clear(context)
-            editFiles.forgetAll()
+            SignOutFiles(
+                    cache = context.cacheDir,
+                    kept = context.noBackupFilesDir,
+                    open = setOf(imageCache.directory.toFile(), WatchedCache.directory(context)),
+                )
+                .clear()
         }
         latestCaps.forget()
         widgetPreview.remove()

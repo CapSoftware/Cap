@@ -29,6 +29,8 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.graphics.createBitmap
+import java.lang.ref.SoftReference
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 import so.cap.kit.Annotation
@@ -60,7 +62,15 @@ fun ScreenshotImages.source(): PictureSource = { top, bottom ->
 fun ScreenshotProject.wallpaper(context: Context): ImageBitmap? =
     (background.source as? BackgroundSource.Wallpaper)
         ?.let { Wallpaper.of(it.id) }
-        ?.let { ImageBitmap.imageResource(context.resources, it.image) }
+        ?.let { found ->
+            Wallpapers.getOrPut(found.image) {
+                    SoftReference(ImageBitmap.imageResource(context.resources, found.image))
+                }
+                .get() ?: ImageBitmap.imageResource(context.resources, found.image)
+        }
+
+// Looks are drawn and swapped as fast as they are tapped, so their pictures are read once.
+private val Wallpapers = ConcurrentHashMap<Int, SoftReference<ImageBitmap>>()
 
 // The screen and the file are drawn by this one class in file pixels. The screen only adds a
 // position and a scale in front.
@@ -71,6 +81,7 @@ class ScreenshotScene(
     private val text: TextMeasurer,
     val geometry: ScreenshotGeometry = ScreenshotGeometry.exact(project),
     private val picture: PictureSource = images.source(),
+    private val whole: PictureSource = picture,
 ) {
     private val marks = MarkPainter(text, project, images)
     private val order = project.drawingOrder
@@ -192,13 +203,13 @@ class ScreenshotScene(
         val shift = visible.y - display.y / geometry.scale
         val top = max(visible.y, seen.top / geometry.scale + shift)
         val bottom = min(visible.bottom, seen.bottom / geometry.scale + shift)
-        drawSlices(top, bottom)
+        drawSlices(whole, top, bottom)
         drawCleanBar()
     }
 
-    private fun DrawScope.drawSlices(top: Double, bottom: Double) {
+    private fun DrawScope.drawSlices(source: PictureSource, top: Double, bottom: Double) {
         drawIntoCanvas { canvas ->
-            for (slice in picture(top, bottom)) {
+            for (slice in source(top, bottom)) {
                 canvas.nativeCanvas.drawBitmap(
                     slice.bitmap,
                     null,
@@ -302,7 +313,7 @@ class ScreenshotScene(
                     visible.right.toFloat(),
                     visible.bottom.toFloat(),
                 ) {
-                    drawSlices(centre.y - reach - 1.0, centre.y + reach + 1.0)
+                    drawSlices(picture, centre.y - reach - 1.0, centre.y + reach + 1.0)
                     drawCleanBar()
                     drawMarks(order.filter { it.type == AnnotationType.MASK })
                 }
@@ -375,3 +386,27 @@ fun renderScreenshot(
     }
     return bitmap
 }
+
+/** How a screenshot was left, small. A long page is shown by its beginning. */
+fun screenshotCover(
+    context: Context,
+    project: ScreenshotProject,
+    images: ScreenshotImages,
+): Bitmap {
+    val scene =
+        ScreenshotScene(project, images, project.wallpaper(context), exportTextMeasurer(context))
+    val width = min(COVER_WIDTH, scene.size.width)
+    val scale = width / scene.size.width
+    val height = min(scene.size.height * scale, width * COVER_LENGTH)
+    val bitmap = createBitmap(max(1, width.toInt()), max(1, height.toInt()))
+    bitmap.eraseColor(android.graphics.Color.WHITE)
+    val canvas = Canvas(bitmap.asImageBitmap())
+    canvas.scale(scale, scale)
+    canvas.drawScreenshot(scene.size) {
+        with(scene) { drawAll(Rect(Offset.Zero, Size(scene.size.width, height / scale))) }
+    }
+    return bitmap
+}
+
+private const val COVER_WIDTH = 540f
+private const val COVER_LENGTH = 3

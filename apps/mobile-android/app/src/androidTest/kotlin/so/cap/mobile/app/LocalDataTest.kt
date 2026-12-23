@@ -4,20 +4,25 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.os.Build
+import androidx.annotation.OptIn
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.serializer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.mobile.CapApplication
 import so.cap.mobile.FreshAppState
+import so.cap.mobile.features.cap.WatchedCache
 
 @RunWith(AndroidJUnit4::class)
 class LocalDataTest {
@@ -78,5 +83,69 @@ class LocalDataTest {
         await { "cap_after" in postedTags() }
 
         assertEquals(listOf("cap_after"), postedTags())
+    }
+
+    /**
+     * Looks at every file the app has, not at a list of features, so a new feature that keeps
+     * something of a person's fails here until signing out removes it.
+     */
+    @OptIn(UnstableApi::class)
+    @Test
+    fun removingLocalDataLeavesNoFileOfThePersonAnywhere() {
+        val services = app.services
+        val watched = WatchedCache.get(app)
+        runBlocking {
+            services.cache.write(String.serializer(), "Kyoto for $CAP", USER, "library")
+            services.playback.setPosition(CAP, 12.0)
+        }
+        services.studioProjects.screen(services.studioProjects.create()).writeText(CAP)
+        services.images.diskCache!!.openEditor(CAP)!!.let {
+            it.data.toFile().writeText(CAP)
+            it.commit()
+        }
+        val hole = watched.startReadWrite(CAP, 0, CAP.length.toLong())
+        val piece = watched.startFile(CAP, 0, CAP.length.toLong())
+        piece.writeText(CAP)
+        watched.commitFile(piece, CAP.length.toLong())
+        watched.releaseHoleSpan(hole)
+        for (folder in listOf(app.cacheDir, app.noBackupFilesDir)) {
+            folder.resolve("a-new-feature").apply { mkdirs() }.resolve("$CAP.bin").writeText(CAP)
+        }
+        assertTrue(filesNaming(CAP).size >= 6)
+
+        runBlocking { services.removeLocalData() }
+
+        assertEquals(emptyList<String>(), files().filter { path -> STAYS.none(path::matches) })
+        assertEquals(emptyList<String>(), filesNaming(CAP) + filesNaming(USER))
+    }
+
+    private fun files() =
+        app.dataDir
+            .walkTopDown()
+            .filter { it.isFile }
+            .map { it.relativeTo(app.dataDir).path }
+            .toList()
+
+    private fun filesNaming(person: String) =
+        files().filter { path ->
+            person in path || person in app.dataDir.resolve(path).readText(Charsets.ISO_8859_1)
+        }
+
+    private companion object {
+        const val CAP = "cap_of_the_last_person"
+        const val USER = "user_who_signed_out"
+        val STAYS =
+            listOf(
+                Regex("cache/so\\.cap\\.mobile\\.images/journal"),
+                Regex("cache/watched/[0-9a-f]+\\.uid"),
+                Regex("code_cache/.*"),
+                Regex("databases/exoplayer_internal\\.db.*"),
+                Regex("files/datastore/[a-z]+\\.preferences_pb"),
+                Regex("files/profile[A-Za-z]+"),
+                Regex("no_backup/androidx\\.work\\.workdb.*"),
+                Regex("no_backup/models/.*"),
+                Regex("no_backup/sign-in\\.json"),
+                Regex("shared_prefs/.*"),
+            )
     }
 }

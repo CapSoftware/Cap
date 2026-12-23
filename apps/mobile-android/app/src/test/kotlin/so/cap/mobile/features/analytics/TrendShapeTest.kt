@@ -135,6 +135,24 @@ class TrendShapeTest {
     }
 
     @Test
+    fun theLineIsOnlySureBetweenItsWholeDays() {
+        val comments =
+            TrendScene(AnalyticsRange.WEEK, AnalyticsMetric.COMMENTS, snapshot(week.times))
+
+        assertEquals(week.times[0], week.began, 0.0)
+        assertEquals(week.times[1], comments.began, 0.0)
+        assertEquals(week.times[6], comments.finished, 0.0)
+    }
+
+    private fun snapshot(times: DoubleArray): AnalyticsSnapshot {
+        val chart = times.map {
+            AnalyticsPoint(Instant.ofEpochMilli(it.toLong()).toString(), comments = 2)
+        }
+        val data = AnalyticsData(null, AnalyticsCounts(), chart, AnalyticsBreakdowns())
+        return AnalyticsSnapshot(data, today.plus(Duration.ofHours(12)))
+    }
+
+    @Test
     fun theAxisIsReadyBeforeTheNumbersAre() {
         val now = today.plus(Duration.ofHours(12))
         val awaited = awaitedScene(AnalyticsRange.WEEK, AnalyticsMetric.VIEWS, now)

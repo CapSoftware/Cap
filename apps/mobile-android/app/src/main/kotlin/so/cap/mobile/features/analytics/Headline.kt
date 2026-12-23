@@ -157,7 +157,7 @@ internal fun Headline(
                                     lines,
                                 ),
                                 measure(
-                                    format.detail(scene.trend, index),
+                                    format.detail(scene.range, scene.trend, index),
                                     CapType.bodyText.copy(color = colors.onCanvasSecondary),
                                     lines,
                                 ),

@@ -37,7 +37,6 @@ class CaptionSettingsTest {
                     CaptionSettingsContent(
                         status = status,
                         size = 100_000_000,
-                        lighter = false,
                         mobileData = false,
                         onDownload = { actions += "download" },
                         onCancel = { actions += "cancel" },
