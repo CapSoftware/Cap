@@ -46,6 +46,23 @@ class SaveToDeviceTest {
     }
 
     @Test
+    fun aDownloadSaysHowFarItIs() = runBlocking {
+        val url = serving()
+        val steps = mutableListOf<Float>()
+
+        OkHttpClient().downloadVideo(url, "cap_london.mp4", folder.root) { steps += it }
+
+        assertEquals(1f, steps.last())
+        assertEquals(steps.sorted().distinct(), steps)
+    }
+
+    @Test
+    fun theShareSheetShowsTheLinkWithoutItsScheme() {
+        assertEquals("cap.so/s/abc?t=42", shortLink("https://www.cap.so/s/abc?t=42"))
+        assertEquals("cap.so/s/abc", shortLink("https://cap.so/s/abc/"))
+    }
+
+    @Test
     fun aFileNameWithoutAVideoExtensionIsSavedAsMp4() {
         assertEquals("mp4", videoExtension("cap_london"))
         assertEquals("mp4", videoExtension("notes.txt"))

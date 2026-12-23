@@ -17,6 +17,7 @@ import android.view.Display
 import android.view.WindowInsets
 import android.view.WindowManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import so.cap.kit.BubbleLayout
 import so.cap.kit.BubbleSpot
@@ -30,6 +31,7 @@ import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.services.overlay.CameraBubble
 import so.cap.mobile.services.overlay.InkCanvas
+import so.cap.mobile.services.overlay.OverlayFloor
 import so.cap.mobile.services.overlay.OverlayStyle
 import so.cap.mobile.services.overlay.PutAwayTarget
 import so.cap.mobile.services.overlay.RecordingControls
@@ -63,22 +65,34 @@ class RecordingOverlay(
     private val app = service.applicationContext as CapApplication
     private val appOps = context.getSystemService(AppOpsManager::class.java)
     private val main = Handler(Looper.getMainLooper())
-    private val style = OverlayStyle(context)
     private val talking = TalkingWhileMuted()
-    private val ink: InkCanvas = InkCanvas(context, windows, style, ::inking, ::inkChanged)
-    private val bubble: CameraBubble = CameraBubble(context, windows, style, BubbleActions())
-    private val target = PutAwayTarget(context, windows, style)
-    private val controls: RecordingControls =
-        RecordingControls(context, windows, style, live, ControlActions()) {
-            app.overlayFoldMillis
-        }
+    private var dots = context.resources.configuration.densityDpi
+    private var pieces = Pieces()
+    private val ink
+        get() = pieces.ink
+
+    private val bubble
+        get() = pieces.bubble
+
+    private val target
+        get() = pieces.target
+
+    private val controls
+        get() = pieces.controls
+
     private var shown = false
+    private var lifting: Job? = null
     private var keyboard = 0
     private var keyboardSeenAt = 0L
 
     private val configuration =
         object : ComponentCallbacks {
             override fun onConfigurationChanged(newConfig: Configuration) {
+                if (newConfig.densityDpi != dots) {
+                    dots = newConfig.densityDpi
+                    rebuild()
+                    return
+                }
                 controls.restyle()
                 relayout()
                 bubble.rotate()
@@ -100,18 +114,25 @@ class RecordingOverlay(
     fun show(withCamera: Boolean): Boolean {
         if (shown || !Settings.canDrawOverlays(context)) return false
         shown = true
+        lifting = scope.launch { OverlayFloor.top.collect { relayout() } }
         context.registerComponentCallbacks(configuration)
         appOps.startWatchingMode(
             AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
             context.packageName,
             revoked,
         )
+        stand(withCamera)
+        return true
+    }
+
+    private fun stand(withCamera: Boolean) {
+        val standing = pieces
         scope.launch {
             val bubbleSpot = preferences.bubble()
             val round = preferences.bubbleRound()
             val dock = preferences.dock()
             val choice = preferences.ink()
-            if (!shown) return@launch
+            if (!shown || standing !== pieces) return@launch
             ink.choose(choice)
             val area = area()
             // The order is the stacking order: ink under the camera, the camera under the controls.
@@ -125,7 +146,15 @@ class RecordingOverlay(
             }
             if (withCamera && !filming) onCamera?.invoke(false)
         }
-        return true
+    }
+
+    // Unfolding a phone can change how big a dp is, and everything here is sized once.
+    private fun rebuild() {
+        if (!shown) return
+        val filming = bubble.open
+        pieces.remove()
+        pieces = Pieces()
+        stand(filming)
     }
 
     fun update() {
@@ -135,12 +164,10 @@ class RecordingOverlay(
     fun dismiss() {
         if (!shown) return
         shown = false
+        lifting?.cancel()
         appOps.stopWatchingMode(revoked)
         context.unregisterComponentCallbacks(configuration)
-        controls.remove()
-        target.remove()
-        bubble.remove()
-        ink.remove()
+        pieces.remove()
     }
 
     private fun describe() {
@@ -162,6 +189,11 @@ class RecordingOverlay(
         controls.inking(inking)
     }
 
+    private fun doneDrawing() {
+        ink.stop()
+        inkChanged()
+    }
+
     private fun inkChanged() {
         controls.ink(ink.drawing, ink.choice, ink.canUndo)
     }
@@ -177,13 +209,14 @@ class RecordingOverlay(
                     WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
                 )
             val bounds = metrics.bounds
+            val clear = bounds.bottom - maxOf(insets.bottom, keyboard)
             return OverlayArea(
                 bounds.left + insets.left,
                 bounds.top + insets.top,
                 bounds.right - insets.right,
                 bounds.bottom - insets.bottom,
-                style.density.toDouble(),
-                keyboardTop = bounds.bottom - maxOf(insets.bottom, keyboard),
+                pieces.style.density.toDouble(),
+                floor = minOf(clear, OverlayFloor.top.value ?: clear),
             )
         }
         val metrics = context.resources.displayMetrics
@@ -193,8 +226,8 @@ class RecordingOverlay(
             metrics.heightPixels,
             cutout?.safeInsetLeft ?: 0,
             cutout?.safeInsetTop ?: 0,
-            style.dp(LEGACY_STATUS_BAR),
-            style.density.toDouble(),
+            pieces.style.dp(LEGACY_STATUS_BAR),
+            pieces.style.density.toDouble(),
         )
     }
 
@@ -233,13 +266,32 @@ class RecordingOverlay(
         relayout()
     }
 
+    private inner class Pieces {
+        val style = OverlayStyle(context)
+        val ink = InkCanvas(context, windows, style, ::inking, ::inkChanged, ::doneDrawing)
+        val bubble = CameraBubble(context, windows, style, BubbleActions())
+        val target = PutAwayTarget(context, windows, style)
+        val controls =
+            RecordingControls(context, windows, style, live, ControlActions()) {
+                app.overlayFoldMillis
+            }
+
+        fun remove() {
+            controls.remove()
+            target.remove()
+            bubble.remove()
+            ink.remove()
+        }
+    }
+
     private inner class ControlActions : RecordingControls.Actions {
         override fun togglePause() = onPauseToggle()
 
         override fun stop() = onStop()
 
         override fun draw(on: Boolean) {
-            if (on) ink.start() else ink.stop()
+            if (!on) return doneDrawing()
+            ink.start()
             inkChanged()
         }
 
