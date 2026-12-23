@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +64,10 @@ import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.imageHttpClient
 import so.cap.mobile.app.imageLoader
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapButtonSize
+import so.cap.mobile.designsystem.CapButtonStyle
+import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
@@ -72,13 +75,11 @@ import so.cap.mobile.designsystem.CapThumbnail
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.ErrorText
-import so.cap.mobile.designsystem.InkButton
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
 import so.cap.mobile.designsystem.OrganizationIcon
 import so.cap.mobile.designsystem.ProviderButton
 import so.cap.mobile.designsystem.ScrimBadge
-import so.cap.mobile.designsystem.SectionHeader
 import so.cap.mobile.designsystem.SkeletonBlock
 import so.cap.mobile.designsystem.SkeletonText
 import so.cap.mobile.designsystem.StatLabel
@@ -91,6 +92,7 @@ import so.cap.mobile.features.screenshot.Tool
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
 import so.cap.mobile.features.studio.StudioEditorModel
+import so.cap.mobile.features.studio.TimelineSelection
 
 class GalleryActivity : ComponentActivity() {
     private val imageServer = GalleryImageServer()
@@ -127,6 +129,7 @@ class GalleryActivity : ComponentActivity() {
                 LocalCapEnvironment provides environment,
             ) {
                 CapTheme(darkTheme = darkTheme) {
+                    SystemBarIcons()
                     if (section?.fullScreen == true) {
                         section.content(remember { ToastCenter(MainScope()) })
                     } else {
@@ -158,11 +161,16 @@ enum class GallerySection(
     val fullScreen: Boolean = false,
     val content: @Composable (ToastCenter) -> Unit,
 ) {
-    Foundations("Design tokens, type and icons", content = { FoundationSamples() }),
-    Controls("Buttons and controls", content = { ControlSamples() }),
-    Panels("Panels, tools and sheets", content = { PanelSamples() }),
+    Foundations("Type and colour", content = { FoundationSamples() }),
+    Icons("Icons", content = { IconSamples() }),
+    Controls("Controls", content = { ControlSamples() }),
+    Lists("Lists", content = { ListSamples() }),
+    Fields("Fields", content = { FieldSamples() }),
+    Floating("Menus, sheets and toasts", content = { FloatingSamples(it) }),
+    Media("On media", content = { MediaSamples() }),
+    Panels("Panels", content = { PanelSamples() }),
     Buttons("Buttons", content = { ButtonSamples() }),
-    Text("Error text, section header and stat label", content = { TextSamples() }),
+    Text("Error text and stat label", content = { TextSamples() }),
     Badges("Badges", content = { BadgeSamples() }),
     Toasts("Toasts", content = { ToastSamples(it) }),
     Images("Avatar and organisation icon", content = { ImageSamples() }),
@@ -170,6 +178,7 @@ enum class GallerySection(
     EmptyStates("Empty state", content = { EmptyStateSamples() }),
     Skeletons("Skeleton", content = { SkeletonSamples() }),
     Charts("Trend chart", content = { ChartSamples() }),
+    KitScreen("Screen with a large title", true, { KitScreenSample() }),
     RecordStudio("Record, Studio mode", true, { RecordModeSample(CaptureMode.STUDIO) }),
     RecordScreenshot("Record, Screenshot mode", true, { RecordModeSample(CaptureMode.SCREENSHOT) }),
     StudioExport("Studio export", true, { StudioExportSample() }),
@@ -276,7 +285,7 @@ enum class GallerySection(
                     )
                     model.seek(15.0)
                     model.addZoom()
-                    model.selectZoom(index)
+                    model.select(TimelineSelection.Zoom(index))
                 }
             }
             StudioEditorSample(StudioEditorModel.Tool.ZOOM, prepare = prepare)
@@ -342,21 +351,7 @@ enum class GallerySection(
                 StudioEditorModel.Tool.ZOOM,
                 prepare = { model ->
                     suggestSampleZooms(model)
-                    model.selectZoom(1)
-                },
-            )
-        },
-    ),
-    StudioZoomKept(
-        "Studio editor, a kept suggestion",
-        true,
-        {
-            StudioEditorSample(
-                StudioEditorModel.Tool.ZOOM,
-                prepare = { model ->
-                    suggestSampleZooms(model)
-                    model.selectZoom(1)
-                    model.keepZoom()
+                    model.select(TimelineSelection.Zoom(1))
                 },
             )
         },
@@ -369,7 +364,7 @@ enum class GallerySection(
                 StudioEditorModel.Tool.ZOOM,
                 prepare = { model ->
                     suggestSampleZooms(model)
-                    model.selectZoom(1)
+                    model.select(TimelineSelection.Zoom(1))
                     model.deleteZoom()
                 },
             )
@@ -419,11 +414,12 @@ private fun Gallery(sections: List<GallerySection>) {
 
 @Composable
 private fun ButtonSamples() {
-    InkButton(onClick = {}) {
-        Icon(painterResource(CapIcons.Mail), contentDescription = null)
-        Text("Continue with email")
-    }
-    InkButton(onClick = {}, enabled = false) { Text("Verify and sign in") }
+    val wide = Modifier.fillMaxWidth()
+    CapButton("Continue with email", {}, wide, icon = CapIcons.Mail)
+    CapButton("Verify and sign in", {}, wide, enabled = false)
+    CapButton("Saving", {}, wide, loading = true)
+    CapButton("Not now", {}, wide, style = CapButtonStyle.Quiet)
+    CapButton("Delete this Cap", {}, wide, style = CapButtonStyle.Destructive)
     ProviderButton(title = "Continue with Google", isLoading = false, onClick = {}) {
         Image(
             painterResource(R.drawable.ic_google),
@@ -432,13 +428,24 @@ private fun ButtonSamples() {
         )
     }
     ProviderButton(title = "Continue with Google", isLoading = true, onClick = {}) {}
-    TonalButton(onClick = {}) { Text("Try again") }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        CapButton("Save", {}, size = CapButtonSize.Medium)
+        CapButton("Try again", {}, style = CapButtonStyle.Quiet, size = CapButtonSize.Medium)
+        CapButton("Skip", {}, style = CapButtonStyle.Plain, size = CapButtonSize.Medium)
+        CapIconButton(CapIcons.Share, "Share", {})
+        CapIconButton(CapIcons.Close, "Close", {}, style = CapButtonStyle.Quiet)
+        CapIconButton(CapIcons.ArrowUp, "Send", {}, style = CapButtonStyle.Primary)
+        CapIconButton(CapIcons.MicOff, "Muted", {}, enabled = false)
+    }
 }
 
 @Composable
 private fun TextSamples() {
     ErrorText("That code didn't work. Check it and try again.")
-    SectionHeader(title = "Caps", trailing = "128")
     CompositionLocalProvider(
         LocalTextStyle provides CapType.caption.copy(fontWeight = FontWeight.Medium),
         LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant,

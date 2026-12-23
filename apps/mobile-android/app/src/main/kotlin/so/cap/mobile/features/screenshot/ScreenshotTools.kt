@@ -21,9 +21,9 @@ enum class MarkKind(
     ARROW(CapIcons.Arrow, R.string.screenshot_tool_arrow, AnnotationType.ARROW),
     BOX(CapIcons.Square, R.string.screenshot_tool_rectangle, AnnotationType.RECTANGLE),
     CIRCLE(CapIcons.Circle, R.string.screenshot_tool_circle, AnnotationType.CIRCLE),
-    LINE(R.drawable.ic_line, R.string.screenshot_tool_line, AnnotationType.LINE),
+    LINE(CapIcons.Line, R.string.screenshot_tool_line, AnnotationType.LINE),
     SPOTLIGHT(
-        R.drawable.ic_spotlight,
+        CapIcons.Spotlight,
         R.string.screenshot_tool_spotlight,
         AnnotationType.SPOTLIGHT,
     ),
@@ -39,7 +39,7 @@ enum class MarkKind(
         R.string.screenshot_tool_highlight,
         AnnotationType.HIGHLIGHT,
     ),
-    STEP(R.drawable.ic_step, R.string.screenshot_tool_step, AnnotationType.STEP),
+    STEP(CapIcons.Step, R.string.screenshot_tool_step, AnnotationType.STEP),
     BLUR(
         CapIcons.Blur,
         R.string.screenshot_tool_blur,

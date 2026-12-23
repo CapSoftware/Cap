@@ -72,4 +72,5 @@
         <item quantity="one">Screenshot, %1$d by %2$d, with %3$d mark</item>
         <item quantity="other">Screenshot, %1$d by %2$d, with %3$d marks</item>
     </plurals>
+    <string name="screenshot_shape_fit">Fit</string>
 </resources>

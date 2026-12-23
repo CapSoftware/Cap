@@ -16,8 +16,6 @@ import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsService
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.EaseInOut
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -37,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
@@ -68,6 +68,7 @@ import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.UploadCenter
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
@@ -185,7 +186,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     PictureInPictureParamsEffect(pictureInPicture)
                     OrientationPolicy(this)
-                    Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                         Root(
                             model,
                             sessions,
@@ -251,6 +252,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        services.leftCap()
+    }
+
     private fun signInWith(provider: String) {
         val signIn = signIn ?: return
         val url = signIn.startProvider(provider)?.toUri() ?: return
@@ -286,8 +292,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val PHASE_FADE_MILLIS = 300
-
 @Composable
 internal fun SystemBarIcons(
     darkStatusBar: Boolean = CapTheme.isDark,
@@ -299,6 +303,8 @@ internal fun SystemBarIcons(
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         insets.isAppearanceLightStatusBars = !darkStatusBar
         insets.isAppearanceLightNavigationBars = !darkNavigationBar
+    }
+    LaunchedEffect(window, canvas) {
         window.setBackgroundDrawable(canvas.toDrawable())
         window.isNavigationBarContrastEnforced = false
     }
@@ -345,8 +351,7 @@ private fun Root(
     AnimatedContent(
         targetState = phase,
         transitionSpec = {
-            fadeIn(tween(PHASE_FADE_MILLIS, easing = EaseInOut)) togetherWith
-                fadeOut(tween(PHASE_FADE_MILLIS, easing = EaseInOut))
+            fadeIn(CapMotion.gentle()) togetherWith fadeOut(CapMotion.fade())
         },
         contentKey = { (it as? Phase.SignedIn)?.credentials?.apiKey },
     ) { current ->

@@ -1,7 +1,6 @@
 package so.cap.mobile
 
 import android.content.Intent
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.view.InputDevice
 import android.view.MotionEvent

@@ -94,14 +94,14 @@ class ScreenshotViewport {
         val wide = (stage.width - 2 * margin) / content.width
         val scale = if (whole < wide * RIBBON) wide else whole
         return clamped(
-            ShotView(
-                (stage.width - content.width * scale) / 2 - content.left * scale,
-                max(margin, (stage.height - content.height * scale) / 2) - content.top * scale,
-                scale,
+                ShotView(
+                    (stage.width - content.width * scale) / 2 - content.left * scale,
+                    max(margin, (stage.height - content.height * scale) / 2) - content.top * scale,
+                    scale,
+                )
             )
-        )
-        // On whole pixels, so fine lines in the picture are as sharp as they can be.
-        .let { it.copy(x = round(it.x), y = round(it.y)) }
+            // On whole pixels, so fine lines in the picture are as sharp as they can be.
+            .let { it.copy(x = round(it.x), y = round(it.y)) }
     }
 
     private fun whole(): Float =

@@ -171,7 +171,7 @@ class ScreenCapture(
                     .addMatchingUsage(AudioAttributes.USAGE_GAME)
                     .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                     .build()
-            return MicrophoneCapture(onAudio) { rate, mask, bufferBytes ->
+            return MicrophoneCapture(onAudio, {}) { rate, mask, bufferBytes ->
                 try {
                     AudioRecord.Builder()
                         .setAudioFormat(

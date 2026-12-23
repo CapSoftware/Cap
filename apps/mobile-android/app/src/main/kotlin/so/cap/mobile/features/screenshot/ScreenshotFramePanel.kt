@@ -368,7 +368,7 @@ private fun Level(model: ScreenshotEditorModel, setting: FrameSetting) {
 private fun Shapes(model: ScreenshotEditorModel) {
     WordChoices(
         listOf(
-            AspectRatio.AUTO to stringResource(R.string.aspect_auto),
+            AspectRatio.AUTO to stringResource(R.string.screenshot_shape_fit),
             AspectRatio.SQUARE to stringResource(R.string.aspect_square),
             AspectRatio.TALL to "3:4",
             AspectRatio.VERTICAL to "9:16",
