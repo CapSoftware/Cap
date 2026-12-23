@@ -52,7 +52,7 @@ internal fun StudioTransport(
     Row(modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Clock(model, Modifier.weight(1f).padding(start = 12.dp))
         TransportButton(
-            R.drawable.ic_studio_step_back,
+            CapIcons.StepBack,
             stringResource(R.string.studio_step_back),
             { model.step(-1) },
             Modifier.graphicsLayer { alpha = steps.value },
@@ -70,7 +70,7 @@ internal fun StudioTransport(
             size = 28.dp,
         )
         TransportButton(
-            R.drawable.ic_studio_step_forward,
+            CapIcons.StepForward,
             stringResource(R.string.studio_step_forward),
             { model.step(1) },
             Modifier.graphicsLayer { alpha = steps.value },

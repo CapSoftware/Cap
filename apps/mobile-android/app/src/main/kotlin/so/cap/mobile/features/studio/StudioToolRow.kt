@@ -379,7 +379,7 @@ private fun cameraActions(model: StudioEditorModel): List<StudioAction> {
 private enum class CameraLook(val label: Int, @DrawableRes val icon: Int) {
     Circle(R.string.camera_shape_circle, CapIcons.Circle),
     Square(R.string.camera_shape_square, CapIcons.Square),
-    Source(R.string.camera_shape_source, R.drawable.ic_studio_upright);
+    Source(R.string.camera_shape_source, CapIcons.Upright);
 
     fun next() = entries[(ordinal + 1) % entries.size]
 }
