@@ -14,6 +14,8 @@ internal class FailedDecoderTracker {
         if (excludedNames.isEmpty()) decoderInfos
         else decoderInfos.filterNot { it.name in excludedNames }
 
+    fun reset() = excludedNames.clear()
+
     fun excludeFailedDecoder(error: Throwable): Boolean {
         var cause: Throwable? = error
         while (cause != null) {

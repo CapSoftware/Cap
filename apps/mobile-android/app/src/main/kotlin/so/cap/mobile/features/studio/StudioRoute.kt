@@ -153,7 +153,6 @@ private fun StudioSession(
                 client,
                 Uri.fromFile(projects.screen(initial.id)).toString(),
                 model,
-                initial.recording.duration,
                 camera?.let { Uri.fromFile(it).toString() },
                 initial.recording.cameraOffset,
                 initial.recording.cameraDuration,

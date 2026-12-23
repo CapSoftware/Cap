@@ -52,13 +52,31 @@ internal suspend fun OkHttpClient.downloadVideo(
     url: String,
     fileName: String,
     directory: File,
+    onProgress: (Float) -> Unit = {},
 ): File {
     val file = File(directory, "${UUID.randomUUID()}.${videoExtension(fileName)}")
     try {
         runInterruptible(Dispatchers.IO) {
             newCall(Request.Builder().url(url).build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                file.outputStream().use { response.body.byteStream().copyTo(it) }
+                val total = response.body.contentLength()
+                file.outputStream().use { output ->
+                    val input = response.body.byteStream()
+                    val buffer = ByteArray(BUFFER_BYTES)
+                    var written = 0L
+                    var shown = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        written += read
+                        val percent = if (total > 0) (written * 100 / total).toInt() else 0
+                        if (percent > shown) {
+                            shown = percent
+                            onProgress(percent / 100f)
+                        }
+                    }
+                }
             }
         }
         return file
@@ -78,5 +96,7 @@ internal fun videoDisplayName(fileName: String): String {
 
 private fun videoMimeType(fileName: String): String =
     if (videoExtension(fileName) == "mov") "video/quicktime" else "video/mp4"
+
+private const val BUFFER_BYTES = 64 * 1024
 
 private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "m4v")

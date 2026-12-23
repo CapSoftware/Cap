@@ -13,12 +13,15 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
@@ -75,20 +78,37 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import so.cap.kit.Annotation
+import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
 import so.cap.kit.BoxHandle
 import so.cap.kit.end
 import so.cap.kit.handle
 import so.cap.kit.linear
 import so.cap.kit.middle
+import so.cap.kit.round
 import so.cap.kit.start
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
+
+// A picture as dark as the stage would otherwise have no end.
+@Composable
+fun PictureEdge(viewport: ScreenshotViewport, content: Rect) {
+    val colour = CapTheme.colors.hairline
+    Canvas(Modifier.fillMaxSize()) {
+        val from = viewport.toStage(content.left.toDouble(), content.top.toDouble())
+        val to = viewport.toStage(content.right.toDouble(), content.bottom.toDouble())
+        val line = 1.dp.toPx()
+        val around = Rect(from, to).inflate(line / 2)
+        drawRect(colour, around.topLeft, around.size, style = Stroke(line))
+    }
+}
 
 @Composable
 fun SelectionOverlay(model: ScreenshotEditorModel, viewport: ScreenshotViewport) {
@@ -152,6 +172,8 @@ private fun ScreenshotViewport.space(mark: Annotation): Rect {
     val box = mark.bounds
     val corners =
         if (mark.type.linear) listOf(mark.start, mark.middle, mark.end)
+        else if (mark.type.round)
+            listOf(AnnotationPoint(box.x, box.y), AnnotationPoint(box.right, box.bottom))
         else BoxHandle.CORNERS.map { mark.handle(it) }
     val points = corners.map { toStage(it) }
     val ink =
@@ -290,6 +312,13 @@ fun WordsField(model: ScreenshotEditorModel, mark: Annotation, viewport: Screens
     LaunchedEffect(mark.id) {
         focus.requestFocus()
         snapshotFlow { typed.text.toString() }.drop(1).collect { model.type(it) }
+    }
+    // Putting the keyboard away is how people say they are done.
+    val keyboard = WindowInsets.ime
+    val screen = LocalDensity.current
+    LaunchedEffect(mark.id) {
+        snapshotFlow { keyboard.getBottom(screen) > 0 }.dropWhile { !it }.first { !it }
+        model.finishText()
     }
     CompositionLocalProvider(
         LocalDensity provides Density(density),
@@ -556,6 +585,8 @@ fun BoxScope.PictureRail(viewport: ScreenshotViewport) {
                 )
             }
             .size(width = 28.dp, height = with(density) { length().toDp() })
+            .systemGestureExclusion()
+            .testTag("screenshot-rail")
             .draggable(
                 rememberDraggableState { moved ->
                     val room = viewport.stage.height - length()

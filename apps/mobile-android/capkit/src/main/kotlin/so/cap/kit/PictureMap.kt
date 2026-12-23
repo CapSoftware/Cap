@@ -524,7 +524,7 @@ class PictureMap(
         const val TEXT_PAD = 0.2
         const val MIN_TEXT = 8
         const val PHONE = 1.6
-        const val BAR_LIMIT = 0.13
+        const val BAR_LIMIT = 0.16
         const val BAR_LEAST = 0.035
         const val BAR_GAP = 0.012
         const val HANDLE_REACH = 0.09

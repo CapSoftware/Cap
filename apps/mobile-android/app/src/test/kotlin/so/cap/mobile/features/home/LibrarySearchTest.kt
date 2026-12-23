@@ -165,9 +165,10 @@ class LibrarySearchTest {
                     held.release.complete(Unit)
                     refresh.join()
                 }
-                checkNotNull(library.loadMoreForSearch()).join()
                 assertEquals(listOf("one", "two"), library.caps.map { it.id })
                 assertFalse(server.requests.any { "page=3" in it.path })
+                checkNotNull(library.loadMoreForSearch()).join()
+                assertTrue(server.requests.any { "page=3" in it.path })
             }
     }
 

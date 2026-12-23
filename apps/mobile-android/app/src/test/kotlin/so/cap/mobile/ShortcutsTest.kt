@@ -50,17 +50,20 @@ class ShortcutsTest {
     }
 
     @Test
-    fun aDebugBuildPointsItsShortcutsAtItself() {
-        fun packageIn(path: String) =
-            document(path).all("string").single { it.getAttribute("name") == "app_package" }
+    fun eachBuildNamesItsOwnPackageBecauseAndroidDoesNotResolveAResourceThere() {
+        val shipped = File("src/main/res/xml/shortcuts.xml").readText()
+        val packages =
+            document("src/main/res/xml/shortcuts.xml").all("intent").map {
+                it.getAttributeNS(android, "targetPackage")
+            }
 
+        assertEquals(setOf("so.cap.mobile"), packages.toSet())
         assertEquals(
-            "so.cap.mobile",
-            packageIn("src/main/res/values/strings_share_in.xml").textContent,
-        )
-        assertEquals(
-            "so.cap.mobile.debug",
-            packageIn("src/debug/res/values/shortcuts.xml").textContent,
+            shipped.replace(
+                "targetPackage=\"so.cap.mobile\"",
+                "targetPackage=\"so.cap.mobile.debug\"",
+            ),
+            File("src/debug/res/xml/shortcuts.xml").readText(),
         )
     }
 }
