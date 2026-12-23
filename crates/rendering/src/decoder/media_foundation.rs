@@ -332,6 +332,33 @@ impl MFDecoder {
     }
 }
 
+const SAMPLE_TICK_SECS: f64 = 1e-7;
+
+// Media Foundation truncates sample times to 100 ns ticks, so a sample read at `secs` can be up
+// to a tick later in the container, which is the time the FFmpeg reader sees. `None` when
+// `test` can come out differently within that tick.
+fn within_tick(secs: f64, test: impl Fn(f64) -> bool) -> Option<bool> {
+    let low = test(secs);
+    (low == test(secs + SAMPLE_TICK_SECS)).then_some(low)
+}
+
+// Three-valued `and` and `or`, with `None` for unknown.
+fn all(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+fn any(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
 fn frame_to_100ns(frame: u32, fps: u32) -> i64 {
     ((frame as i64) * 10_000_000) / (fps as i64)
 }
@@ -500,15 +527,22 @@ impl<T: Clone, R> FrameRequests<T, R> {
                 None => ClipAnswer::NotYet,
             };
         };
-        let in_cell = |secs| in_requested_cell(secs, clip.time, clip.fps);
-        if secs < clip.end
-            && (opening || (in_cell(secs) && current.is_some_and(|current| !in_cell(current.secs))))
-        {
-            return ClipAnswer::Verified(sample.clone());
-        }
-        match current {
-            Some(current) => ClipAnswer::Verified(current.sample.clone()),
-            None => ClipAnswer::Unproven,
+        // A cell boundary or the clip end inside a sample's tick leaves the pick unproven when
+        // it depends on which side the sample really is.
+        let in_cell = |secs| within_tick(secs, |secs| in_requested_cell(secs, clip.time, clip.fps));
+        let next_in_clip = within_tick(secs, |secs| secs < clip.end);
+        let current_in_earlier_cell = match current {
+            Some(current) => in_cell(current.secs).map(|in_cell| !in_cell),
+            None => Some(false),
+        };
+        let takes_next = all(
+            next_in_clip,
+            any(Some(opening), all(in_cell(secs), current_in_earlier_cell)),
+        );
+        match (takes_next, current) {
+            (Some(true), _) => ClipAnswer::Verified(sample.clone()),
+            (Some(false), Some(current)) => ClipAnswer::Verified(current.sample.clone()),
+            (Some(false), None) | (None, _) => ClipAnswer::Unproven,
         }
     }
 
@@ -1029,6 +1063,50 @@ mod tests {
         let mut stream = FakeStream::timed(&secs, 60);
         assert!(requests.request_clip(frame, clip, 0).is_none());
         assert_eq!(stream.run(&mut requests), [(0, Some(VERIFIED))]);
+    }
+
+    // The sample time Media Foundation reports for a container time.
+    fn truncated_to_tick(secs: f64) -> f64 {
+        (secs * 10_000_000.0).floor() / 10_000_000.0
+    }
+
+    #[test]
+    fn a_shifted_start_clip_leaves_picks_a_truncated_half_frame_could_flip_unverified() {
+        // A 60 fps stream that starts half a frame late, so every sample is on a cell boundary.
+        let secs: Vec<f64> = (0..8)
+            .map(|index| truncated_to_tick(f64::from(2 * index + 1) / 120.0))
+            .collect();
+
+        // 5/120 s is cell 3's first instant, so the FFmpeg reader answers cell 3 with that
+        // sample, not with the 7/120 s one after it. Both truncate into the cell below, which
+        // made the 7/120 s sample look like the first of cell 3 and verified it.
+        let (frame, clip) = clip_at(3.0, 60);
+        let mut requests = clip_requests(0);
+        let mut stream = FakeStream::timed(&secs, 60);
+        assert!(requests.request_clip(frame, clip, 0).is_none());
+        assert_eq!(stream.run(&mut requests), [(0, Some(2))]);
+        assert!(requests.request_clip(frame, clip, 1).is_none());
+        assert_eq!(stream.run(&mut requests), [(1, Some(3))]);
+
+        // 3/120 s is a whole number of ticks, so that sample is known to be cell 2's first and
+        // the pick stays verified, whichever cell the truncated 5/120 s one is in.
+        let (frame, clip) = clip_at(2.0, 60);
+        let mut requests = clip_requests(0);
+        let mut stream = FakeStream::timed(&secs, 60);
+        assert!(requests.request_clip(frame, clip, 0).is_none());
+        assert_eq!(stream.run(&mut requests), [(0, Some(VERIFIED + 1))]);
+    }
+
+    #[test]
+    fn a_clip_request_leaves_a_sample_truncated_below_the_clip_end_unverified() {
+        let end = 3.2 / 60.0;
+        let secs = [2.0 / 60.0, truncated_to_tick(end), 4.0 / 60.0];
+        let (frame, mut clip) = clip_at(3.0, 60);
+        clip.end = end;
+        let mut requests = clip_requests(0);
+        let mut stream = FakeStream::timed(&secs, 60);
+        assert!(requests.request_clip(frame, clip, 0).is_none());
+        assert_eq!(stream.run(&mut requests), [(0, Some(0))]);
     }
 
     #[test]
