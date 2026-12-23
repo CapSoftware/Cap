@@ -70,7 +70,9 @@ internal fun Modifier.reactionLanding(model: CapDetailModel): Modifier = onGloba
     model.flights.timeline = it.boundsInRoot()
 }
 
-/** The strip's progress runs along its lower edge, and stands in for the timeline while it shows. */
+/**
+ * The strip's progress runs along its lower edge, and stands in for the timeline while it shows.
+ */
 @Composable
 internal fun Modifier.reactionLandingOnStrip(model: CapDetailModel): Modifier {
     DisposableEffect(model) { onDispose { model.flights.strip = null } }

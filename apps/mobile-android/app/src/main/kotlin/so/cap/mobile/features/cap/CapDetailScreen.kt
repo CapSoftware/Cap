@@ -233,6 +233,7 @@ private fun Viewer(
                             playable,
                             model.knownCap?.title.orEmpty(),
                             onOpen = viewer::expand,
+                            Modifier.reactionLandingOnStrip(model),
                         )
                     }
                 }
@@ -317,10 +318,15 @@ private fun ScrolledEffect(list: LazyListState, viewer: ViewerState) {
 }
 
 @Composable
-private fun ViewerStrip(player: CapPlayer?, title: String, onOpen: () -> Unit) {
+private fun ViewerStrip(
+    player: CapPlayer?,
+    title: String,
+    onOpen: () -> Unit,
+    modifier: Modifier,
+) {
     val label = stringResource(R.string.viewer_open_video)
     Box(
-        Modifier.fillMaxSize().drawBehind {
+        modifier.fillMaxSize().drawBehind {
             if (player == null) return@drawBehind
             val line = 2.dp.toPx()
             val end = player.progress(player.duration ?: 0.0) * size.width
