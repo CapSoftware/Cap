@@ -3310,6 +3310,7 @@ mod gpu_tests {
                         id: caption.id.clone(),
                         projected_clip: None,
                         piece_clip: None,
+                        piece_edits: Vec::new(),
                         start: 0.0,
                         end: 3.0,
                         text: caption.text.clone(),

@@ -386,6 +386,7 @@ impl RecordingMeta {
                         id: seg.id.clone(),
                         projected_clip: None,
                         piece_clip: None,
+                        piece_edits: Vec::new(),
                         start: seg.start as f64,
                         end: seg.end as f64,
                         text: seg.text.clone(),

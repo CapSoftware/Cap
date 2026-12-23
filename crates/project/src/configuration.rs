@@ -2609,6 +2609,13 @@ pub enum TimelineFrameMapping<'a> {
 
 #[derive(Type, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct CaptionPieceEdit {
+    pub(crate) source_words: Vec<usize>,
+    pub(crate) text: String,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
     pub id: String,
     // Rebuilt from the edit list, including for unedited neighbours of a correction.
@@ -2616,6 +2623,8 @@ pub struct CaptionTrackSegment {
     pub projected_clip: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece_clip: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub piece_edits: Vec<CaptionPieceEdit>,
     pub start: f64,
     pub end: f64,
     pub text: String,

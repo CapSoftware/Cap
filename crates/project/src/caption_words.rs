@@ -39,7 +39,7 @@ fn caption_char_attaches_to_previous(value: char) -> bool {
     )
 }
 
-fn caption_token_attaches_to_previous(text: &str) -> bool {
+pub(crate) fn caption_token_attaches_to_previous(text: &str) -> bool {
     text.trim()
         .chars()
         .next()
@@ -502,6 +502,7 @@ mod tests {
             id: "caption".into(),
             projected_clip: None,
             piece_clip: None,
+            piece_edits: Vec::new(),
             start: f64::from(words.first().map_or(0.0, |w| w.1)),
             end: f64::from(words.last().map_or(1.0, |w| w.2)),
             text: text.into(),

@@ -1438,8 +1438,7 @@ fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merge
             if head.piece_clip.is_none() && tail.piece_clip.is_none() {
                 continue;
             }
-            head.words.append(&mut tail.words);
-            head.text = cap_project::caption_text_from_words(&head.words);
+            head.piece_edits.append(&mut tail.piece_edits);
             head.end = tail.end;
             head.piece_clip = Some(index - 1);
             *merged_into_left = true;
@@ -1458,12 +1457,7 @@ fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merge
     }
 }
 
-pub(crate) fn trim_caption_clip(
-    timeline: &mut TimelineConfiguration,
-    index: usize,
-    start: f64,
-    end: f64,
-) {
+fn trim_caption_clip(timeline: &mut TimelineConfiguration, index: usize, start: f64, end: f64) {
     for track in &mut timeline.caption_segments {
         if track.piece_clip == Some(index) {
             track.retain_display_words(start, end);

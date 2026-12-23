@@ -586,11 +586,10 @@ impl<'a> RefinementLanding<'a> {
         else {
             return Some(0);
         };
-        let detached = timeline
-            .caption_segments
-            .iter()
-            .all(|track| track.piece_clip.is_none())
-            .then(|| std::mem::take(&mut timeline.caption_segments));
+        let (edited, detached): (Vec<_>, Vec<_>) = std::mem::take(&mut timeline.caption_segments)
+            .into_iter()
+            .partition(|track| track.piece_clip.is_some());
+        timeline.caption_segments = edited;
         let moved = cuts::follow_refined_words(
             timeline,
             self.recording_durations,
@@ -599,10 +598,9 @@ impl<'a> RefinementLanding<'a> {
             &after,
             self.energy,
         );
-        if let Some(tracks) = detached {
-            timeline.caption_segments = tracks;
-        }
-        if moved > 0 {
+        let had_edits = !timeline.caption_segments.is_empty();
+        timeline.caption_segments.extend(detached);
+        if moved > 0 || had_edits {
             cap_project::synchronize_captions(project, self.recording_durations);
         }
         Some(moved)

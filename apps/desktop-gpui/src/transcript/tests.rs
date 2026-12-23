@@ -1968,6 +1968,45 @@ fn a_trim_made_on_the_timeline_stays_put_when_word_timings_are_refined() {
 }
 
 #[test]
+fn refinement_preserves_styles_on_unrelated_unordered_captions() {
+    let durations = &[10.];
+    let mut cut = project(&FIRST_PASS, durations);
+    let mut other = captions(&[("late", 8., 9.), ("early", 6., 7.)])
+        .segments
+        .remove(0);
+    other.id = "other".into();
+    other.start = 6.;
+    other.end = 9.;
+    cut.captions.as_mut().unwrap().segments.push(other.clone());
+    let mut after = captions(&REFINED).segments;
+    after.push(other);
+    let refined =
+        crate::transcription::RefinedCaptions::new(&cut.captions.as_ref().unwrap().segments, after);
+    cut_words(&mut cut, durations, &[(3, 4)]);
+    cap_project::synchronize_captions(&mut cut, durations);
+    let tracks = &mut timeline_mut(&mut cut).caption_segments;
+    tracks
+        .iter_mut()
+        .find(|track| track.id == "other")
+        .unwrap()
+        .font_size_override = Some(32);
+    let index = tracks
+        .iter()
+        .position(|track| track.text.ends_with("very"))
+        .unwrap();
+    tracks[index].text = "Works Very".into();
+    crate::transcription::write_caption_edit_to_source(&mut cut, index, durations);
+    let mut landing = super::RefinementLanding::new(&refined, durations, &[], None);
+    assert_eq!(landing.land(&mut cut), Some(1));
+    let other = timeline(&cut)
+        .caption_segments
+        .iter()
+        .find(|track| track.id == "other")
+        .unwrap();
+    assert_eq!(other.font_size_override, Some(32));
+}
+
+#[test]
 fn refining_a_cut_keeps_the_correction_on_the_words_after_it() {
     for durations in [&[5.16][..], &[1.65, 3.51]] {
         let mut cut = project(&FIRST_PASS, durations);
