@@ -296,11 +296,20 @@ internal fun RecorderControls(
                 )
             shots ->
                 RecorderAction(
-                    stringResource(R.string.screenshot_capture),
-                    ActionGlyph.Icon(CapIcons.Screenshot),
+                    stringResource(
+                        if (screenshot.wholePage) R.string.long_screenshot_capture
+                        else R.string.screenshot_capture
+                    ),
+                    ActionGlyph.Icon(
+                        if (screenshot.wholePage) CapIcons.LongScreenshot else CapIcons.Screenshot
+                    ),
                     ActionTone.Go,
                     enabled = !screenshot.busy,
-                    description = stringResource(R.string.recorder_take_screenshot),
+                    description =
+                        stringResource(
+                            if (screenshot.wholePage) R.string.long_screenshot_capture
+                            else R.string.recorder_take_screenshot
+                        ),
                     onClick = screenshot.onCapture,
                 )
             else ->
@@ -551,6 +560,7 @@ internal fun RecorderControls(
                 videoOnly = live && cameraMode && microphoneOn == null,
                 trouble = recordingTrouble(recording.takeIf { live }),
                 preparing = cameraMode && phase == RecordPhase.Preparing,
+                wholePage = screenshot.wholePage,
             ),
         primary = primary,
         choices = choices,
@@ -623,6 +633,7 @@ internal fun dialWords(
     videoOnly: Boolean,
     preparing: Boolean,
     trouble: String? = null,
+    wholePage: Boolean = false,
 ): DialWords {
     val resources = LocalResources.current
     val shots = mode == CaptureMode.SCREENSHOT
@@ -630,7 +641,7 @@ internal fun dialWords(
         when {
             phase == RecorderVisualPhase.Countdown -> stringResource(R.string.recorder_starts_in)
             phase != RecorderVisualPhase.Idle -> null
-            shots -> stringResource(R.string.recorder_captures_in)
+            shots && !wholePage -> stringResource(R.string.recorder_captures_in)
             straightAway -> stringResource(R.string.recorder_starts_now)
             else -> stringResource(R.string.recorder_starts_in)
         }
@@ -657,6 +668,7 @@ internal fun dialWords(
             RecorderVisualPhase.Idle ->
                 when {
                     preparing -> stringResource(R.string.record_starting_camera)
+                    shots && wholePage -> stringResource(R.string.long_screenshot_caption)
                     shots ->
                         resources.displayMetrics.let {
                             stringResource(

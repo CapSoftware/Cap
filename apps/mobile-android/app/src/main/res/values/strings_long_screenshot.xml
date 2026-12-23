@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="long_screenshot_whole_page">Whole page</string>
+    <string name="long_screenshot_caption">You scroll, Cap joins it up</string>
+    <string name="long_screenshot_capture">Capture the whole page</string>
     <string name="long_screenshot_title">Whole page screenshot</string>
     <string name="long_screenshot_starts">Starts in %1$d</string>
     <string name="long_screenshot_scroll">Scroll down the page</string>
