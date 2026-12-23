@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.util.LruCache
+import androidx.core.graphics.scale
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -93,7 +94,7 @@ class NoticeArt(private val directory: File) {
             val whole = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             whole?.let {
                 val (width, height) = fitted(it.width, it.height)
-                Bitmap.createScaledBitmap(it, width, height, true)
+                it.scale(width, height)
             }
         } catch (_: RuntimeException) {
             null

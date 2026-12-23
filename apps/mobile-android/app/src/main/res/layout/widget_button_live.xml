@@ -13,5 +13,19 @@
         android:contentDescription="@null"
         android:src="@drawable/ic_cap_stop" />
 
-    <include layout="@layout/widget_clock_small" />
+    <Chronometer
+        android:id="@+id/widget_chronometer"
+        style="@style/Widget.Cap.Label"
+        android:layout_marginTop="4dp"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:textColor="@color/widget_on_primary" />
+
+    <TextView
+        android:id="@+id/widget_clock"
+        style="@style/Widget.Cap.Label"
+        android:layout_marginTop="4dp"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:textColor="@color/widget_on_primary" />
 </LinearLayout>

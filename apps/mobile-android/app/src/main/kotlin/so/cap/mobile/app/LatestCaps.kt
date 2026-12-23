@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
+import androidx.core.graphics.createBitmap
 import coil3.ImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -167,7 +168,7 @@ private fun Bitmap.rounded(width: Int, height: Int, radius: Float): Bitmap {
             postTranslate((width - this@rounded.width * scale) / 2, 0f)
         }
     )
-    val rounded = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val rounded = createBitmap(width, height)
     Canvas(rounded)
         .drawRoundRect(
             RectF(0f, 0f, width.toFloat(), height.toFloat()),

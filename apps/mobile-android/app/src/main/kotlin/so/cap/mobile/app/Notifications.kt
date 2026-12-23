@@ -114,7 +114,13 @@ class Notifications(
             )
             .setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setCategory(Notification.CATEGORY_STOPWATCH)
+            .setCategory(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Notification.CATEGORY_STOPWATCH
+                } else {
+                    Notification.CATEGORY_SERVICE
+                }
+            )
             .setShowWhen(!paused && !stopping)
             .setWhen(startedAtMillis)
             .setUsesChronometer(!paused && !stopping)
