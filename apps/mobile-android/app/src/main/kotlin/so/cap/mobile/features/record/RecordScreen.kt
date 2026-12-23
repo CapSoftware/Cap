@@ -101,6 +101,14 @@ private val OverlayFlowSaver =
 private fun instantSource(saved: String?): RecordMode =
     if (saved == RecordMode.CAMERA.name) RecordMode.CAMERA else RecordMode.SCREEN
 
+private fun loadedStart(
+    settings: SettingsPreferences,
+    capture: CapturePreferences,
+): Pair<RecordingDefaults, CaptureSelection>? {
+    val defaults = settings.loadedRecordingDefaults ?: return null
+    return defaults to (capture.loadedSelection ?: return null)
+}
+
 internal class RecorderLaunchRequests {
     class Request(val link: DeepLink.OpenRecorder) {
         var selection: CaptureSelection? = null
@@ -163,8 +171,8 @@ internal fun RecordScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val initial by
-        produceState<Pair<RecordingDefaults, CaptureSelection>?>(null, settings, capture) {
-            value = settings.recordingDefaults() to capture.selection()
+        produceState(remember { loadedStart(settings, capture) }, settings, capture) {
+            if (value == null) value = settings.recordingDefaults() to capture.selection()
         }
     val (defaults, selection) = initial ?: return
     ReportDrawn()

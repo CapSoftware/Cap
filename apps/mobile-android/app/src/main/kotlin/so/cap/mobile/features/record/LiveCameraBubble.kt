@@ -89,7 +89,7 @@ internal class LiveCameraPreview(private val context: Context) {
     fun open() {
         if (released || recording()) return
         wanted = true
-        val capture = capture() ?: return
+        val capture = capture()
         if (!waiting) {
             waiting = true
             manager.registerAvailabilityCallback(availability, main)
@@ -142,22 +142,16 @@ internal class LiveCameraPreview(private val context: Context) {
         manager.unregisterAvailabilityCallback(availability)
     }
 
-    private fun capture(): CameraCapture? {
+    private fun capture(): CameraCapture {
         camera?.let {
             return it
         }
         val frames =
             renderer
-                ?: try {
-                    GlFrameRenderer().also {
-                        it.setDisplayRotation(
-                            ContextCompat.getDisplayOrDefault(context).rotation * 90
-                        )
-                        it.setViewfinder(viewfinder)
-                        renderer = it
-                    }
-                } catch (_: IllegalStateException) {
-                    return null
+                ?: GlFrameRenderer(awaitStart = false).also {
+                    it.setDisplayRotation(ContextCompat.getDisplayOrDefault(context).rotation * 90)
+                    it.setViewfinder(viewfinder)
+                    renderer = it
                 }
         return CameraCapture(
                 context,
