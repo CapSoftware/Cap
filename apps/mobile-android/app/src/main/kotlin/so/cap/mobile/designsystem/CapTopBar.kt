@@ -4,6 +4,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.MutableWindowInsets
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -14,8 +16,10 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.onConsumedWindowInsetsChanged
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -148,6 +152,7 @@ fun CapTopBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CapScreen(
     title: String,
@@ -159,9 +164,17 @@ fun CapScreen(
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
-    val insets = WindowInsets.safeDrawing.asPaddingValues()
+    val safe = WindowInsets.safeDrawing
+    // What a parent has already padded for, a side camera beside a pane say, isn't padded twice.
+    val remaining = remember(safe) { MutableWindowInsets(safe) }
+    val insets = remaining.asPaddingValues()
     val direction = LocalLayoutDirection.current
-    Box(modifier.fillMaxSize().background(CapTheme.colors.canvas)) {
+    Box(
+        modifier
+            .fillMaxSize()
+            .onConsumedWindowInsetsChanged { remaining.insets = safe.exclude(it) }
+            .background(CapTheme.colors.canvas)
+    ) {
         SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
             val bar =
                 subcompose(ScreenSlot.Bar) {
