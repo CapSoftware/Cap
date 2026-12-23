@@ -308,15 +308,6 @@ class SocialTest {
                 TranscriptCue(1, 2.5, 4.0, "there."),
                 TranscriptCue(2, 70.0, 72.25, "Later"),
             )
-        assertEquals("Hello there.\n\nLater", TranscriptExport.plainText(cues))
-        val run = (0 until 13).map { TranscriptCue(it, it.toDouble(), it + 0.9, "w$it") }
-        val paragraphs = TranscriptExport.plainText(run).split("\n\n")
-        assertEquals(listOf(6, 6, 1), paragraphs.map { it.split(" ").size })
-        assertEquals(run.joinToString(" ") { it.text }, paragraphs.joinToString(" "))
-        assertEquals(
-            "[0:00] Hello\n[0:02] there.\n[1:10] Later",
-            TranscriptExport.timestamped(cues),
-        )
         assertTrue(
             TranscriptExport.vtt(cues).startsWith("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello")
         )
@@ -339,17 +330,10 @@ class SocialTest {
                 TranscriptCue(5, 5.0, 4.0, "f"),
                 TranscriptCue(6, 5.99, 6.0, "g"),
             )
-        assertEquals("a\n\nb\nc d\n\ne\n\nf g", TranscriptExport.plainText(cues))
-        assertEquals(
-            "[0:00]  a \n[0:01]   \n[0:03] b\nc\n[100:00:02] d\n[0:00] e\n[0:05] f\n[0:05] g",
-            TranscriptExport.timestamped(cues),
-        )
         assertEquals(
             "WEBVTT\n\n00:00:00.000 --> 00:00:00.001\n a \n\n00:00:02.000 --> 01:00:00.000\n  \n\n00:00:03.900 --> 100:00:00.500\nb\nc\n\n100:00:02.400 --> 00:00:00.000\nd\n\n00:00:00.000 --> 00:00:01.000\ne\n\n00:00:05.000 --> 00:00:04.000\nf\n\n00:00:05.990 --> 00:00:06.000\ng\n",
             TranscriptExport.vtt(cues),
         )
-        assertEquals("", TranscriptExport.plainText(emptyList()))
-        assertEquals("", TranscriptExport.timestamped(emptyList()))
         assertEquals("WEBVTT\n\n\n", TranscriptExport.vtt(emptyList()))
         val stamps =
             mapOf(

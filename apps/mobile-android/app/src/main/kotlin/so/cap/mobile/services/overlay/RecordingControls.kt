@@ -3,6 +3,7 @@ package so.cap.mobile.services.overlay
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.PointF
@@ -88,17 +89,19 @@ internal class RecordingControls(
     private val main = Handler(Looper.getMainLooper())
     private val accessibility = context.getSystemService(AccessibilityManager::class.java)
     private val painter = DialPainter(style)
-    private val panel = Panel()
-    private val root = Root()
-    private val window = OverlayWindow(windows, root, TITLE)
+    private val base = Panel()
+    private val sheet = Panel()
+    private val sheetWindow = OverlayWindow(windows, sheet.root, SHEET_TITLE)
+    private val dialWindow = OverlayWindow(windows, base.root, TITLE)
     private val face = Face()
-    private val card = Group()
-    private val dock = Group()
-    private val palette = Group()
-    private val notice = Group()
+    private val card = Group(sheet)
+    private val dock = Group(base)
+    private val palette = Group(sheet)
+    private val notice = Group(sheet)
     private val groups = listOf(card, dock, palette, notice)
     private val half = style.dp(DialPainter.RADIUS)
     private val dial = style.dp(DialPainter.RADIUS.toInt() * 2)
+    private val pad = style.dp(SHADOW_ROOM)
     private val centreX = SpringValue(0.0, SpringSpec.THROWN)
     private val centreY = SpringValue(0.0, SpringSpec.THROWN)
     private val left = SpringValue(-half.toDouble(), SpringSpec.SMOOTH)
@@ -113,13 +116,13 @@ internal class RecordingControls(
     private val loop = FrameLoop(::step)
     private val fold = Runnable { foldAway() }
     private val pulse = Runnable { beat() }
-    private val local = RectF()
 
     private var state = State.DIAL
     private var area = OverlayArea(0, 0, 1, 1, style.density.toDouble())
     private var avoid: OverlayBounds? = null
     private var spot = DockSpot.DEFAULT
     private var opensUp = false
+    private var closing = false
     private var openedAt = 0L
     private var beats = 0
     private var level = 0f
@@ -195,7 +198,6 @@ internal class RecordingControls(
         }
 
     init {
-        panel.addView(face, FrameLayout.LayoutParams(face.side, face.side))
         card.fill(CARD_WIDTH, CARD_HEIGHT)
         card.put(status, 0, DIAL)
         card.put(stopKey, STOP_WIDTH, STOP_HEIGHT)
@@ -215,13 +217,8 @@ internal class RecordingControls(
         notice.fill(NOTICE_WIDTH, DIAL)
         notice.put(noticeText, 0, DIAL)
         notice.put(noticeKey, NOTICE_KEY_WIDTH, STOP_HEIGHT)
-        root.addView(
-            panel,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
+        base.addView(face, FrameLayout.LayoutParams(face.side, face.side))
+        sheet.root.visibility = View.GONE
         restyle()
         describe()
     }
@@ -235,7 +232,7 @@ internal class RecordingControls(
         centreX.snapTo(placed.x + outside)
         centreY.snapTo(placed.y)
         sync()
-        if (!window.add()) return false
+        if (!sheetWindow.add() || !dialWindow.add()) return false
         go(State.DIAL)
         main.post(pulse)
         return true
@@ -245,7 +242,8 @@ internal class RecordingControls(
         main.removeCallbacks(fold)
         main.removeCallbacks(pulse)
         loop.stop()
-        window.remove()
+        dialWindow.remove()
+        sheetWindow.remove()
     }
 
     fun relayout(area: OverlayArea, avoid: OverlayBounds?) {
@@ -255,9 +253,9 @@ internal class RecordingControls(
     }
 
     fun restyle() {
-        panel.setBackgroundColor(style.surface)
+        base.restyle()
+        sheet.restyle()
         for (text in listOf(status, paletteTitle, noticeText)) text.setTextColor(style.ink)
-        root.invalidate()
         groups.forEach { group ->
             for (index in 0 until group.childCount) group.getChildAt(index).invalidate()
         }
@@ -310,7 +308,7 @@ internal class RecordingControls(
     fun bringBack() {
         if (!hidden) return
         hidden = false
-        root.visibility = View.VISIBLE
+        base.root.visibility = View.VISIBLE
         go(home())
     }
 
@@ -331,6 +329,7 @@ internal class RecordingControls(
                 else R.string.overlay_show_controls
             )
         settle()
+        if (groupOf(next)?.host === sheet) openSheet()
         rest()
     }
 
@@ -346,9 +345,11 @@ internal class RecordingControls(
 
     private fun place(): Placed {
         val placed = DockLayout.place(spot, dial, area, avoid)
-        val tall = groupOf(state)?.tall ?: dial
-        val up = DockLayout.opensUp(placed.y, dial, tall, area)
-        val lowest = area.keyboardTop - style.dp(DockLayout.MARGIN.toInt()) - tall
+        // The dial must not move between the drawing tools' two sizes, and the small one has to
+        // open downwards.
+        val tall = if (drawing) palette.tall else groupOf(state)?.tall ?: dial
+        val up = !drawing && DockLayout.opensUp(placed.y, dial, tall, area)
+        val lowest = area.floor - style.dp(DockLayout.MARGIN.toInt()) - tall
         val y = if (up) placed.y else minOf(placed.y, maxOf(area.top, lowest))
         return Placed(placed.x + dial / 2.0, y + dial / 2.0, up)
     }
@@ -432,71 +433,95 @@ internal class RecordingControls(
         groups.forEach { it.appear.step(seconds) }
         sync()
         val moving = springs.any { !it.settled } || groups.any { !it.appear.settled }
-        if (!moving && hidden) root.visibility = View.GONE
+        val still = extents.all { it.settled }
+        if (still && groupOf(state)?.host !== sheet) closeSheet()
+        if (!moving && hidden) {
+            base.root.visibility = View.GONE
+            sheet.root.visibility = View.GONE
+        }
         return moving
     }
 
+    /**
+     * Two windows, because Android moves and resizes a window a frame before its new picture
+     * arrives. The dial's own window never changes its left or top while it changes shape, and the
+     * sheet's window is full size before there is anything in it, so neither shows an old picture
+     * in a new place.
+     */
     private fun sync() {
         val x = centreX.value.toFloat()
         val y = centreY.value.toFloat()
-        val changing = extents.any { !it.settled }
-        val pad = style.dp(SHADOW_ROOM)
-        if (state == State.SLIVER && !changing && centreX.settled) {
-            val reach = style.dp(SLIVER_REACH)
-            val edge = (half + style.dp(DockLayout.MARGIN.toFloat())).roundToInt()
-            window.frame(
-                x.roundToInt() + if (spot.side == OverlaySide.RIGHT) edge - reach else -edge,
-                y.roundToInt() - face.side / 2,
-                reach,
-                face.side,
-            )
-        } else {
-            val toLeft = if (changing) minOf(left.value, left.target) else left.value
-            val toTop = if (changing) minOf(top.value, top.target) else top.value
-            val toRight = if (changing) maxOf(right.value, right.target) else right.value
-            val toBottom = if (changing) maxOf(bottom.value, bottom.target) else bottom.value
-            val windowLeft = (x + toLeft).roundToInt() - pad
-            val windowTop = (y + toTop).roundToInt() - pad
-            val windowRight = (x + toRight).roundToInt() + pad
-            val windowBottom = (y + toBottom).roundToInt() + pad
-            val now = window.params
-            val roomy =
-                changing &&
-                    now.x <= windowLeft &&
-                    now.y <= windowTop &&
-                    now.x + now.width >= windowRight &&
-                    now.y + now.height >= windowBottom
-            if (!roomy) {
-                window.frame(
-                    windowLeft,
-                    windowTop,
-                    windowRight - windowLeft,
-                    windowBottom - windowTop,
-                )
+        val room = half + pad
+        val side = (2 * room).roundToInt()
+        val long = if (reachesDown()) dock.tall - dial else 0
+        dialWindow.frame(
+            (x - room + tuck()).roundToInt(),
+            (y - room).roundToInt(),
+            side,
+            side + long,
+        )
+        if (sheet.root.isVisible) placeSheet(x, y)
+        for (panel in listOf(base, sheet)) panel.follow(x, y)
+        face.translationX = base.fromX - face.side / 2f
+        face.translationY = base.fromY - face.side / 2f
+        for (group in groups) group.follow()
+        face.invalidate()
+    }
+
+    // The sliver is the dial slid under the edge of the screen: its visible edge stays where it is
+    // in the window, and the window moves.
+    private fun tuck(): Float {
+        val slide =
+            if (spot.side == OverlaySide.RIGHT) maxOf(0f, left.value.toFloat() + half)
+            else minOf(0f, right.value.toFloat() - half)
+        return slide * TUCKED
+    }
+
+    private fun reachesDown(): Boolean =
+        state == State.DOCK || (!base.bare && bottom.value > half + 1)
+
+    private fun placeSheet(x: Float, y: Float) {
+        val room = half + pad
+        val wide = palette.wide + 2 * pad
+        val tall =
+            if (opensUp) (if (state == State.NOTICE) notice.tall else palette.tall).toFloat()
+            else maxOf(bottom.value, bottom.target).toFloat() + half
+        val high = (tall + 2 * pad).roundToInt()
+        sheetWindow.frame(
+            (if (spot.side == OverlaySide.RIGHT) x + room - wide else x - room).roundToInt(),
+            (if (opensUp) y + room - high else y - room).roundToInt(),
+            wide.roundToInt(),
+            high,
+        )
+    }
+
+    private fun openSheet() {
+        closing = false
+        if (sheet.root.isVisible) {
+            base.bare = true
+            return
+        }
+        sheet.root.visibility = View.VISIBLE
+        sync()
+        sheet.onceDrawn {
+            if (sheet.root.isVisible && !closing) {
+                base.bare = true
+                sync()
             }
         }
-        val fromX = x - window.params.x
-        val fromY = y - window.params.y
-        local.set(
-            fromX + left.value.toFloat(),
-            fromY + top.value.toFloat(),
-            fromX + right.value.toFloat(),
-            fromY + bottom.value.toFloat(),
-        )
-        face.translationX = fromX - face.side / 2f
-        face.translationY = fromY - face.side / 2f
-        val onRight = spot.side == OverlaySide.RIGHT
-        for (group in groups) {
-            group.translationX = if (onRight) fromX + half - group.wide else fromX - half
-            group.translationY = if (opensUp) fromY + half - group.tall else fromY - half
-            group.alpha = group.appear.value.toFloat().coerceIn(0f, 1f)
-            group.visibility = if (group.alpha > 0f) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun closeSheet() {
+        if (closing || !sheet.root.isVisible) return
+        closing = true
+        base.bare = false
+        sync()
+        base.onceDrawn {
+            if (closing) {
+                closing = false
+                sheet.root.visibility = View.GONE
+            }
         }
-        panel.alpha = shown.value.toFloat().coerceIn(0f, 1f)
-        panel.elevation = style.dp(mixed(8f, 2f, thin.value.toFloat().coerceIn(0f, 1f)))
-        panel.invalidateOutline()
-        panel.invalidate()
-        face.invalidate()
     }
 
     private fun beat() {
@@ -626,9 +651,10 @@ internal class RecordingControls(
             }
         }
 
-    private inner class Root : FrameLayout(context) {
+    private inner class Root(private val panel: Panel) : FrameLayout(context) {
         init {
             clipChildren = false
+            addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
@@ -638,12 +664,31 @@ internal class RecordingControls(
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (event.actionMasked == MotionEvent.ACTION_UP) rest()
+            if (event.actionMasked != MotionEvent.ACTION_UP) return true
+            if (panel.shape.contains(event.x, event.y)) rest() else go(home())
             return true
         }
     }
 
+    /** One window's share of the control: the same shape, seen from that window's corner. */
     private inner class Panel : FrameLayout(context) {
+        val shape = RectF()
+        val root = Root(this)
+        var fromX = 0f
+            private set
+
+        var fromY = 0f
+            private set
+
+        /** The other window draws the shape, so this one only draws what lies on it. */
+        var bare = false
+            set(value) {
+                if (field == value) return
+                field = value
+                clipToOutline = !value
+                restyle()
+            }
+
         private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE }
 
         init {
@@ -651,11 +696,12 @@ internal class RecordingControls(
             outlineProvider =
                 object : ViewOutlineProvider() {
                     override fun getOutline(view: View, outline: Outline) {
+                        if (bare) return outline.setEmpty()
                         outline.setRoundRect(
-                            local.left.roundToInt(),
-                            local.top.roundToInt(),
-                            local.right.roundToInt(),
-                            local.bottom.roundToInt(),
+                            shape.left.roundToInt(),
+                            shape.top.roundToInt(),
+                            shape.right.roundToInt(),
+                            shape.bottom.roundToInt(),
                             radius.value.toFloat(),
                         )
                         outline.alpha = 1f
@@ -663,16 +709,48 @@ internal class RecordingControls(
                 }
         }
 
+        fun restyle() {
+            setBackgroundColor(
+                if (bare) Color.TRANSPARENT else this@RecordingControls.style.surface
+            )
+            invalidate()
+        }
+
+        fun follow(x: Float, y: Float) {
+            val window = if (this === base) dialWindow else sheetWindow
+            fromX = x - window.params.x
+            fromY = y - window.params.y
+            shape.set(
+                fromX + this@RecordingControls.left.value.toFloat(),
+                fromY + this@RecordingControls.top.value.toFloat(),
+                fromX + this@RecordingControls.right.value.toFloat(),
+                fromY + this@RecordingControls.bottom.value.toFloat(),
+            )
+            alpha = shown.value.toFloat().coerceIn(0f, 1f)
+            elevation =
+                this@RecordingControls.style.dp(
+                    mixed(8f, 2f, thin.value.toFloat().coerceIn(0f, 1f))
+                )
+            invalidateOutline()
+            invalidate()
+        }
+
+        fun onceDrawn(action: () -> Unit) {
+            viewTreeObserver.registerFrameCommitCallback { main.post(action) }
+            invalidate()
+        }
+
         override fun dispatchDraw(canvas: Canvas) {
             super.dispatchDraw(canvas)
+            if (bare) return
             edge.color = this@RecordingControls.style.hairline
             edge.strokeWidth = this@RecordingControls.style.dp(1f)
             val inset = edge.strokeWidth / 2
             canvas.drawRoundRect(
-                local.left + inset,
-                local.top + inset,
-                local.right - inset,
-                local.bottom - inset,
+                shape.left + inset,
+                shape.top + inset,
+                shape.right - inset,
+                shape.bottom - inset,
                 radius.value.toFloat(),
                 radius.value.toFloat(),
                 edge,
@@ -784,13 +862,18 @@ internal class RecordingControls(
                 level,
                 (1f - away * 1.6f).coerceIn(0f, 1f),
             )
-            bar.set(local)
+            bar.set(base.shape)
             bar.offset(-translationX, -translationY)
+            val slim = this@RecordingControls.style.dp(SLIVER_WIDTH)
+            if (bar.width() > slim) {
+                if (spot.side == OverlaySide.RIGHT) bar.right = bar.left + slim
+                else bar.left = bar.right - slim
+            }
             painter.sliver(canvas, bar, seconds, (away * 2 - 1).coerceIn(0f, 1f))
         }
     }
 
-    private inner class Group : FrameLayout(context) {
+    private inner class Group(val host: Panel) : FrameLayout(context) {
         val appear = SpringValue(0.0, SpringSpec.STILL, FINE)
         var wide = 0
             private set
@@ -804,7 +887,7 @@ internal class RecordingControls(
             wide = this@RecordingControls.style.dp(width)
             tall = this@RecordingControls.style.dp(height)
             visibility = INVISIBLE
-            panel.addView(this, LayoutParams(wide, tall))
+            host.addView(this, LayoutParams(wide, tall))
         }
 
         fun put(view: View, width: Int, height: Int) {
@@ -823,6 +906,14 @@ internal class RecordingControls(
                 if (live) IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             appear.moveTo(if (live) 1.0 else 0.0)
+        }
+
+        fun follow() {
+            translationX =
+                if (spot.side == OverlaySide.RIGHT) host.fromX + half - wide else host.fromX - half
+            translationY = if (opensUp) host.fromY + half - tall else host.fromY - half
+            alpha = appear.value.toFloat().coerceIn(0f, 1f)
+            visibility = if (alpha > 0f) VISIBLE else INVISIBLE
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean = !live
@@ -872,6 +963,7 @@ internal class RecordingControls(
 
     private companion object {
         const val TITLE = "Cap recording controls"
+        const val SHEET_TITLE = "Cap recording sheet"
         const val FINE = 0.002
         const val DIAL = 56
         const val TARGET = 48
@@ -893,8 +985,8 @@ internal class RecordingControls(
         const val SLIVER_WIDTH = 6f
         const val SLIVER_HEIGHT = 46f
         const val SLIVER_GAP = 3f
-        const val SLIVER_REACH = 24
-        const val SHADOW_ROOM = 12
+        const val TUCKED = 0.95f
+        const val SHADOW_ROOM = 12f
         const val WHILE_AWAY = 0.7
         const val WHILE_INKING = 0.4
         const val PULL = 0.72

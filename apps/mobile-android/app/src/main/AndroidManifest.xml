@@ -98,6 +98,7 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/share_in_label"
+            android:taskAffinity=""
             android:theme="@style/Theme.Cap.OverOtherApps"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

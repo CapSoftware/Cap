@@ -19,10 +19,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +45,6 @@ class EditorPreview(
     client: OkHttpClient,
     private val url: String,
     private val listener: PreviewListener,
-    duration: Double,
     private val cameraUrl: String? = null,
     private val cameraOffset: Double = 0.0,
     private val cameraDuration: Double? = null,
@@ -60,7 +59,15 @@ class EditorPreview(
 
     val player: ExoPlayer = previewPlayer(context, cover, listener::previewFailed)
 
-    val sourcePlayer: ExoPlayer = previewPlayer(context, sourceCover)
+    private val source = lazy {
+        previewPlayer(context, sourceCover).apply {
+            if (covering) setVideoEffects(listOf(sourceCover.effect))
+            setMediaItem(MediaItem.fromUri(url))
+            prepare()
+        }
+    }
+
+    val sourcePlayer: ExoPlayer by source
 
     /** What to cover, in source seconds. Nothing is drawn through effects until there is any. */
     var hidden: List<HiddenArea> = emptyList()
@@ -84,19 +91,21 @@ class EditorPreview(
     var cameraShown by mutableStateOf(true)
         private set
 
+    /** Told once per start, when a frame that plays has reached its surface. */
+    var onScreenDrawn: () -> Unit = {}
+    var onCameraDrawn: () -> Unit = {}
+
+    val plays: Boolean
+        get() =
+            player.playWhenReady &&
+                player.playbackState != Player.STATE_IDLE &&
+                player.playbackState != Player.STATE_ENDED
+
     private var cameraClips = emptyList<CameraClip>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
 
-    val filmstrip =
-        Filmstrip(
-            client,
-            url,
-            duration,
-            (THUMBNAIL_DP * context.resources.displayMetrics.density).roundToInt(),
-            scope,
-        )
     private var shown = EditTimeline(0.0)
 
     init {
@@ -134,14 +143,16 @@ class EditorPreview(
                 }
             }
         )
-        sourcePlayer.setMediaItem(MediaItem.fromUri(url))
-        sourcePlayer.prepare()
     }
 
     /** Effects only take hold when a player prepares, so both start again where they were. */
     private fun startCovering() {
         covering = true
-        for ((player, cover) in listOf(player to cover, sourcePlayer to sourceCover)) {
+        val covers = buildList {
+            add(player to cover)
+            if (source.isInitialized()) add(sourcePlayer to sourceCover)
+        }
+        for ((player, cover) in covers) {
             val clip = player.currentMediaItemIndex
             val position = player.currentPosition
             player.setVideoEffects(listOf(cover.effect))
@@ -267,9 +278,23 @@ class EditorPreview(
     }
 
     override fun play() {
+        awaitFrame(player) { onScreenDrawn() }
+        cameraPlayer?.let { camera -> awaitFrame(camera) { onCameraDrawn() } }
         player.play()
         val position = cameraPosition(player.currentMediaItemIndex, player.currentPosition)
         if (cameraShown && position >= 0) cameraPlayer?.play()
+    }
+
+    private fun awaitFrame(player: ExoPlayer, drawn: () -> Unit) {
+        val seen = AtomicBoolean()
+        player.setVideoFrameMetadataListener { _, releaseTimeNs, _, _ ->
+            if (seen.getAndSet(true)) return@setVideoFrameMetadataListener
+            val wait = (releaseTimeNs - System.nanoTime()) / NANOS_PER_MILLI
+            scope.launch {
+                delay(wait.coerceIn(0, LONGEST_RELEASE_MILLIS) + TICK_MILLIS)
+                if (plays) drawn()
+            }
+        }
     }
 
     override fun pause() {
@@ -304,14 +329,15 @@ class EditorPreview(
     fun release() {
         scope.cancel()
         player.release()
-        sourcePlayer.release()
+        if (source.isInitialized()) sourcePlayer.release()
         cameraPlayer?.release()
     }
 
     private companion object {
         const val TICK_MILLIS = 33L
+        const val NANOS_PER_MILLI = 1_000_000L
+        const val LONGEST_RELEASE_MILLIS = 100L
         const val CAMERA_DRIFT_MILLIS = 120L
-        const val THUMBNAIL_DP = 96
         const val MIN_ASPECT = 0.4f
         const val MAX_ASPECT = 2.4f
     }

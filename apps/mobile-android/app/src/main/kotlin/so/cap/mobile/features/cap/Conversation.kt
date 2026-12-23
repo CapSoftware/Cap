@@ -1,62 +1,56 @@
 package so.cap.mobile.features.cap
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withTimeoutOrNull
 import so.cap.kit.CapDetail
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
-import so.cap.mobile.designsystem.CapHairline
 import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapScopeSegmentedControl
+import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapTabs
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.cap.CapDetailModel.Section
@@ -64,16 +58,30 @@ import so.cap.mobile.features.cap.CapDetailModel.Section
 @Stable
 internal class ConversationState(
     val comments: LazyListState,
-    val transcript: LazyListState,
     val summary: LazyListState,
-    val transcriptField: TextFieldState,
+    val reading: TranscriptReading,
 ) {
     fun list(section: Section?): LazyListState =
         when (section) {
-            Section.Transcript -> transcript
+            Section.Transcript -> reading.list
             Section.Summary -> summary
             else -> comments
         }
+
+    fun carry(from: Section?, to: Section) {
+        val before = list(from)
+        val after = list(to)
+        val tabs = before.layoutInfo.visibleItemsInfo.firstOrNull { it.key == SECTIONS_KEY }
+        val stuck = tabs == null || tabs.offset <= 0
+        if (!stuck) {
+            after.requestScrollToItem(
+                before.firstVisibleItemIndex,
+                before.firstVisibleItemScrollOffset,
+            )
+        } else if (after.firstVisibleItemIndex == 0) {
+            after.requestScrollToItem(tabs?.index ?: 1)
+        }
+    }
 }
 
 @Composable
@@ -82,9 +90,9 @@ internal fun rememberConversationState(model: CapDetailModel): ConversationState
     val transcript = rememberLazyListState()
     val summary = rememberLazyListState()
     val field =
-        rememberSaveable(model.currentSection, saver = TextFieldState.Saver) { TextFieldState() }
+        rememberSaveable(model.id.rawValue, saver = TextFieldState.Saver) { TextFieldState() }
     return remember(comments, transcript, summary, field) {
-        ConversationState(comments, transcript, summary, field)
+        ConversationState(comments, summary, TranscriptReading(transcript, field))
     }
 }
 
@@ -133,276 +141,255 @@ internal fun ConversationFeed(
     session: SessionModel,
     state: ConversationState,
     modifier: Modifier = Modifier,
-    reactionsInMenu: Boolean = false,
 ) {
-    val owned = detail.cap.isOwned(session.credentials.userId)
     val current = model.currentSection
-    val reading = current == Section.Transcript || current == Section.Summary
-    val transcriptQuery = state.transcriptField.text.toString()
-    val hasTabs = model.sections.size > 1
-    val inlineReactions = model.reactionsEnabled && !reactionsInMenu
-    val showCounts = inlineReactions && model.reactionCounts.isNotEmpty()
-    val loadedTranscript = model.transcript as? CapDetailModel.Transcript.Loaded
+    val sections = model.sections
+    val reading = state.reading
+    val list = state.list(current)
+    val text = (model.transcript as? CapDetailModel.Transcript.Loaded)?.text
+    val contents = rememberSummaryContents(model)
+    val matches =
+        remember(text, reading.query) {
+            reading.query.takeIf { it.isNotEmpty() }?.let { text?.search(it) }
+        }
+    val clock = remember(player) { { player?.let { it.scrubTime ?: it.currentTime } } }
+    val activeComment =
+        remember(model, player) { derivedStateOf { clock()?.let(model::momentAt)?.id } }
+    val passedComment =
+        remember(model, player) {
+            derivedStateOf {
+                val now = clock() ?: return@derivedStateOf null
+                model.moments.lastOrNull { (it.timestamp ?: 0.0) <= now }?.id
+            }
+        }
+    val activeSentence =
+        remember(text, player) { derivedStateOf { clock()?.let { text?.sentenceAt(it) } } }
+    val activeChapter =
+        remember(contents, player) {
+            derivedStateOf { clock()?.let { activeChapter(contents.chapters, it) } }
+        }
+    val density = LocalDensity.current
+    val hand =
+        rememberMarginHand(
+            list,
+            place = { spot, rowSize ->
+                when (current) {
+                    Section.Transcript ->
+                        activeSentence.value?.let {
+                            text?.let { all -> reading.lineCenter(all, it) }
+                        }
+                    Section.Summary -> rowSize / 2f
+                    else -> with(density) { (ROOT_TOP + ROOT_AVATAR / 2).toPx() }
+                }
+            },
+            spot = {
+                when (current) {
+                    Section.Transcript ->
+                        activeSentence.value
+                            ?.takeIf { reading.query.isEmpty() }
+                            ?.let {
+                                HandSpot(TranscriptReading.paragraphKey(it.paragraph), it.index)
+                            }
+                    Section.Summary -> activeChapter.value?.let { HandSpot(chapterKey(it)) }
+                    else ->
+                        passedComment.value
+                            ?.takeIf { model.commentOrder == CapDetailModel.CommentOrder.Video }
+                            ?.let { HandSpot(model.rowKey(it)) }
+                }
+            },
+        )
+    val showsReactions = model.reactions.isNotEmpty() && model.reactionsEnabled
+    val lead = 1 + listOf(showsReactions, current != null).count { it }
     LaunchedEffect(current) { if (current == Section.Transcript) model.loadTranscript() }
-    LaunchedEffect(model.sectionRevealRequests, transcriptQuery) {
-        if (model.sectionRevealRequests != 0 && current == Section.Transcript) {
-            state.transcript.scrollToItem(0)
+    LaunchedEffect(model.sectionRevealRequests, reading.query) {
+        if (
+            model.sectionRevealRequests != 0 &&
+                current == Section.Transcript &&
+                reading.query.isNotEmpty()
+        ) {
+            reading.list.scrollToItem(lead - 1)
         }
     }
+    FollowTheVideo(reading, text, player, shown = current == Section.Transcript)
+    RevealComment(model, session, state.comments, lead)
+    val appear = remember { Animatable(1f) }
+    var before by remember { mutableStateOf(current) }
+    LaunchedEffect(current) {
+        if (before != current) {
+            before = current
+            appear.snapTo(0f)
+            appear.animateTo(1f, CapMotion.smooth())
+        }
+    }
+    val entrance = Modifier.graphicsLayer {
+        alpha = appear.value
+        translationY = (1f - appear.value) * 10.dp.toPx()
+    }
+    Box(modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().marginHand(hand, list, SECTIONS_KEY),
+            state = list,
+            contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
+        ) {
+            item(key = HEADER_KEY, contentType = HEADER_KEY) {
+                CapHeader(detail, model.isOwner, Modifier.padding(horizontal = MARGIN))
+            }
+            if (showsReactions) {
+                item(key = REACTIONS_KEY, contentType = REACTIONS_KEY) {
+                    ReactionSummary(
+                        model,
+                        player,
+                        Modifier.padding(start = MARGIN - 4.dp, end = 12.dp),
+                    )
+                }
+            }
+            val searches = current == Section.Transcript && text != null
+            if (current != null) {
+                stickyHeader(key = SECTIONS_KEY, contentType = SECTIONS_KEY) {
+                    Column(Modifier.fillMaxWidth().background(CapTheme.colors.canvas)) {
+                        SectionPicker(
+                            model,
+                            sections,
+                            current,
+                            onSelect = {
+                                state.carry(current, it)
+                                model.section = it
+                            },
+                        ) {
+                            if (searches) {
+                                TranscriptOptions(detail.cap.title, text, session.toasts)
+                            } else if (current == Section.Comments && showsCommentOrder(model)) {
+                                CommentOrder(model)
+                            }
+                        }
+                        if (searches) TranscriptSearch(model, reading)
+                    }
+                }
+            }
+            reading.lead = lead
+            when (current) {
+                Section.Comments -> commentsSection(model, player, session, activeComment, entrance)
+                Section.Summary -> summarySection(model, player, contents, activeChapter, entrance)
+                Section.Transcript ->
+                    transcriptSection(model, player, reading, matches, activeSentence, entrance)
+                null -> {}
+            }
+        }
+        if (current == Section.Transcript && text != null) {
+            ReadingControls(
+                reading,
+                text,
+                activeSentence,
+                session.toasts,
+                Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RevealComment(
+    model: CapDetailModel,
+    session: SessionModel,
+    list: LazyListState,
+    lead: Int,
+) {
     val highlighted = model.highlightedCommentId
-    val missingComment = stringResource(R.string.viewer_comment_unavailable)
-    var revealedCommentId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(highlighted, reactionsInMenu) {
-        revealedCommentId = null
+    val missing = stringResource(R.string.viewer_comment_unavailable)
+    val ahead by rememberUpdatedState(lead)
+    LaunchedEffect(highlighted?.let(model::rowKey)) {
         val id = highlighted ?: return@LaunchedEffect
-        val offset = if (model.commentsEnabled) commentThreadIndex(model, id) else null
-        if (offset == null) {
+        val row = if (model.commentsEnabled) model.revealRow(id) else null
+        if (row == null) {
             model.highlightedCommentId = null
-            if (id == model.target.commentId) session.toasts.show(missingComment, CapIcons.Comment)
+            if (id == model.target.commentId) session.toasts.show(missing, CapIcons.Comment)
             return@LaunchedEffect
         }
         model.section = Section.Comments
-        val firstThread = 1 + listOf(inlineReactions, hasTabs, showCounts).count { it }
-        state.comments.animateScrollToItem(
-            firstThread + offset,
-            -state.comments.layoutInfo.viewportSize.height / 3,
-        )
-        revealedCommentId = id
-        delay(HIGHLIGHT_DURATION)
+        withTimeoutOrNull(HIGHLIGHT_DURATION) {
+            snapshotFlow { list.layoutInfo.viewportSize.height }
+                .collectLatest { list.animateScrollToItem(ahead + row, -it / 3) }
+        }
         model.highlightedCommentId = null
     }
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        state = state.list(current),
-        contentPadding =
-            PaddingValues(
-                top = if (reading) 0.dp else 14.dp,
-                bottom = 24.dp,
-            ),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (!reading)
-            item(key = HEADER_KEY) {
-                Box(Modifier.padding(horizontal = CapTheme.compactMargin)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            CapHeader(detail, owned)
-                        }
-                        if (current == Section.Comments && model.threads.isNotEmpty()) {
-                            CommentSort(model)
-                        }
-                    }
-                }
-            }
-        if (inlineReactions && (!reading || !model.commentsEnabled)) {
-            item(key = REACTIONS_KEY) {
-                ReactionBar(
-                    model,
-                    player,
-                    Modifier.padding(horizontal = CapTheme.spacing),
-                )
-            }
-        }
-        val sections = model.sections
-        if (current != null && (sections.size > 1 || current == Section.Transcript)) {
-            stickyHeader(key = SECTIONS_KEY) {
-                Column(Modifier.fillMaxWidth().background(CapTheme.colors.canvas)) {
-                    if (hasTabs) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f)) {
-                                SectionPicker(model, sections, current)
-                            }
-                            if (reactionsInMenu && current == Section.Comments) {
-                                ReactionMenu(model, player, MENU_WIDTH)
-                            }
-                        }
-                    }
-                    if (current == Section.Transcript && loadedTranscript != null) {
-                        TranscriptSearch(
-                            model,
-                            loadedTranscript.cues,
-                            session.toasts,
-                            state.transcriptField,
-                            Modifier.padding(horizontal = CapTheme.spacing),
-                        )
-                    }
-                }
-            }
-        }
-        when (current) {
-            Section.Comments ->
-                commentsSection(
-                    model,
-                    player,
-                    revealedCommentId,
-                    session.toasts,
-                    showCounts,
-                )
-            Section.Summary -> summarySection(model, player)
-            Section.Transcript ->
-                transcriptSection(
-                    model,
-                    player,
-                    transcriptQuery,
-                ) {
-                    state.transcriptField.setTextAndPlaceCursorAtEnd(it)
-                }
-            null -> {}
-        }
-    }
 }
 
 @Composable
-private fun ReactionMenu(model: CapDetailModel, player: CapPlayer?, maxWidth: Dp) {
-    var open by remember { mutableStateOf(false) }
-    val total = model.reactionCounts.sumOf { it.count }
-    Box(Modifier.widthIn(max = maxWidth).padding(end = CapTheme.spacing)) {
-        TextButton(onClick = { open = true }) {
-            Text(
-                pluralStringResource(R.plurals.marker_reactions, total, total),
-                modifier = Modifier.weight(1f, fill = false),
-                color = CapTheme.colors.link,
-                style = CapType.control,
-            )
-            Icon(painterResource(CapIcons.ChevronDown), null, tint = CapTheme.colors.link)
-        }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            modifier = Modifier.width(350.dp),
-        ) {
-            ReactionBar(model, player, Modifier.padding(horizontal = CapTheme.spacing))
-            if (total > 0) {
-                ReactionCounts(model, player, Modifier.padding(horizontal = CapTheme.spacing))
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionPicker(model: CapDetailModel, sections: List<Section>, current: Section) {
-    val colors = CapTheme.colors
+private fun SectionPicker(
+    model: CapDetailModel,
+    sections: List<Section>,
+    current: Section,
+    onSelect: (Section) -> Unit,
+    trailing: @Composable () -> Unit,
+) {
     val ordered = sections.sortedBy { it == Section.Summary }
     val count = model.threadedCommentCount
-    val labels = ordered.map { section ->
-        if (section == Section.Comments && count > 0) {
-            stringResource(R.string.cap_section_comments_count, CapFormat.count(count))
-        } else stringResource(section.title)
-    }
-    val index = ordered.indexOf(current)
-    val measure = rememberTextMeasurer()
-    BoxWithConstraints(
-        Modifier.fillMaxWidth()
-            .background(colors.canvas)
-            .padding(horizontal = CapTheme.compactMargin)
-    ) {
-        val needed =
-            with(LocalDensity.current) {
-                labels.sumOf { label ->
-                    maxOf(
-                        CapTheme.touchTarget.roundToPx(),
-                        measure.measure(label, style = CapType.control).size.width,
-                        measure.measure(label, style = CapType.bodyText).size.width,
-                    )
-                } + (labels.size - 1) * 22.dp.roundToPx()
-            }
-        if (needed <= constraints.maxWidth) {
-            CapScopeSegmentedControl(labels, index, onSelected = { model.section = ordered[it] })
-        } else {
-            var open by remember { mutableStateOf(false) }
-            TextButton(
-                onClick = { open = true },
-                modifier = Modifier.heightIn(min = CapTheme.touchTarget),
-            ) {
-                Text(
-                    labels[index],
-                    modifier = Modifier.weight(1f, fill = false),
-                    color = colors.link,
-                    style = CapType.control,
+    CapTabs(
+        ordered.map { section ->
+            if (section == Section.Comments && count > 0) {
+                stringResource(R.string.cap_section_comments_count, CapFormat.count(count))
+            } else stringResource(section.title)
+        },
+        ordered.indexOf(current),
+        onSelect = { onSelect(ordered[it]) },
+        modifier = Modifier.padding(start = MARGIN, end = 8.dp),
+        trailing = trailing,
+    )
+}
+
+@Composable
+private fun CapHeader(detail: CapDetail, owned: Boolean, modifier: Modifier) {
+    val cap = detail.cap
+    val colors = CapTheme.colors
+    val owner =
+        if (owned) stringResource(R.string.viewer_you)
+        else
+            cap.ownerName.takeIf { it.isNotBlank() }
+                ?: stringResource(
+                    if (detail.viewer.isScreenshot) R.string.cap_kind_screenshot
+                    else R.string.cap_kind_instant
                 )
-                Icon(painterResource(CapIcons.ChevronDown), null, tint = colors.link)
+    val views =
+        pluralStringResource(
+            R.plurals.cap_view_count,
+            cap.viewCount,
+            CapFormat.count(cap.viewCount),
+        )
+    Column(modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SelectionContainer {
+            Text(
+                cap.title.ifEmpty { stringResource(R.string.cap_untitled) },
+                modifier = Modifier.semantics { heading() },
+                color = colors.onCanvas,
+                style = CapType.panelHeading,
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (owned) {
+                Icon(
+                    painterResource(if (cap.isPublic) CapIcons.Globe else CapIcons.Lock),
+                    stringResource(if (cap.isPublic) R.string.cap_public else R.string.cap_private),
+                    tint = colors.onCanvasSecondary,
+                    modifier = Modifier.size(15.dp),
+                )
             }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                labels.forEachIndexed { i, label ->
-                    DropdownMenuItem(
-                        text = { Text(label, style = CapType.control) },
-                        modifier = Modifier.semantics { selected = i == index },
-                        onClick = {
-                            open = false
-                            model.section = ordered[i]
-                        },
-                        trailingIcon =
-                            if (i == index) {
-                                { Icon(painterResource(CapIcons.Check), null) }
-                            } else null,
-                    )
-                }
-            }
-            CapHairline(Modifier.align(Alignment.BottomCenter))
+            Text(
+                "$owner · ${CapFormat.relative(cap.createdAt)} · $views",
+                color = colors.onCanvasSecondary,
+                style = CapType.secondary,
+            )
+        }
+        val upload = cap.upload
+        if (upload != null && cap.isProcessing) {
+            Text(upload.statusText, color = colors.onCanvasSecondary, style = CapType.secondary)
         }
     }
 }
 
 private const val HEADER_KEY = "header"
 private const val REACTIONS_KEY = "reactions"
-private const val SECTIONS_KEY = "sections"
-
-@Composable
-private fun CapHeader(detail: CapDetail, owned: Boolean) {
-    val cap = detail.cap
-    val secondary = CapTheme.colors.onCanvasSecondary
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SelectionContainer(Modifier.weight(1f)) {
-                Text(
-                    text = cap.title.ifEmpty { stringResource(R.string.cap_untitled) },
-                    color = CapTheme.colors.onCanvas,
-                    style = CapType.panelHeading,
-                )
-            }
-            if (owned) {
-                Icon(
-                    painter = painterResource(if (cap.isPublic) CapIcons.Globe else CapIcons.Lock),
-                    contentDescription =
-                        stringResource(
-                            if (cap.isPublic) R.string.cap_public else R.string.cap_private
-                        ),
-                    tint = secondary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
-        Text(
-            text =
-                (if (owned) stringResource(R.string.viewer_you)
-                else
-                    cap.ownerName.takeIf { it.isNotBlank() }
-                        ?: stringResource(
-                            if (detail.viewer.isScreenshot) R.string.cap_kind_screenshot
-                            else R.string.cap_kind_instant
-                        )) +
-                    " · " +
-                    CapFormat.relative(cap.createdAt) +
-                    " · " +
-                    pluralStringResource(
-                        R.plurals.cap_view_count,
-                        cap.viewCount,
-                        CapFormat.count(cap.viewCount),
-                    ),
-            color = secondary,
-            style = CapType.secondary,
-        )
-        val upload = cap.upload
-        if (upload != null && cap.isProcessing) {
-            Text(
-                text = upload.statusText,
-                color = secondary,
-                style = CapType.caption,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-    }
-}
-
+internal const val SECTIONS_KEY = "sections"
 private val HIGHLIGHT_DURATION = 3.seconds
-private val MENU_WIDTH = 220.dp

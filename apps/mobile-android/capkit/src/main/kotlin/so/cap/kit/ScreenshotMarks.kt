@@ -272,12 +272,16 @@ data class BoxHandle(val x: Int, val y: Int) {
     }
 }
 
+// Where a diagonal leaves a circle, so the handle of a round mark sits on its edge.
+private val ON_THE_RING = sqrt(0.5)
+
 fun Annotation.handle(handle: BoxHandle): AnnotationPoint {
     val box = bounds
     val middle = box.centre
+    val reach = if (type.round) ON_THE_RING else 1.0
     return AnnotationPoint(
-            middle.x + handle.x * box.width / 2,
-            middle.y + handle.y * box.height / 2,
+            middle.x + handle.x * box.width / 2 * reach,
+            middle.y + handle.y * box.height / 2 * reach,
         )
         .turned(middle, rotation)
 }
@@ -295,7 +299,9 @@ fun Annotation.resized(handle: BoxHandle, point: AnnotationPoint, minimum: Doubl
     if (handle.y < 0) top = min(local.y, bottom - minimum)
     if (handle.y > 0) bottom = max(local.y, top + minimum)
     if (type.round) {
-        val side = max(right - left, bottom - top)
+        val across = if (handle.x < 0) box.right - local.x else local.x - box.x
+        val down = if (handle.y < 0) box.bottom - local.y else local.y - box.y
+        val side = max(minimum, max(across, down) * 2 / (1 + ON_THE_RING))
         if (handle.x < 0) left = right - side else right = left + side
         if (handle.y < 0) top = bottom - side else bottom = top + side
     }

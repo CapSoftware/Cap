@@ -33,6 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
@@ -90,6 +93,10 @@ fun ScreenshotEditorScreen(
     BackHandler(enabled = model.editingText != null || model.selected != null) {
         if (model.editingText != null) model.finishText() else model.select(null)
     }
+    // Keys go to the picture, never to Close, which is what Android focuses by itself after typing.
+    val keys = remember { FocusRequester() }
+    val typing = model.editingText != null
+    LaunchedEffect(typing) { if (!typing) keys.requestFocus() }
     CapMediaTheme {
         CompositionLocalProvider(LocalContentColor provides Color.White) {
             Column(
@@ -99,6 +106,8 @@ fun ScreenshotEditorScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .imePadding()
                     .onKeyEvent { model.shortcut(it, undo, redo, output) }
+                    .focusRequester(keys)
+                    .focusTarget()
             ) {
                 Header(model, onClose, undo, redo, output)
                 Box(Modifier.weight(1f).fillMaxWidth()) {

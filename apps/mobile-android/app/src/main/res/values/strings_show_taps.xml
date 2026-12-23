@@ -1,8 +1,0 @@
-<resources>
-    <string name="show_taps_heading">In screen recordings</string>
-    <string name="show_taps">Show taps</string>
-    <string name="show_taps_open">Open Android settings</string>
-    <string name="show_taps_on">On in Android’s settings. A dot follows your finger in every app.</string>
-    <string name="show_taps_off">Android can put a dot under your finger. Turn on Show taps in Developer options.</string>
-    <string name="show_taps_locked">Android can put a dot under your finger. Tap Build number seven times to unlock Developer options, then turn on Show taps there.</string>
-</resources>
