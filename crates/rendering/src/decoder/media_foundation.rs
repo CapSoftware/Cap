@@ -240,7 +240,7 @@ impl MFDecoder {
                     }
 
                     let frame = super::request_frame(time, fps);
-                    if requests.previous_request.is_none() {
+                    if requests.furthest_request.is_none() {
                         requests.sequential = sequential_access.load(Ordering::Relaxed);
                     }
                     match requests.request(frame, sender) {
@@ -348,7 +348,7 @@ struct FrameRequests<T, R> {
     seeked_to: Option<u32>,
     readahead_frames: u32,
     latest_request: Option<u32>,
-    previous_request: Option<u32>,
+    furthest_request: Option<u32>,
     sequential: bool,
 }
 
@@ -362,7 +362,7 @@ impl<T: Clone, R> FrameRequests<T, R> {
             seeked_to: None,
             readahead_frames,
             latest_request: None,
-            previous_request: None,
+            furthest_request: None,
             sequential: false,
         }
     }
@@ -385,12 +385,12 @@ impl<T: Clone, R> FrameRequests<T, R> {
 
     fn request(&mut self, frame: u32, reply: R) -> Option<Answer<T, R>> {
         if self
-            .previous_request
-            .is_some_and(|previous| frame < previous)
+            .furthest_request
+            .is_some_and(|previous| frame.saturating_add(1) < previous)
         {
             self.sequential = false;
         }
-        self.previous_request = Some(frame);
+        self.furthest_request = self.furthest_request.max(Some(frame));
         self.latest_request = Some(frame);
         if self.newest().is_some_and(|newest| newest > frame)
             && let Some(sample) = self.newest_at(frame)
@@ -647,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_backward_request_restores_playback_readahead() {
+    fn next_index_probes_keep_sequential_limits_until_a_larger_reverse_request() {
         let mut requests = FrameRequests::new(30);
         requests.sequential = true;
         let mut stream = FakeStream::new(0..100, 1);
@@ -659,7 +659,15 @@ mod tests {
         assert_eq!(requests.position(), Some(6));
         assert_eq!(requests.request(1, 2), Some((2, Some(1))));
         assert!(stream.run(&mut requests).is_empty());
-        assert_eq!(requests.position(), Some(31));
+        for frame in [2, 1, 2, 1] {
+            assert_eq!(requests.request(frame, 3), Some((3, Some(frame as usize))));
+            assert!(stream.run(&mut requests).is_empty());
+            assert!(requests.sequential);
+            assert_eq!(requests.position(), Some(6));
+        }
+        assert_eq!(requests.request(0, 4), Some((4, Some(0))));
+        assert!(stream.run(&mut requests).is_empty());
+        assert_eq!(requests.position(), Some(30));
         assert_eq!(stream.seeks, 1);
     }
 
