@@ -71,7 +71,6 @@ import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.analytics.AnalyticsScreen
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapDetailScreen
-import so.cap.mobile.features.cap.ViewerMotion
 import so.cap.mobile.features.edit.EditorOutcome
 import so.cap.mobile.features.edit.EditorScreen
 import so.cap.mobile.features.home.AddAction
@@ -416,7 +415,7 @@ fun MainShell(
                             onAdd = addIn(route.id),
                         )
                     }
-                    entry<Route.Cap>(metadata = ViewerMotion.page) { route ->
+                    entry<Route.Cap>(metadata = CapNavMotion.open) { route ->
                         WhileShown(route, shown)
                         val model = capModels.model(route, session)
                         CapDetailScreen(
