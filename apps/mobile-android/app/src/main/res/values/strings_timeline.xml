@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="timeline_place">%1$s of %2$s</string>
+    <string name="timeline_zooms">Zooms</string>
+    <string name="timeline_zoom_label">Zoom, %1$s</string>
+    <string name="timeline_suggested_zoom_label">Suggested zoom, %1$s</string>
+    <string name="timeline_hidden">Hidden</string>
+    <string name="timeline_hidden_label">Hidden area, %1$s</string>
+    <string name="timeline_split_here">Split at the playhead</string>
+    <string name="timeline_move_earlier">Move earlier</string>
+    <string name="timeline_move_later">Move later</string>
+    <string name="timeline_make_longer">Make longer</string>
+    <string name="timeline_make_shorter">Make shorter</string>
+    <string name="timeline_trim_frame_shorter">Trim one frame off</string>
+    <string name="timeline_trim_frame_longer">Bring one frame back</string>
+    <string name="timeline_clip_length">Clip lasts %1$s</string>
+    <string name="timeline_undo_change">Undo %1$s</string>
+    <string name="timeline_redo_change">Redo %1$s</string>
+    <string name="timeline_undone">Undid %1$s</string>
+    <string name="timeline_redone">Redid %1$s</string>
+    <string name="timeline_change_split">split</string>
+    <string name="timeline_change_trim">trim</string>
+    <string name="timeline_change_move_clip">clip move</string>
+    <string name="timeline_change_delete_clip">clip deletion</string>
+    <string name="timeline_change_cut">cuts</string>
+    <string name="timeline_change_bring_back">restored part</string>
+    <string name="timeline_change_fix_word">word fix</string>
+    <string name="timeline_change_speed">speed change</string>
+    <string name="timeline_change_add_zoom">new zoom</string>
+    <string name="timeline_change_find_zooms">found zooms</string>
+    <string name="timeline_change_move_zoom">zoom move</string>
+    <string name="timeline_change_keep_zoom">kept zoom</string>
+    <string name="timeline_change_zoom">zoom change</string>
+    <string name="timeline_change_delete_zoom">zoom deletion</string>
+    <string name="timeline_change_hide">hidden area</string>
+    <string name="timeline_change_hidden">hidden area change</string>
+    <string name="timeline_change_unhide">hidden area removal</string>
+    <string name="timeline_change_camera">camera change</string>
+    <string name="timeline_change_captions">captions change</string>
+    <string name="timeline_change_background">background change</string>
+    <string name="timeline_change_frame">frame change</string>
+    <string name="timeline_change_shape">shape change</string>
+    <string name="timeline_change_other">change</string>
+</resources>
