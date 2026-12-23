@@ -72,7 +72,9 @@ internal class TrendFormat(
     private fun interval(point: TrendPoint, skeleton: String, zone: ZoneId): String {
         val format = DateIntervalFormat.getInstance(skeleton, ULocale.forLocale(locale))
         format.timeZone = TimeZone.getTimeZone(zone.id)
-        val end = if (zone == ZoneOffset.UTC) point.end.minusMillis(1) else point.end
+        // An interval that touches the next day would be written out with both dates.
+        fun date(at: Instant) = at.atZone(zone).toLocalDate()
+        val end = if (date(point.start) == date(point.end)) point.end else point.end.minusMillis(1)
         val dates = DateInterval(point.start.toEpochMilli(), end.toEpochMilli())
         return format.format(dates, StringBuffer(), FieldPosition(0)).toString()
     }

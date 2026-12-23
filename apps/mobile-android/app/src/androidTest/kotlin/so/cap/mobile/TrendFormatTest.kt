@@ -85,6 +85,11 @@ class TrendFormatTest {
             "from 16:30–17:30",
             clock.moment(AnalyticsRange.DAY, point).replace(" – ", "–"),
         )
+        val lastHour = trend(AnalyticsRange.DAY, "2026-12-22T23:00:00Z" to 4).points[0]
+        assertEquals(
+            "from 23:00–23:59",
+            format().moment(AnalyticsRange.DAY, lastHour).replace(" – ", "–"),
+        )
         val american = format(Locale.US, ZoneId.of("America/New_York"), is24Hour = false)
         assertEquals("6 AM", american.axis(trend, AnalyticsRange.DAY, point).plain())
     }
