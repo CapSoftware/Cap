@@ -6,11 +6,12 @@
     <string name="add_import_loom">Import from Loom</string>
     <string name="add_label">Add</string>
     <string name="add_new_folder">New folder</string>
-    <string name="add_open_link">Open a Cap link</string>
+    <string name="add_open_link">Open a link</string>
     <string name="add_record">Record</string>
-    <string name="add_upload_files">Upload from Files</string>
-    <string name="add_upload_photos">Upload from Photos</string>
+    <string name="add_upload_files">Import from Files</string>
+    <string name="add_upload_photos">Import a video</string>
     <string name="app_name">Cap</string>
+    <string name="error_text_label">Error: %1$s</string>
     <string name="button_loading_label">%1$s, loading</string>
     <string name="cap_action_copy_link">Copy link</string>
     <string name="cap_action_delete">Delete</string>
@@ -111,13 +112,11 @@
     <string name="editor_trim_end">Trim end</string>
     <string name="editor_trim_start">Trim start</string>
     <string name="editor_undo">Undo</string>
-    <string name="error_text_label">Error: %1$s</string>
     <plurals name="folder_cap_count">
         <item quantity="one">%d Cap</item>
         <item quantity="other">%d Caps</item>
     </plurals>
     <string name="folder_color_label">Color</string>
-    <string name="folder_create">Create</string>
     <string name="folder_label">%1$s folder, %2$s</string>
     <string name="folder_name_label">Folder name</string>
     <string name="folder_new_title">New folder</string>
@@ -132,10 +131,7 @@
     <string name="home_try_again">Try again</string>
     <string name="image_picker_choose">Choose a photo</string>
     <string name="image_picker_remove">Remove photo</string>
-    <string name="library_pick_message">Choose a Cap from your library to watch it here.</string>
-    <string name="library_pick_title">Pick a Cap</string>
     <string name="library_caps_label">Caps</string>
-    <string name="library_sort_action">Sort Caps</string>
     <string name="library_sort_title">Sort by</string>
     <string name="library_sort_newest">Newest</string>
     <string name="library_sort_oldest">Oldest</string>
@@ -143,7 +139,8 @@
     <string name="library_sort_longest">Longest</string>
     <string name="library_sort_name">Name, A to Z</string>
     <string name="link_error">That doesn\'t look like a Cap link.</string>
-    <string name="link_footer">Paste a Cap share link to watch it here.</string>
+    <string name="link_footer">It opens here in the app.</string>
+    <string name="link_label">Cap share link</string>
     <string name="link_open">Open</string>
     <string name="link_paste">Paste</string>
     <string name="link_placeholder">https://cap.so/s/…</string>
@@ -181,12 +178,10 @@
     <string name="notifications_unavailable">Notifications unavailable</string>
     <string name="notifications_views">Views</string>
     <string name="notifications_views_detail">When a signed-in viewer watches one of your Caps.</string>
-    <string name="organization_chip_label">Organization, %1$s</string>
     <string name="organization_custom_domain">Custom domain</string>
     <string name="organization_domain_footer">Enter email addresses or domains separated by commas. Leave blank to allow anyone you invite.</string>
     <string name="organization_domain_invalid">Enter valid addresses or domains, up to 255 characters in total.</string>
     <string name="organization_email_restriction">Email access restriction</string>
-    <string name="organization_fallback">Organization</string>
     <string name="organization_forbidden">Only organization owners and admins can make this change.</string>
     <string name="organization_icon">Organisation icon</string>
     <string name="organization_icon_removed">Icon removed</string>
@@ -197,8 +192,6 @@
     <string name="organization_name">Organisation name</string>
     <string name="organization_no_custom_domain">No custom domain</string>
     <string name="organization_pending">Pending</string>
-    <string name="organization_switch_action">switch organization</string>
-    <string name="organization_switch_title">Switch organization</string>
     <string name="organization_unavailable">Settings unavailable</string>
     <string name="organization_updated">Organization updated</string>
     <string name="organization_verified">Verified</string>
@@ -247,10 +240,7 @@
     <string name="settings_sign_out_title">Sign out of Cap on this device?</string>
     <string name="settings_terms">Terms of service</string>
     <string name="settings_upgrade">Upgrade to Cap Pro</string>
-    <string name="stat_comments">comments</string>
     <string name="stat_label">%1$d %2$s</string>
-    <string name="stat_reactions">reactions</string>
-    <string name="stat_views">views</string>
     <string name="summary_chapter_label">%1$s, at %2$s</string>
     <string name="summary_chapters">Chapters</string>
     <string name="summary_generating">Generating summary</string>
@@ -282,7 +272,6 @@
     <string name="upload_copy_link">Copy link</string>
     <string name="upload_dismiss">Dismiss</string>
     <string name="upload_done">Uploaded</string>
-    <string name="upload_failed">Upload failed</string>
     <string name="upload_finishing">Finishing upload</string>
     <string name="upload_uploading_detail">%1$d%% · Keeps going if you leave Cap</string>
     <string name="after_close">Close</string>
