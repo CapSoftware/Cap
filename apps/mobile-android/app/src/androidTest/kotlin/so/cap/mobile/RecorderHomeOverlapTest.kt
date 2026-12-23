@@ -138,7 +138,7 @@ class RecorderHomeOverlapTest {
     fun afterARecordingShareStandsAboveTheOtherChoices() {
         home.phase = RecorderVisualPhase.After
         show(width = 412, height = 915, fontScale = 1f, darkTheme = false)
-        assertTrue(bounds("afterShare").bottom <= bounds("recording-source").top + 1f)
+        assertTrue(bounds("afterShare").bottom <= bounds("afterCopy").top + 1f)
         assertTrue(bounds("afterShare").top >= bounds("recorder-minute-scale").bottom)
     }
 
