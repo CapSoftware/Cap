@@ -24,6 +24,10 @@ object SpeechCpu {
         return useful.coerceIn(1, MOST_THREADS)
     }
 
+    /** Leaves a core for whoever is still reading the sound, when the model would take them all. */
+    fun sharing(threads: Int, cores: Int): Int =
+        if (threads >= cores) (cores - 1).coerceAtLeast(1) else threads
+
     private const val BIG_CORE = 0.76
     private const val UNKNOWN_THREADS = 4
     private const val MOST_THREADS = 6
