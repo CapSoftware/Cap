@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -52,10 +54,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -547,16 +551,34 @@ private fun AskBar(text: String, action: String, onAction: () -> Unit) {
 
 @Composable
 private fun ReadyBar(words: WordsModel) {
-    FlowRow(
-        Modifier.fillMaxWidth().offset(x = (-4).dp),
+    val scroll = rememberScrollState()
+    val canvas = CapTheme.colors.canvas
+    Row(
+        Modifier.fillMaxWidth()
+            .offset(x = (-4).dp)
+            .drawWithContent {
+                drawContent()
+                val soft = 32.dp.toPx()
+                val hidden = listOf(canvas, canvas.copy(alpha = 0f))
+                if (scroll.canScrollBackward)
+                    drawRect(Brush.horizontalGradient(hidden, endX = soft))
+                if (scroll.canScrollForward)
+                    drawRect(
+                        Brush.horizontalGradient(
+                            hidden,
+                            startX = size.width,
+                            endX = size.width - soft,
+                        )
+                    )
+            }
+            .horizontalScroll(scroll),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
-        maxLines = 1,
     ) {
         Suggestions(words)
     }
 }
 
-/** What is still to do comes first, because a narrow phone has room for one. */
+/** What is still to do comes first, because a narrow phone can't show both whole. */
 @Composable
 private fun Suggestions(words: WordsModel) {
     val fillers: @Composable () -> Unit = {
