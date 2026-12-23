@@ -40,7 +40,7 @@ internal data class HeroScene(
                         (LENGTH - REPLY_AT) * ease(pass, 12.8f, 13.6f) -
                         LENGTH * ease(pass, 14.5f, 15.3f),
                 straight = ease(pass, 5.4f, 6.7f) - ease(pass, 13.3f, 14.5f),
-                link = ease(pass, 4.6f, 5.1f) - ease(pass, 14.4f, 14.8f),
+                link = ease(pass, 6.2f, 6.8f) - ease(pass, 13f, 13.4f),
                 reply = ease(pass, 10f, 10.5f) - ease(pass, 12.6f, 12.9f),
             )
         }

@@ -11,9 +11,11 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
@@ -46,13 +49,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -66,7 +67,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import so.cap.kit.CapFormat
 import so.cap.kit.VerificationCode
 import so.cap.mobile.R
@@ -80,6 +83,13 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.auth.SignInModel.Activity
 import so.cap.mobile.features.auth.SignInModel.Step
+
+/** Two lines of text in one place read as a smudge when they cross, so one leaves first. */
+private fun takingTurns() =
+    fadeIn(tween(LEAVE_MILLIS * 2, delayMillis = LEAVE_MILLIS)) togetherWith
+        fadeOut(tween(LEAVE_MILLIS))
+
+private const val LEAVE_MILLIS = 90
 
 internal val ENTRY_HEIGHT = 72.dp
 internal val CODE_GAP = 10.dp
@@ -108,7 +118,6 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
                 stringResource(R.string.sign_in_back),
                 back,
                 Modifier.padding(4.dp),
-                enabled = model.activity == null || model.activity is Activity.Provider,
             )
             Column(
                 Modifier.weight(1f)
@@ -130,7 +139,7 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
 private fun AddressHeading(model: SignInModel, sent: Step.Code?) {
     AnimatedContent(
         targetState = sent,
-        transitionSpec = { fadeIn(CapMotion.smooth()) togetherWith fadeOut(CapMotion.fade()) },
+        transitionSpec = { takingTurns() },
         label = "address heading",
     ) { shown ->
         Column(Modifier.fillMaxWidth()) {
@@ -187,49 +196,47 @@ private fun EntryLine(model: SignInModel, code: Boolean) {
     }
     val current = model.code.selection.end.coerceAtMost(VerificationCode.LENGTH - 1)
     val wrong = model.errorMessage != null && (!code || model.codeSpent)
-    AnimatedContent(
-        targetState = code,
-        modifier =
-            Modifier.fillMaxWidth()
-                .graphicsLayer { translationX = shake.value * density }
-                .drawWithContent {
-                    drawContent()
-                    val count = VerificationCode.LENGTH
-                    val gap = CODE_GAP.toPx() * parted
-                    val part = (size.width - gap * (count - 1)) / count
-                    val y = size.height - 1.dp.toPx()
-                    val lead = if (focused) colors.focus else colors.mutedControl
-                    repeat(count) { index ->
-                        val start = index * (part + gap)
-                        drawLine(
-                            when {
-                                wrong -> colors.warning
-                                index == current -> lead
-                                else -> lerp(lead, colors.mutedControl, parted)
-                            },
-                            Offset(start, y),
-                            Offset(start + part, y),
-                            strokeWidth = 2.dp.toPx(),
-                            cap = if (parted > 0f) StrokeCap.Round else StrokeCap.Butt,
-                        )
-                    }
-                },
-        transitionSpec = { fadeIn(CapMotion.smooth()) togetherWith fadeOut(CapMotion.fade()) },
-        label = "address or code",
-    ) { shown ->
-        val focus = remember { FocusRequester() }
-        if (shown) {
-            OneTimeCodeField(
-                state = model.code,
-                locked = model.activity != null || model.codeSpent,
-                interactions = interactions,
-                onEdited = model::noteCodeEdited,
-                modifier = Modifier.focusRequester(focus),
-            )
-        } else {
-            EmailField(model, interactions, Modifier.focusRequester(focus))
+    Box(Modifier.fillMaxWidth().offset { IntOffset((shake.value * density).roundToInt(), 0) }) {
+        AnimatedContent(
+            targetState = code,
+            modifier = Modifier.fillMaxWidth(),
+            transitionSpec = { takingTurns() },
+            label = "address or code",
+        ) { shown ->
+            val focus = remember { FocusRequester() }
+            if (shown) {
+                OneTimeCodeField(
+                    state = model.code,
+                    locked = model.activity != null || model.codeSpent,
+                    interactions = interactions,
+                    onEdited = model::noteCodeEdited,
+                    modifier = Modifier.focusRequester(focus),
+                )
+            } else {
+                EmailField(model, interactions, Modifier.focusRequester(focus))
+            }
+            LaunchedEffect(focus) { focus.requestFocus() }
         }
-        LaunchedEffect(focus) { focus.requestFocus() }
+        Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
+            val count = VerificationCode.LENGTH
+            val gap = CODE_GAP.toPx() * parted
+            val part = (size.width - gap * (count - 1)) / count
+            val lead = if (focused) colors.focus else colors.mutedControl
+            repeat(count) { index ->
+                val start = index * (part + gap)
+                drawLine(
+                    when {
+                        wrong -> colors.warning
+                        index == current -> lead
+                        else -> lerp(lead, colors.mutedControl, parted)
+                    },
+                    Offset(start, center.y),
+                    Offset(start + part, center.y),
+                    strokeWidth = size.height,
+                    cap = if (parted > 0f) StrokeCap.Round else StrokeCap.Butt,
+                )
+            }
+        }
     }
 }
 
