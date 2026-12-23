@@ -134,6 +134,24 @@ object BubbleLayout {
         )
     }
 
+    /**
+     * Where a bubble waits while Cap itself is in front: at the top of the [room] left for it, on
+     * its own side, and no bigger than the room.
+     */
+    fun rest(spot: BubbleSpot, area: OverlayArea, room: OverlayBounds): OverlayPlacement {
+        val margin = px(MARGIN, area)
+        val left = max(area.left, room.left) + margin
+        val right = min(area.right, room.right) - margin
+        val top = max(area.top, room.top) + margin
+        val bottom = min(area.floor, room.bottom) - margin
+        val size = min(px(fitted(spot.size, area), area), max(1, min(right - left, bottom - top)))
+        return OverlayPlacement(
+            if (spot.side == OverlaySide.LEFT) left else right - size,
+            top,
+            size,
+        )
+    }
+
     /** The spot whose middle is at [centre], so a bubble can start exactly where it was seen. */
     fun at(side: OverlaySide, centre: Double, size: Double, area: OverlayArea): BubbleSpot {
         val margin = px(MARGIN, area)
