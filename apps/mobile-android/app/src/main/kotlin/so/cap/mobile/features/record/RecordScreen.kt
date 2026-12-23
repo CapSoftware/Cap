@@ -158,6 +158,7 @@ internal fun RecordScreen(
     onOpenScreenshot: (String) -> Unit,
     failedRecordings: List<RecentRecording>,
     onOpenFailedRecording: (jobId: String) -> Unit,
+    onCloseResult: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -366,7 +367,7 @@ internal fun RecordScreen(
         model.screenCommands.collect { command ->
             when (command) {
                 ScreenCommand.AskConsent ->
-                    permissions.ask(RuntimeAppPermission.Notifications) { outcome ->
+                    permissions.askOnce(RuntimeAppPermission.Notifications) { outcome ->
                         if (outcome != PermissionOutcome.Cancelled)
                             askForOverlay(CaptureMode.INSTANT)
                     }
@@ -770,6 +771,7 @@ internal fun RecordScreen(
                 onOpenCap = onOpenCap,
                 failedRecordings = failedRecordings,
                 onOpenFailedRecording = onOpenFailedRecording,
+                onCloseResult = onCloseResult,
                 current = current,
                 starting = captureStarting || importing,
                 finder = { modifier -> Viewfinder(recorder, modifier) },

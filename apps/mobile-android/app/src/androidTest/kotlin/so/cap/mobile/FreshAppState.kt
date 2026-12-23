@@ -33,6 +33,8 @@ class FreshAppState : ExternalResource() {
     private fun reset() {
         app.services.vault.clear()
         app.services.firstRun.reset()
+        // Android's own dialog for the tile outlives the app and keeps focus from the next test.
+        app.services.firstRun.settleTile()
         runBlocking {
             app.services.signInMemory.update { RememberedSignIn() }
             app.services.playback.setSpeed(1f)

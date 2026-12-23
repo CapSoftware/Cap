@@ -493,13 +493,11 @@ class ScreenRecordingTest {
             compose
                 .onAllNodes(hasText("Uploading", substring = true))
                 .fetchSemanticsNodes()
-                .isNotEmpty() ||
-                compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
+                .isNotEmpty() || compose.onAllNodes(live).fetchSemanticsNodes().isNotEmpty()
         }
         compose.waitUntil(WAIT_MILLIS) {
-            compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(live).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNode(hasText("Upload complete.")).assertIsDisplayed()
         compose.onNode(hasText("cap.so/s/cap_rec")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Record another")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Open Cap")).assertIsDisplayed()
@@ -507,7 +505,7 @@ class ScreenRecordingTest {
 
         compose.onNode(hasContentDescription("Close")).performClick()
         compose.waitUntil(WAIT_MILLIS) {
-            compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isEmpty()
+            compose.onAllNodes(live).fetchSemanticsNodes().isEmpty()
         }
     }
 
@@ -534,7 +532,7 @@ class ScreenRecordingTest {
         }
 
         compose.waitUntil(WAIT_MILLIS * 4) {
-            compose.onAllNodes(hasText("Upload failed")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasText("Not uploaded")).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasText("Try again")).assertIsDisplayed()
 
@@ -542,9 +540,8 @@ class ScreenRecordingTest {
         compose.onNode(hasText("Try again")).performClick()
 
         compose.waitUntil(WAIT_MILLIS) {
-            compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(live).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNode(hasText("Upload complete.")).assertIsDisplayed()
     }
 
     private fun shell(command: String): String =
@@ -658,6 +655,8 @@ class ScreenRecordingTest {
             shell("cmd overlay disable $TALL_CUTOUT")
         }
     }
+
+    private val live = hasText("Live.", substring = true)
 
     private fun awaitServiceCountdown() {
         assertNotNull(

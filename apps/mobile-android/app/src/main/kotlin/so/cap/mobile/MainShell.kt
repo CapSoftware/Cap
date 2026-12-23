@@ -261,7 +261,14 @@ fun MainShell(
     val notificationPermissions = rememberRuntimePermissionRequester(firstRun)
     val askForNotifications = {
         if (!RuntimeAppPermission.Notifications.granted(context)) {
-            notificationPermissions.ask(RuntimeAppPermission.Notifications) {}
+            notificationPermissions.askOnce(RuntimeAppPermission.Notifications) {}
+        }
+    }
+    val dismissAfter = {
+        recordings.dismissAfter()
+        if (afterItem != null && afterItem.status !is RecentStatus.Failed) {
+            if (RuntimeAppPermission.Notifications.granted(context)) offerTile(context, firstRun)
+            askForNotifications()
         }
     }
     val leaveHome = {
@@ -373,6 +380,7 @@ fun MainShell(
                             onOpenCap = { id -> backStack.add(Route.Cap(id)) },
                             failedRecordings = recordings.failedRecordings,
                             onOpenFailedRecording = recordings::openAfter,
+                            onCloseResult = dismissAfter,
                         )
                     }
                     entry<Route.Main> { recorder(it) }
@@ -590,14 +598,6 @@ fun MainShell(
                     }
                 },
         )
-        val dismissAfter = {
-            recordings.dismissAfter()
-            if (afterItem != null && afterItem.status !is RecentStatus.Failed) {
-                if (RuntimeAppPermission.Notifications.granted(context))
-                    offerTile(context, firstRun)
-                askForNotifications()
-            }
-        }
         AnimatedVisibility(
             visible = afterItem != null && !editing && !recorderInFront,
             enter = slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it },

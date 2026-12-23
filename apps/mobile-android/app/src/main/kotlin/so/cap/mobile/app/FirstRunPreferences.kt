@@ -27,6 +27,13 @@ class FirstRunPreferences(context: Context) {
         preferences.edit { putString("$PERMISSION_MEMORY.$permission", memory.name) }
     }
 
+    fun turnedDown(permission: String): Boolean =
+        preferences.getBoolean("$TURNED_DOWN.$permission", false)
+
+    fun turnDown(permission: String) {
+        preferences.edit { putBoolean("$TURNED_DOWN.$permission", true) }
+    }
+
     fun tileSettled(): Boolean = preferences.getBoolean(TILE_SETTLED, false)
 
     fun settleTile() {
@@ -36,6 +43,7 @@ class FirstRunPreferences(context: Context) {
     private companion object {
         const val TILE_SETTLED = "tile-settled"
         const val RECORDED = "completed"
+        const val TURNED_DOWN = "turned-down"
         const val PERMISSION_MEMORY = "permission-memory"
     }
 }
