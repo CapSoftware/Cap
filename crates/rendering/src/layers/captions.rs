@@ -348,40 +348,32 @@ fn calculate_word_highlight(
         return 0.0;
     }
 
-    let next_word_start = if word_idx + 1 < all_words.len() {
-        Some(all_words[word_idx + 1].start)
-    } else {
-        None
-    };
-
     if current_time >= word.start && current_time < word.end {
         let time_since_start = current_time - word.start;
         let fade_in = ease_out_cubic(time_since_start / transition_duration);
         return fade_in;
     }
 
-    if current_time >= word.end {
-        if let Some(next_start) = next_word_start {
-            if current_time < next_start {
-                let time_since_end = current_time - word.end;
-                let gap_duration = next_start - word.end;
-                let effective_duration = transition_duration.min(gap_duration);
-
-                if time_since_end < effective_duration {
-                    let progress = time_since_end / effective_duration;
-                    return 1.0 - ease_in_cubic(progress);
-                }
-            }
-        } else {
-            let time_since_end = current_time - word.end;
-            if time_since_end < transition_duration {
-                let progress = time_since_end / transition_duration;
-                return 1.0 - ease_in_cubic(progress);
-            }
-        }
+    let elapsed = current_time - word.end;
+    if elapsed < 0.0 || elapsed >= transition_duration {
+        return 0.0;
     }
-
-    0.0
+    let next_start = all_words
+        .iter()
+        .enumerate()
+        .filter(|(index, other)| {
+            other.start > word.start || (other.start == word.start && *index > word_idx)
+        })
+        .map(|(_, other)| other.start)
+        .min_by(f32::total_cmp);
+    let duration = next_start.map_or(transition_duration, |next| {
+        transition_duration.min(next - word.end)
+    });
+    if elapsed < duration {
+        1.0 - ease_in_cubic(elapsed / duration)
+    } else {
+        0.0
+    }
 }
 
 fn caption_rgba(rgb: [f32; 3], alpha: f32) -> Color {
@@ -1760,6 +1752,12 @@ mod tests {
     #[test]
     fn highlighting_follows_time_through_gaps_and_fade_out() {
         let words = [word(4.0, 4.5), word(1.0, 1.5)];
+        let fade = super::calculate_word_highlight(4.6, &words[0], 0, &words, 0.2);
+        assert!(fade > 0. && fade < 1.);
+        assert_eq!(
+            super::calculate_word_highlight(4.0, &words[1], 1, &words, 3.),
+            0.
+        );
         for (time, index) in [(0.9, 1), (1.2, 1), (2.0, 1), (4.25, 0), (4.6, 0)] {
             assert_eq!(find_active_word_index(time, &words), Some(index));
         }
