@@ -127,7 +127,7 @@ data class StudioProject(
     val zoomsSuggested: Boolean = false,
 ) {
     val timeline: EditTimeline
-        get() = EditTimeline(recording.duration, clips)
+        get() = EditTimeline.arranged(recording.duration, clips)
 
     val showsCamera: Boolean
         get() = recording.camera != null && !camera.hide
@@ -149,7 +149,8 @@ data class StudioProject(
     fun cutting(ranges: List<EditRange>): StudioProject {
         if (ranges.isEmpty()) return this
         val sorted = ranges.sortedBy { it.start }
-        val after = EditTimeline(recording.duration, clips.flatMap { subtract(it, sorted) })
+        val after =
+            EditTimeline.arranged(recording.duration, clips.flatMap { subtract(it, sorted) })
         if (after.clips.isEmpty()) return this
         return editing(after)
     }
