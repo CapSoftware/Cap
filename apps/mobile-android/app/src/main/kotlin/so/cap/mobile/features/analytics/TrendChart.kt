@@ -117,21 +117,19 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     private var isPinned = false
     private var morph: Job? = null
     private var settling: Job? = null
-    private var countBefore = 0
     private var scaleBefore = 0
+    private var finishedBefore = 0.0
 
     val settled: Float
         get() = progress.coerceIn(0f, 1f)
 
-    // The total and the scale move on the line's own clock, always as whole numbers.
-    val count: Int?
-        get() = frame?.scene?.total?.let { between(countBefore, it) }
-
+    // Moves on the line's own clock, always as a whole number.
     val scale: Int?
-        get() = frame?.scale?.let { between(scaleBefore, it) }
+        get() = frame?.scale?.let { (scaleBefore + (it - scaleBefore) * settled).roundToInt() }
 
-    private fun between(before: Int, after: Int): Int =
-        (before + (after.toDouble() - before) * settled).roundToInt()
+    val finished: Double
+        get() =
+            frame?.scene?.let { finishedBefore + (it.finished - finishedBefore) * settled } ?: 0.0
 
     fun show(next: TrendFrame) {
         val last = frame
@@ -142,10 +140,8 @@ internal class TrendChartState(private val scope: CoroutineScope) {
             return
         }
         release()
-        val count = count
-        val scale = scale
-        countBefore = count ?: next.scene.total ?: 0
         scaleBefore = scale ?: next.scale ?: 0
+        finishedBefore = if (last == null) next.scene.finished else finished
         previous = last
         frame = next
         shape.retarget(next.scene)
@@ -334,7 +330,7 @@ internal fun TrendChart(
                             } else TrendLabels.candidates(scene.trend, scene.range, format.zone),
                             positions = { left + plot * scene.positions[it] },
                             widths = { date(it).size.width.toFloat() },
-                            gap = 12.dp.toPx(),
+                            gap = DateGap.toPx(),
                             available = width,
                         )
                     TrendFrame(
@@ -382,6 +378,7 @@ internal fun TrendChart(
 private val Inset = 7.dp
 private val Scale = 20.dp
 private val HandHead = 26.dp
+private val DateGap = 12.dp
 private const val PINCH_IN = 1.4f
 private const val PINCH_OUT = 0.7f
 private const val HOLD_MILLIS = 160L
@@ -516,10 +513,7 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
         ink.drawnSize = size
         ink.line.rewind()
         ink.rest.rewind()
-        val finished =
-            if (points.size > 1 && points.last().isUnfinished) {
-                shape.position(scene.times[points.lastIndex - 1])
-            } else 2f
+        val finished = shape.position(state.finished)
         var isDown = false
         var isResting = false
         for (index in 0 until TrendShape.SAMPLES) {
@@ -531,7 +525,7 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
             }
             val x = left + plot * position
             val y = bottom - height * value
-            if (!isResting && position > finished) {
+            if (!isResting && position > finished + 1e-3f) {
                 isResting = true
                 if (isDown) {
                     ink.line.lineTo(x, y)
@@ -703,7 +697,7 @@ private fun DrawScope.drawTicks(
     }
 }
 
-// A date travels with its day, and is gone soon after the day leaves the chart.
+// A date travels with its day. It shows once it has room and goes when its day leaves the chart.
 private fun DrawScope.drawDates(
     frame: TrendFrame,
     shape: TrendShape,
@@ -712,20 +706,29 @@ private fun DrawScope.drawDates(
     alpha: Float,
 ) {
     if (alpha <= 0f) return
-    frame.labelled.forEachIndexed { place, index ->
+    fun position(place: Int) = shape.position(frame.scene.times[frame.labelled[place]])
+    fun start(place: Int) =
+        TrendLabels.place(
+            left + plot * position(place),
+            frame.dates[place].size.width.toFloat(),
+            size.width,
+        )
+    var room = Float.POSITIVE_INFINITY
+    var end = Float.NEGATIVE_INFINITY
+    for (place in frame.dates.indices) {
+        if (position(place) !in -0.001f..1.001f) continue
+        room = minOf(room, start(place) - end)
+        end = start(place) + frame.dates[place].size.width
+    }
+    val clear = (room / DateGap.toPx() * 1.01f).part()
+    for (place in frame.dates.indices) {
+        val outside = maxOf(-position(place), position(place) - 1f, 0f)
+        val shown = alpha * clear * clear * (1f - outside * 12f).part()
+        if (shown <= 0f) continue
         val text = frame.dates[place]
-        val position = shape.position(frame.scene.times[index])
-        val outside = maxOf(-position, position - 1f, 0f)
-        val shown = alpha * (1f - outside * 12f).part()
-        if (shown <= 0f) return@forEachIndexed
-        val width = text.size.width.toFloat()
         drawText(
             text,
-            topLeft =
-                Offset(
-                    TrendLabels.place(left + plot * position, width, size.width),
-                    size.height - text.size.height,
-                ),
+            topLeft = Offset(start(place), size.height - text.size.height),
             alpha = shown,
         )
     }

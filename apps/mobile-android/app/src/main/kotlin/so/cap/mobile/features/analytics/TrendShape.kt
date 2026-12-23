@@ -33,11 +33,16 @@ internal class TrendScene(
     val end: Double
     val positions: FloatArray
 
+    // The last point is still being counted, so the line is only sure up to the one before it.
+    val finished: Double
+
     init {
         val lone = times.singleOrNull()
         val margin = Duration.ofHours(12).toMillis()
         start = if (lone != null) lone - margin else times.firstOrNull() ?: 0.0
         end = if (lone != null) lone + margin else times.lastOrNull() ?: 1.0
+        val isCounting = times.size > 1 && trend.points.last().isUnfinished
+        finished = if (isCounting) times[times.lastIndex - 1] else end
         positions = FloatArray(times.size) { ((times[it] - start) / (end - start)).toFloat() }
     }
 

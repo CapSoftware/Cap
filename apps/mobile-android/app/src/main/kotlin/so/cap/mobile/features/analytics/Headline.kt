@@ -25,6 +25,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import so.cap.kit.CapFormat
 import so.cap.mobile.designsystem.CapTheme
@@ -41,11 +42,14 @@ private class Readout(
 
 private const val LONGEST_IN_FULL = 7
 private const val NOT_YET = "–"
+private val Settle = 10.dp
 
 private fun TrendFormat.headline(value: Int?): String =
     if (value == null) NOT_YET
     else number(value).let { if (it.length > LONGEST_IN_FULL) CapFormat.count(value) else it }
 
+// The number and its sentence are one statement: they are replaced together, in one frame, and
+// settle into place while the line under them moves.
 @Composable
 internal fun Headline(
     text: HeadlineText,
@@ -66,7 +70,7 @@ internal fun Headline(
         }
     ) {
         val width = constraints.maxWidth
-        // The size holds while a longer number counts down to a shorter one, and after it.
+        // The size never grows back, so a shorter number doesn't come in larger than the last.
         val widest = remember { mutableStateOf("") }
         val longest =
             format.headline(maxOf(scene.total ?: 0, scene.trend.largest)).let {
@@ -96,6 +100,7 @@ internal fun Headline(
                 )
             }
         }
+        val number = format.headline(scene.total)
         val lines = if (density.fontScale > 1.2f) 2 else 1
         val slots =
             with(density) {
@@ -105,11 +110,11 @@ internal fun Headline(
         Column(
             Modifier.height(slots.first + slots.second).graphicsLayer {
                 alpha = if (state.held >= 0) 0f else 1f
+                translationY = Settle.toPx() * (1f - state.settled)
             }
         ) {
             Canvas(Modifier.fillMaxWidth().height(slots.first)) {
-                val count = if (scene.isAwaited) null else state.count
-                drawNumber(format.headline(count).map(digit), this.size.height)
+                drawNumber(number.map(digit), this.size.height)
             }
             BasicText(
                 text.caption,
@@ -159,12 +164,12 @@ internal fun Headline(
                             )
                             .also { readouts[index] = it }
                     }
-            val number = slots.first.toPx()
-            drawNumber(readout.digits, number)
-            drawText(readout.caption, topLeft = Offset(0f, number))
+            val top = slots.first.toPx()
+            drawNumber(readout.digits, top)
+            drawText(readout.caption, topLeft = Offset(0f, top))
             drawText(
                 readout.detail,
-                topLeft = Offset(0f, number + readout.caption.size.height),
+                topLeft = Offset(0f, top + readout.caption.size.height),
             )
         }
     }

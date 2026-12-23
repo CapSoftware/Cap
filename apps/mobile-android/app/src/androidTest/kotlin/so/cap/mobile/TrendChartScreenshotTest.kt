@@ -94,24 +94,23 @@ class TrendChartScreenshotTest {
         trend.show()
         trend.chart.performScrollTo()
         val dates = datesOf(picture())
-        val totals = listOf(trend.scene, other).map { checkNotNull(it.total) }
 
         compose.mainClock.autoAdvance = false
         compose.runOnUiThread { trend.scene = other }
-        val counts = buildList {
+        val scales = buildList {
             repeat(FRAMES) {
                 compose.mainClock.advanceTimeByFrame()
                 assertTrue("frame $it", dates.contentEquals(datesOf(shot())))
-                add(checkNotNull(trend.state.count))
+                add(checkNotNull(trend.state.scale))
             }
         }
         compose.mainClock.autoAdvance = true
         compose.waitForIdle()
 
-        assertEquals(counts.sorted(), counts)
-        assertTrue(counts.first() >= totals[0] && counts.last() <= totals[1])
-        assertTrue("$counts", counts.any { it != totals[0] && it != totals[1] })
-        assertEquals(totals[1], trend.state.count)
+        val (before, after) = checkNotNull(trend.scales).map { it.top }
+        assertEquals(scales.sorted(), scales)
+        assertTrue("$scales", scales.first() >= before && scales.any { it in before + 1..<after })
+        assertEquals(after, trend.state.scale)
     }
 
     private fun shot() = trend.chart.captureToImage().toPixelMap()
