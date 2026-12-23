@@ -35,7 +35,7 @@ class DebugCapApplication :
 
     override fun writer(
         track: StudioWriterTrack,
-        directory: File,
+        file: File,
         video: VideoFormat,
         onFailure: (SegmentWriterException) -> Unit,
         videoEndOfInput: VideoEndOfInput,
@@ -44,7 +44,7 @@ class DebugCapApplication :
     ): SegmentWriter =
         StudioWriterFactory.Default.writer(
             track,
-            directory,
+            file,
             video,
             onFailure,
             videoEndOfInput =
