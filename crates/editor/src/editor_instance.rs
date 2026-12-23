@@ -2476,15 +2476,6 @@ async fn create_segments_with_audio(
                     })
                     .unwrap_or_else(AudioLoader::none);
 
-                let (cursor, hover_changes) = if load_cursor && clips.is_none_or(|used| used[i]) {
-                    (
-                        Arc::new(s.cursor_events(recording_meta)),
-                        load_hover_changes(&recording_meta.path(&s.display.path)),
-                    )
-                } else {
-                    (Arc::default(), Arc::default())
-                };
-
                 let decoders = RecordingSegmentDecoders::new(
                     recording_meta,
                     meta,
@@ -2501,6 +2492,15 @@ async fn create_segments_with_audio(
                 )
                 .await
                 .map_err(|e| format!("MultipleSegments {i} / {e}"))?;
+
+                let (cursor, hover_changes) = if load_cursor && clips.is_none_or(|used| used[i]) {
+                    (
+                        Arc::new(s.cursor_events(recording_meta)),
+                        load_hover_changes(&recording_meta.path(&s.display.path)),
+                    )
+                } else {
+                    (Arc::default(), Arc::default())
+                };
 
                 let keyboard = Arc::new(s.keyboard_events(recording_meta));
 
