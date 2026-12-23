@@ -96,7 +96,6 @@ import so.cap.mobile.designsystem.shimmering
 import so.cap.mobile.features.analytics.AnalyticsModel
 import so.cap.mobile.features.analytics.TrendPanel
 import so.cap.mobile.features.analytics.rememberTrendFormat
-import so.cap.mobile.features.record.CaptureMode
 import so.cap.mobile.features.screenshot.Tool
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
@@ -193,8 +192,6 @@ enum class GallerySection(
     Skeletons("Skeleton", content = { SkeletonSamples() }),
     Charts("Trend chart", content = { ChartSamples() }),
     KitScreen("Screen with a large title", true, { KitScreenSample() }),
-    RecordStudio("Record, Studio mode", true, { RecordModeSample(CaptureMode.STUDIO) }),
-    RecordScreenshot("Record, Screenshot mode", true, { RecordModeSample(CaptureMode.SCREENSHOT) }),
     StudioExport("Studio export", true, { StudioExportSample() }),
     StudioExporting(
         "Studio exporting",
