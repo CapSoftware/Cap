@@ -30,10 +30,13 @@ class StudioPlanTest {
 
     @Test
     fun aWidePictureLeavesItsUnusedRoomToTheWordsAndStaysAsLarge() {
-        val plan = StudioPlan(412.dp, 851.dp, 851.dp, StudioTraySize.TALL, 1f, false, 16f / 9)
+        val plan = StudioPlan(412.dp, 851.dp, 851.dp, StudioTraySize.TEXT, 1f, false, 16f / 9)
         assertTrue(plan.bottom > plan(412.dp, 851.dp, StudioTraySize.TALL).bottom + 60.dp)
         assertTrue(plan.picture - 8.dp >= (412.dp - 32.dp) * 9 / 16 - 0.1.dp)
-        val tall = StudioPlan(412.dp, 851.dp, 851.dp, StudioTraySize.TALL, 1f, false, 9f / 19)
+        val rest = StudioPlan(412.dp, 851.dp, 851.dp, StudioTraySize.ROW, 1f, false, 16f / 9)
+        assertTrue(rest.timeline > plan(412.dp, 851.dp).timeline)
+        assertTrue(rest.picture - 8.dp >= (412.dp - 32.dp) * 9 / 16)
+        val tall = StudioPlan(412.dp, 851.dp, 851.dp, StudioTraySize.TEXT, 1f, false, 9f / 19)
         assertEquals(plan(412.dp, 851.dp, StudioTraySize.TALL).bottom, tall.bottom)
     }
 

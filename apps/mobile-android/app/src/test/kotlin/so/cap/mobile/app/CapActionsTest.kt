@@ -260,12 +260,13 @@ class CapActionsTest {
 
     @Test
     fun anOlderAnswerIsNotShownWhileANewerChangeIsPending() = runBlocking {
+        val first = HeldReply(saved(isPublic = false))
         val second = HeldReply(json("{}", status = 500))
         val session = session { request ->
             if (!isSharing(request)) {
                 null
             } else if (request.body.contains("false")) {
-                saved(isPublic = false)
+                first.answer()
             } else {
                 second.answer()
             }
@@ -273,7 +274,9 @@ class CapActionsTest {
         val library = session.loaded()
 
         val older = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
+        first.arrived.await()
         val newer = checkNotNull(session.setPublic(library.cap("b"), isPublic = true))
+        first.release.complete(Unit)
         second.arrived.await()
         older.join()
         assertEquals(true, library.bIsPublic)
@@ -346,12 +349,13 @@ class CapActionsTest {
 
     @Test
     fun anOlderFailureIsNotShownWhileANewerChangeIsPending() = runBlocking {
+        val first = HeldReply(json("{}", status = 500))
         val second = HeldReply(json("{}", status = 500))
         val session = session { request ->
             if (!isSharing(request)) {
                 null
             } else if (request.body.contains("false")) {
-                json("{}", status = 500)
+                first.answer()
             } else {
                 second.answer()
             }
@@ -360,7 +364,9 @@ class CapActionsTest {
         val before = library.caps
 
         val older = checkNotNull(session.setPublic(library.cap("b"), isPublic = false))
+        first.arrived.await()
         val newer = checkNotNull(session.setPublic(library.cap("b"), isPublic = true))
+        first.release.complete(Unit)
         second.arrived.await()
         older.join()
         assertNull(session.toast)
