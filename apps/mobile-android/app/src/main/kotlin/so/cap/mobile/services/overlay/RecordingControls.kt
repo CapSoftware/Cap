@@ -117,6 +117,15 @@ internal class RecordingControls(
     private val fold = Runnable { foldAway() }
     private val pulse = Runnable { beat() }
 
+    /** Out of the way while a screen with the same controls is in front. */
+    var tucked = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value && state == State.DIAL) go(State.SLIVER)
+            if (!value && state == State.SLIVER) go(State.DIAL)
+        }
+
     private var state = State.DIAL
     private var area = OverlayArea(0, 0, 1, 1, style.density.toDouble())
     private var avoid: OverlayBounds? = null
@@ -236,7 +245,7 @@ internal class RecordingControls(
         centreY.snapTo(placed.y)
         sync()
         if (!sheetWindow.add() || !dialWindow.add()) return false
-        go(State.DIAL)
+        go(if (tucked) State.SLIVER else State.DIAL)
         main.post(pulse)
         return true
     }
@@ -403,7 +412,10 @@ internal class RecordingControls(
     private fun rest() {
         main.removeCallbacks(fold)
         if (face.gesture.dragging || hidden) return
-        val folds = state == State.CARD || state == State.NOTICE || (state == State.DIAL && !paused)
+        val folds =
+            state == State.CARD ||
+                state == State.NOTICE ||
+                (state == State.DIAL && (!paused || tucked))
         val wait = foldMillis() ?: return
         if (folds) {
             val shortest = if (state == State.NOTICE) wait * 2 else wait
@@ -423,7 +435,7 @@ internal class RecordingControls(
         when (state) {
             State.CARD,
             State.NOTICE -> go(home())
-            State.DIAL -> if (!paused) go(State.SLIVER)
+            State.DIAL -> if (!paused || tucked) go(State.SLIVER)
             State.SLIVER,
             State.DOCK,
             State.PALETTE -> Unit

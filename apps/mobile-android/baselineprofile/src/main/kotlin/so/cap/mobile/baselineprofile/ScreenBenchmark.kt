@@ -12,13 +12,17 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.mobile.baselineprofile.Journeys.awaitLibrary
+import so.cap.mobile.baselineprofile.Journeys.find
 import so.cap.mobile.baselineprofile.Journeys.freshHome
 import so.cap.mobile.baselineprofile.Journeys.openStudioMode
 import so.cap.mobile.baselineprofile.Journeys.scrollLibrary
+import so.cap.mobile.baselineprofile.Journeys.scrollPage
 import so.cap.mobile.baselineprofile.Journeys.switchModes
 import so.cap.mobile.baselineprofile.Journeys.tapFirstCap
 import so.cap.mobile.baselineprofile.Journeys.tapLibrary
 import so.cap.mobile.baselineprofile.Journeys.tapResume
+import so.cap.mobile.baselineprofile.Journeys.tapSettings
+import so.cap.mobile.baselineprofile.Journeys.tapSettingsPage
 
 @OptIn(ExperimentalMetricApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -92,6 +96,45 @@ class ScreenBenchmark {
             settle()
         }
 
+    @Test
+    fun settingsOpen() =
+        measure(
+            listOf(settled("tapToSettings", "cap:settings", "cap:tap-settings")) +
+                SettingsPage.entries.map { settled(it.metric, it.content, it.tap) },
+            iterations = 5,
+            setup = { freshHome() },
+        ) {
+            tapSettings()
+            SystemClock.sleep(PAGE_WINDOW)
+            SettingsPage.entries.forEach {
+                tapSettingsPage(it)
+                SystemClock.sleep(PAGE_WINDOW)
+                device.pressBack()
+                SystemClock.sleep(PAGE_WINDOW)
+            }
+        }
+
+    @Test
+    fun settingsScroll() =
+        measure(
+            listOf(FrameWorkMetric(), FrameTimingMetric()),
+            iterations = 5,
+            setup = {
+                freshHome()
+                tapSettings()
+                find(listOf(SettingsPage.Recording.row))
+                device.waitForIdle()
+            },
+        ) {
+            scrollPage()
+            tapSettingsPage(SettingsPage.Recording)
+            device.waitForIdle()
+            scrollPage()
+        }
+
+    private fun settled(name: String, slice: String, tap: String) =
+        TapToMetric(name, slice, wholeFrame = true, tap = tap)
+
     // The end of the span is read from the trace, so this only has to outlast it.
     private fun settle() = SystemClock.sleep(TRACE_WINDOW)
 
@@ -112,6 +155,7 @@ class ScreenBenchmark {
 
     private companion object {
         const val TRACE_WINDOW = 3_000L
+        const val PAGE_WINDOW = 1_000L
         const val FIRST_VIDEO_FRAME = "releaseOutputBuffer"
     }
 }

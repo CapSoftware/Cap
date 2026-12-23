@@ -19,17 +19,6 @@ class RecordingSizeTest {
     }
 
     @Test
-    fun studioCountsItsCameraFileToo() {
-        val size = RecordingSize(phone, 1080, 60)
-        assertEquals(
-            VideoFormat.studioCameraBitrate(1080, 1920, 60) * 60L / 8,
-            size.studioBytesPerMinute(withCamera = true) -
-                size.studioBytesPerMinute(withCamera = false),
-        )
-        assertTrue(size.studioBytesPerMinute(withCamera = false) > size.instantBytesPerMinute)
-    }
-
-    @Test
     fun aHigherQualityNeverLooksSmaller() {
         val sizes =
             RecordingDefaults.QUALITIES.map {

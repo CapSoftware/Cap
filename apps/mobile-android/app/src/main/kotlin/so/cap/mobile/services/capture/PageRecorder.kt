@@ -44,7 +44,10 @@ internal sealed interface PageStep {
 }
 
 /** Where Cap's own control is on the screen, and how to tell whether it can be seen there. */
-internal class ControlPlace(val top: Int, val colour: Int, val points: List<Pair<Int, Int>>)
+internal class ControlPlace(val top: Int, val marks: List<ControlMark>)
+
+/** A pixel of the control, and how far each channel may be from [colour]. */
+internal class ControlMark(val x: Int, val y: Int, val colour: Int, val near: Int)
 
 /**
  * Watches the screen while the person scrolls it and keeps the page it adds up to. [area] is the
@@ -253,10 +256,10 @@ internal class PageRecorder(
     }
 
     private fun shows(control: ControlPlace, pixels: IntBuffer, stride: Int): Boolean =
-        control.points.all { (x, y) ->
-            val pixel = pixels.get(y * stride + x)
+        control.marks.all { mark ->
+            val pixel = pixels.get(mark.y * stride + mark.x)
             CHANNELS.all { (from, to) ->
-                abs((pixel shr from and 0xFF) - (control.colour shr to and 0xFF)) <= 3
+                abs((pixel shr from and 0xFF) - (mark.colour shr to and 0xFF)) <= mark.near
             }
         }
 

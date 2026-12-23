@@ -304,6 +304,16 @@ private fun RecorderBody(
                 area.top.coerceAtMost(0f),
                 area,
                 if (after) infoTop else area.bottom + 20.dp.toPx(),
+                if (wide)
+                    Rect(
+                        (width - pane).toFloat(),
+                        0f,
+                        width.toFloat(),
+                        (total - bar - inputsHeight).toFloat(),
+                    )
+                else null,
+                // The mode switch has gone by then, so the picture can have its place.
+                if (wide) area.top else topHeight + gap.toFloat(),
             )
         if (motion.space != space) motion.space = space
         val objects = stages.map { it.measure(Constraints.fixed(width, total)) }
