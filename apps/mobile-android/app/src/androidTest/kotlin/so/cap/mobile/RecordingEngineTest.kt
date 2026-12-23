@@ -1,7 +1,11 @@
 package so.cap.mobile
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.snapshotFlow
@@ -11,12 +15,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -198,6 +205,71 @@ class RecordingEngineTest {
         val project = app.services.studioProjects.all().single()
         assertTrue(project.recording.duration >= 1.0)
         StudioRecordingService.opened(project.id)
+    }
+
+    @Test
+    fun doNotDisturbIsOnOnlyWhileRecordingAndOnlyWhenAskedFor() {
+        startStudio()
+        val loud = within { LiveRecordings.current.filterNotNull().first() }
+        within { loud.reaches(RecordingStage.RECORDING) }
+        assertFalse(loud.quieted)
+        within { StudioRecordingService.discard(app) }
+
+        shell("cmd notification allow_dnd ${app.packageName}")
+        try {
+            app.services.settings.setQuietWhileRecording(true)
+            within { app.services.settings.quietWhileRecording.first { it } }
+            assertEquals(NotificationManager.INTERRUPTION_FILTER_ALL, filter())
+            startStudio(countdownSeconds = 1)
+            val quiet = within { LiveRecordings.current.filterNotNull().first() }
+            within { snapshotFlow { quiet.quieted }.first { it } }
+            awaitFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+            within { StudioRecordingService.discard(app) }
+            awaitFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+        } finally {
+            shell("cmd notification disallow_dnd ${app.packageName}")
+        }
+    }
+
+    @Test
+    fun doNotDisturbThePersonTurnedOnThemselvesOutlivesTheRecording() {
+        shell("cmd notification allow_dnd ${app.packageName}")
+        try {
+            app.services.settings.setQuietWhileRecording(true)
+            within { app.services.settings.quietWhileRecording.first { it } }
+            startStudio()
+            val live = within { LiveRecordings.current.filterNotNull().first() }
+            within { snapshotFlow { live.quieted }.first { it } }
+            shell("cmd notification set_dnd alarms")
+            awaitFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS)
+            within { StudioRecordingService.discard(app) }
+            runBlocking { app.quietRecording.settle() }
+            assertEquals(NotificationManager.INTERRUPTION_FILTER_ALARMS, filter())
+        } finally {
+            shell("cmd notification set_dnd off")
+            shell("cmd notification disallow_dnd ${app.packageName}")
+        }
+    }
+
+    private fun filter() =
+        app.getSystemService(NotificationManager::class.java).currentInterruptionFilter
+
+    private fun awaitFilter(expected: Int) = within {
+        callbackFlow {
+            val changes =
+                object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        trySend(filter())
+                    }
+                }
+            app.registerReceiver(
+                changes,
+                IntentFilter(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED),
+            )
+            send(filter())
+            awaitClose { app.unregisterReceiver(changes) }
+        }
+            .first { it == expected }
     }
 
     private companion object {

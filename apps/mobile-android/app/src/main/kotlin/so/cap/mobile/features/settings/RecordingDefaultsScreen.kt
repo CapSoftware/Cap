@@ -66,6 +66,7 @@ fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
             checked = defaults.microphoneOn,
             onChange = settings::setRecordingMicrophoneOn,
         )
+        QuietRecordingToggle(settings)
     }
 }
 
