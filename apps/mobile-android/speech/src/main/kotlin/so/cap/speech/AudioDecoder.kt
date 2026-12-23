@@ -56,24 +56,23 @@ object AudioDecoder {
                 var shorts = ShortArray(0)
                 while (!outputDone) {
                     ensureActive()
-                    if (!inputDone) {
-                        val index = decoder.dequeueInputBuffer(TIMEOUT_US)
-                        if (index >= 0) {
-                            val buffer = decoder.getInputBuffer(index)!!
-                            val size = extractor.readSampleData(buffer, 0)
-                            if (size < 0) {
-                                decoder.queueInputBuffer(
-                                    index,
-                                    0,
-                                    0,
-                                    0,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM,
-                                )
-                                inputDone = true
-                            } else {
-                                decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
-                                extractor.advance()
-                            }
+                    while (!inputDone) {
+                        val index = decoder.dequeueInputBuffer(0)
+                        if (index < 0) break
+                        val buffer = decoder.getInputBuffer(index)!!
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) {
+                            decoder.queueInputBuffer(
+                                index,
+                                0,
+                                0,
+                                0,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                            )
+                            inputDone = true
+                        } else {
+                            decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
                         }
                     }
                     val index = decoder.dequeueOutputBuffer(info, TIMEOUT_US)

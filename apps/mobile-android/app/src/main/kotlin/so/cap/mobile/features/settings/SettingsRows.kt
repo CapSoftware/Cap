@@ -161,7 +161,13 @@ internal fun SettingsRow(
 ) {
     CapListRow(
         title = title,
-        modifier = modifier.settingsSelection(selected),
+        modifier =
+            modifier
+                .settingsSelection(selected)
+                .then(
+                    if (onClick == null) Modifier.semantics(mergeDescendants = true) {}
+                    else Modifier
+                ),
         detail = detail,
         value = value,
         onClick = onClick,
@@ -270,10 +276,8 @@ internal fun <T> SettingsChoice(
                         enabled = enabled(option),
                         onClick = {
                             open = false
-                            if (option != selected) {
-                                haptics.detent()
-                                onSelect(option)
-                            }
+                            if (option != selected) haptics.detent()
+                            onSelect(option)
                         },
                     )
                 }

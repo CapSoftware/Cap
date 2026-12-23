@@ -20,6 +20,7 @@ import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
@@ -337,6 +338,7 @@ class SettingsTest {
 
         first.performTextReplacement("Edited")
         first.performImeAction()
+        compose.waitForIdle()
         assertEquals("Edited", session?.bootstrap?.user?.name)
         awaitNameSaves(1)
 
@@ -433,6 +435,8 @@ class SettingsTest {
             compose.onAllNodes(hasContentDescription("Name")).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasText("Cap") and isSelectable()).performScrollTo().assertIsSelected()
+        relay.organizationSettingsBody =
+            """{"id":"org_acme","name":"Acme Studio","role":"member","canManage":false,"iconUrl":null,"allowedEmailDomain":"acme.com","allowPublicLinkOverride":true,"customDomain":null,"domainVerified":false}"""
         compose.onNode(hasText("Acme Studio") and isSelectable()).scrollToAndClick()
         await { session?.organizationId == "org_acme" }
         compose.onNode(hasText("Acme Studio") and isSelectable()).assertIsSelected()
@@ -450,7 +454,7 @@ class SettingsTest {
 
         row("Analytics").scrollToAndClick()
 
-        compose.onNode(hasContentDescription("Last 7 days")).assertIsSelected()
+        row("7 days").assertIsSelected()
     }
 
     @Test
@@ -458,10 +462,10 @@ class SettingsTest {
         launch()
         openSettings()
         row("Analytics").scrollToAndClick()
-        val first = hasContentDescription("1. ", substring = true) and hasClickAction()
-        compose.waitUntil(10_000) { compose.onAllNodes(first).fetchSemanticsNodes().isNotEmpty() }
+        val watched = hasContentDescription("views", substring = true) and hasClickAction()
+        compose.waitUntil(10_000) { compose.onAllNodes(watched).fetchSemanticsNodes().isNotEmpty() }
 
-        compose.onNode(first).performScrollTo().performClick()
+        compose.onAllNodes(watched).onFirst().performScrollTo().performClick()
         compose.waitUntil(10_000) {
             compose
                 .onAllNodes(hasContentDescription("Playback speed 1×"))
@@ -470,7 +474,7 @@ class SettingsTest {
         }
         Espresso.pressBack()
 
-        compose.onNode(hasContentDescription("Last 7 days")).assertIsSelected()
+        row("7 days").assertIsSelected()
     }
 
     @Test
