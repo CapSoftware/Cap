@@ -109,9 +109,9 @@ class HideEditorTest {
         }
     }
 
-    private fun followed() =
+    private fun followed(changed: (HiddenArea) -> Boolean = { true }) =
         compose.waitUntil(FOLLOWING_MILLIS) {
-            hidden.isNotEmpty() && hidden.none { it.needsFollowing }
+            hidden.singleOrNull()?.let { !it.needsFollowing && changed(it) } == true
         }
 
     private fun at(x: Double, row: Double) =
@@ -166,7 +166,7 @@ class HideEditorTest {
         followed()
         val drawn = hidden.single().boxAt(0.0)
         drag(at(0.5, 5.0), at(0.5, 8.0))
-        followed()
+        followed { it.boxAt(0.0) != drawn }
         val moved = hidden.single().boxAt(0.0)
         assertEquals(drawn.width, moved.width, 0.01)
         assertEquals(drawn.height, moved.height, 0.01)
@@ -175,7 +175,7 @@ class HideEditorTest {
             Offset(moved.right.toFloat(), moved.bottom.toFloat()),
             Offset(moved.right.toFloat() - 0.1f, moved.bottom.toFloat() + 0.1f),
         )
-        followed()
+        followed { it.boxAt(0.0) != moved }
         val resized = hidden.single().boxAt(0.0)
         assertEquals(moved.x, resized.x, 0.01)
         assertEquals(moved.y, resized.y, 0.01)

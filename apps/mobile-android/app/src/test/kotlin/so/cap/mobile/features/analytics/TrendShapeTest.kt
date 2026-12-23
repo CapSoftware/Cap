@@ -14,6 +14,7 @@ import so.cap.kit.AnalyticsMetric
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.AnalyticsSnapshot
+import so.cap.kit.nearestIndex
 
 class TrendShapeTest {
     private val today = Instant.parse("2026-12-23T00:00:00Z")
@@ -120,6 +121,20 @@ class TrendShapeTest {
         assertTrue(gap.isAlone(3))
         assertFalse(gap.isAlone(2))
         assertFalse(gap.isAlone(4))
+    }
+
+    @Test
+    fun theHandMovesWithTheFingerAndIsDrawnToThePoints() {
+        val positions = floatArrayOf(0f, 0.5f, 1f)
+        fun hand(finger: Float) = drawnIn(finger, nearestIndex(positions, finger), positions)
+
+        assertEquals(listOf(0f, 0.5f, 1f), positions.map(::hand))
+        assertTrue(abs(hand(0.6f) - 0.5f) < 0.03f)
+        assertEquals(hand(0.2499f), hand(0.2501f), 2e-3f)
+        val path = (0..100).map { hand(it / 100f) }
+        assertEquals(path.sorted(), path)
+        assertEquals(0f, hand(-0.2f), 0f)
+        assertEquals(1f, hand(1.3f), 0f)
     }
 
     @Test
