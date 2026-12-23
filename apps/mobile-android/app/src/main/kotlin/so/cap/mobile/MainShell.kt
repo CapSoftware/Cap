@@ -57,6 +57,7 @@ import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.OnThisPhone
+import so.cap.mobile.app.PhoneItem
 import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.RecorderSurfaceCenter
@@ -210,7 +211,10 @@ fun MainShell(
         if (backStack.lastOrNull() != destination) backStack.add(destination)
     }
     val scope = rememberCoroutineScope()
-    val phone = remember(studioProjects, session) { OnThisPhone(studioProjects, session.scope) }
+    val phone =
+        remember(studioProjects, screenshotProjects, session) {
+            OnThisPhone(studioProjects, screenshotProjects, session.scope)
+        }
     LifecycleStartEffect(studioProjects) {
         scope.launch {
             withContext(Dispatchers.IO) { StudioAssembly.finishUnfinished(studioProjects) }
@@ -218,6 +222,10 @@ fun MainShell(
             phone.refresh()
         }
         onStopOrDispose {}
+    }
+
+    val openKept: (PhoneItem) -> Unit = {
+        backStack.add(if (it.screenshot != null) Route.Screenshot(it.id) else Route.Studio(it.id))
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
@@ -464,7 +472,7 @@ fun MainShell(
                                             twoPane,
                                         )
                                     },
-                                    onOpen = { id -> backStack.add(Route.Studio(id)) },
+                                    onOpen = openKept,
                                 ),
                             onClose = { backStack.closeLibrary() },
                         )
@@ -474,7 +482,7 @@ fun MainShell(
                             phone = phone,
                             toasts = session.toasts,
                             onBack = { backStack.remove(Route.Phone) },
-                            onOpen = { id -> backStack.add(Route.Studio(id)) },
+                            onOpen = openKept,
                         )
                     }
                     entry<Route.Folder> { route ->

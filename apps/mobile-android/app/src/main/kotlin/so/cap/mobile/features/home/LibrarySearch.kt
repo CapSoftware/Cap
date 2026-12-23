@@ -36,7 +36,7 @@ import so.cap.kit.CapApiError
 import so.cap.kit.Folder
 import so.cap.kit.ShareLinkParser
 import so.cap.mobile.R
-import so.cap.mobile.app.PhoneRecording
+import so.cap.mobile.app.PhoneItem
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapTheme
@@ -57,7 +57,7 @@ internal fun LazyGridScope.searchItems(
     onOpenLink: (String) -> Unit,
     onClear: () -> Unit,
     isFolder: Boolean,
-    recording: @Composable (PhoneRecording) -> Unit,
+    phoneItem: @Composable (PhoneItem) -> Unit,
     cap: @Composable (LibraryEntry) -> Unit,
 ) {
     fun whole(key: String, content: @Composable () -> Unit) =
@@ -114,7 +114,7 @@ internal fun LazyGridScope.searchItems(
             span = { GridItemSpan(maxLineSpan) },
             contentType = { "phone" },
         ) {
-            recording(it)
+            phoneItem(it)
         }
     }
     if (entries.isNotEmpty()) {

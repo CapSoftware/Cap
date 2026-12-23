@@ -10,13 +10,13 @@ import so.cap.kit.SearchQuery
 import so.cap.kit.SearchText
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibrarySort
-import so.cap.mobile.app.PhoneRecording
+import so.cap.mobile.app.PhoneItem
 
 @Immutable
 internal class LibraryRows(
     val folders: List<Folder>,
     val caps: List<Pair<CapId, CapSummary>>,
-    val onPhone: List<PhoneRecording> = emptyList(),
+    val onPhone: List<PhoneItem> = emptyList(),
     private val places: Map<String, String> = emptyMap(),
     private val marks: Map<String, List<IntRange>> = emptyMap(),
 ) {
@@ -30,14 +30,15 @@ internal class LibraryRows(
 
     fun marks(cap: CapSummary): List<IntRange> = marks["cap:${cap.id}"].orEmpty()
 
-    fun marks(recording: PhoneRecording): List<IntRange> = marks["phone:${recording.id}"].orEmpty()
+    fun marks(item: PhoneItem): List<IntRange> = marks["phone:${item.id}"].orEmpty()
 }
 
 internal class LibraryIndex(
     library: LibraryModel,
     private val untitled: String,
+    private val screenshot: String,
     inFolders: List<Pair<Folder, CapSummary>> = emptyList(),
-    private val onPhone: List<PhoneRecording> = emptyList(),
+    private val onPhone: List<PhoneItem> = emptyList(),
 ) {
     private val all = LibraryRows(folders = library.folders, caps = library.caps.identified())
     private val places = inFolders.associate { (folder, cap) -> cap.id to folder.name }
@@ -50,7 +51,9 @@ internal class LibraryIndex(
     }
     private val names by lazy { all.folders.map { SearchText(it.name) } }
     private val titles by lazy { searched.map { (_, cap) -> named(cap.title) } }
-    private val recordings by lazy { onPhone.map { named(it.title) } }
+    private val onPhoneNames by lazy {
+        onPhone.map { named(if (it.screenshot != null) screenshot else it.video?.title.orEmpty()) }
+    }
 
     private fun named(title: String) = SearchText(title.ifEmpty { untitled })
 
@@ -67,7 +70,7 @@ internal class LibraryIndex(
         return LibraryRows(
             folders = all.folders.matching(names) { "folder:${it.id}" },
             caps = searched.matching(titles) { (_, cap) -> "cap:${cap.id}" },
-            onPhone = onPhone.matching(recordings) { "phone:${it.id}" },
+            onPhone = onPhone.matching(onPhoneNames) { "phone:${it.id}" },
             places = places,
             marks = marks,
         )

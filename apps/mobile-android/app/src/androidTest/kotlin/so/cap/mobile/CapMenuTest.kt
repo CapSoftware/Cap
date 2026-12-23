@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -339,14 +341,16 @@ class CapMenuTest {
 
         compose.onNode(hasText(title) and hasClickAction()).performClick()
         loaded(Route.Cap(id))
-        chooseInMenu("Delete this Cap")
-        compose.onNode(hasText("Delete this Cap?")).assertIsDisplayed()
-        compose.onNode(hasText("Delete Cap")).performClick()
+        chooseInMenu("Delete")
         awaitToast("Cap deleted")
 
         compose.onNode(hasText("Share")).assertDoesNotExist()
         compose.onNode(hasText(title) and hasClickAction()).assertDoesNotExist()
-        assertEquals(1, relay.requests.count { it == "DELETE /api/mobile/caps/$id" })
+        val deletion = "DELETE /api/mobile/caps/$id"
+        assertFalse(deletion in relay.requests)
+        checkNotNull(scenario).moveToState(Lifecycle.State.CREATED)
+        checkNotNull(scenario).moveToState(Lifecycle.State.RESUMED)
+        await { deletion in relay.requests }
     }
 
     @Test
@@ -406,7 +410,7 @@ class CapMenuTest {
 
         openMenu()
         compose.onNode(hasText("Rename")).assertDoesNotExist()
-        compose.onNode(hasText("Delete this Cap")).assertDoesNotExist()
+        compose.onNode(hasText("Delete")).assertDoesNotExist()
         compose.onNode(labelled("Report Cap") and hasClickAction()).performClick()
         compose.onNode(hasText("Why are you reporting this Cap?")).assertIsDisplayed()
         compose.onNode(hasText("Copyright infringement") and hasClickAction()).performClick()

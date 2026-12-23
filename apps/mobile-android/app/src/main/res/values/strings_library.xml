@@ -73,14 +73,24 @@
     </plurals>
     <string name="library_search_covers_spaces">Spaces have their own search.</string>
     <string name="library_on_phone">On this phone</string>
-    <string name="library_on_phone_detail">Not shared yet. Nobody else can see these.</string>
-    <string name="library_on_phone_empty">Nothing waiting here</string>
-    <string name="library_on_phone_empty_message">Studio recordings stay here until you share or delete them.</string>
+    <string name="library_on_phone_detail">Only you can see these until you share them.</string>
+    <string name="library_on_phone_empty">Nothing kept here</string>
+    <string name="library_on_phone_empty_message">Studio recordings and screenshots stay here until you delete them.</string>
     <plurals name="library_recordings">
         <item quantity="one">%1$d recording</item>
         <item quantity="other">%1$d recordings</item>
     </plurals>
+    <plurals name="library_screenshots">
+        <item quantity="one">%1$d screenshot</item>
+        <item quantity="other">%1$d screenshots</item>
+    </plurals>
+    <plurals name="library_items">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
     <string name="library_recording_deleted">Recording deleted</string>
+    <string name="library_screenshot_deleted">Screenshot deleted</string>
+    <string name="library_edit_screenshot">Edit this screenshot</string>
     <string name="library_edit_recording">Edit this recording</string>
     <string name="library_manage_folder">Rename or delete</string>
     <string name="library_on_website">On cap.so</string>

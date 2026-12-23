@@ -52,7 +52,7 @@ import so.cap.kit.FolderColor
 import so.cap.mobile.R
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.OnThisPhone
-import so.cap.mobile.app.PhoneRecording
+import so.cap.mobile.app.PhoneItem
 import so.cap.mobile.designsystem.CapChevron
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMenu
@@ -88,7 +88,7 @@ internal fun FolderStrip(
     margin: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val onPhone = phone?.here?.recordings.orEmpty()
+    val onPhone = phone?.here?.items.orEmpty()
     LazyRow(
         modifier = modifier.fillMaxWidth(),
         state = rememberLazyListState(),
@@ -176,27 +176,26 @@ internal fun ManageFolderItem(onClick: () -> Unit) {
 @Composable
 private fun PhonePocket(
     phone: OnThisPhone,
-    recordings: List<PhoneRecording>,
+    items: List<PhoneItem>,
     modifier: Modifier,
     onOpen: () -> Unit,
 ) {
-    val count = pluralStringResource(R.plurals.library_recordings, recordings.size, recordings.size)
-    val inside = recordings.take(FOLDER_PEEKS)
+    val inside = items.take(FOLDER_PEEKS)
     Pocket(
         name = stringResource(R.string.library_on_phone),
-        count = count,
+        count = items.count(),
         label = { name, amount -> "$name, $amount" },
         color = { FolderColor.NORMAL.pocket(it) },
         pictures = inside.size,
         modifier = modifier,
         onOpen = onOpen,
     ) { index, picture ->
-        val recording = inside[index]
+        val item = inside[index]
         PhonePicture(
             phone,
-            recording,
+            item,
             picture.then(
-                if (index < FOLDER_FLIGHTS) Modifier.capShared(phonePictureKey(recording.id))
+                if (index < FOLDER_FLIGHTS) Modifier.capShared(phonePictureKey(item.id))
                 else Modifier
             ),
             showsDuration = false,

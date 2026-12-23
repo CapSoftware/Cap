@@ -72,8 +72,11 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.joinAll
@@ -141,9 +144,14 @@ internal fun LibraryContent(
     LifecycleStartEffect(library) {
         visit += 1
         library.loadIfNeeded(resumingSearch = isSearchOpen)
-        phone?.here?.refresh()
         onStopOrDispose {
             library.pausePolling()
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(phone?.here, lifecycle) {
+        phone?.here?.let { here ->
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { here.follow() }
         }
     }
     // A Cap in a folder is also in the library. Only the folder's own pictures fly to its page.
@@ -157,6 +165,7 @@ internal fun LibraryContent(
         onOpenFolder(it)
     }
     val untitled = stringResource(R.string.cap_untitled)
+    val screenshot = stringResource(R.string.cap_kind_screenshot)
     val reach =
         remember(library, library.folders) {
             SearchReach(
@@ -173,10 +182,10 @@ internal fun LibraryContent(
         remember(reach, searching) {
             derivedStateOf { if (searching) reach.inFolders else emptyList() }
         }
-    val onPhone = phone?.here?.recordings.orEmpty()
+    val onPhone = phone?.here?.items.orEmpty()
     val index =
-        remember(library, library.caps, library.folders, inFolders, onPhone, untitled) {
-            LibraryIndex(library, untitled, inFolders, onPhone)
+        remember(library, library.caps, library.folders, inFolders, onPhone, untitled, screenshot) {
+            LibraryIndex(library, untitled, screenshot, inFolders, onPhone)
         }
     val rows = remember(index, query) { index.rows(query) }
     val is24Hour = DateFormat.is24HourFormat(context)
@@ -503,17 +512,17 @@ internal fun LibraryContent(
                             },
                             onClear = { search("") },
                             isFolder = folder != null,
-                            recording = { recording ->
+                            phoneItem = { item ->
                                 if (phone != null) {
                                     PhoneListItem(
                                         phone.here,
-                                        recording,
-                                        timeline.stamp(recording.createdAt),
-                                        rows.marks(recording),
+                                        item,
+                                        item.stamp(timeline),
+                                        rows.marks(item),
                                         onOpen = {
                                             query?.let(preferences::remember)
                                             keyboard?.hide()
-                                            phone.onOpen(recording.id)
+                                            phone.onOpen(item)
                                         },
                                     )
                                 }

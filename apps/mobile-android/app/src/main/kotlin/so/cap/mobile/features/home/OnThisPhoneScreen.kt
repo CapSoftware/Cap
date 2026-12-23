@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -45,6 +46,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -52,13 +54,15 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.time.ZoneId
 import so.cap.kit.CapFormat
 import so.cap.kit.LibraryTimeline
 import so.cap.mobile.R
 import so.cap.mobile.app.OnThisPhone
-import so.cap.mobile.app.PhoneRecording
+import so.cap.mobile.app.PhoneItem
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapIcons
@@ -68,12 +72,12 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.capShared
 
-/** The recordings that are only on this phone, and where they lead. */
+/** What is kept on this phone, and where they lead. */
 @Immutable
 class LibraryPhone(
     val here: OnThisPhone,
     val onOpenAll: () -> Unit,
-    val onOpen: (String) -> Unit,
+    val onOpen: (PhoneItem) -> Unit,
 )
 
 internal fun phonePictureKey(id: String) = "phone-$id"
@@ -83,26 +87,29 @@ fun OnThisPhoneScreen(
     phone: OnThisPhone,
     toasts: ToastCenter,
     onBack: () -> Unit,
-    onOpen: (String) -> Unit,
+    onOpen: (PhoneItem) -> Unit,
 ) {
-    LifecycleStartEffect(phone) {
-        phone.refresh()
-        onStopOrDispose {}
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(phone, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { phone.follow() }
     }
-    val recordings = phone.recordings
+    val items = phone.items
     val grid = rememberLazyGridState()
     val title = stringResource(R.string.library_on_phone)
     val context = LocalContext.current
-    val delete: (PhoneRecording) -> Unit = { recording ->
-        phone.delete(recording.id)
+    val delete: (PhoneItem) -> Unit = { item ->
+        phone.delete(item)
         toasts.show(
-            context.getString(R.string.library_recording_deleted),
+            context.getString(
+                if (item.screenshot != null) R.string.library_screenshot_deleted
+                else R.string.library_recording_deleted
+            ),
             CapIcons.Delete,
             Toast.Style.Info,
             Toast.Action(context.getString(R.string.library_undo)) { phone.undo() },
         )
     }
-    val timeline = remember(recordings) { LibraryTimeline(zone = ZoneId.systemDefault()) }
+    val timeline = remember(items) { LibraryTimeline(zone = ZoneId.systemDefault()) }
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = CapTheme.colors.canvas,
@@ -152,11 +159,11 @@ fun OnThisPhoneScreen(
                             Modifier.padding(bottom = 8.dp),
                             detail =
                                 stringResource(R.string.library_on_phone_detail).takeIf {
-                                    recordings.isNotEmpty()
+                                    items.isNotEmpty()
                                 },
                         )
                     }
-                    if (recordings.isEmpty()) {
+                    if (items.isEmpty()) {
                         item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                             LibraryMessage(
                                 stringResource(R.string.library_on_phone_empty),
@@ -165,14 +172,14 @@ fun OnThisPhoneScreen(
                             )
                         }
                     }
-                    items(recordings, key = { it.id }) { recording ->
+                    items(items, key = { it.id }) { item ->
                         PhoneTile(
                             phone,
-                            recording,
-                            timeline.stamp(recording.createdAt),
+                            item,
+                            item.stamp(timeline),
                             Modifier.animateItem().padding(bottom = 16.dp),
-                            onOpen = { onOpen(recording.id) },
-                            onDelete = { delete(recording) },
+                            onOpen = { onOpen(item) },
+                            onDelete = { delete(item) },
                         )
                     }
                 }
@@ -181,11 +188,44 @@ fun OnThisPhoneScreen(
     }
 }
 
+@Composable
+internal fun PhoneItem.name(): String =
+    if (screenshot != null) stringResource(R.string.cap_kind_screenshot)
+    else video?.title?.ifEmpty { null } ?: stringResource(R.string.cap_untitled)
+
+@Composable
+private fun PhoneItem.openLabel(): String =
+    stringResource(
+        if (screenshot != null) R.string.library_edit_screenshot
+        else R.string.library_edit_recording
+    )
+
+/** When it was made, and whether a copy has left the phone. */
+@Composable
+internal fun PhoneItem.stamp(timeline: LibraryTimeline): String {
+    val stamp = timeline.stamp(createdAt)
+    return if (screenshot?.isUploaded == true) "$stamp · ${stringResource(R.string.upload_done)}"
+    else stamp
+}
+
+/** "3 recordings", "3 screenshots", or "3 items" for some of each. */
+@Composable
+internal fun List<PhoneItem>.count(): String =
+    pluralStringResource(
+        when {
+            all { it.screenshot != null } -> R.plurals.library_screenshots
+            none { it.screenshot != null } -> R.plurals.library_recordings
+            else -> R.plurals.library_items
+        },
+        size,
+        size,
+    )
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhoneTile(
     phone: OnThisPhone,
-    recording: PhoneRecording,
+    item: PhoneItem,
     stamp: String,
     modifier: Modifier,
     onOpen: () -> Unit,
@@ -198,7 +238,7 @@ private fun PhoneTile(
             Modifier.fillMaxWidth()
                 .combinedClickable(
                     role = Role.Button,
-                    onClickLabel = stringResource(R.string.library_edit_recording),
+                    onClickLabel = item.openLabel(),
                     onLongClickLabel = stringResource(R.string.cap_actions_action),
                     onLongClick = { open = true },
                     onClick = onOpen,
@@ -215,12 +255,10 @@ private fun PhoneTile(
         ) {
             PhonePicture(
                 phone,
-                recording,
-                Modifier.fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .capShared(phonePictureKey(recording.id)),
+                item,
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f).capShared(phonePictureKey(item.id)),
             )
-            PhoneCaption(recording, stamp, Modifier.padding(top = 8.dp))
+            PhoneCaption(item, stamp, Modifier.padding(top = 8.dp))
         }
         CapMenu(open, onDismiss = { open = false }) {
             CapMenuItem(
@@ -237,14 +275,14 @@ private fun PhoneTile(
 
 @Composable
 private fun PhoneCaption(
-    recording: PhoneRecording,
+    item: PhoneItem,
     detail: String,
     modifier: Modifier = Modifier,
     marks: List<IntRange> = emptyList(),
 ) {
     Column(modifier) {
         Text(
-            marked(recording.title.ifEmpty { stringResource(R.string.cap_untitled) }, marks),
+            marked(item.name(), marks),
             color = CapTheme.colors.onCanvas,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -261,12 +299,12 @@ private fun PhoneCaption(
     }
 }
 
-/** A recording on this phone among the search results. */
+/** A item on this phone among the search results. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PhoneListItem(
     phone: OnThisPhone,
-    recording: PhoneRecording,
+    item: PhoneItem,
     stamp: String,
     marks: List<IntRange>,
     modifier: Modifier = Modifier,
@@ -278,28 +316,28 @@ internal fun PhoneListItem(
             .fillMaxWidth()
             .combinedClickable(
                 role = Role.Button,
-                onClickLabel = stringResource(R.string.library_edit_recording),
+                onClickLabel = item.openLabel(),
                 onClick = onOpen,
             )
             .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PhonePicture(phone, recording, Modifier.width(LIST_PICTURE).aspectRatio(16f / 9f))
-        PhoneCaption(recording, "$stamp · $place", Modifier.weight(1f), marks)
+        PhonePicture(phone, item, Modifier.width(LIST_PICTURE).aspectRatio(16f / 9f))
+        PhoneCaption(item, "$stamp · $place", Modifier.weight(1f), marks)
     }
 }
 
 @Composable
 internal fun PhonePicture(
     phone: OnThisPhone,
-    recording: PhoneRecording,
+    item: PhoneItem,
     modifier: Modifier = Modifier,
     showsDuration: Boolean = true,
 ) {
     val frame by
-        produceState<Bitmap?>(phone.knownPicture(recording.id), phone, recording.id) {
-            if (value == null) value = phone.picture(recording)
+        produceState<Bitmap?>(phone.knownPicture(item), phone, item.pictureKey) {
+            if (value == null) value = phone.picture(item)
         }
     Box(modifier.clip(PictureShape)) {
         val shown = frame
@@ -315,7 +353,7 @@ internal fun PhonePicture(
         }
         Box(Modifier.matchParentSize().border(1.dp, pictureEdge(), PictureShape))
         if (showsDuration) {
-            CapFormat.duration(recording.durationSeconds)?.let {
+            CapFormat.duration(item.video?.durationSeconds)?.let {
                 PictureLabel(
                     it,
                     Modifier.align(Alignment.BottomEnd),
