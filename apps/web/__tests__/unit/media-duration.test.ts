@@ -462,6 +462,7 @@ describe("tools given a WebM without a duration", () => {
 		first.dispatchEvent(new Event("loadedmetadata"));
 		const firstSeeked = nextSeeked(first);
 		await selectInSpeedTool("second.webm");
+		expect(unloaded).toContain(first);
 
 		await firstSeeked;
 		expect(seeksByVideo.get(first)).toEqual([PAST_THE_END]);

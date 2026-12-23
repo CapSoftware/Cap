@@ -95,6 +95,7 @@ export const SpeedController = () => {
 			videoElement.onloadedmetadata = null;
 			videoElement.onerror = null;
 			videoElement.removeAttribute("src");
+			videoElement.load();
 			URL.revokeObjectURL(url);
 		};
 		videoElement.preload = "metadata";
