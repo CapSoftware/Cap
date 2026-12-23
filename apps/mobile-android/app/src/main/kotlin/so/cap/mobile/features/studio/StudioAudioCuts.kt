@@ -1,6 +1,7 @@
 package so.cap.mobile.features.studio
 
 import android.content.Context
+import android.media.metrics.LogSessionId
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -84,6 +85,8 @@ internal fun studioAssetLoaders(
     val stock = DefaultAssetLoaderFactory(context, decoders, Clock.DEFAULT, null)
     if (audioEnd == null) return stock
     val screenUri = screen.toURI().toString()
+    val whole = WholePackets(decoders)
+    val cut = DefaultAssetLoaderFactory(context, whole, Clock.DEFAULT, null)
     return AssetLoader.Factory { item, looper, listener, settings ->
         val media = item.mediaItem
         val clip = media.clippingConfiguration
@@ -96,7 +99,7 @@ internal fun studioAssetLoaders(
         }
         val fromUs = (clip.startPositionUs - CONTEXT_US).coerceAtLeast(0)
         val loader =
-            if (fromUs == clip.startPositionUs) stock
+            if (fromUs == clip.startPositionUs) cut
             else {
                 val files = DefaultMediaSourceFactory(context).setEnableClippingInMediaPeriod(true)
                 val sources =
@@ -123,7 +126,7 @@ internal fun studioAssetLoaders(
                             )
                         }
                     }
-                ExoPlayerAssetLoader.Factory(context, decoders, Clock.DEFAULT, sources)
+                ExoPlayerAssetLoader.Factory(context, whole, Clock.DEFAULT, sources)
             }
         val bounds =
             object : AssetLoader.Listener by listener {
@@ -160,6 +163,20 @@ internal fun studioAssetLoaders(
             }
         loader.createAssetLoader(item, looper, bounds, settings)
     }
+}
+
+/**
+ * MediaCodec swallows a file's encoder delay from whatever it decodes first, even after a seek, and
+ * hands back an empty buffer. The window counts whole packets, so it does the cutting itself.
+ */
+@OptIn(UnstableApi::class)
+private class WholePackets(private val decoders: Codec.DecoderFactory) :
+    Codec.DecoderFactory by decoders {
+    override fun createForAudioDecoding(format: Format, logSessionId: LogSessionId?): Codec =
+        decoders.createForAudioDecoding(
+            format.buildUpon().setEncoderDelay(0).setEncoderPadding(0).build(),
+            logSessionId,
+        )
 }
 
 @OptIn(UnstableApi::class)

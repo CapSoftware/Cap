@@ -265,6 +265,7 @@ fun startStudioExport(
                             retry.start(freshComposition(), out.path)
                             return
                         }
+                        Log.w(TAG, "Studio export failed", exportException)
                         finished = true
                         polling.cancel()
                         hold?.release()

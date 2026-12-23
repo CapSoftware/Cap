@@ -415,7 +415,7 @@ fun MainShell(
                             onAdd = addIn(route.id),
                         )
                     }
-                    entry<Route.Cap> { route ->
+                    entry<Route.Cap>(metadata = CapNavMotion.open) { route ->
                         WhileShown(route, shown)
                         val model = capModels.model(route, session)
                         CapDetailScreen(
