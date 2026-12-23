@@ -194,6 +194,7 @@ class SignInTest {
         compose.onNode(hasText("Continue with email")).scrollToAndClick()
         compose.onNode(hasText("What's your email?")).assertIsDisplayed()
 
+        Espresso.closeSoftKeyboard()
         Espresso.pressBack()
 
         compose.onNode(title).assertIsDisplayed()

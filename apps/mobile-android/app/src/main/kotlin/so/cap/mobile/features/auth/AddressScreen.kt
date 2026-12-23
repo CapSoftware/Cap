@@ -11,15 +11,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -56,6 +53,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -63,10 +61,12 @@ import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
@@ -84,14 +84,6 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.auth.SignInModel.Activity
 import so.cap.mobile.features.auth.SignInModel.Step
 
-/** Two lines of text in one place read as a smudge when they cross, so one leaves first. */
-private fun takingTurns() =
-    fadeIn(tween(LEAVE_MILLIS * 2, delayMillis = LEAVE_MILLIS)) togetherWith
-        fadeOut(tween(LEAVE_MILLIS))
-
-private const val LEAVE_MILLIS = 90
-
-internal val ENTRY_HEIGHT = 72.dp
 internal val CODE_GAP = 10.dp
 
 /**
@@ -108,25 +100,37 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
         }
     }
     BackHandler(onBack = back)
+    val locked = model.activity != null && model.activity !is Activity.Provider
+    val short = onShortPhone()
+    val scroll = rememberScrollState()
+    LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
     Box(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(Modifier.widthIn(max = 512.dp).fillMaxSize()) {
-            CapIconButton(
-                CapIcons.Back,
-                stringResource(R.string.sign_in_back),
-                back,
-                Modifier.padding(4.dp),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CapIconButton(
+                    CapIcons.Back,
+                    stringResource(R.string.sign_in_back),
+                    back,
+                    Modifier.padding(4.dp).semantics { if (locked) disabled() },
+                )
+                if (short) AddressTitle(sent, CapType.heading)
+            }
             Column(
                 Modifier.weight(1f)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(horizontal = CapTheme.compactMargin)
             ) {
-                AddressHeading(model, sent)
-                EntryLine(model, sent != null)
-                SignInStatusLine(addressStatus(model), Modifier.padding(top = 14.dp))
+                if (!short) AddressTitle(sent, CapType.opening)
+                AddressDetail(model, sent)
+                EntryLine(model, sent != null, if (short) 60.dp else 72.dp)
+                SignInStatusLine(
+                    addressStatus(model),
+                    Modifier.padding(vertical = if (short) 4.dp else 14.dp),
+                    lines = 0,
+                )
             }
             Column(Modifier.padding(horizontal = CapTheme.compactMargin).padding(bottom = 4.dp)) {
                 if (sent == null) EmailActions(model, onProvider) else CodeActions(model)
@@ -135,51 +139,65 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
     }
 }
 
+/** With the keyboard up there is no room for the title above the field, so the bar has it. */
 @Composable
-private fun AddressHeading(model: SignInModel, sent: Step.Code?) {
+private fun onShortPhone(): Boolean {
+    val density = LocalDensity.current
+    val height = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
+    return height < 560.dp + 140.dp * density.fontScale
+}
+
+@Composable
+private fun AddressTitle(sent: Step.Code?, style: TextStyle) {
+    AnimatedContent(
+        targetState = sent != null,
+        transitionSpec = { takingTurns() },
+        label = "address title",
+    ) { code ->
+        Text(
+            stringResource(if (code) R.string.sign_in_code_title else R.string.sign_in_email_title),
+            Modifier.fillMaxWidth().semantics { heading() },
+            style = style,
+            color = CapTheme.colors.onCanvas,
+        )
+    }
+}
+
+@Composable
+private fun AddressDetail(model: SignInModel, sent: Step.Code?) {
     AnimatedContent(
         targetState = sent,
         transitionSpec = { takingTurns() },
-        label = "address heading",
+        label = "address detail",
     ) { shown ->
-        Column(Modifier.fillMaxWidth()) {
+        FlowRow(
+            Modifier.fillMaxWidth().heightIn(min = CapTheme.touchTarget),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                stringResource(
-                    if (shown == null) R.string.sign_in_email_title else R.string.sign_in_code_title
-                ),
-                Modifier.semantics { heading() },
-                style = CapType.opening,
-                color = CapTheme.colors.onCanvas,
+                if (shown == null) stringResource(R.string.sign_in_email_subtitle)
+                else stringResource(R.string.sign_in_code_sent_to, shown.email),
+                Modifier.padding(vertical = 4.dp),
+                style = CapType.bodyText,
+                color = CapTheme.colors.onCanvasSecondary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = CapTheme.touchTarget),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (shown == null) stringResource(R.string.sign_in_email_subtitle)
-                    else stringResource(R.string.sign_in_code_sent_to, shown.email),
-                    Modifier.weight(1f, fill = false),
-                    style = CapType.bodyText,
-                    color = CapTheme.colors.onCanvasSecondary,
-                    maxLines = if (shown == null) Int.MAX_VALUE else 2,
-                    overflow = TextOverflow.Ellipsis,
+            if (shown != null) {
+                CapButton(
+                    stringResource(R.string.sign_in_change_email),
+                    model::useDifferentEmail,
+                    style = CapButtonStyle.Plain,
+                    size = CapButtonSize.Medium,
+                    enabled = model.activity == null,
                 )
-                if (shown != null) {
-                    CapButton(
-                        stringResource(R.string.sign_in_change_email),
-                        model::useDifferentEmail,
-                        style = CapButtonStyle.Plain,
-                        size = CapButtonSize.Medium,
-                        enabled = model.activity == null,
-                    )
-                }
             }
         }
     }
 }
 
 @Composable
-private fun EntryLine(model: SignInModel, code: Boolean) {
+private fun EntryLine(model: SignInModel, code: Boolean, height: Dp) {
     val colors = CapTheme.colors
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
@@ -210,10 +228,11 @@ private fun EntryLine(model: SignInModel, code: Boolean) {
                     locked = model.activity != null || model.codeSpent,
                     interactions = interactions,
                     onEdited = model::noteCodeEdited,
+                    height = height,
                     modifier = Modifier.focusRequester(focus),
                 )
             } else {
-                EmailField(model, interactions, Modifier.focusRequester(focus))
+                EmailField(model, interactions, height, Modifier.focusRequester(focus))
             }
             LaunchedEffect(focus) { focus.requestFocus() }
         }
@@ -244,6 +263,7 @@ private fun EntryLine(model: SignInModel, code: Boolean) {
 private fun EmailField(
     model: SignInModel,
     interactions: MutableInteractionSource,
+    height: Dp,
     modifier: Modifier,
 ) {
     val label = stringResource(R.string.sign_in_email_label)
@@ -277,7 +297,7 @@ private fun EmailField(
         interactionSource = interactions,
         cursorBrush = SolidColor(colors.focus),
         decorator = { field ->
-            Box(Modifier.fillMaxWidth().heightIn(min = ENTRY_HEIGHT), Alignment.CenterStart) {
+            Box(Modifier.fillMaxWidth().heightIn(min = height), Alignment.CenterStart) {
                 if (model.email.text.isEmpty()) {
                     Text(
                         stringResource(R.string.sign_in_email_placeholder),

@@ -74,6 +74,7 @@ import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
+import so.cap.mobile.features.auth.underLeavingKeyboard
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
@@ -372,8 +373,8 @@ private fun Root(
     AnimatedContent(
         targetState = phase,
         transitionSpec = {
-            fadeIn(tween(PHASE_FADE_MILLIS, easing = EaseInOut)) togetherWith
-                fadeOut(tween(PHASE_FADE_MILLIS, easing = EaseInOut))
+            fadeIn(tween(PHASE_FADE_MILLIS, PHASE_FADE_MILLIS / 2, EaseInOut)) togetherWith
+                fadeOut(tween(PHASE_FADE_MILLIS / 2, easing = EaseInOut))
         },
         contentKey = { (it as? Phase.SignedIn)?.credentials?.apiKey },
     ) { current ->
@@ -386,27 +387,29 @@ private fun Root(
                 sessions.session
                     ?.takeIf { it.credentials == current.credentials }
                     ?.let { session ->
-                        MainShell(
-                            session = session,
-                            capModels = capModels,
-                            uploads = uploads,
-                            recordings = recordings,
-                            shareLink = model.pendingShareLink,
-                            onShareLinkOpened = { model.pendingShareLink = null },
-                            recorderLaunch = model.pendingRecorderLaunch,
-                            onRecorderLaunchOpened = { model.pendingRecorderLaunch = null },
-                            capture = capture,
-                            surfaces = surfaces,
-                            version = version,
-                            settings = settings,
-                            firstRun = firstRun,
-                            signingOut = model.isSigningOut,
-                            onSignOut = { model.signOut() },
-                            studioProjects = studioProjects,
-                            screenshotProjects = screenshotProjects,
-                            mediaClient = mediaClient,
-                            speechModels = speechModels,
-                        )
+                        Box(Modifier.fillMaxSize().underLeavingKeyboard()) {
+                            MainShell(
+                                session = session,
+                                capModels = capModels,
+                                uploads = uploads,
+                                recordings = recordings,
+                                shareLink = model.pendingShareLink,
+                                onShareLinkOpened = { model.pendingShareLink = null },
+                                recorderLaunch = model.pendingRecorderLaunch,
+                                onRecorderLaunchOpened = { model.pendingRecorderLaunch = null },
+                                capture = capture,
+                                surfaces = surfaces,
+                                version = version,
+                                settings = settings,
+                                firstRun = firstRun,
+                                signingOut = model.isSigningOut,
+                                onSignOut = { model.signOut() },
+                                studioProjects = studioProjects,
+                                screenshotProjects = screenshotProjects,
+                                mediaClient = mediaClient,
+                                speechModels = speechModels,
+                            )
+                        }
                     }
             }
         }

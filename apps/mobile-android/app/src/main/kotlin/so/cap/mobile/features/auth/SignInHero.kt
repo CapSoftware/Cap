@@ -134,7 +134,7 @@ private fun DrawScope.drawHero(scene: HeroScene, words: HeroWords, colors: CapCo
 
     drawReadout(scene, words, arc, rulerY, colors)
     drawLink(scene, words, colors)
-    if (scene.reply > 0f) drawReply(scene, words, arc, colors)
+    if (scene.reply > 0f && side >= ROOM_FOR_REPLY.toPx()) drawReply(scene, words, arc, colors)
 
     arc.moveTo(scene.hand, scene.straight)
     val inward = side * .0816f
@@ -215,18 +215,26 @@ private fun DrawScope.drawReadout(
     val time = words.times[scene.recorded.toInt()]
     val large = minOf(side * .76f / time.size.width, side * .4f / time.size.height, 1f)
     val small = 15.dp.toPx() / CapType.idleClock.fontSize.value / density
-    val shown = mix(large, small, scene.straight)
-    val end = center.x + arc.length / 2 - time.size.width * small / 2
-    drawWords(
-        time,
-        Offset(
-            mix(center.x, end, scene.straight),
-            mix(center.y - side * .04f, rulerY - side * .055f, scene.straight),
-        ),
-        shown,
-        colors.onCanvas,
-        1f,
-    )
+    val onDial = 1f - (scene.straight / TIME_LEAVES).coerceIn(0f, 1f)
+    if (onDial > 0f) {
+        drawWords(
+            time,
+            Offset(center.x, center.y - side * .04f),
+            large * mix(.86f, 1f, onDial),
+            colors.onCanvas,
+            onDial,
+        )
+    }
+    val onRuler = ((scene.straight - TIME_ARRIVES) / (1f - TIME_ARRIVES)).coerceIn(0f, 1f)
+    if (onRuler > 0f) {
+        drawWords(
+            time,
+            Offset(center.x + (arc.length - time.size.width * small) / 2, rulerY - side * .055f),
+            small,
+            colors.onCanvas,
+            onRuler,
+        )
+    }
 }
 
 private fun DrawScope.drawLink(scene: HeroScene, words: HeroWords, colors: CapColors) {
@@ -283,5 +291,9 @@ private fun tickAlpha(major: Boolean) = if (major) .7f else .32f
 
 private fun DrawScope.tickWidth(major: Boolean) = if (major) 1.6.dp.toPx() else 1.dp.toPx()
 
+/** The clock is gone before the arc reaches it, and is back once the ruler is nearly flat. */
+private const val TIME_LEAVES = 0.3f
+private const val TIME_ARRIVES = 0.7f
+private val ROOM_FOR_REPLY = 240.dp
 private const val ARC_STEPS = 48
 private const val LONGEST_FRAME = 0.05f

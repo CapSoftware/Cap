@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import so.cap.kit.VerificationCode
 import so.cap.mobile.R
@@ -49,6 +50,7 @@ internal fun OneTimeCodeField(
     locked: Boolean,
     interactions: MutableInteractionSource,
     onEdited: () -> Unit,
+    height: Dp,
     modifier: Modifier = Modifier,
 ) {
     val label = stringResource(R.string.sign_in_code_label)
@@ -92,7 +94,7 @@ internal fun OneTimeCodeField(
             interactionSource = interactions,
             cursorBrush = SolidColor(Color.Transparent),
             decorator = { field ->
-                Box(Modifier.height(ENTRY_HEIGHT), Alignment.Center) {
+                Box(Modifier.height(height), Alignment.Center) {
                     field()
                     Row(
                         modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},

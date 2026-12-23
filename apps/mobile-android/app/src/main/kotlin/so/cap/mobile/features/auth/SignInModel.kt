@@ -106,6 +106,8 @@ class SignInModel(
     var codeSentAt: Long? by mutableStateOf(null)
         private set
 
+    /** This screen is on its way out, so its buttons stay as they are instead of coming back. */
+    private var signedIn = false
     private var submittedCode: String? by mutableStateOf(null)
     private var sent: SentCode? = null
     private var codeClock: Job? = null
@@ -268,6 +270,7 @@ class SignInModel(
             val session = api.verifyEmailCode(current.email, typed)
             try {
                 onSession(session)
+                signedIn = true
                 memory.update { it.copy(method = EMAIL, email = current.email) }
             } catch (_: IOException) {
                 spendCode()
@@ -318,11 +321,12 @@ class SignInModel(
         return scope.launch {
             try {
                 onSession(session)
+                signedIn = true
                 memory.update { it.copy(method = provider.name, email = null) }
             } catch (_: IOException) {
                 errorMessage = SESSION_NOT_SAVED
             } finally {
-                activity = null
+                if (!signedIn) activity = null
             }
         }
     }
@@ -372,7 +376,7 @@ class SignInModel(
                 onFailure(error.error)
                 errorMessage = message(error.error, context)
             } finally {
-                this@SignInModel.activity = null
+                if (!signedIn) this@SignInModel.activity = null
             }
         }
     }

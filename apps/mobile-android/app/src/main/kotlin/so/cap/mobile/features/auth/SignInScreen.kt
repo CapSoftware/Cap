@@ -1,6 +1,7 @@
 package so.cap.mobile.features.auth
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -29,10 +30,9 @@ fun SignInScreen(model: SignInModel, notice: String?, onProvider: (String) -> Un
             targetState = model.step == Step.Start,
             transitionSpec = {
                 val towards = if (targetState) -1 else 1
-                fadeIn(CapMotion.fade()) +
+                arriving +
                     slideInHorizontally(CapMotion.smooth()) { it / 10 * towards } togetherWith
-                    fadeOut(CapMotion.fade()) +
-                        slideOutHorizontally(CapMotion.smooth()) { -it / 10 * towards }
+                    leaving + slideOutHorizontally(CapMotion.smooth()) { -it / 10 * towards }
             },
             label = "sign-in step",
         ) { start ->
@@ -40,3 +40,10 @@ fun SignInScreen(model: SignInModel, notice: String?, onProvider: (String) -> Un
         }
     }
 }
+
+/** Two texts in one place read as a smudge when they cross, so one leaves before the other. */
+internal fun takingTurns() = arriving togetherWith leaving
+
+private const val LEAVE_MILLIS = 90
+private val leaving = fadeOut(tween(LEAVE_MILLIS))
+private val arriving = fadeIn(tween(LEAVE_MILLIS * 2, delayMillis = LEAVE_MILLIS))

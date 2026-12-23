@@ -296,7 +296,7 @@ class SignInModelTest {
             sessions,
         )
         assertNull(model.errorMessage)
-        assertNull(model.activity)
+        assertEquals(SignInModel.Activity.Verifying, model.activity)
     }
 
     @Test
@@ -422,7 +422,7 @@ class SignInModelTest {
             listOf(ApiKeySession("0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_richie")),
             sessions,
         )
-        assertNull(model.activity)
+        assertEquals(SignInModel.Activity.Verifying, model.activity)
         assertNull(model.errorMessage)
     }
 
@@ -435,7 +435,7 @@ class SignInModelTest {
         model.finishProvider("$callback&state=restored-state-0123456789", fromAuthTab = false)
 
         assertEquals(1, sessions.size)
-        assertNull(model.activity)
+        assertEquals(SignInModel.Activity.Verifying, model.activity)
         assertEquals(listOf<SignInModel.Pending?>(null), pending)
     }
 
@@ -461,7 +461,7 @@ class SignInModelTest {
         model.finishProvider("$callback&state=$state", fromAuthTab = false)
 
         assertEquals(1, sessions.size)
-        assertNull(model.activity)
+        assertEquals(SignInModel.Activity.Verifying, model.activity)
         assertNull(model.finishProvider("$callback&state=$state", fromAuthTab = false))
         assertEquals(1, sessions.size)
     }
@@ -574,7 +574,7 @@ class SignInModelTest {
         finishing.join()
 
         assertEquals(1, sessions.size)
-        assertNull(model.activity)
+        assertEquals(SignInModel.Activity.Verifying, model.activity)
         assertNull(model.errorMessage)
     }
 

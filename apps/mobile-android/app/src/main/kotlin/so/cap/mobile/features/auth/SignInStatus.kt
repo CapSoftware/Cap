@@ -55,15 +55,19 @@ internal fun addressStatus(model: SignInModel): SignInStatus? {
     }
 }
 
-/** The one place sign-in speaks. It always has room for two lines, so nothing around it moves. */
+/** The one place sign-in speaks. [lines] are kept free for it, so nothing below it moves. */
 @Composable
-internal fun SignInStatusLine(status: SignInStatus?, modifier: Modifier = Modifier) {
+internal fun SignInStatusLine(
+    status: SignInStatus?,
+    modifier: Modifier = Modifier,
+    lines: Int = 2,
+) {
     val haptics = rememberCapHaptics()
     LaunchedEffect(status) { if (status?.problem == true) haptics.reject() }
-    val twoLines = with(LocalDensity.current) { (CapType.bodyText.lineHeight * 2).toDp() }
+    val kept = with(LocalDensity.current) { (CapType.bodyText.lineHeight * lines).toDp() }
     AnimatedContent(
         targetState = status,
-        modifier = modifier.fillMaxWidth().heightIn(min = twoLines),
+        modifier = modifier.fillMaxWidth().heightIn(min = kept),
         transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
         label = "sign-in status",
     ) { shown ->
