@@ -15,12 +15,13 @@ import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
 
-internal class LibraryFolder(val name: String, val onBack: () -> Unit)
+internal class LibraryFolder(val id: String, val name: String, val onBack: () -> Unit)
 
 @Composable
 fun FolderScreen(
     session: SessionModel,
     uploads: UploadCenter,
+    media: OkHttpClient,
     folderId: String,
     name: String,
     scope: LibraryScope,
@@ -29,16 +30,13 @@ fun FolderScreen(
     onAdd: (AddAction) -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+        modifier = Modifier.fillMaxSize(),
         color = CapTheme.colors.canvas,
         contentColor = CapTheme.colors.onCanvas,
     ) {
         val organizationId = session.organizationId
         if (organizationId == null) {
-            Column {
-                LibraryToolbar(name, onBack, inFolder = true)
-                LibraryBootstrap(session)
-            }
+            LibraryBootstrap(session, name, onBack, stringResource(R.string.navigate_back))
         } else {
             val libraryKey = LibraryKey(organizationId, scope, folderId)
             key(session.credentials.userId, libraryKey) {
@@ -46,10 +44,11 @@ fun FolderScreen(
                     session = session,
                     uploads = uploads,
                     library = session.library(libraryKey),
+                    media = media,
                     onOpenFolder = {},
                     onOpenCap = onOpenCap,
                     onAdd = onAdd,
-                    folder = LibraryFolder(name, onBack),
+                    folder = LibraryFolder(folderId, name, onBack),
                 )
             }
         }

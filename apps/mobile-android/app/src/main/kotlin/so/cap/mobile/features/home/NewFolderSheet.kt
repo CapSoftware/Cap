@@ -33,7 +33,8 @@ import androidx.compose.ui.unit.dp
 import so.cap.kit.FolderColor
 import so.cap.mobile.R
 import so.cap.mobile.app.FolderDraft
-import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -60,7 +61,7 @@ fun NewFolderSheet(draft: FolderDraft, onSave: () -> Unit, onCancel: () -> Unit)
         LibraryField(
             state = draft.name,
             label = label,
-            icon = R.drawable.ic_cap_folder,
+            icon = CapIcons.Folder,
             keyboardOptions =
                 KeyboardOptions(
                     capitalization = KeyboardCapitalization.Sentences,
@@ -104,7 +105,7 @@ fun NewFolderSheet(draft: FolderDraft, onSave: () -> Unit, onCancel: () -> Unit)
                     Box(Modifier.size(34.dp).background(option.tint(), CircleShape))
                     if (selected) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_check),
+                            painter = painterResource(CapIcons.Check),
                             contentDescription = null,
                             modifier =
                                 Modifier.size(18.dp)
@@ -118,7 +119,7 @@ fun NewFolderSheet(draft: FolderDraft, onSave: () -> Unit, onCancel: () -> Unit)
         }
         if (!draft.isSaving) {
             val create = stringResource(R.string.folder_create)
-            CapPrimaryButton(
+            CapButton(
                 text = stringResource(R.string.library_create_folder),
                 onClick = onSave,
                 enabled = draft.name.text.isNotBlank(),

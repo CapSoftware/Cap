@@ -2,6 +2,7 @@ package so.cap.mobile.features.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -143,16 +144,6 @@ internal class CapPeekState(private val scope: CoroutineScope) {
         const val LIFTED = 0.08f
     }
 }
-
-private val Offset.Companion.VectorConverter
-    get() =
-        androidx.compose.animation.core.TwoWayConverter<
-            Offset,
-            androidx.compose.animation.core.AnimationVector2D,
-        >(
-            convertToVector = { androidx.compose.animation.core.AnimationVector2D(it.x, it.y) },
-            convertFromVector = { Offset(it.v1, it.v2) },
-        )
 
 @Composable
 internal fun rememberCapPeek(): CapPeekState {

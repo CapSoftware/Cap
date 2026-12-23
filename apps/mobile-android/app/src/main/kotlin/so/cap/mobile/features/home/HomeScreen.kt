@@ -28,6 +28,7 @@ import so.cap.mobile.designsystem.InkButton
 fun HomeScreen(
     session: SessionModel,
     uploads: UploadCenter,
+    media: OkHttpClient,
     onOpenFolder: (Folder, LibraryScope) -> Unit,
     onOpenCap: (CapId) -> Unit,
     onAdd: (AddAction) -> Unit,
@@ -44,7 +45,7 @@ fun HomeScreen(
         )
     }
     Surface(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+        modifier = Modifier.fillMaxSize(),
         color = CapTheme.colors.canvas,
         contentColor = CapTheme.colors.onCanvas,
     ) {
@@ -55,6 +56,7 @@ fun HomeScreen(
                     session = session,
                     uploads = uploads,
                     library = session.library(libraryKey),
+                    media = media,
                     onOpenFolder = { onOpenFolder(it, libraryKey.scope) },
                     onOpenCap = onOpenCap,
                     onAdd = add,
@@ -62,53 +64,52 @@ fun HomeScreen(
                 )
             }
         } else {
-            Column {
-                LibraryToolbar(title = stringResource(R.string.library_title), onBack = onClose)
-                LibraryBootstrap(session)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun LibraryBootstrap(session: SessionModel) {
-    val error = session.bootstrapError
-    if (error == null) {
-        LibrarySkeleton()
-    } else {
-        Box(Modifier.fillMaxSize(), Alignment.Center) {
-            EmptyState(
-                icon = R.drawable.ic_wifi_off,
-                title = stringResource(R.string.home_bootstrap_failed),
-                description = error.description,
-                actions = {
-                    InkButton(onClick = { session.refreshBootstrap() }) {
-                        Text(stringResource(R.string.home_try_again))
-                    }
-                },
+            LibraryBootstrap(
+                session,
+                title = stringResource(R.string.home_title_personal),
+                onBack = onClose,
+                backLabel = stringResource(R.string.recorder_close),
             )
         }
     }
 }
 
 @Composable
-internal fun LibraryToolbar(
-    title: String? = null,
-    onBack: (() -> Unit)? = null,
-    inFolder: Boolean = false,
-    backLabel: String =
-        stringResource(if (inFolder) R.string.navigate_back else R.string.recorder_close),
-    onSearch: (() -> Unit)? = null,
-    actions: @Composable () -> Unit = {},
+internal fun LibraryBootstrap(
+    session: SessionModel,
+    title: String,
+    onBack: (() -> Unit)?,
+    backLabel: String,
 ) {
-    CapTopBar(
-        title = title,
-        navigation = {
-            if (onBack != null) CapIconButton(R.drawable.ic_arrow_back, backLabel, onBack)
-        },
-        actions = {
-            if (onSearch != null) SearchLibraryButton(inFolder, onSearch)
-            actions()
-        },
-    )
+    val error = session.bootstrapError
+    Column(
+        Modifier.fillMaxSize()
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            )
+    ) {
+        LibraryBar(
+            title = title,
+            onBack = onBack,
+            backLabel = backLabel,
+            grid = null,
+            selection = rememberLibrarySelection(),
+            onSelectAll = null,
+            actions = {},
+        )
+        Column(Modifier.padding(horizontal = CapTheme.compactMargin)) {
+            LibraryTitle(title)
+            if (error == null) {
+                LibrarySkeleton()
+            } else {
+                LibraryMessage(
+                    stringResource(R.string.home_bootstrap_failed),
+                    error.description,
+                    Modifier.padding(top = 72.dp),
+                    action =
+                        stringResource(R.string.home_try_again) to { session.refreshBootstrap() },
+                )
+            }
+        }
+    }
 }

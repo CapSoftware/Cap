@@ -425,6 +425,21 @@ class SessionModel(
         libraries.values.forEach { library -> library.update(id, change) }
     }
 
+    fun rename(cap: CapSummary, title: String): Job? {
+        val id = CapId.parse(cap.id) ?: return null
+        val name = title.trim().take(MAX_TITLE)
+        if (name.isEmpty() || name == cap.title) return null
+        capChanged(cap.id) { it.copy(title = name) }
+        return scope.launch {
+            try {
+                api.updateTitle(id, name)
+            } catch (failure: CapApiException) {
+                capChanged(cap.id) { if (it.title == name) it.copy(title = cap.title) else it }
+                toasts.show(failure.error)
+            }
+        }
+    }
+
     fun delete(cap: CapSummary): Deferred<Boolean>? {
         val id = CapId.parse(cap.id) ?: return null
         if (!deleting.add(cap.id)) return null
@@ -460,6 +475,7 @@ class SessionModel(
     private companion object {
         const val BOOTSTRAP_KEY = "bootstrap"
         const val PLAN_KEY = "plan"
+        const val MAX_TITLE = 255
     }
 }
 

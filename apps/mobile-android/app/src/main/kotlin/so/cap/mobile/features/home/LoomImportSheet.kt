@@ -1,14 +1,12 @@
 package so.cap.mobile.features.home
 
 import android.content.ClipboardManager
-import androidx.compose.foundation.layout.Spacer
+import android.content.Context
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,10 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -36,12 +31,19 @@ import so.cap.kit.CapId
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
 import so.cap.mobile.app.UploadCenter
-import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapButtonStyle
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.TonalButton
 
 private const val PASTE_LIMIT = 2048
+
+internal fun pastedText(context: Context): String? {
+    val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
+    val item = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+    return (item?.text ?: item?.uri?.toString())?.take(PASTE_LIMIT)?.toString()
+}
 
 fun loomImportUrl(input: String): String? {
     val url = SafeUrl.web(input.trim()) ?: return null
@@ -104,7 +106,7 @@ fun LoomImportSheet(uploads: UploadCenter, onImported: (CapId) -> Unit, onCancel
         LibraryField(
             state = link,
             label = stringResource(R.string.loom_placeholder),
-            icon = R.drawable.ic_link,
+            icon = CapIcons.Link,
             keyboardOptions =
                 KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
@@ -132,27 +134,17 @@ fun LoomImportSheet(uploads: UploadCenter, onImported: (CapId) -> Unit, onCancel
             val submit =
                 if (error != null && url != null) stringResource(R.string.home_try_again)
                 else stringResource(R.string.loom_import)
-            CapPrimaryButton(
-                text = submit,
-                onClick = start,
-                enabled = url != null,
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = submit },
-            )
-            TonalButton(
-                modifier = Modifier.padding(top = 8.dp),
-                onClick = {
-                    val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
-                    val item = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-                    val pasted = item?.text ?: item?.uri?.toString()
-                    if (pasted != null) {
-                        link.setTextAndPlaceCursorAtEnd(pasted.take(PASTE_LIMIT).toString())
-                    } else error = enterALink
+            CapButton(submit, start, Modifier.fillMaxWidth(), enabled = url != null)
+            CapButton(
+                stringResource(R.string.link_paste),
+                {
+                    val pasted = pastedText(context)
+                    if (pasted == null) error = enterALink
+                    else link.setTextAndPlaceCursorAtEnd(pasted)
                 },
-            ) {
-                Icon(painterResource(R.drawable.ic_content_paste), contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.link_paste))
-            }
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                style = CapButtonStyle.Quiet,
+            )
         }
     }
 }
