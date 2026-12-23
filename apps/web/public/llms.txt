@@ -10,7 +10,7 @@ For the expanded machine-readable reference, see https://cap.so/llms-full.txt.
 
 ## Cap Infra (video and speech API)
 
-Cap Infra is Cap's usage-billed API for building video and speech into your own product. Upload a video and get adaptive HLS, an MP4, a poster, a share link and a hosted player back, or turn an audio or video file into a transcript with word timings. It is separate from the Cap screen recorder: it needs no Cap Desktop, no `cap` CLI and no user sign-in, only an app's secret key.
+Cap Infra is Cap's usage-billed API for building video and speech into your own product. Upload a video and get adaptive HLS, an MP4, a poster, a share link and a hosted player back, or turn an audio or video file into a transcript with word timings. It is separate from the Cap screen recorder: it needs no Cap Desktop, no `cap` CLI and no user sign-in, only an app's secret key. Every app also has a free test key (`csk_test_`) that works with no credit: test videos are free, limited, and deleted after 24 hours.
 
 - Overview and a copyable agent setup prompt: https://cap.so/infra (as Markdown: https://cap.so/infra.md)
 - Cap Infra docs index for agents: https://cap.so/infra/llms.txt, and every Cap Infra doc in one Markdown file: https://cap.so/infra/llms-full.txt
@@ -44,7 +44,7 @@ Cap is not a live video calling, livestreaming, or general file hosting tool.
 How to call Cap:
 
 - **On the user's machine:** the `cap` CLI that ships with Cap Desktop. Run `cap guide --json` first for the installed command and output contract. `cap mcp serve` exposes the same actions to MCP clients over stdio.
-- **Remote MCP (read-only):** Streamable HTTP at https://cap.so/api/mcp with OAuth. Server card: https://cap.so/.well-known/mcp
+- **Remote MCP:** Streamable HTTP at https://cap.so/api/mcp with OAuth. Covers the Cap dashboard: recordings, transcripts, comments, uploads and imports, folders, spaces, processing, analytics, notifications and organization admin. The user picks permissions at sign-in. Server card: https://cap.so/.well-known/mcp
 - **Cap Infra API (HTTP):** see the Cap Infra section above. `GET /api/developer/v1/usage` returns the current prices in `rates`, `GET /api/developer/v1/transactions` returns every credit and charge, and https://cap.so/docs/api/billing explains what is charged and when.
 - **Markdown:** requesting https://cap.so with `Accept: text/markdown` returns this file, every docs page is available as Markdown (add `.md` or send `Accept: text/markdown`), and missing pages return a Markdown 404.
 
@@ -69,6 +69,10 @@ Cap does not assign global recording shortcuts by default. Users configure suppo
 - A developer REST API for hosting video in your own product, with adaptive HLS and MP4 playback and a hosted player. There are no published SDK packages. Webhooks tell your server when a video is ready or has failed.
 
 Captions, transcripts, titles, summaries, and chapters depend on the recording, processing state, plan, and effective organization settings. Do not promise that every recording has every AI field immediately.
+
+## Cap Notes (AI meeting notes)
+
+Cap Notes is a meeting note taker built into the Cap desktop app on macOS, Windows and Linux. No bot joins the call: Cap records the microphone and the computer's audio locally, notices calls in about 30 apps (Zoom, Microsoft Teams, Google Meet, Slack huddles, Discord, FaceTime and others), shows a live transcript with speaker labels, and writes up decisions and action items when the call ends. Users can ask questions about a meeting. On-device transcription is free and works offline. AI notes and Ask come with Cap Pro, and free accounts get them for their first three meetings.
 
 ## Teams, Storage, and Migration
 

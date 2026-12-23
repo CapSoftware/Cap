@@ -49,7 +49,7 @@ impl Paper {
                 bg: rgb(0x18181b).into(),
                 card: rgba(0xffffff0d).into(),
                 ink: rgb(0xf2f2f3).into(),
-                soft: rgb(0x8e8e96).into(),
+                soft: rgb(0xa2a2ac).into(),
                 accent: rgb(0x4d8dff).into(),
                 red: rgb(0xff6369).into(),
                 green: rgb(0x3dd68c).into(),
@@ -61,7 +61,7 @@ impl Paper {
                 bg: rgb(0xfbfaf7).into(),
                 card: rgba(0xffffffa6).into(),
                 ink: rgb(0x20242c).into(),
-                soft: rgb(0x8b8f98).into(),
+                soft: rgb(0x656974).into(),
                 accent: rgb(0x4785ff).into(),
                 red: rgb(0xe5484d).into(),
                 green: rgb(0x2f9e69).into(),
@@ -1045,4 +1045,25 @@ pub(crate) fn close_dot(id: &'static str) -> gpui::Stateful<Div> {
                 .invisible()
                 .group_hover(id, |el| el.visible()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::relative_luminance;
+
+    #[test]
+    fn text_clears_aa_contrast_on_paper_and_translucent_cards() {
+        for theme in [Theme::light(), Theme::dark()] {
+            let paper = Paper::new(&theme);
+            for background in [paper.bg, paper.bg.blend(paper.card)] {
+                let surface = relative_luminance(background.into());
+                for color in [paper.ink, paper.soft] {
+                    let text = relative_luminance(background.blend(color).into());
+                    let ratio = (text.max(surface) + 0.05) / (text.min(surface) + 0.05);
+                    assert!(ratio >= 4.5, "{color:?} at {ratio:.2} on {background:?}");
+                }
+            }
+        }
+    }
 }

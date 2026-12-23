@@ -56,6 +56,8 @@ pub fn google_events_request(
 pub fn google_calendar_list_request(page_token: Option<&str>) -> HttpRequestSpec {
     let mut spec = HttpRequestSpec::get(calendar_url(&["users", "me", "calendarList"]))
         .with_query("maxResults", "250")
+        .with_query("minAccessRole", "reader")
+        .with_query("showHidden", "true")
         .with_query("fields", CALENDAR_FIELDS);
     if let Some(token) = page_token.filter(|t| !t.is_empty()) {
         spec = spec.with_query("pageToken", token);

@@ -116,12 +116,14 @@ pub fn create_audio_only_project(
                     cursor: None,
                     keyboard: None,
                     display_notch: None,
+                    audio_only: false,
                     cursor_shape_version: None,
                 }],
                 cursors: Cursors::default(),
                 status: Some(StudioRecordingStatus::Complete),
                 cursor_shape_version: cap_project::CURSOR_SHAPE_VERSION,
                 audio_only: true,
+                blank: false,
             },
         })),
         upload: None,
@@ -133,6 +135,99 @@ pub fn create_audio_only_project(
         .map_err(|error| AudioProjectError::Io(format!("Could not save the project: {error:?}")))?;
     cleanup.0 = None;
     Ok(meta)
+}
+
+/// How long a blank project can run: its placeholder is two black frames,
+/// so the length costs nothing on disk.
+pub const BLANK_PROJECT_LENGTH: Duration = Duration::from_secs(10 * 60);
+/// How long a new blank project's clip starts out; it can be dragged out to
+/// [`BLANK_PROJECT_LENGTH`].
+pub const BLANK_PROJECT_CLIP: Duration = Duration::from_secs(15);
+
+/// Creates `project_path` as an empty Studio project: no recording, just an
+/// animated background and a clip to lay music, keys, text and images over.
+/// Nothing is left behind when a step fails.
+pub fn create_blank_project(
+    project_path: &Path,
+    pretty_name: &str,
+) -> Result<RecordingMeta, AudioProjectError> {
+    let _ = ffmpeg::init();
+    if let Some(parent) = project_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
+    }
+    match std::fs::create_dir(project_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(AudioProjectError::Exists(project_path.to_path_buf()));
+        }
+        Err(error) => return Err(io(project_path, error)),
+    }
+    let mut cleanup = RemoveOnDrop(Some(project_path.to_path_buf()));
+    let segment_dir = project_path.join(SEGMENT_DIR);
+    std::fs::create_dir_all(&segment_dir).map_err(|error| io(&segment_dir, error))?;
+    write_placeholder(&segment_dir.join("display.mp4"), BLANK_PROJECT_LENGTH)?;
+
+    let meta = RecordingMeta {
+        platform: Some(Platform::default()),
+        project_path: project_path.to_path_buf(),
+        pretty_name: pretty_name.to_string(),
+        sharing: None,
+        inner: RecordingMetaInner::Studio(Box::new(StudioRecordingMeta::MultipleSegments {
+            inner: MultipleSegments {
+                segments: vec![MultipleSegment {
+                    display: VideoMeta {
+                        path: format!("{SEGMENT_DIR}/display.mp4").into(),
+                        fps: AUDIO_ONLY_CANVAS_FPS,
+                        start_time: Some(0.0),
+                        device_id: None,
+                    },
+                    camera: None,
+                    mic: None,
+                    system_audio: None,
+                    cursor: None,
+                    keyboard: None,
+                    display_notch: None,
+                    audio_only: false,
+                    cursor_shape_version: None,
+                }],
+                cursors: Cursors::default(),
+                status: Some(StudioRecordingStatus::Complete),
+                cursor_shape_version: cap_project::CURSOR_SHAPE_VERSION,
+                audio_only: false,
+                blank: true,
+            },
+        })),
+        upload: None,
+    };
+    blank_project_config()
+        .write(project_path)
+        .map_err(|error| io(project_path, error))?;
+    meta.save_for_project()
+        .map_err(|error| AudioProjectError::Io(format!("Could not save the project: {error:?}")))?;
+    cleanup.0 = None;
+    Ok(meta)
+}
+
+/// A blank project starts on a moving background with one short clip, and
+/// with keys ready to show as soon as one is added.
+pub fn blank_project_config() -> cap_project::ProjectConfiguration {
+    let mut config = cap_project::ProjectConfiguration::for_new_project();
+    config.background.source = cap_project::BackgroundSource::AnimatedGradient {
+        config: cap_project::AnimatedGradientConfig::default(),
+    };
+    config.timeline = serde_json::from_value(serde_json::json!({
+        "segments": [{
+            "recordingSegment": 0,
+            "start": 0.0,
+            "end": BLANK_PROJECT_CLIP.as_secs_f64(),
+            "timescale": 1.0
+        }],
+        "zoomSegments": []
+    }))
+    .ok();
+    let keyboard = config.keyboard.get_or_insert_with(Default::default);
+    keyboard.settings.enabled = true;
+    config
 }
 
 struct RemoveOnDrop(Option<PathBuf>);
@@ -196,6 +291,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_blank_project_opens_on_a_moving_background_with_a_short_clip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Blank.cap");
+        let meta = create_blank_project(&path, "Blank").unwrap();
+        let studio = meta.studio_meta().unwrap();
+        assert!(studio.is_blank() && studio.hides_display() && !studio.is_audio_only());
+        let reread = RecordingMeta::load_for_project(&path).unwrap();
+        assert!(reread.studio_meta().unwrap().is_blank());
+        assert!(path.join(SEGMENT_DIR).join("display.mp4").exists());
+        let config = cap_project::ProjectConfiguration::load(&path).unwrap();
+        assert!(matches!(
+            config.background.source,
+            cap_project::BackgroundSource::AnimatedGradient { .. }
+        ));
+        let timeline = config.timeline.unwrap();
+        assert_eq!(timeline.segments.len(), 1);
+        assert_eq!(timeline.segments[0].end, BLANK_PROJECT_CLIP.as_secs_f64());
+        assert!(config.keyboard.unwrap().settings.enabled);
+        // A second project of the same name is refused, leaving the first.
+        assert!(matches!(
+            create_blank_project(&path, "Blank"),
+            Err(AudioProjectError::Exists(_))
+        ));
+        assert!(path.join("recording-meta.json").exists());
+    }
+
+    #[test]
     fn a_project_needs_audio() {
         let dir = tempfile::tempdir().unwrap();
         let result = create_audio_only_project(
@@ -208,26 +330,33 @@ mod tests {
     }
 
     fn write_tone(path: &Path, seconds: f64) {
+        write_tone_channels(path, seconds, 2);
+    }
+
+    fn write_tone_channels(path: &Path, seconds: f64, channels: u16) {
         let rate = 48_000u32;
+        let frame_bytes = channels * 2;
         let frames = (seconds * f64::from(rate)) as u32;
-        let mut bytes = Vec::with_capacity(44 + frames as usize * 4);
+        let data_bytes = frames * u32::from(frame_bytes);
+        let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
         bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&(36 + frames * 4).to_le_bytes());
+        bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
         bytes.extend_from_slice(b"WAVEfmt ");
         bytes.extend_from_slice(&16u32.to_le_bytes());
         bytes.extend_from_slice(&1u16.to_le_bytes());
-        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
         bytes.extend_from_slice(&rate.to_le_bytes());
-        bytes.extend_from_slice(&(rate * 4).to_le_bytes());
-        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&(rate * u32::from(frame_bytes)).to_le_bytes());
+        bytes.extend_from_slice(&frame_bytes.to_le_bytes());
         bytes.extend_from_slice(&16u16.to_le_bytes());
         bytes.extend_from_slice(b"data");
-        bytes.extend_from_slice(&(frames * 4).to_le_bytes());
+        bytes.extend_from_slice(&data_bytes.to_le_bytes());
         for frame in 0..frames {
             let t = f64::from(frame) / f64::from(rate);
             let value = ((t * 440.0 * std::f64::consts::TAU).sin() * 12_000.0) as i16;
-            bytes.extend_from_slice(&value.to_le_bytes());
-            bytes.extend_from_slice(&value.to_le_bytes());
+            for _ in 0..channels {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
         }
         std::fs::write(path, bytes).unwrap();
     }
@@ -284,6 +413,68 @@ mod tests {
             .is_err()
         );
         assert!(project.join("recording-meta.json").is_file());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_voiceover_alone_exports_at_its_timeline_position_past_the_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("Voiceover.cap");
+        let meta = create_blank_project(&project, "Voiceover").unwrap();
+        let recordings =
+            cap_rendering::ProjectRecordingsMeta::new(&project, meta.studio_meta().unwrap())
+                .unwrap();
+        let mut config = cap_project::ProjectConfiguration::load(&project).unwrap();
+        assert!(!crate::audio::has_audio(&recordings, &config));
+        let audio = project.join("assets/audio");
+        std::fs::create_dir_all(&audio).unwrap();
+        write_tone_channels(&audio.join("voiceover.wav"), 1.0, 1);
+        let timeline = config.timeline.as_mut().unwrap();
+        timeline.segments[0].end = 0.5;
+        timeline.audio_segments = serde_json::from_value(serde_json::json!([{
+            "path": "assets/audio/voiceover.wav", "start": 0.25, "end": 1.25, "duration": 1.0
+        }]))
+        .unwrap();
+        config.write(&project).unwrap();
+
+        let output = dir.path().join("Voiceover.wav");
+        crate::audio::export_audio(
+            project.clone(),
+            None,
+            crate::audio::AudioExportFormat::Wav,
+            output.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let wav = std::fs::read(&output).unwrap();
+        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as usize;
+        let frames = &wav[44..];
+        let bytes_per_second = rate * 4;
+        assert_eq!(frames.len(), bytes_per_second * 5 / 4);
+        assert!(frames[..bytes_per_second / 4].iter().all(|&byte| byte == 0));
+        assert!(
+            frames[bytes_per_second..]
+                .chunks_exact(2)
+                .any(|sample| { i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs() > 1000 })
+        );
+
+        std::fs::remove_file(audio.join("voiceover.wav")).unwrap();
+        let missing = crate::audio::export_audio(
+            project,
+            None,
+            crate::audio::AudioExportFormat::Wav,
+            output.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            |_| {},
+        )
+        .await;
+        assert!(missing.is_err());
+        assert_eq!(std::fs::read(output).unwrap(), wav);
+
+        let segment = &mut config.timeline.as_mut().unwrap().audio_segments[0];
+        segment.enabled = false;
+        assert!(!crate::audio::has_audio(&recordings, &config));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -7,6 +7,8 @@
 # results to $HARNESS_OUT/result.txt.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=panics.sh
+source "$here/panics.sh"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
@@ -78,4 +80,5 @@ else
   grep -a "couldn't import your desktop wallpaper" <<<"$log" | tail -1 >>"$out/actions.log"
 fi
 result cap_alive "$(kill -0 "$(cat "$XDG_RUNTIME_DIR/cap2.pid" 2>/dev/null)" 2>/dev/null && echo yes || echo no)"
+result panics "$(cap_panics "$out"/*.log "$out/profile/logs")"
 cat "$out/result.txt"

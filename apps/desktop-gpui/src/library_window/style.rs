@@ -16,7 +16,7 @@ pub const MIN_HEIGHT: f32 = 480.;
 pub const MATERIAL_RADIUS: f64 = 16.;
 pub const PLAIN_WINDOW_RADIUS: f32 = 12.;
 
-pub const SIDEBAR_WIDTH: f32 = 236.;
+pub const SIDEBAR_WIDTH: f32 = if cfg!(target_os = "macos") { 236. } else { 244. };
 /// Rows in the sidebar's source list.
 pub const ROW_HEIGHT: f32 = 28.;
 pub const ROW_RADIUS: f32 = 8.;
@@ -32,6 +32,9 @@ pub const PAGE_INSET: f32 = 8.;
 pub const PAGE_RADIUS: f32 = MATERIAL_RADIUS as f32 - PAGE_INSET;
 pub const CARD_RADIUS: f32 = 12.;
 pub const LIST_ROW_HEIGHT: f32 = 56.;
+/// Right of every list row, where a recording's or screenshot's More button
+/// sits, so times line up whether a row has one or not.
+pub const ROW_ACTION_INSET: f32 = 40.;
 pub const GRID_MIN_TILE: f32 = 200.;
 pub const GRID_GAP: f32 = 18.;
 
