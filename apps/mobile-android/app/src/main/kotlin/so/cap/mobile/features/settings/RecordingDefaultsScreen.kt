@@ -1,10 +1,10 @@
 package so.cap.mobile.features.settings
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -13,13 +13,10 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlin.math.abs
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import so.cap.kit.BubbleSpot
 import so.cap.kit.OverlaySide
 import so.cap.media.ScreenSize
-import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.RecordingDefaults
@@ -40,19 +37,8 @@ fun RecordingDefaultsScreen(
         scope.launch { bubble = CameraLook(capture.bubble(), capture.bubbleRound()) }
         onStopOrDispose {}
     }
-    val rates by
-        produceState<Map<Int, Int?>?>(null) {
-            value =
-                withContext(Dispatchers.Default) {
-                    RecordingDefaults.QUALITIES.associateWith { quality ->
-                        VideoEncoderCapabilities.bestFrameRate(
-                            width = quality,
-                            height = quality * 16 / 9,
-                            framesPerSecond = RecordingDefaults.FRAME_RATES.max(),
-                        )
-                    }
-                }
-        }
+    val known by PhoneFrameRates.byQuality.collectAsState()
+    LaunchedEffect(Unit) { PhoneFrameRates.load() }
     val window = LocalWindowInfo.current.containerSize
     val screen = ScreenSize(window.width.coerceAtLeast(2), window.height.coerceAtLeast(2))
     val place = { next: CameraLook ->
@@ -62,6 +48,7 @@ fun RecordingDefaultsScreen(
     }
     SettingsPage(stringResource(R.string.settings_recording), onBack) {
         val defaults = stored ?: return@SettingsPage
+        val rates = known ?: return@SettingsPage
         val user = session.bootstrap?.user
         RecordingPreview(
             defaults = defaults,
@@ -75,7 +62,10 @@ fun RecordingDefaultsScreen(
             RecordingChoices(
                 defaults,
                 rates,
-                { RecordingSize(screen, it, defaults.framesPerSecond).instantBytesPerMinute },
+                {
+                    val rate = shownFrameRate(defaults.copy(quality = it), rates)
+                    RecordingSize(screen, it, rate).instantBytesPerMinute
+                },
                 settings::setRecordingQuality,
                 settings::setRecordingFramesPerSecond,
             )
@@ -143,12 +133,12 @@ fun RecordingDefaultsScreen(
 @Composable
 internal fun RecordingChoices(
     defaults: RecordingDefaults,
-    rates: Map<Int, Int?>?,
+    rates: Map<Int, Int?>,
     bytesPerMinute: (Int) -> Long,
     onQuality: (Int) -> Unit,
     onFrameRate: (Int) -> Unit,
 ) {
-    val limit = rates?.get(defaults.quality)
+    val limit = rates[defaults.quality]
     val slowest = RecordingDefaults.FRAME_RATES.min()
     SettingsChoice(
         title = stringResource(R.string.recording_quality),
@@ -156,11 +146,11 @@ internal fun RecordingChoices(
         selected = defaults.quality,
         label = { stringResource(R.string.recording_resolution, it) },
         detail = {
-            if (rates == null || (rates[it] ?: 0) >= slowest)
+            if ((rates[it] ?: 0) >= slowest)
                 stringResource(R.string.recording_size, fileSize(bytesPerMinute(it)))
             else stringResource(R.string.recording_not_on_phone)
         },
-        enabled = { (rates?.get(it) ?: 0) >= slowest },
+        enabled = { (rates[it] ?: 0) >= slowest },
         onSelect = onQuality,
     )
     SettingsChoice(
@@ -178,8 +168,8 @@ internal fun RecordingChoices(
     )
 }
 
-private fun shownFrameRate(defaults: RecordingDefaults, rates: Map<Int, Int?>?): Int {
-    val limit = rates?.get(defaults.quality) ?: return defaults.framesPerSecond
+private fun shownFrameRate(defaults: RecordingDefaults, rates: Map<Int, Int?>): Int {
+    val limit = rates[defaults.quality] ?: return defaults.framesPerSecond
     return RecordingDefaults.FRAME_RATES.lastOrNull {
         it <= defaults.framesPerSecond && it <= limit
     } ?: defaults.framesPerSecond

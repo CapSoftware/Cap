@@ -6,6 +6,7 @@ import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
@@ -332,6 +333,8 @@ class SettingsTest {
             .assertIsDisplayed()
         val first = compose.onNode(hasContentDescription("First name"))
 
+        compose.onNode(hasText("First name") and !hasClickAction()).performClick()
+        first.assertIsFocused()
         first.performTextReplacement("")
         first.performImeAction()
         compose.onNode(hasContentDescription("First name") and hasText("Richie")).assertExists()
@@ -482,10 +485,7 @@ class SettingsTest {
 
         compose.onAllNodes(watched).onFirst().performScrollTo().performClick()
         compose.waitUntil(10_000) {
-            compose
-                .onAllNodes(hasContentDescription("Playback speed 1×"))
-                .fetchSemanticsNodes()
-                .isNotEmpty()
+            compose.onAllNodes(hasContentDescription("Video")).fetchSemanticsNodes().isNotEmpty()
         }
         Espresso.pressBack()
 
