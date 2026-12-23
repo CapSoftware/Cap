@@ -150,6 +150,58 @@ class StudioExportBenchmark {
             ),
         )
 
+    /**
+     * How close the size on the export sheet comes to the file, for every recording put into
+     * `bench/recordings/NAME` as `screen.mp4` and, if there is one, `camera.mp4`.
+     */
+    @Test
+    fun gSizes() {
+        val recordings = File(directory, "recordings").listFiles().orEmpty().sorted()
+        for (folder in recordings) {
+            val recording = File(folder, "screen.mp4")
+            val face = File(folder, "camera.mp4").takeIf { it.isFile }
+            val length = duration(recording)
+            val shape = VideoTrack.of(recording)
+            val project =
+                plain.copy(
+                    recording =
+                        StudioRecording(
+                            length,
+                            StudioTrack(shape.width, shape.height),
+                            face?.let(VideoTrack::of)?.let { StudioTrack(it.width, it.height) },
+                            microphone = true,
+                            cameraDuration = face?.let(::duration),
+                        )
+                )
+            val middle = length / 2
+            val edits =
+                mapOf(
+                    "plain" to project,
+                    "trimmed" to project.copy(clips = listOf(EditRange(1.3, length - 0.7))),
+                    "zoomed" to
+                        project.copy(zoomSegments = listOf(ZoomSegment(middle, middle + 3))),
+                    "background" to project.copy(background = BackgroundConfiguration()),
+                )
+            for ((name, edit) in edits) for (quality in ExportQuality.entries) {
+                val out = File(directory, "size.mp4")
+                val size = ExportWork(edit, quality, null, recording, face).size()
+                val started = SystemClock.elapsedRealtimeNanos()
+                export(edit, null, out, recording, face, quality)
+                val wall = (SystemClock.elapsedRealtimeNanos() - started) / 1e9
+                Log.i(
+                    "CapExport",
+                    "size ${folder.name} $name ${quality.shortEdge} said=%.2fMB made=%.2fMB off=%+.0f%% wall=%.2f"
+                        .format(
+                            checkNotNull(size).bytes / 1e6,
+                            out.length() / 1e6,
+                            (size.bytes.toDouble() / out.length() - 1) * 100,
+                            wall,
+                        ),
+                )
+            }
+        }
+    }
+
     private fun measure(name: String, project: StudioProject, captions: CaptionTrack? = null) {
         val label = checkNotNull(arguments.getString("capBenchmark"))
         val out = File(directory, "$label-$name.mp4")
@@ -159,12 +211,23 @@ class StudioExportBenchmark {
             val before = pss()
             var peak = before
             val sampler = Executors.newSingleThreadScheduledExecutor()
-            sampler.scheduleWithFixedDelay(
-                { peak = max(peak, pss()) },
-                0,
-                250,
-                TimeUnit.MILLISECONDS,
-            )
+            // Looking costs a fifth of a core, so a run that is timed closely goes without.
+            if (arguments.getString("capBenchmarkMemory") != null)
+                sampler.scheduleWithFixedDelay(
+                    { peak = max(peak, pss()) },
+                    0,
+                    250,
+                    TimeUnit.MILLISECONDS,
+                )
+            val size =
+                ExportWork(
+                        project,
+                        ExportQuality.FULL_HD,
+                        captions,
+                        screen,
+                        camera.takeIf { project.recording.camera != null },
+                    )
+                    .size()
             out.delete()
             val started = SystemClock.elapsedRealtimeNanos()
             export(project, captions, out)
@@ -174,13 +237,14 @@ class StudioExportBenchmark {
             val length = duration(out)
             Log.i(
                 "CapExport",
-                "$label $name run=$run wall=%.3f realtime=%.1fx peakMb=%d (+%d) size=%.2fMB length=%.3f"
+                "$label $name run=$run wall=%.3f realtime=%.1fx peakMb=%d (+%d) size=%.2fMB said=%.2fMB length=%.3f"
                     .format(
                         wall,
                         length / wall,
                         peak / 1024,
                         (peak - before) / 1024,
                         out.length() / 1e6,
+                        checkNotNull(size).bytes / 1e6,
                         length,
                     ),
             )
@@ -196,7 +260,14 @@ class StudioExportBenchmark {
                 .toLong() / 1000.0
         }
 
-    private fun export(project: StudioProject, captions: CaptionTrack?, out: File) {
+    private fun export(
+        project: StudioProject,
+        captions: CaptionTrack?,
+        out: File,
+        screen: File = this.screen,
+        camera: File? = this.camera.takeIf { project.recording.camera != null },
+        quality: ExportQuality = ExportQuality.FULL_HD,
+    ) {
         val result = CompletableDeferred<StudioExportResult>()
         val scope = MainScope()
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
@@ -204,8 +275,8 @@ class StudioExportBenchmark {
                 app,
                 project,
                 screen,
-                camera.takeIf { project.recording.camera != null },
-                ExportQuality.FULL_HD,
+                camera,
+                quality,
                 motionBlur = true,
                 captions,
                 out,

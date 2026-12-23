@@ -4,10 +4,21 @@ import kotlin.math.roundToLong
 
 private const val MICROS = 1_000_000.0
 
-/** When each sample of a video track is shown, in microseconds, and which ones start a group. */
-class SampleTimes(val times: LongArray, private val sync: BooleanArray) {
+/**
+ * When each sample of a video track is shown, in microseconds, which ones start a group, and how
+ * many bytes each takes.
+ */
+class SampleTimes(
+    val times: LongArray,
+    private val sync: BooleanArray,
+    sizes: IntArray = IntArray(times.size),
+) {
+    private val through = sizes.runningFold(0L) { sum, size -> sum + size }
+
     val size: Int
         get() = times.size
+
+    fun bytes(from: Int, until: Int): Long = through[until] - through[from]
 
     /** The sample on screen at [timeUs]: the last one shown by then. */
     fun showing(timeUs: Long): Int {

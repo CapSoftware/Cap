@@ -1,6 +1,7 @@
 package so.cap.mobile.features.studio
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -8,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import so.cap.kit.ExportSize
 import so.cap.kit.SocialAspect
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
@@ -130,14 +132,24 @@ class StudioExportModelTest {
     }
 
     @Test
-    fun aSmallerVideoIsExpectedToBeSmaller() {
-        val sized = StudioExportModel(editor, 20_000_000)
+    fun theSizeIsThatOfEveryChosenShapeAndExactOnlyWhenAllAre() = runTest {
+        val sized =
+            StudioExportModel(
+                editor,
+                sizeOf = { aspect, quality ->
+                    ExportSize(quality.shortEdge * 1_000L, exact = aspect == null)
+                },
+            )
         sized.open()
-        val full = checkNotNull(sized.size(ExportQuality.FULL_HD))
-        assertTrue(checkNotNull(sized.size(ExportQuality.HD)) < full)
+        sized.measure()
+        assertEquals(ExportSize(1_080_000, true), sized.sizes[ExportQuality.FULL_HD])
+        assertEquals(ExportSize(720_000, true), sized.sizes[ExportQuality.HD])
         sized.choose(ExportFormat.ALL)
-        assertTrue(checkNotNull(sized.size(ExportQuality.FULL_HD)) > full)
-        assertNull(exports.size(ExportQuality.FULL_HD))
+        sized.measure()
+        val shapes = ExportFormat.ALL.aspects.size
+        assertEquals(ExportSize(1_080_000L * shapes, false), sized.sizes[ExportQuality.FULL_HD])
+        exports.measure()
+        assertTrue(exports.sizes.isEmpty())
     }
 
     private fun project() =

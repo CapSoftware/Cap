@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -57,6 +58,7 @@ import so.cap.kit.SafeUrl
 import so.cap.kit.StudioProject
 import so.cap.kit.ZoomSegment
 import so.cap.kit.fixedWith
+import so.cap.kit.reframed
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.ContentMark
@@ -226,8 +228,24 @@ private fun StudioSession(
     }
     val suggest = { model.suggestZooms(find) }
     LaunchedEffect(Unit) { model.suggestZoomsOnOpen(find) }
+    val captions by rememberUpdatedState(captionTrack?.takeIf { model.project.captions.enabled })
     val exports = remember {
-        StudioExportModel(model, screenFile.length()) { saveToMovies(context, it) }
+        StudioExportModel(
+            model,
+            sizeOf = { aspect, quality ->
+                val work =
+                    ExportWork(
+                        model.project.reframed(aspect),
+                        quality,
+                        captions,
+                        screenFile,
+                        projects.camera(initial.id),
+                    )
+                withContext(Dispatchers.IO) { work.size() }
+            },
+        ) {
+            saveToMovies(context, it)
+        }
     }
     val studioExports = remember {
         (context.applicationContext as CapApplication).services.studioExports
@@ -273,7 +291,7 @@ private fun StudioSession(
                     exports.motionBlur,
                     destination,
                 ),
-                captionTrack?.takeIf { model.project.captions.enabled },
+                captions,
                 scope.async {
                     hide.followed()
                     model.project

@@ -14,27 +14,16 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
-import so.cap.kit.CameraTimes
 import so.cap.kit.CapJson
-import so.cap.kit.CaptionStyle
 import so.cap.kit.CaptionTrack
 import so.cap.kit.CopiedSamples
 import so.cap.kit.DrawnPictures
-import so.cap.kit.EditTimeline
 import so.cap.kit.ExportFrame
 import so.cap.kit.ExportPart
-import so.cap.kit.ExportPlan
-import so.cap.kit.Hiding
-import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
-import so.cap.kit.fillsWithRecording
-import so.cap.kit.leavesPictureAlone
 import so.cap.media.H264
-import so.cap.media.VideoFormat
 import so.cap.mobile.R
 
 sealed interface StudioExportResult {
@@ -65,10 +54,8 @@ fun startStudioExport(
     val run =
         ExportRun(
             context.applicationContext,
-            ExportSources(project, screen, camera.takeIf { project.showsCamera }),
-            quality,
+            ExportWork(project, quality, captions, screen, camera),
             motionBlur,
-            captions?.takeIf { it.pages.isNotEmpty() },
             ExportFile(out),
         )
     fun report(block: () -> Unit) {
@@ -88,8 +75,6 @@ fun startStudioExport(
     return StudioExport(run)
 }
 
-internal class ExportSources(val project: StudioProject, val screen: File, val camera: File?)
-
 /**
  * One export, on its own threads: pictures here, sound beside it, and each codec on its own. It
  * does the least that gives the same video: copies the recording when nothing is drawn on it, draws
@@ -98,22 +83,20 @@ internal class ExportSources(val project: StudioProject, val screen: File, val c
  */
 internal class ExportRun(
     private val context: Context,
-    private val sources: ExportSources,
-    private val quality: ExportQuality,
+    private val work: ExportWork,
     private val motionBlur: Boolean,
-    private val captions: CaptionTrack?,
     private val file: ExportFile,
 ) {
-    private val project = sources.project
-    private val timeline = project.timeline
-    private val screen by lazy { VideoTrack.of(sources.screen) }
-    private val plan by lazy { ExportPlan(timeline, screen.samples) }
+    private val project = work.project
+    private val screen
+        get() = work.screen
+
     private val threads = AtomicReference<List<Thread>>(emptyList())
     private var progress: (Float) -> Unit = {}
     private var reported = 0L
 
     /** How much there is to do and how much is done, in samples copied. */
-    private var work = 1
+    private var steps = 1
         set(value) {
             field = value
             done = 0
@@ -126,10 +109,10 @@ internal class ExportRun(
         val parts =
             listOf(
                 CapJson.json.encodeToString(project.copy(title = "", createdAt = 0)),
-                quality.name,
+                work.quality.name,
                 (motionBlur && project.zoomSegments.isNotEmpty()).toString(),
-                captions?.pages.toString(),
-                sources.screen.lastModified().toString(),
+                work.captions?.pages.toString(),
+                work.recording.lastModified().toString(),
                 context.packageManager
                     .getPackageInfo(context.packageName, 0)
                     .lastUpdateTime
@@ -174,9 +157,9 @@ internal class ExportRun(
         if (cancelled || Thread.interrupted()) throw CancellationException()
     }
 
-    private fun did(steps: Int) {
-        done += steps
-        report(done / work.toFloat())
+    private fun did(more: Int) {
+        done += more
+        report(done / steps.toFloat())
     }
 
     private fun report(fraction: Float) {
@@ -187,9 +170,9 @@ internal class ExportRun(
     }
 
     private fun export() {
-        if (file.holds(key) || copyWhole()) return
+        if (file.holds(key) || (work.copiesAll && copyWhole())) return
         var software = Software()
-        var copying = canCopy()
+        var copying = work.parts != null
         while (true) {
             try {
                 write { out ->
@@ -219,7 +202,7 @@ internal class ExportRun(
         val sound =
             thread(start = false, name = "export-sound") {
                 try {
-                    writeSound(context, sources.screen, timeline, out)
+                    writeSound(context, work.recording, project.timeline, out)
                 } catch (error: Exception) {
                     failure.set(error)
                     pictureThread.interrupt()
@@ -229,7 +212,7 @@ internal class ExportRun(
         sound.start()
         try {
             pictures(out)
-            out.endPictures(plan.durationUs)
+            out.endPictures(work.durationUs)
             sound.join()
             failure.get()?.let { throw it }
             out.close()
@@ -245,30 +228,11 @@ internal class ExportRun(
         }
     }
 
-    /** Nothing is drawn or cut, so the export is the recording. */
-    private fun copyWhole(): Boolean {
-        if (!timeline.playsSame(EditTimeline(timeline.sourceDuration))) return false
-        val format = TrackReader.open(sources.screen, VideoTrack.VIDEO)?.use { it.format }
-        return format != null &&
-            project.leavesPictureAlone &&
-            keeps(format) &&
-            file.copy(sources.screen, key) {
-                checkRunning()
-                report(it)
-            }
-    }
-
-    private fun canCopy(): Boolean = keeps(screen.format) && screen.inOrder && plan.copiesPlayWell()
-
-    /** Whether recorded pictures can go into the export as they are. */
-    private fun keeps(format: MediaFormat): Boolean =
-        captions == null &&
-            project.fillsWithRecording &&
-            min(
-                format.getInteger(MediaFormat.KEY_WIDTH),
-                format.getInteger(MediaFormat.KEY_HEIGHT),
-            ) <= quality.shortEdge &&
-            format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
+    private fun copyWhole(): Boolean =
+        file.copy(work.recording, key) {
+            checkRunning()
+            report(it)
+        }
 
     /**
      * Copies the recording's own samples and draws only what differs, and what a cut or a drawn
@@ -276,29 +240,22 @@ internal class ExportRun(
      * gives up if the encoder makes others.
      */
     private fun copy(out: Mp4Output): Boolean {
-        val hidden = project.hidden.onWholeFrames(screen.samples)
-        val parts =
-            plan.parts(project.zoomSegments) { shot ->
-                val time = screen.samples.times[shot.screen] / 1_000_000.0
-                ExportScene.zooms(project.zoomSegments, shot) ||
-                    Hiding.covers(hidden, time, time).isNotEmpty()
-            }
+        val parts = work.parts ?: return false
         val shots = parts.filterIsInstance<DrawnPictures>().flatMap { it.frames }
-        val copied = parts.filterIsInstance<CopiedSamples>().sumOf { it.end - it.first }
-        if (copied == 0) return false
-        work = shots.size * DRAWING + copied
+        steps =
+            shots.size * DRAWING +
+                parts.filterIsInstance<CopiedSamples>().sumOf { it.end - it.first }
         if (shots.isEmpty()) {
             out.startPictures(screen.format)
             copy(parts, out) {}
             return true
         }
-        if (screen.turned != 0) return false
         ExportCanvas().use { canvas ->
             val format = recorderFormat(canvas) ?: return false
             out.startPictures(screen.format)
             val matching = Matching(parameters(screen.format), out)
-            Drawing(canvas, null, shots, Software(), screen.width, screen.height).use { drawing ->
-                copy(parts, out) { drawing.draw(it, format, matching) }
+            Drawing(canvas, shots, format, Software()).use { drawing ->
+                copy(parts, out) { drawing.draw(it, matching) }
             }
         }
         return true
@@ -375,18 +332,6 @@ internal class ExportRun(
     }
 
     private fun draw(software: Software, out: Mp4Output) {
-        val (width, height) =
-            StudioLayout.exportSize(
-                StudioLayout.baseSize(project),
-                quality.longEdge,
-                quality.shortEdge,
-            )
-        val camera = sources.camera?.let(VideoTrack::of)
-        val shots = plan.frames(camera?.let(::cameraTimes), project.zoomSegments, cues())
-        val rate =
-            (shots.size * 1_000_000.0 / plan.durationUs.coerceAtLeast(1)).roundToInt().let {
-                if (it > 45) 60 else 30
-            }
         val sink =
             object : EncodedPictures {
                 override fun started(format: MediaFormat) = out.startPictures(format)
@@ -394,24 +339,22 @@ internal class ExportRun(
                 override fun encoded(data: ByteBuffer, info: MediaCodec.BufferInfo) =
                     out.picture(data, info.presentationTimeUs, info.isSync)
             }
-        val format = PictureFormat(width, height, drawnBitrate(width, height, rate), rate)
-        work = shots.size * DRAWING
+        steps = work.shots.size * DRAWING
         ExportCanvas().use { canvas ->
-            Drawing(canvas, camera, shots, software, width, height).use {
-                it.draw(shots, format, sink)
-            }
+            Drawing(canvas, work.shots, work.format, software).use { it.draw(work.shots, sink) }
         }
     }
 
     /** Draws [shots] a stretch at a time, each compressed on its own. */
     private inner class Drawing(
         private val canvas: ExportCanvas,
-        private val camera: VideoTrack?,
         shots: List<ExportFrame>,
+        private val format: PictureFormat,
         private val software: Software,
-        private val width: Int,
-        private val height: Int,
     ) : Closeable {
+        private val camera = work.camera
+        private val needs = work.needs(shots, format)
+        private var drawn = 0
         private val screenTexture = canvas.externalTexture()
         private val cameraTexture = canvas.externalTexture()
         private val scene =
@@ -419,10 +362,10 @@ internal class ExportRun(
                 context,
                 canvas,
                 project,
-                width,
-                height,
+                format.width,
+                format.height,
                 motionBlur && project.zoomSegments.isNotEmpty(),
-                captions,
+                work.captions,
                 listOfNotNull(HiddenPictures.of(project, screen.samples)),
             )
         private val screenDecoder =
@@ -444,12 +387,13 @@ internal class ExportRun(
                 throw error
             }
 
-        fun draw(shots: List<ExportFrame>, format: PictureFormat, sink: EncodedPictures) =
+        fun draw(shots: List<ExportFrame>, sink: EncodedPictures) =
             PictureEncoder(format, software.encoder, sink).use { encoder ->
-                canvas.attach(encoder.input, width, height)
+                canvas.attach(encoder.input, format.width, format.height)
                 for (shot in shots) {
                     checkRunning()
                     encoder.check()
+                    encoder.aim(needs.bitrate(drawn++))
                     screenDecoder.show(shot.screen)
                     val face =
                         shot.camera?.let { sample ->
@@ -471,26 +415,6 @@ internal class ExportRun(
         }
     }
 
-    private fun cameraTimes(camera: VideoTrack) =
-        CameraTimes(
-            camera.samples,
-            project.recording.cameraOffset,
-            project.recording.cameraDuration,
-        )
-
-    /** When the words on screen change. */
-    private fun cues(): List<Double> =
-        captions
-            ?.pages
-            ?.flatMap { page ->
-                val words =
-                    if (project.captions.style == CaptionStyle.MINIMAL) emptyList()
-                    else page.words.map { it.start }
-                words + page.start + page.end
-            }
-            ?.distinct()
-            .orEmpty()
-
     private companion object {
         const val TAG = "StudioExporter"
         const val REPORT_NS = 100_000_000L
@@ -507,24 +431,3 @@ private fun parameters(format: MediaFormat): List<ByteArray> =
     listOf("csd-0", "csd-1").flatMap { key ->
         format.getByteBuffer(key)?.let { H264.units(it.duplicate().apply { rewind() }) }.orEmpty()
     }
-
-/** What an export that has to be drawn asks its encoder for. */
-internal fun drawnBitrate(width: Int, height: Int, rate: Int = 30): Int =
-    (width * height * rate * 0.14).toInt()
-
-/** The recorder's own settings, now and before, at the frame rates it asks for, likelier first. */
-private fun recordedFormats(screen: VideoTrack): List<PictureFormat> {
-    val seconds = (screen.samples.times.last() - screen.samples.times.first()) / 1_000_000.0
-    val rates = if (screen.samples.size > 45 * seconds) listOf(60, 30) else listOf(30, 60)
-    return rates.flatMap { rate ->
-        PictureFormat.Recorder.entries.map { recorder ->
-            PictureFormat(
-                screen.width,
-                screen.height,
-                VideoFormat.studioBitrate(screen.width, screen.height, rate),
-                rate,
-                recorder,
-            )
-        }
-    }
-}

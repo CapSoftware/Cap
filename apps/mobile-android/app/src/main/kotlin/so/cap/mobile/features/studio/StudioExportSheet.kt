@@ -224,6 +224,7 @@ private fun Shapes(
 @Composable
 internal fun ExportQualityChoice(exports: StudioExportModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    LaunchedEffect(exports.format, exports.project) { exports.measure() }
     CapSegmented(
         ExportQuality.entries,
         exports.quality,
@@ -232,11 +233,11 @@ internal fun ExportQualityChoice(exports: StudioExportModel, modifier: Modifier 
         role = Role.RadioButton,
     ) { quality ->
         val name = stringResource(quality.label)
-        exports.size(quality)?.let {
+        exports.sizes[quality]?.let {
             stringResource(
-                R.string.export_quality_size,
+                if (it.exact) R.string.export_quality_exact_size else R.string.export_quality_size,
                 name,
-                Formatter.formatShortFileSize(context, it),
+                Formatter.formatShortFileSize(context, it.bytes),
             )
         } ?: name
     }
