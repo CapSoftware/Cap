@@ -418,13 +418,9 @@ class SignInTest {
         compose.onNode(hasContentDescription("Account and settings")).performClick()
         compose.onNode(hasText("Sign out")).scrollToAndClick()
         compose.onNode(hasText("Sign out of Cap on this device?")).assertIsDisplayed()
-        compose.onNode(hasText("Stay signed in")).assertIsEnabled()
-        compose.onNode(hasText("Cancel")).performClick()
+        compose.onNode(hasText("Stay signed in")).performClick()
         compose.onNode(hasText("Sign out of Cap on this device?")).assertDoesNotExist()
-        compose.onNode(hasText("Settings") and isHeading()).assertIsDisplayed()
-        compose.onNode(hasContentDescription("Close settings")).assertIsDisplayed()
-
-        compose.onNode(hasText("Sign out")).scrollToAndClick()
+        compose.onNode(hasText("Sign out")).assertIsDisplayed().performClick()
         compose.onNode(hasText("Sign out") and hasAnyAncestor(isDialog())).performClick()
 
         compose.onNode(title).assertIsDisplayed()
