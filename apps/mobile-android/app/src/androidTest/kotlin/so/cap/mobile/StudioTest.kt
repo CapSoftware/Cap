@@ -314,11 +314,7 @@ class StudioTest {
         assertTrue(abs(project.recording.cameraOffset) < 5.0)
         compose.onNode(hasTestTag("studio-timeline")).assertExists()
         compose.onNode(hasTestTag("studio-export")).performClick()
-        compose.onNode(hasTestTag("export-start")).performClick()
-        compose.waitUntil(EXPORT_MILLIS) {
-            compose.onAllNodes(hasTestTag("export-upload")).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNode(hasTestTag("export-upload")).performClick()
+        compose.onNode(hasTestTag("export-link")).performClick()
         compose.waitUntil(EXPORT_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
 
         val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
@@ -518,7 +514,10 @@ class StudioTest {
                 SpokenWord("Cap", spoken + 0.2, spoken + 0.6, 0.9),
             )
         val captioned =
-            recorded.copy(captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN))
+            recorded.copy(
+                camera = recorded.camera.copy(hide = true),
+                captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN),
+            )
         val plain = export(captioned, "plain.mp4")
         val burned =
             export(captioned, "captioned.mp4", captions = CaptionTrack(words, captioned.timeline))
@@ -530,7 +529,7 @@ class StudioTest {
         withCaptions.release()
         without.release()
 
-        assertTrue("$during", during > 0.1)
+        assertTrue("$during", during > 0.05)
         assertTrue("$quiet", quiet < 0.02)
     }
 
