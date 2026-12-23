@@ -188,6 +188,7 @@ private fun Viewer(
             aspect = { aspect.value },
             inPane = inPane,
             hasTimeline = playable?.let { (it.duration ?: 0.0) > 0 } ?: model.expectsVideo,
+            room = rememberConversationRoom(model.knownCap?.title),
             bar = { Box(Modifier.placedWhile { !viewer.isFull }) { bar(viewer) } },
             stage = {
                 CapMediaTheme {

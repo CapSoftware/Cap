@@ -368,18 +368,17 @@ internal fun LoadingDetails(title: String?) {
     Column(
         Modifier.semantics { contentDescription = loading }
             .fillMaxWidth()
-            .padding(horizontal = CapTheme.compactMargin, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = MARGIN, vertical = FEED_TOP)
     ) {
         if (title != null) {
-            Text(title, color = CapTheme.colors.onCanvas, style = CapType.panelHeading)
+            CapTitle(title)
         } else {
-            SkeletonBlock(Modifier.width(240.dp).height(26.dp))
+            SkeletonBlock(Modifier.padding(vertical = 3.dp).width(240.dp).height(26.dp))
         }
-        SkeletonBlock(Modifier.width(160.dp).height(14.dp))
+        SkeletonBlock(Modifier.padding(top = 7.dp).width(160.dp).height(14.dp))
         repeat(3) { row ->
             SkeletonBlock(
-                Modifier.padding(top = if (row == 0) 28.dp else 6.dp)
+                Modifier.padding(top = if (row == 0) 38.dp else 16.dp)
                     .fillMaxWidth(1f - row * 0.18f)
                     .height(14.dp)
             )

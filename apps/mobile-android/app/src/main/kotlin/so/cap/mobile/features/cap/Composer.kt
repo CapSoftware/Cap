@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
@@ -74,7 +75,18 @@ import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 
 private val COMMENT_FIELD_HEIGHT = 56.dp
+private val FIELD_INSET = 16.dp
+private const val LARGE_TEXT = 1.4f
 internal val COMMENT_PADDING = 8.dp
+
+/** The comment box at rest, with an empty field. */
+internal fun Density.composerHeight(): Float =
+    (COMMENT_PADDING * 2).toPx() +
+        maxOf(
+            COMMENT_FIELD_HEIGHT.toPx(),
+            CapType.bodyText.lineHeight.toPx() + (FIELD_INSET * 2).toPx(),
+        ) +
+        if (fontScale >= LARGE_TEXT) CapTheme.touchTarget.toPx() else 0f
 
 @Composable
 internal fun ConversationComposer(
@@ -119,7 +131,7 @@ internal fun CommentComposer(
     val reply = model.replyingTo
     val editing = model.editing
     val answers = reply != null || editing != null
-    val largeText = LocalDensity.current.fontScale >= 1.4f
+    val largeText = LocalDensity.current.fontScale >= LARGE_TEXT
 
     fun reconcilePin() {
         val end = player?.mediaDuration ?: return
@@ -223,8 +235,8 @@ internal fun CommentComposer(
                                 .padding(
                                     start = if (showsPin && !largeText) 4.dp else 18.dp,
                                     end = 8.dp,
-                                    top = 16.dp,
-                                    bottom = 16.dp,
+                                    top = FIELD_INSET,
+                                    bottom = FIELD_INSET,
                                 ),
                             contentAlignment = Alignment.CenterStart,
                         ) {

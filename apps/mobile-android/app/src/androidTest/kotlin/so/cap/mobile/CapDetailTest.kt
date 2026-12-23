@@ -13,6 +13,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -160,6 +162,39 @@ class CapDetailTest {
         compose.onNode(hasContentDescription("Playback options")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Full screen")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Playback position")).assertIsDisplayed()
+    }
+
+    @Test
+    fun aTallVideoLeavesWholeTabsAndTheFirstCommentBeforeAndAfterAReaction() {
+        relay.clip =
+            InstrumentationRegistry.getInstrumentation()
+                .context
+                .assets
+                .open("studio/interior-holds.mp4")
+                .use { it.readBytes() }
+        open("cap://s/cap_london")
+        val route = Route.Cap("cap_london")
+        val player = player(route)
+        await { player.knowsAspect && player.videoAspect < 1f }
+        val model = model(route)
+        val opening = hasText(model.threads.first().root.content)
+        fun place(what: SemanticsMatcher) =
+            compose.onNode(what, useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+        fun tabs(): DpRect {
+            val tabs = place(hasText("Transcript"))
+            val comment = place(opening)
+            assertTrue(tabs.bottom < comment.top)
+            assertTrue(comment.top + 20.dp < place(hasText("Comment")).top)
+            return tabs
+        }
+
+        val before = tabs()
+        assertFalse(model.reactions.any(model::isMine))
+        checkNotNull(scenario).onActivity { model.react("😍", 0.0) }
+        compose.waitForIdle()
+
+        assertTrue(model.reactions.any(model::isMine))
+        assertEquals(before, tabs())
     }
 
     @Test
