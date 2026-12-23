@@ -72,6 +72,7 @@ import so.cap.mobile.features.analytics.AnalyticsScreen
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapDetailScreen
 import so.cap.mobile.features.edit.EditorOutcome
+import so.cap.mobile.features.edit.EditorPoster
 import so.cap.mobile.features.edit.EditorScreen
 import so.cap.mobile.features.home.AddAction
 import so.cap.mobile.features.home.FolderScreen
@@ -474,6 +475,7 @@ fun MainShell(
                         EditorScreen(
                             model = capModels.editor(id, route.title, state),
                             preview = capModels.editorPreview(id),
+                            poster = { capModels.editorCap(id)?.let { EditorPoster(it) } },
                             onFinished = { outcome ->
                                 backStack.remove(route)
                                 val cap =
@@ -484,14 +486,14 @@ fun MainShell(
                                     EditorOutcome.Cancelled -> {}
                                     EditorOutcome.Saved -> {
                                         session.toasts.show(
-                                            "Saving your edit. Your Cap updates in a moment.",
+                                            "Saving your edit. You can leave, it carries on.",
                                             CapIcons.Cut,
                                         )
                                         cap?.let(capModels::newVersion)
                                     }
                                     EditorOutcome.Restored -> {
                                         session.toasts.show(
-                                            "Restoring the original. Your Cap updates in a moment.",
+                                            "Restoring the original. You can leave, it carries on.",
                                             CapIcons.History,
                                         )
                                         cap?.let(capModels::newVersion)
