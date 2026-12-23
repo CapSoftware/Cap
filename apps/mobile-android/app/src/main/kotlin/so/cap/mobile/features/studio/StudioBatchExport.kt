@@ -20,13 +20,14 @@ sealed interface StudioBatchResult {
     data class Failed(val message: Int) : StudioBatchResult
 }
 
-class StudioBatch internal constructor(private val items: List<StudioBatchItem>) {
+class StudioBatch internal constructor(private val items: List<StudioBatchItem>) :
+    StudioExportHandle {
     internal var current: StudioExport? = null
     internal var owner: Job? = null
     internal var running = true
         private set
 
-    fun cancel() {
+    override fun cancel() {
         if (!running) return
         stop()
         current?.cancel()

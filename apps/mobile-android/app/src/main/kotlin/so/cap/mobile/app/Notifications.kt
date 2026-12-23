@@ -46,6 +46,13 @@ class Notifications(private val context: Context) {
                 NotificationManager.IMPORTANCE_LOW,
             )
         )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                EXPORTS,
+                context.getString(R.string.notification_channel_exports),
+                NotificationManager.IMPORTANCE_LOW,
+            )
+        )
     }
 
     fun transcribing(percent: Int?, timeLeft: String?, cancel: PendingIntent): Notification =
@@ -62,6 +69,45 @@ class Notifications(private val context: Context) {
                     )
                     .build()
             )
+            .build()
+
+    fun exporting(percent: Int, timeLeft: String, cancel: PendingIntent): Notification =
+        builder(EXPORTS, context.getString(R.string.export_notification_title), null)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentText(timeLeft)
+            .setOngoing(true)
+            .setProgress(100, percent, percent == 0)
+            .addAction(
+                Notification.Action.Builder(
+                        null as Icon?,
+                        context.getString(R.string.export_cancel_confirm),
+                        cancel,
+                    )
+                    .build()
+            )
+            .also {
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                        Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
+                ) {
+                    it.setRequestPromotedOngoing(true).setShortCriticalText("$percent%")
+                }
+            }
+            .build()
+
+    fun exported(title: String): Notification =
+        builder(EXPORTS, context.getString(R.string.export_notification_done), null)
+            .setSmallIcon(R.drawable.ic_check_circle)
+            .setContentText(title)
+            .setAutoCancel(true)
+            .build()
+
+    fun exportFailed(message: String): Notification =
+        builder(EXPORTS, context.getString(R.string.export_stopped), null)
+            .setSmallIcon(R.drawable.ic_error)
+            .setContentText(message)
+            .setStyle(Notification.BigTextStyle().bigText(message))
+            .setAutoCancel(true)
             .build()
 
     fun recording(
@@ -325,6 +371,7 @@ class Notifications(private val context: Context) {
         const val UPLOADS = "uploads"
         const val RECORDING = "recording"
         const val TRANSCRIPTION = "transcription"
+        const val EXPORTS = "exports"
         const val ID = 1
     }
 }

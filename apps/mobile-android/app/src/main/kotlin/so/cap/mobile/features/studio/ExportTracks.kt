@@ -76,6 +76,11 @@ private constructor(
     val width: Int = if (turned % 180 == 0) across else down
     val height: Int = if (turned % 180 == 0) down else across
 
+    val largestSample: Int =
+        if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE))
+            format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+        else 0
+
     fun reader(): TrackReader =
         TrackReader.open(file, VIDEO) ?: throw IOException("No video in ${file.name}")
 

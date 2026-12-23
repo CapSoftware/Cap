@@ -14,6 +14,7 @@ import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.sin
 import so.cap.kit.StudioRect
+import so.cap.media.VideoFormat
 import so.cap.mobile.features.studio.EncodedPictures
 import so.cap.mobile.features.studio.ExportCanvas
 import so.cap.mobile.features.studio.Mp4Output
@@ -39,13 +40,17 @@ fun solidVideo(
         },
     )
 
-/** The same with a picture for each stretch, made with the encoder settings of an export. */
+/**
+ * The same with a picture for each stretch, compressed as an export or, [asRecorded], as a
+ * recording.
+ */
 fun pictureVideo(
     context: Context,
     name: String,
     width: Int,
     height: Int,
     stretches: List<Pair<Bitmap, Long>>,
+    asRecorded: Boolean = false,
 ): File {
     val file = File(context.cacheDir, "$name.mp4").apply { delete() }
     val out = Mp4Output(FileOutputStream(file))
@@ -57,24 +62,25 @@ fun pictureVideo(
                 out.picture(data, info.presentationTimeUs, info.isSync)
         }
     val whole = StudioRect(0.0, 0.0, width.toDouble(), height.toDouble())
+    val bitrate = VideoFormat.screenBitrate(width, height)
+    val format = PictureFormat(width, height, bitrate, 30, asRecorded = asRecorded)
     var startMs = 0L
     ExportCanvas().use { canvas ->
-        PictureEncoder(PictureFormat(width, height, 4_000_000, 30), softwareOnly = false, sink)
-            .use { encoder ->
-                canvas.attach(encoder.input, width, height)
-                for ((bitmap, millis) in stretches) {
-                    val picture = canvas.upload(bitmap)
-                    for (frame in 0 until millis * 30 / 1_000) {
-                        encoder.check()
-                        canvas.begin()
-                        canvas.draw(picture, whole, opaque = true)
-                        canvas.show(startMs * 1_000 + frame * 1_000_000 / 30)
-                    }
-                    startMs += millis
+        PictureEncoder(format, softwareOnly = false, sink).use { encoder ->
+            canvas.attach(encoder.input, width, height)
+            for ((bitmap, millis) in stretches) {
+                val picture = canvas.upload(bitmap)
+                for (frame in 0 until millis * 30 / 1_000) {
+                    encoder.check()
+                    canvas.begin()
+                    canvas.draw(picture, whole, opaque = true)
+                    canvas.show(startMs * 1_000 + frame * 1_000_000 / 30)
                 }
-                encoder.finish()
-                canvas.detach()
+                startMs += millis
             }
+            encoder.finish()
+            canvas.detach()
+        }
     }
     out.endPictures(startMs * 1_000)
     out.close()

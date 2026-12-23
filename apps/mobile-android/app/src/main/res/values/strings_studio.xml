@@ -114,7 +114,14 @@
     <string name="export_done_copy">Rendered on this phone. Save to gallery to keep a copy.</string>
     <string name="export_share">Share</string>
     <string name="export_save">Save to gallery</string>
-    <string name="export_rendering">Rendering %1$s at %2$s. Keep Cap open.</string>
+    <string name="export_rendering">Rendering %1$s at %2$s. You can leave Cap, it keeps going.</string>
+    <string name="export_notification_title">Exporting your video</string>
+    <string name="export_notification_done">Your video is ready</string>
+    <string name="export_time_unknown">Working out the time left</string>
+    <plurals name="export_time_seconds">
+        <item quantity="one">About %d second left</item>
+        <item quantity="other">About %d seconds left</item>
+    </plurals>
     <string name="export_percent">%1$d%%</string>
     <string name="export_file_done">Done</string>
     <string name="export_file_waiting">Waiting</string>

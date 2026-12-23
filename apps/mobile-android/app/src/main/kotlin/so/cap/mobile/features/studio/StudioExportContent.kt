@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
@@ -39,6 +40,8 @@ data class ExportProgress(
     val files: List<so.cap.kit.SocialAspect?>,
     val index: Int,
     val fraction: Float,
+    /** Seconds left, once that can be told. */
+    val remaining: Long? = null,
 )
 
 enum class ExportQuality(val label: Int, val choice: Int, val longEdge: Int, val shortEdge: Int) {
@@ -206,6 +209,7 @@ fun StudioExportContent(
                             )
                         }
                         EditorProgress(shown, Modifier.testTag("export-progress"))
+                        ExportTimeLeft(progress.remaining)
                         return@PinnedAction
                     }
                     Text(
@@ -227,6 +231,7 @@ fun StudioExportContent(
                         color = CapTheme.colors.onCanvasSecondary,
                     )
                     EditorProgress(shown, Modifier.testTag("export-progress"))
+                    ExportTimeLeft(progress.remaining)
                 }
             }
             StudioExportModel.Stage.DONE ->
@@ -291,6 +296,17 @@ fun StudioExportContent(
                 }
         }
     }
+}
+
+@Composable
+private fun ExportTimeLeft(seconds: Long?) {
+    Text(
+        exportTimeLeft(LocalResources.current, seconds),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("export-time-left"),
+        textAlign = TextAlign.Center,
+        style = CapType.secondary,
+        color = CapTheme.colors.onCanvasSecondary,
+    )
 }
 
 @Composable

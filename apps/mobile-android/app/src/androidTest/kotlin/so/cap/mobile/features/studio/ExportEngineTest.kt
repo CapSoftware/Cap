@@ -1,0 +1,304 @@
+package so.cap.mobile.features.studio
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import androidx.core.graphics.createBitmap
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.kit.BackgroundConfiguration
+import so.cap.kit.EditRange
+import so.cap.kit.StudioProject
+import so.cap.kit.StudioRecording
+import so.cap.kit.StudioTrack
+import so.cap.mobile.CapApplication
+import so.cap.mobile.FreshAppState
+import so.cap.mobile.pictureVideo
+import so.cap.mobile.withTone
+
+/** Exports of a recording whose colour says which half second it is. */
+@RunWith(AndroidJUnit4::class)
+class ExportEngineTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val colours =
+        listOf(
+            Color.RED,
+            Color.GREEN,
+            Color.BLUE,
+            Color.YELLOW,
+            Color.MAGENTA,
+            Color.CYAN,
+            Color.WHITE,
+            Color.DKGRAY,
+        )
+    private lateinit var recording: File
+
+    @Before
+    fun record() {
+        val stretches =
+            (0 until SECONDS * 2).map { half ->
+                createBitmap(360, 800).apply { eraseColor(colours[half % colours.size]) } to 500L
+            }
+        recording =
+            withTone(
+                app,
+                pictureVideo(app, "halves", 360, 800, stretches, asRecorded = true),
+                SECONDS.toDouble(),
+            )
+    }
+
+    @Test
+    fun anUneditedRecordingIsCopiedSampleForSample() {
+        val out = export(project(), "copied")
+
+        assertEquals(samples(recording, "video/"), samples(out, "video/"))
+        assertEquals(samples(recording, "audio/"), samples(out, "audio/"))
+    }
+
+    @Test
+    fun aTrimKeepsTheRecordingsOwnSamplesAndShowsTheRightMoments() {
+        val clips = listOf(EditRange(0.7, 3.2), EditRange(5.1, 7.9))
+        val out = export(project(clips), "trimmed")
+
+        assertEquals(5.3, seconds(out, "video/"), 0.001)
+        assertEquals(5.3, seconds(out, "audio/"), 1024 / 48_000.0)
+        assertMoments(out, clips)
+        val recorded = samples(recording, "video/").map { it.second }.toSet()
+        val kept = samples(out, "video/").count { it.second in recorded }
+        assertTrue("$kept samples kept", kept >= 60)
+    }
+
+    @Test
+    fun aDrawnTrimShowsTheSameMomentsAsACopiedOne() {
+        val clips = listOf(EditRange(0.7, 3.2), EditRange(5.1, 7.9))
+        val drawn = export(project(clips, padding = 4.0), "drawn")
+
+        assertEquals(5.3, seconds(drawn, "video/"), 0.001)
+        assertMoments(drawn, clips)
+    }
+
+    @Test
+    fun clipSpeedChangesTheLengthButNotThePitch() {
+        val clips = listOf(EditRange(0.0, 4.0, 2.0), EditRange(4.0, 5.0, 0.5))
+        val out = export(project(clips), "speeds")
+
+        assertEquals(4.0, seconds(out, "video/"), 0.001)
+        assertEquals(4.0, seconds(out, "audio/"), 1024 / 48_000.0)
+        assertMoments(out, clips)
+        val sound = decode(out)
+        assertEquals(440.0, pitch(sound, 0.3, 1.7), 6.0)
+        assertEquals(440.0, pitch(sound, 2.3, 3.7), 6.0)
+    }
+
+    @Test
+    fun soundStaysWholeOverACutThatLeavesNothingOut() {
+        val out = export(project(listOf(EditRange(0.0, 2.0), EditRange(2.0, 4.0))), "joined")
+        val sound = decode(out)
+
+        assertEquals(440.0, pitch(sound, 1.9, 2.1), 6.0)
+        val joint = (1.98 * RATE).toInt() until (2.02 * RATE).toInt()
+        val steepest = joint.maxOf { abs(sound[it + 1] - sound[it]) }
+        assertTrue("$steepest", steepest < 2 * 8_000 * 2 * Math.PI * 440 / RATE)
+    }
+
+    @Test
+    fun theSameExportIsNotMadeTwice() {
+        val project = project(listOf(EditRange(0.0, 2.0)))
+        val first = export(project, "again")
+        val made = first.lastModified()
+        val node = android.system.Os.stat(first.path).st_ino
+
+        export(project.copy(title = "Renamed"), "again")
+        assertEquals(node, android.system.Os.stat(first.path).st_ino)
+        assertEquals(made, first.lastModified())
+
+        export(project(listOf(EditRange(0.0, 1.0))), "again")
+        assertEquals(1.0, seconds(first, "video/"), 0.001)
+    }
+
+    private fun assertMoments(out: File, clips: List<EditRange>) {
+        MediaMetadataRetriever().use { reader ->
+            reader.setDataSource(out.path)
+            var start = 0.0
+            for (clip in clips) {
+                var at = 0.05
+                while (at < clip.outputDuration - 0.05) {
+                    val source = clip.start + at * clip.speed
+                    val intoHalf = source * 2 % 1
+                    if (intoHalf in 0.2..0.8) {
+                        val expected = colours[(source * 2).toInt() % colours.size]
+                        val frame =
+                            checkNotNull(
+                                reader.getFrameAtTime(
+                                    ((start + at) * 1_000_000).toLong(),
+                                    MediaMetadataRetriever.OPTION_CLOSEST,
+                                )
+                            )
+                        assertNear("${start + at} shows $source", expected, frame)
+                    }
+                    at += 0.11
+                }
+                start += clip.outputDuration
+            }
+        }
+    }
+
+    private fun assertNear(message: String, expected: Int, frame: Bitmap) {
+        val actual = frame.getPixel(frame.width / 2, frame.height / 2)
+        val away =
+            maxOf(
+                abs(Color.red(expected) - Color.red(actual)),
+                abs(Color.green(expected) - Color.green(actual)),
+                abs(Color.blue(expected) - Color.blue(actual)),
+            )
+        assertTrue("$message: ${Integer.toHexString(actual)}", away < 40)
+    }
+
+    private fun project(
+        clips: List<EditRange> = listOf(EditRange(0.0, SECONDS.toDouble())),
+        padding: Double = 0.0,
+    ) =
+        StudioProject(
+            id = "engine",
+            title = "Engine",
+            createdAt = 0,
+            recording = StudioRecording(SECONDS.toDouble(), StudioTrack(360, 800)),
+            clips = clips,
+            background = BackgroundConfiguration(padding = padding),
+        )
+
+    private fun export(project: StudioProject, name: String): File {
+        val out = File(app.cacheDir, "$name.mp4")
+        val result = CompletableDeferred<StudioExportResult>()
+        val scope = MainScope()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            startStudioExport(
+                app,
+                project,
+                recording,
+                null,
+                ExportQuality.FULL_HD,
+                motionBlur = false,
+                captions = null,
+                out,
+                scope,
+                onProgress = {},
+                onFinished = { result.complete(it) },
+            )
+        }
+        assertEquals(StudioExportResult.Done(out), runBlocking { result.await() })
+        scope.cancel()
+        return out
+    }
+
+    private fun <T> open(file: File, kind: String, block: (MediaExtractor, MediaFormat) -> T): T {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.path)
+            val track =
+                (0 until extractor.trackCount).first {
+                    extractor
+                        .getTrackFormat(it)
+                        .getString(MediaFormat.KEY_MIME)
+                        .orEmpty()
+                        .startsWith(kind)
+                }
+            extractor.selectTrack(track)
+            return block(extractor, extractor.getTrackFormat(track))
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private fun samples(file: File, kind: String): List<Pair<Long, Int>> =
+        open(file, kind) { extractor, _ ->
+            val buffer = ByteBuffer.allocate(1 shl 20)
+            generateSequence {
+                if (extractor.sampleTime < 0) null
+                else {
+                    buffer.clear()
+                    buffer.limit(extractor.readSampleData(buffer, 0))
+                    val sample = extractor.sampleTime to buffer.hashCode()
+                    extractor.advance()
+                    sample
+                }
+            }
+                .toList()
+        }
+
+    private fun seconds(file: File, kind: String): Double =
+        open(file, kind) { _, format -> format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0 }
+
+    private fun decode(file: File): ShortArray =
+        open(file, "audio/") { extractor, format ->
+            val codec =
+                MediaCodec.createDecoderByType(checkNotNull(format.getString(MediaFormat.KEY_MIME)))
+            codec.configure(format, null, null, 0)
+            codec.start()
+            val sound = ArrayList<Short>()
+            val info = MediaCodec.BufferInfo()
+            var fed = false
+            while (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0) {
+                val input = if (fed) -1 else codec.dequeueInputBuffer(0)
+                if (input >= 0) {
+                    val size =
+                        extractor.readSampleData(checkNotNull(codec.getInputBuffer(input)), 0)
+                    fed = size < 0
+                    codec.queueInputBuffer(
+                        input,
+                        0,
+                        size.coerceAtLeast(0),
+                        extractor.sampleTime.coerceAtLeast(0),
+                        if (fed) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
+                    )
+                    extractor.advance()
+                }
+                val output = codec.dequeueOutputBuffer(info, 5_000)
+                if (output >= 0) {
+                    val data = checkNotNull(codec.getOutputBuffer(output))
+                    data.position(info.offset).limit(info.offset + info.size)
+                    val shorts = data.order(ByteOrder.nativeOrder()).asShortBuffer()
+                    val channels = codec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    while (shorts.remaining() >= channels) {
+                        sound += shorts.get()
+                        repeat(channels - 1) { shorts.get() }
+                    }
+                    codec.releaseOutputBuffer(output, false)
+                }
+            }
+            codec.release()
+            sound.toShortArray()
+        }
+
+    /** The tone between two moments, from how often it rises through zero. */
+    private fun pitch(sound: ShortArray, from: Double, to: Double): Double {
+        val range = (from * RATE).toInt() until (to * RATE).toInt()
+        val rises = range.count { sound[it] < 0 && sound[it + 1] >= 0 }
+        return rises / (to - from)
+    }
+
+    private companion object {
+        const val SECONDS = 8
+        const val RATE = 48_000
+    }
+}

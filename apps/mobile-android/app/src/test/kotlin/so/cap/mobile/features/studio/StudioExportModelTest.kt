@@ -43,6 +43,23 @@ class StudioExportModelTest {
     }
 
     @Test
+    fun anEditorThatOpensDuringAnExportShowsItAndCanStopIt() {
+        var stopped = false
+        val request =
+            StudioExportRequest(project(), ExportFormat.ALL.aspects, ExportQuality.HD, false)
+        exports.follow(request) { stopped = true }
+        exports.progressed(1, 0.5f, 42)
+
+        assertTrue(exports.isOpen)
+        assertEquals(ExportFormat.ALL, exports.format)
+        assertEquals(ExportQuality.HD, exports.quality)
+        assertEquals(ExportProgress(ExportFormat.ALL.aspects, 1, 0.5f, 42), exports.progress)
+        exports.cancel()
+        assertTrue(stopped)
+        assertEquals(StudioExportModel.Stage.CHOOSING, exports.stage)
+    }
+
+    @Test
     fun finishingKeepsFilesForDoneAndCancelDeletesNothingThereafter() {
         val done = folder.newFile("walkthrough.mp4")
         exports.open()

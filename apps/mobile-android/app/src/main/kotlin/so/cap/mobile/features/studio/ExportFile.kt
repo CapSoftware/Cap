@@ -25,19 +25,25 @@ import kotlin.concurrent.withLock
 @OptIn(UnstableApi::class)
 internal class ExportFile(private val out: File) {
     private val part = File(out.path + ".part")
+    private val made = File(out.path + ".key")
     private var cancelled = false
+
+    /** Whether the file is already there, made from exactly what [key] stands for. */
+    fun holds(key: String): Boolean = out.isFile && made.isFile && made.readText() == key
 
     @Synchronized
     fun open(): Mp4Output {
         if (cancelled) throw CancellationException()
+        made.delete()
         out.delete()
         return Mp4Output(FileOutputStream(part))
     }
 
     @Synchronized
-    fun finish() {
+    fun finish(key: String) {
         if (cancelled) throw CancellationException()
         check(part.renameTo(out)) { "Could not finish ${out.name}" }
+        made.writeText(key)
     }
 
     @Synchronized
@@ -49,6 +55,7 @@ internal class ExportFile(private val out: File) {
     fun cancel() {
         cancelled = true
         part.delete()
+        made.delete()
         out.delete()
     }
 }

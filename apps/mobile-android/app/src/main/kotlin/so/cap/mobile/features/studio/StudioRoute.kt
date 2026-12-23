@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
@@ -46,6 +47,7 @@ import so.cap.kit.SpeechCatalogue
 import so.cap.kit.StudioProject
 import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
+import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
@@ -170,26 +172,25 @@ private fun StudioSession(
     val suggest = { model.suggestZooms(find) }
     LaunchedEffect(Unit) { model.suggestZoomsOnOpen(find) }
     val exports = remember { StudioExportModel(model) { saveToMovies(context, it) } }
-    DisposableEffect(exports) {
-        onDispose { exports.cancel() }
+    val studioExports = remember {
+        (context.applicationContext as CapApplication).services.studioExports
     }
-    val beginExport = {
-        exportFailure = null
-        exports.start { aspects ->
-            val project = model.project
-            startStudioBatch(
-                context,
-                project,
-                projects.screen(initial.id),
-                camera,
-                exports.quality,
-                exports.motionBlur,
-                captionTrack?.takeIf { model.project.captions.enabled },
-                aspects.map { StudioBatchItem(it, projects.export(project, it)) },
-                scope,
-                onProgress = exports::progressed,
-                onFinished = { result ->
-                    when (result) {
+    LifecycleStartEffect(studioExports) {
+        studioExports.watch(initial.id)
+        onStopOrDispose { studioExports.unwatch(initial.id) }
+    }
+    LaunchedEffect(studioExports) {
+        studioExports.state.collect { state ->
+            if (state?.request?.project?.id != initial.id) return@collect
+            when (state) {
+                is StudioExportState.Running -> {
+                    exports.follow(state.request, studioExports::cancel)
+                    exports.progressed(state.index, state.fraction, state.remaining)
+                }
+                is StudioExportState.Finished -> {
+                    exports.follow(state.request, studioExports::cancel)
+                    studioExports.seen()
+                    when (val result = state.result) {
                         is StudioBatchResult.Failed -> {
                             exportFailure = resources.getString(result.message)
                             exports.failed()
@@ -201,7 +202,16 @@ private fun StudioSession(
                         }
                         is StudioBatchResult.Done -> exports.finished(result.files)
                     }
-                },
+                }
+            }
+        }
+    }
+    val beginExport = {
+        exportFailure = null
+        exports.start { aspects ->
+            studioExports.start(
+                StudioExportRequest(model.project, aspects, exports.quality, exports.motionBlur),
+                captionTrack?.takeIf { model.project.captions.enabled },
             )
         }
     }

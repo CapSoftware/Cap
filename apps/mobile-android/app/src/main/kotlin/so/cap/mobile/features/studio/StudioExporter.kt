@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Log
 import java.io.File
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -17,6 +18,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
 import so.cap.kit.CameraTimes
+import so.cap.kit.CapJson
 import so.cap.kit.CaptionStyle
 import so.cap.kit.CaptionTrack
 import so.cap.kit.CopiedClip
@@ -106,6 +108,25 @@ internal class ExportRun(
     private var progress: (Float) -> Unit = {}
     private var reported = 0L
 
+    /** Stands for everything that decides what the file looks like. */
+    private val key by lazy {
+        val parts =
+            listOf(
+                CapJson.json.encodeToString(project.copy(title = "", createdAt = 0)),
+                quality.name,
+                (motionBlur && project.zoomSegments.isNotEmpty()).toString(),
+                captions?.pages.toString(),
+                sources.screen.lastModified().toString(),
+                context.packageManager
+                    .getPackageInfo(context.packageName, 0)
+                    .lastUpdateTime
+                    .toString(),
+            )
+        MessageDigest.getInstance("SHA-256")
+            .digest(parts.joinToString("\n").toByteArray())
+            .toHexString()
+    }
+
     @Volatile
     var cancelled = false
         private set
@@ -148,6 +169,7 @@ internal class ExportRun(
     }
 
     private fun export() {
+        if (file.holds(key)) return
         val screen = VideoTrack.of(sources.screen)
         val plan = ExportPlan(timeline, screen.samples)
         checkRunning()
@@ -193,7 +215,7 @@ internal class ExportRun(
             sound.join()
             failure.get()?.let { throw it }
             out.close()
-            file.finish()
+            file.finish(key)
         } catch (error: Exception) {
             Thread.interrupted()
             out.abandon()
@@ -225,7 +247,7 @@ internal class ExportRun(
         write(plan.durationUs) { out ->
             out.startPictures(screen.format)
             val buffer =
-                ByteBuffer.allocateDirect(max(MINIMUM_SAMPLE, screen.width * screen.height))
+                ByteBuffer.allocateDirect(max(screen.largestSample, screen.width * screen.height))
             var done = 0
             screen.reader().use { reader ->
                 clips.forEachIndexed { index, clip ->
@@ -447,7 +469,6 @@ internal class ExportRun(
         const val TAG = "StudioExporter"
         const val REPORT_NS = 100_000_000L
         const val BITS_PER_PIXEL = 0.14
-        const val MINIMUM_SAMPLE = 1 shl 20
     }
 }
 

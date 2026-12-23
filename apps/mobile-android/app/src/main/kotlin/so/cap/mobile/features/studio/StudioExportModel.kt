@@ -44,7 +44,7 @@ class StudioExportModel(
     var unsaved by mutableStateOf<List<File>>(emptyList())
         private set
 
-    private var running: StudioBatch? = null
+    private var running: StudioExportHandle? = null
     private var saving = false
 
     val outputOpen
@@ -88,7 +88,7 @@ class StudioExportModel(
         unsaved = emptyList()
     }
 
-    fun start(begin: (List<SocialAspect?>) -> StudioBatch) {
+    fun start(begin: (List<SocialAspect?>) -> StudioExportHandle) {
         if (running != null || saving || stage == Stage.EXPORTING) return
         editor.pause()
         files = emptyList()
@@ -98,8 +98,26 @@ class StudioExportModel(
         running = begin(format.aspects)
     }
 
-    fun progressed(index: Int, fraction: Float) {
-        if (stage == Stage.EXPORTING) progress = progress?.copy(index = index, fraction = fraction)
+    /** Shows an export that began before this editor opened. */
+    fun follow(request: StudioExportRequest, handle: StudioExportHandle) {
+        if (stage == Stage.EXPORTING) return
+        quality = request.quality
+        format =
+            request.aspects.singleOrNull().let { single ->
+                if (request.aspects.size > 1) ExportFormat.ALL else ExportFormat.of(single)
+            }
+        motionBlur = request.motionBlur
+        files = emptyList()
+        unsaved = emptyList()
+        progress = ExportProgress(request.aspects, 0, 0f)
+        stage = Stage.EXPORTING
+        running = handle
+        isOpen = true
+    }
+
+    fun progressed(index: Int, fraction: Float, remaining: Long? = null) {
+        if (stage == Stage.EXPORTING)
+            progress = progress?.copy(index = index, fraction = fraction, remaining = remaining)
     }
 
     fun finished(done: List<File>) {
