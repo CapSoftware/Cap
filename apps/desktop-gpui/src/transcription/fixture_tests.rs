@@ -14,7 +14,7 @@ fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/transcription")
 }
 
-fn clip_samples(path: &Path) -> Vec<f32> {
+pub(super) fn clip_samples(path: &Path) -> Vec<f32> {
     let decoded = cap_audio::AudioData::from_file(path).expect("fixture audio decodes");
     let channels = usize::from(decoded.channels());
     let mono: Vec<f32> = decoded
@@ -343,7 +343,7 @@ fn recommended_parakeet_hears_short_studio_recordings() {
         encode(&["-f", "lavfi", "-i", &noise], "2", "system_audio.ogg");
 
         let segments =
-            transcribe_project_first_pass(&project, "best", &model, "en", None, &[duration])
+            transcribe_project_first_pass(&project, &mut "best", &model, "en", None, &[duration])
                 .unwrap_or_else(|error| panic!("{}: {error}", clip.id));
         let words: Vec<CaptionWord> = segments.into_iter().flat_map(|s| s.words).collect();
         let heard: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
