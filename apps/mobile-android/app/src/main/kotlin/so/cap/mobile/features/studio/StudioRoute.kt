@@ -47,6 +47,7 @@ import so.cap.kit.StudioProject
 import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StudioProjects
@@ -106,6 +107,7 @@ private fun StudioSession(
     speechModels: SpeechModels,
     onClose: () -> Unit,
 ) {
+    ContentMark("studio")
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()

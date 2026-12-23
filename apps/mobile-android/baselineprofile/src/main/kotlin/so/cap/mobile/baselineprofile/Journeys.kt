@@ -1,0 +1,132 @@
+package so.cap.mobile.baselineprofile
+
+import android.content.Intent
+import android.graphics.Point
+import android.os.Trace
+import androidx.benchmark.macro.MacrobenchmarkScope
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Direction
+import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
+
+/** The parts of a signed-in session that the benchmarks time and the profiles are recorded from. */
+internal object Journeys {
+    private val arguments = InstrumentationRegistry.getArguments()
+
+    val target: String = arguments.getString("targetAppId") ?: "so.cap.mobile.benchmark"
+
+    private const val CONTENT_TIMEOUT = 15_000L
+
+    const val TAP = "cap:tap"
+
+    fun iterations(default: Int): Int = arguments.getString("capIterations")?.toInt() ?: default
+
+    // Tags come first because they survive a redesign. The words are the fallback.
+    private val library = listOf(By.res("recorder-library"), By.desc("Library"), By.text("Library"))
+    private val list = listOf(By.res("library"), By.scrollable(true))
+    private val firstCap = listOf(By.textStartsWith("Product update:"))
+    private val settings = listOf(By.desc("Settings"), By.descContains("ettings"))
+    private val resume = listOf(By.textStartsWith("Resume"), By.descStartsWith("Resume"))
+
+    private fun mode(id: String, title: String) =
+        listOf(By.res("recorder-dial-label-$id"), By.desc(title), By.text(title))
+
+    val instant = mode("INSTANT", "Instant")
+    val studio = mode("STUDIO", "Studio")
+    val screenshot = mode("SCREENSHOT", "Screenshot")
+
+    fun MacrobenchmarkScope.launchApp() {
+        startActivityAndWait(
+            Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setClassName(target, "so.cap.mobile.MainActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    fun MacrobenchmarkScope.find(selectors: List<BySelector>): UiObject2 {
+        val deadline = System.nanoTime() + CONTENT_TIMEOUT * 1_000_000
+        do {
+            selectors.firstNotNullOfOrNull(device::findObject)?.let {
+                return it
+            }
+            device.waitForIdle()
+        } while (System.nanoTime() < deadline)
+        val shown =
+            device.findObjects(By.pkg(target)).mapNotNull { it.text ?: it.contentDescription }
+        error("None of $selectors is on screen. On screen: $shown")
+    }
+
+    fun MacrobenchmarkScope.tap(selectors: List<BySelector>) {
+        val at: Point = find(selectors).visibleCenter
+        Trace.beginSection(TAP)
+        try {
+            device.click(at.x, at.y)
+        } finally {
+            Trace.endSection()
+        }
+    }
+
+    fun MacrobenchmarkScope.freshHome() {
+        killProcess()
+        launchApp()
+        find(library)
+        device.waitForIdle()
+    }
+
+    fun MacrobenchmarkScope.tapLibrary() = tap(library)
+
+    fun MacrobenchmarkScope.awaitLibrary() {
+        find(firstCap)
+        device.waitForIdle()
+    }
+
+    fun MacrobenchmarkScope.tapFirstCap() = tap(firstCap)
+
+    fun MacrobenchmarkScope.scrollLibrary(downs: Int = 6, ups: Int = 2) {
+        val bounds = find(list).visibleBounds
+        val x = bounds.centerX()
+        val low = bounds.top + bounds.height() * 4 / 5
+        val high = bounds.top + bounds.height() / 5
+        repeat(downs) {
+            device.swipe(x, low, x, high, FLING_STEPS)
+            device.waitForIdle()
+        }
+        repeat(ups) {
+            device.swipe(x, high, x, low, FLING_STEPS)
+            device.waitForIdle()
+        }
+    }
+
+    fun MacrobenchmarkScope.switchModes() {
+        listOf(studio, screenshot, instant).forEach {
+            tap(it)
+            device.waitForIdle()
+        }
+    }
+
+    fun MacrobenchmarkScope.openStudioMode() {
+        tap(studio)
+        find(resume)
+        device.waitForIdle()
+    }
+
+    fun MacrobenchmarkScope.tapResume() = tap(resume)
+
+    fun MacrobenchmarkScope.openSettings() {
+        tap(settings)
+        device.waitForIdle()
+        device.wait(Until.hasObject(By.scrollable(true)), CONTENT_TIMEOUT)
+        device.findObject(By.scrollable(true))?.fling(Direction.DOWN)
+        device.waitForIdle()
+    }
+
+    fun MacrobenchmarkScope.back() {
+        device.pressBack()
+        device.waitForIdle()
+    }
+
+    private const val FLING_STEPS = 8
+}

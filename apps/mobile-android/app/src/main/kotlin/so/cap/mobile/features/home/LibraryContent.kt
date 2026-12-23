@@ -59,6 +59,7 @@ import so.cap.kit.CapFormat
 import so.cap.kit.CapId
 import so.cap.kit.Folder
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.LibrarySort
@@ -101,6 +102,7 @@ internal fun LibraryContent(
     val index =
         remember(library, caps, library.folders, untitled) { LibraryIndex(library, untitled) }
     val rows = remember(index, search) { index.rows(search) }
+    if (rows.count > 0) ContentMark("library")
     val status = library.status
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
