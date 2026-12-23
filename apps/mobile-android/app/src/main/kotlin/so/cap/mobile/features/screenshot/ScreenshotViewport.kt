@@ -75,6 +75,8 @@ class ScreenshotViewport {
         val first = this.stage == Size.Zero || this.content.isEmpty
         val moved = this.content != content || this.margin != margin
         val followed = !first && !moved && value == rest()
+        val place = if (first) 0f else scrolled
+        val middle = (this.stage.height / 2 - value.y) / scale
         this.content = content
         this.margin = margin
         this.stage = stage
@@ -83,7 +85,7 @@ class ScreenshotViewport {
         when {
             first || followed && !typing -> view.snapTo(rest())
             typing || zoomed -> view.snapTo(clamped(value))
-            else -> view.animateTo(rest(), CapMotion.smooth(THRESHOLD))
+            else -> view.animateTo(kept(place, middle), CapMotion.smooth(THRESHOLD))
         }
     }
 
@@ -102,6 +104,15 @@ class ScreenshotViewport {
             )
             // On whole pixels, so fine lines in the picture are as sharp as they can be.
             .let { it.copy(x = round(it.x), y = round(it.y)) }
+    }
+
+    // Cropping or framing a long page halfway down it stays halfway down it.
+    private fun kept(place: Float, middle: Float): ShotView {
+        val rest = rest()
+        if (place <= AT_END || content.height * rest.scale <= stage.height) return rest
+        val y =
+            if (place >= 1 - AT_END) -Float.MAX_VALUE else stage.height / 2 - middle * rest.scale
+        return clamped(rest.copy(y = y)).let { it.copy(y = round(it.y)) }
     }
 
     private fun whole(): Float =
@@ -189,6 +200,7 @@ class ScreenshotViewport {
 
     private companion object {
         const val RIBBON = 0.42f
+        const val AT_END = 0.002f
         const val CLOSEST = 4f
         const val PULL = 0.35f
         const val GLIDE = 0.18f

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
@@ -556,6 +557,8 @@ fun BoxScope.PictureRail(viewport: ScreenshotViewport) {
                 )
             }
             .size(width = 28.dp, height = with(density) { length().toDp() })
+            .systemGestureExclusion()
+            .testTag("screenshot-rail")
             .draggable(
                 rememberDraggableState { moved ->
                     val room = viewport.stage.height - length()
