@@ -65,7 +65,8 @@ object UploadActions {
                 .putExtra(EXTRA_CAP_ID, capId)
                 .putExtra(EXTRA_TITLE, title)
                 .putExtra(EXTRA_LINK, shareUrl)
-                .putExtra(EXTRA_KIND, kind?.name),
+                .putExtra(EXTRA_KIND, kind?.name)
+                .setIdentifier(kind?.name),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 

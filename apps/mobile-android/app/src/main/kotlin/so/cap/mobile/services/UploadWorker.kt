@@ -119,6 +119,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         }
         forget(capId)
         finish(record, record.liveState(LivePhase.Done, 1.0))
+        services.refreshLatestCaps()
         return Result.success()
     }
 

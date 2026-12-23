@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.os.Build
 import androidx.core.net.toUri
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import so.cap.kit.CapId
@@ -26,6 +27,10 @@ class Notifications(
     val art: NoticeArt = NoticeArt(context.cacheDir.resolve("notices")),
 ) {
     private val manager = context.getSystemService(NotificationManager::class.java)
+
+    @Volatile
+    var upload: Notification? = null
+        private set
 
     init {
         manager.createNotificationChannel(
@@ -337,7 +342,7 @@ class Notifications(
         val determinate = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
         val waiting = state.phase == LivePhase.Waiting
         builder.setOngoing(true)
-        state.artKey?.let(art::of)?.let(builder::setLargeIcon)
+        state.artKey?.let(art::of)?.let { builder.setLargeIcon(it.top(1f)) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
@@ -381,9 +386,11 @@ class Notifications(
 
     private fun Notification.Builder.illustrated(picture: Bitmap?): Notification.Builder {
         if (picture == null) return this
-        return setLargeIcon(picture)
+        return setLargeIcon(picture.top(1f))
             .setStyle(
-                Notification.BigPictureStyle().bigPicture(picture).bigLargeIcon(null as Bitmap?)
+                Notification.BigPictureStyle()
+                    .bigPicture(picture.top(2f))
+                    .bigLargeIcon(null as Bitmap?)
             )
     }
 
@@ -395,12 +402,16 @@ class Notifications(
     }
 
     fun post(id: Int, notification: Notification) {
+        if (id == CAPTURE) upload = notification.takeIf { it.channelId == UPLOADS }
         if (canPost) manager.notify(id, notification)
     }
 
     fun cancel(tag: String) = manager.cancel(tag, ID)
 
-    fun cancel(id: Int) = manager.cancel(id)
+    fun cancel(id: Int) {
+        if (id == CAPTURE) upload = null
+        manager.cancel(id)
+    }
 
     private val canPost: Boolean
         get() =
@@ -444,4 +455,9 @@ class Notifications(
 
         fun uploadId(capId: String): Int = capId.hashCode()
     }
+}
+
+private fun Bitmap.top(shape: Float): Bitmap {
+    val most = (width / shape).roundToInt()
+    return if (height <= most) this else Bitmap.createBitmap(this, 0, 0, width, most)
 }
