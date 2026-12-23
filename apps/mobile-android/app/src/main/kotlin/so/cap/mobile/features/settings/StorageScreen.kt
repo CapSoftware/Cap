@@ -34,6 +34,7 @@ import so.cap.mobile.app.StorageUse
 import so.cap.mobile.app.StoredProject
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
@@ -152,19 +153,13 @@ internal fun StorageContent(
         Projects(use, onOpenProject) { deleting = it }
     }
     deleting?.let { project ->
-        SettingsSheet(
-            stringResource(R.string.storage_project_delete_title),
-            { deleting = null },
-        ) {
-            SettingsNote(
-                stringResource(R.string.storage_project_delete_detail, projectTitle(project))
-            )
-            SettingsSheetActions(
-                keep = stringResource(R.string.storage_project_keep),
-                act = stringResource(R.string.storage_project_delete),
-                onAct = { onDeleteProject(project) },
-            )
-        }
+        CapConfirm(
+            title = stringResource(R.string.storage_project_delete_title),
+            body = stringResource(R.string.storage_project_delete_detail, projectTitle(project)),
+            act = stringResource(R.string.storage_project_delete),
+            onAct = { onDeleteProject(project) },
+            onDismiss = { deleting = null },
+        )
     }
 }
 
