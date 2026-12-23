@@ -424,6 +424,7 @@ fn pack_tap2(axis: &AxisSamples) -> Vec<Tap2> {
         .collect()
 }
 
+#[cfg(any(not(target_arch = "aarch64"), test))]
 #[inline(always)]
 fn quantize_channel(value: f32) -> u8 {
     // Doubling is exact. Truncate to half steps before rounding up so the
@@ -458,6 +459,20 @@ fn copy_region(
     copied
 }
 
+const TRIANGLE_MIN_PARALLEL_PIXELS: usize = 256 * 1024;
+const MAX_TRIANGLE_THREADS: usize = 8;
+
+struct TrianglePass<'a> {
+    src: &'a [u8],
+    stride: usize,
+    x_offset: usize,
+    y0: u32,
+    row_bytes: usize,
+    vertical_weights: &'a AxisSamples,
+    horizontal_weights: &'a AxisSamples,
+    packed: Option<&'a [Tap2]>,
+}
+
 // image::imageops::resize with FilterType::Triangle samples vertically into
 // f32, then horizontally, and rounds only when the horizontal pass stores.
 // Doing those passes in the other order, or rounding the intermediate, changes bytes.
@@ -480,38 +495,110 @@ fn resize_triangle(
     let vertical_weights = triangle_axis(height, new_height);
     let horizontal_weights = triangle_axis(width, new_width);
     let row_bytes = width as usize * 4;
-    let mut vertical = vec![0f32; row_bytes];
     let packed = (horizontal_weights.max_taps <= 2).then(|| pack_tap2(&horizontal_weights));
     let out_row = new_width as usize * 4;
-    let mut out = vec![0u8; out_row * new_height as usize];
-    for out_y in 0..new_height as usize {
-        let tap_count = vertical_weights.count[out_y] as usize;
-        let weight_at = vertical_weights.offset[out_y];
-        let src_y0 = vertical_weights.start[out_y];
-        let weights = &vertical_weights.weights[weight_at..weight_at + tap_count];
-        for (tap, &weight) in weights.iter().enumerate() {
-            let src_y = src_y0 + tap as u32;
-            let start = (y0 + src_y) as usize * stride + x0 as usize * 4;
-            accumulate_row(
-                &mut vertical,
-                &src[start..start + row_bytes],
-                weight,
-                tap == 0,
-            );
-        }
-        let dst = &mut out[out_y * out_row..(out_y + 1) * out_row];
-        if let Some(packed) = &packed {
-            sample_horizontal_tap2(&vertical, dst, packed);
-        } else {
-            sample_horizontal_general(&vertical, dst, &horizontal_weights);
-        }
+    let total_rows = new_height as usize;
+    let mut out = vec![0u8; out_row * total_rows];
+
+    let work_pixels = (width as usize * height as usize).max(new_width as usize * total_rows);
+    let threads = if work_pixels >= TRIANGLE_MIN_PARALLEL_PIXELS && total_rows >= 16 {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(MAX_TRIANGLE_THREADS)
+            .min(total_rows / 8)
+    } else {
+        1
+    };
+
+    let pass = TrianglePass {
+        src,
+        stride,
+        x_offset: x0 as usize * 4,
+        y0,
+        row_bytes,
+        vertical_weights: &vertical_weights,
+        horizontal_weights: &horizontal_weights,
+        packed: packed.as_deref(),
+    };
+
+    if threads <= 1 {
+        resize_triangle_rows(&pass, 0, &mut out, out_row);
+    } else {
+        let rows_per_strip = total_rows.div_ceil(threads);
+        let strip_bytes = rows_per_strip * out_row;
+        let pass_ref = &pass;
+        std::thread::scope(|scope| {
+            for (strip_idx, strip_out) in out.chunks_mut(strip_bytes).enumerate() {
+                let first_y = strip_idx * rows_per_strip;
+                scope.spawn(move || {
+                    resize_triangle_rows(pass_ref, first_y, strip_out, out_row);
+                });
+            }
+        });
     }
     out
 }
 
-// Separate from resize setup so the SAXPY vectorizes on its own.
+fn resize_triangle_rows(pass: &TrianglePass<'_>, first_y: usize, out: &mut [u8], out_row: usize) {
+    let mut vertical = vec![0f32; pass.row_bytes + 4];
+    for (local_y, dst) in out.chunks_exact_mut(out_row).enumerate() {
+        let out_y = first_y + local_y;
+        let tap_count = pass.vertical_weights.count[out_y] as usize;
+        let weight_at = pass.vertical_weights.offset[out_y];
+        let src_y0 = pass.vertical_weights.start[out_y];
+        let weights = &pass.vertical_weights.weights[weight_at..weight_at + tap_count];
+        let row_slice = |tap: usize| {
+            let start = (pass.y0 + src_y0 + tap as u32) as usize * pass.stride + pass.x_offset;
+            &pass.src[start..start + pass.row_bytes]
+        };
+
+        let dst_vert = &mut vertical[..pass.row_bytes];
+        let mut tap = 0;
+        if weights.len() >= 4 {
+            accumulate_rows_4(
+                dst_vert,
+                [row_slice(0), row_slice(1), row_slice(2), row_slice(3)],
+                [weights[0], weights[1], weights[2], weights[3]],
+            );
+            tap = 4;
+        } else if weights.len() >= 2 {
+            accumulate_rows_2(dst_vert, row_slice(0), weights[0], row_slice(1), weights[1]);
+            tap = 2;
+        } else if let Some(&w0) = weights.first() {
+            accumulate_row(dst_vert, row_slice(0), w0, true);
+            tap = 1;
+        }
+        while tap + 2 <= weights.len() {
+            accumulate_rows_add_2(
+                dst_vert,
+                row_slice(tap),
+                weights[tap],
+                row_slice(tap + 1),
+                weights[tap + 1],
+            );
+            tap += 2;
+        }
+        if tap < weights.len() {
+            accumulate_row(dst_vert, row_slice(tap), weights[tap], false);
+        }
+
+        if let Some(packed) = pass.packed {
+            vertical.copy_within(pass.row_bytes - 4..pass.row_bytes, pass.row_bytes);
+            sample_horizontal_tap2(&vertical, dst, packed);
+        } else {
+            sample_horizontal_general(&vertical[..pass.row_bytes], dst, pass.horizontal_weights);
+        }
+    }
+}
+
 #[inline(never)]
 fn accumulate_row(dst: &mut [f32], src: &[u8], weight: f32, replace: bool) {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        accumulate_row_neon(dst, src, weight, replace);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
     if replace {
         for (slot, &pixel) in dst.iter_mut().zip(src) {
             *slot = f32::from(pixel) * weight;
@@ -524,49 +611,382 @@ fn accumulate_row(dst: &mut [f32], src: &[u8], weight: f32, replace: bool) {
 }
 
 #[inline(never)]
+fn accumulate_rows_2(dst: &mut [f32], src0: &[u8], w0: f32, src1: &[u8], w1: f32) {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        accumulate_rows_2_neon(dst, src0, w0, src1, w1);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for ((slot, &p0), &p1) in dst.iter_mut().zip(src0).zip(src1) {
+        *slot = f32::from(p0) * w0 + f32::from(p1) * w1;
+    }
+}
+
+#[inline(never)]
+fn accumulate_rows_add_2(dst: &mut [f32], src0: &[u8], w0: f32, src1: &[u8], w1: f32) {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        accumulate_rows_add_2_neon(dst, src0, w0, src1, w1);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for ((slot, &p0), &p1) in dst.iter_mut().zip(src0).zip(src1) {
+        *slot = (*slot + f32::from(p0) * w0) + f32::from(p1) * w1;
+    }
+}
+
+#[inline(never)]
+fn accumulate_rows_4(dst: &mut [f32], srcs: [&[u8]; 4], weights: [f32; 4]) {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        accumulate_rows_4_neon(dst, srcs, weights);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for ((((slot, &p0), &p1), &p2), &p3) in dst
+        .iter_mut()
+        .zip(srcs[0])
+        .zip(srcs[1])
+        .zip(srcs[2])
+        .zip(srcs[3])
+    {
+        *slot = ((f32::from(p0) * weights[0] + f32::from(p1) * weights[1])
+            + f32::from(p2) * weights[2])
+            + f32::from(p3) * weights[3];
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn u8x16_to_f32x4x4(
+    v: std::arch::aarch64::uint8x16_t,
+) -> [std::arch::aarch64::float32x4_t; 4] {
+    use std::arch::aarch64::*;
+    unsafe {
+        let lo16 = vmovl_u8(vget_low_u8(v));
+        let hi16 = vmovl_high_u8(v);
+        [
+            vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo16))),
+            vcvtq_f32_u32(vmovl_high_u16(lo16)),
+            vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi16))),
+            vcvtq_f32_u32(vmovl_high_u16(hi16)),
+        ]
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn accumulate_row_neon(dst: &mut [f32], src: &[u8], weight: f32, replace: bool) {
+    use std::arch::aarch64::*;
+    let len = dst.len().min(src.len());
+    let mut i = 0;
+    let dst_ptr = dst.as_mut_ptr();
+    let src_ptr = src.as_ptr();
+    unsafe {
+        let w = vdupq_n_f32(weight);
+        if replace {
+            while i + 16 <= len {
+                let f = u8x16_to_f32x4x4(vld1q_u8(src_ptr.add(i)));
+                vst1q_f32(dst_ptr.add(i), vmulq_f32(f[0], w));
+                vst1q_f32(dst_ptr.add(i + 4), vmulq_f32(f[1], w));
+                vst1q_f32(dst_ptr.add(i + 8), vmulq_f32(f[2], w));
+                vst1q_f32(dst_ptr.add(i + 12), vmulq_f32(f[3], w));
+                i += 16;
+            }
+            while i < len {
+                *dst_ptr.add(i) = f32::from(*src_ptr.add(i)) * weight;
+                i += 1;
+            }
+        } else {
+            while i + 16 <= len {
+                let f = u8x16_to_f32x4x4(vld1q_u8(src_ptr.add(i)));
+                vst1q_f32(
+                    dst_ptr.add(i),
+                    vaddq_f32(vld1q_f32(dst_ptr.add(i)), vmulq_f32(f[0], w)),
+                );
+                vst1q_f32(
+                    dst_ptr.add(i + 4),
+                    vaddq_f32(vld1q_f32(dst_ptr.add(i + 4)), vmulq_f32(f[1], w)),
+                );
+                vst1q_f32(
+                    dst_ptr.add(i + 8),
+                    vaddq_f32(vld1q_f32(dst_ptr.add(i + 8)), vmulq_f32(f[2], w)),
+                );
+                vst1q_f32(
+                    dst_ptr.add(i + 12),
+                    vaddq_f32(vld1q_f32(dst_ptr.add(i + 12)), vmulq_f32(f[3], w)),
+                );
+                i += 16;
+            }
+            while i < len {
+                *dst_ptr.add(i) += f32::from(*src_ptr.add(i)) * weight;
+                i += 1;
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn accumulate_rows_2_neon(dst: &mut [f32], src0: &[u8], w0: f32, src1: &[u8], w1: f32) {
+    use std::arch::aarch64::*;
+    let len = dst.len().min(src0.len()).min(src1.len());
+    let mut i = 0;
+    let dst_ptr = dst.as_mut_ptr();
+    let s0 = src0.as_ptr();
+    let s1 = src1.as_ptr();
+    unsafe {
+        let vw0 = vdupq_n_f32(w0);
+        let vw1 = vdupq_n_f32(w1);
+        while i + 16 <= len {
+            let f0 = u8x16_to_f32x4x4(vld1q_u8(s0.add(i)));
+            let f1 = u8x16_to_f32x4x4(vld1q_u8(s1.add(i)));
+            for k in 0..4 {
+                let sum = vaddq_f32(vmulq_f32(f0[k], vw0), vmulq_f32(f1[k], vw1));
+                vst1q_f32(dst_ptr.add(i + k * 4), sum);
+            }
+            i += 16;
+        }
+        while i < len {
+            *dst_ptr.add(i) = f32::from(*s0.add(i)) * w0 + f32::from(*s1.add(i)) * w1;
+            i += 1;
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn accumulate_rows_add_2_neon(dst: &mut [f32], src0: &[u8], w0: f32, src1: &[u8], w1: f32) {
+    use std::arch::aarch64::*;
+    let len = dst.len().min(src0.len()).min(src1.len());
+    let mut i = 0;
+    let dst_ptr = dst.as_mut_ptr();
+    let s0 = src0.as_ptr();
+    let s1 = src1.as_ptr();
+    unsafe {
+        let vw0 = vdupq_n_f32(w0);
+        let vw1 = vdupq_n_f32(w1);
+        while i + 16 <= len {
+            let f0 = u8x16_to_f32x4x4(vld1q_u8(s0.add(i)));
+            let f1 = u8x16_to_f32x4x4(vld1q_u8(s1.add(i)));
+            for k in 0..4 {
+                let d = vld1q_f32(dst_ptr.add(i + k * 4));
+                let sum = vaddq_f32(vaddq_f32(d, vmulq_f32(f0[k], vw0)), vmulq_f32(f1[k], vw1));
+                vst1q_f32(dst_ptr.add(i + k * 4), sum);
+            }
+            i += 16;
+        }
+        while i < len {
+            let d = *dst_ptr.add(i);
+            *dst_ptr.add(i) = (d + f32::from(*s0.add(i)) * w0) + f32::from(*s1.add(i)) * w1;
+            i += 1;
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn accumulate_rows_4_neon(dst: &mut [f32], srcs: [&[u8]; 4], weights: [f32; 4]) {
+    use std::arch::aarch64::*;
+    let len = dst
+        .len()
+        .min(srcs[0].len())
+        .min(srcs[1].len())
+        .min(srcs[2].len())
+        .min(srcs[3].len());
+    let mut i = 0;
+    let dst_ptr = dst.as_mut_ptr();
+    let s0 = srcs[0].as_ptr();
+    let s1 = srcs[1].as_ptr();
+    let s2 = srcs[2].as_ptr();
+    let s3 = srcs[3].as_ptr();
+    let [w0, w1, w2, w3] = weights;
+    unsafe {
+        let vw0 = vdupq_n_f32(w0);
+        let vw1 = vdupq_n_f32(w1);
+        let vw2 = vdupq_n_f32(w2);
+        let vw3 = vdupq_n_f32(w3);
+        while i + 16 <= len {
+            let f0 = u8x16_to_f32x4x4(vld1q_u8(s0.add(i)));
+            let f1 = u8x16_to_f32x4x4(vld1q_u8(s1.add(i)));
+            let f2 = u8x16_to_f32x4x4(vld1q_u8(s2.add(i)));
+            let f3 = u8x16_to_f32x4x4(vld1q_u8(s3.add(i)));
+            for k in 0..4 {
+                let s01 = vaddq_f32(vmulq_f32(f0[k], vw0), vmulq_f32(f1[k], vw1));
+                let s012 = vaddq_f32(s01, vmulq_f32(f2[k], vw2));
+                let s0123 = vaddq_f32(s012, vmulq_f32(f3[k], vw3));
+                vst1q_f32(dst_ptr.add(i + k * 4), s0123);
+            }
+            i += 16;
+        }
+        while i < len {
+            *dst_ptr.add(i) = ((f32::from(*s0.add(i)) * w0 + f32::from(*s1.add(i)) * w1)
+                + f32::from(*s2.add(i)) * w2)
+                + f32::from(*s3.add(i)) * w3;
+            i += 1;
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn quantize_f32x4_neon(
+    v: std::arch::aarch64::float32x4_t,
+    max_half: std::arch::aarch64::uint32x4_t,
+    ones: std::arch::aarch64::uint32x4_t,
+) -> std::arch::aarch64::uint32x4_t {
+    use std::arch::aarch64::*;
+    unsafe {
+        let half = vminq_u32(vcvtq_u32_f32(vaddq_f32(v, v)), max_half);
+        vshrq_n_u32::<1>(vaddq_u32(half, ones))
+    }
+}
+
+#[inline(never)]
 fn sample_horizontal_tap2(src_row: &[f32], dst_row: &mut [u8], taps: &[Tap2]) {
-    let (src, _) = src_row.as_chunks::<4>();
-    let (dst, _) = dst_row.as_chunks_mut::<4>();
-    for (dst, tap) in dst.iter_mut().zip(taps) {
-        let i = tap.start as usize;
-        let left = &src[i];
-        let right = &src[(i + 1).min(src.len() - 1)];
-        *dst = [
-            quantize_channel(left[0] * tap.w0 + right[0] * tap.w1),
-            quantize_channel(left[1] * tap.w0 + right[1] * tap.w1),
-            quantize_channel(left[2] * tap.w0 + right[2] * tap.w1),
-            quantize_channel(left[3] * tap.w0 + right[3] * tap.w1),
-        ];
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        sample_horizontal_tap2_neon(src_row, dst_row, taps);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let (src, _) = src_row.as_chunks::<4>();
+        let (dst, _) = dst_row.as_chunks_mut::<4>();
+        for (dst, tap) in dst.iter_mut().zip(taps) {
+            let i = tap.start as usize;
+            let left = &src[i];
+            let right = &src[i + 1];
+            *dst = [
+                quantize_channel(left[0] * tap.w0 + right[0] * tap.w1),
+                quantize_channel(left[1] * tap.w0 + right[1] * tap.w1),
+                quantize_channel(left[2] * tap.w0 + right[2] * tap.w1),
+                quantize_channel(left[3] * tap.w0 + right[3] * tap.w1),
+            ];
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn sample_horizontal_tap2_neon(src_row: &[f32], dst_row: &mut [u8], taps: &[Tap2]) {
+    use std::arch::aarch64::*;
+    debug_assert_eq!(dst_row.len(), taps.len() * 4);
+    let src = src_row.as_ptr();
+    let dst = dst_row.as_mut_ptr();
+    let len = taps.len();
+    let mut out_x = 0;
+    unsafe {
+        let max_half = vdupq_n_u32(2 * 255);
+        let ones = vdupq_n_u32(1);
+        while out_x + 4 <= len {
+            let t0 = &*taps.as_ptr().add(out_x);
+            let t1 = &*taps.as_ptr().add(out_x + 1);
+            let t2 = &*taps.as_ptr().add(out_x + 2);
+            let t3 = &*taps.as_ptr().add(out_x + 3);
+
+            let p0 = src.add(t0.start as usize * 4);
+            let v0 = vaddq_f32(
+                vmulq_n_f32(vld1q_f32(p0), t0.w0),
+                vmulq_n_f32(vld1q_f32(p0.add(4)), t0.w1),
+            );
+            let p1 = src.add(t1.start as usize * 4);
+            let v1 = vaddq_f32(
+                vmulq_n_f32(vld1q_f32(p1), t1.w0),
+                vmulq_n_f32(vld1q_f32(p1.add(4)), t1.w1),
+            );
+            let p2 = src.add(t2.start as usize * 4);
+            let v2 = vaddq_f32(
+                vmulq_n_f32(vld1q_f32(p2), t2.w0),
+                vmulq_n_f32(vld1q_f32(p2.add(4)), t2.w1),
+            );
+            let p3 = src.add(t3.start as usize * 4);
+            let v3 = vaddq_f32(
+                vmulq_n_f32(vld1q_f32(p3), t3.w0),
+                vmulq_n_f32(vld1q_f32(p3.add(4)), t3.w1),
+            );
+
+            let q0 = quantize_f32x4_neon(v0, max_half, ones);
+            let q1 = quantize_f32x4_neon(v1, max_half, ones);
+            let q2 = quantize_f32x4_neon(v2, max_half, ones);
+            let q3 = quantize_f32x4_neon(v3, max_half, ones);
+
+            let u01 = vcombine_u16(vmovn_u32(q0), vmovn_u32(q1));
+            let u23 = vcombine_u16(vmovn_u32(q2), vmovn_u32(q3));
+            let bytes = vcombine_u8(vmovn_u16(u01), vmovn_u16(u23));
+            vst1q_u8(dst.add(out_x * 4), bytes);
+            out_x += 4;
+        }
+        while out_x < len {
+            let t = &*taps.as_ptr().add(out_x);
+            let p = src.add(t.start as usize * 4);
+            let v = vaddq_f32(
+                vmulq_n_f32(vld1q_f32(p), t.w0),
+                vmulq_n_f32(vld1q_f32(p.add(4)), t.w1),
+            );
+            let q = quantize_f32x4_neon(v, max_half, ones);
+            let u16s = vmovn_u32(q);
+            let u8s = vmovn_u16(vcombine_u16(u16s, u16s));
+            let packed = vget_lane_u32::<0>(vreinterpret_u32_u8(u8s));
+            std::ptr::copy_nonoverlapping(packed.to_ne_bytes().as_ptr(), dst.add(out_x * 4), 4);
+            out_x += 1;
+        }
     }
 }
 
 #[inline(never)]
 fn sample_horizontal_general(src_row: &[f32], dst_row: &mut [u8], axis: &AxisSamples) {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        sample_horizontal_general_neon(src_row, dst_row, axis);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        debug_assert_eq!(dst_row.len(), axis.start.len() * 4);
+        let src = src_row.as_ptr();
+        let dst = dst_row.as_mut_ptr();
+        let weights = axis.weights.as_ptr();
+        for out_x in 0..axis.start.len() {
+            let tap_count = axis.count[out_x] as usize;
+            let weight_at = axis.offset[out_x];
+            let src_x0 = axis.start[out_x] as usize;
+            let mut acc = [0.0f32; 4];
+            unsafe {
+                for tap in 0..tap_count {
+                    let weight = *weights.add(weight_at + tap);
+                    let pixel = src.add((src_x0 + tap) * 4);
+                    acc[0] += (*pixel) * weight;
+                    acc[1] += (*pixel.add(1)) * weight;
+                    acc[2] += (*pixel.add(2)) * weight;
+                    acc[3] += (*pixel.add(3)) * weight;
+                }
+                let out = dst.add(out_x * 4);
+                *out = quantize_channel(acc[0]);
+                *out.add(1) = quantize_channel(acc[1]);
+                *out.add(2) = quantize_channel(acc[2]);
+                *out.add(3) = quantize_channel(acc[3]);
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn sample_horizontal_general_neon(src_row: &[f32], dst_row: &mut [u8], axis: &AxisSamples) {
+    use std::arch::aarch64::*;
     debug_assert_eq!(dst_row.len(), axis.start.len() * 4);
     let src = src_row.as_ptr();
     let dst = dst_row.as_mut_ptr();
     let weights = axis.weights.as_ptr();
-    for out_x in 0..axis.start.len() {
-        let tap_count = axis.count[out_x] as usize;
-        let weight_at = axis.offset[out_x];
-        let src_x0 = axis.start[out_x] as usize;
-        let mut acc = [0.0f32; 4];
-        // SAFETY: triangle_axis keeps src_x0 + tap inside the row, weight_at + tap
-        // inside `weights`, and out_x inside dst_row.
-        unsafe {
+    unsafe {
+        let max_half = vdupq_n_u32(2 * 255);
+        let ones = vdupq_n_u32(1);
+        for out_x in 0..axis.start.len() {
+            let tap_count = axis.count[out_x] as usize;
+            let weight_at = axis.offset[out_x];
+            let src_x0 = axis.start[out_x] as usize;
+            let mut acc = vdupq_n_f32(0.0);
             for tap in 0..tap_count {
                 let weight = *weights.add(weight_at + tap);
-                let pixel = src.add((src_x0 + tap) * 4);
-                acc[0] += (*pixel) * weight;
-                acc[1] += (*pixel.add(1)) * weight;
-                acc[2] += (*pixel.add(2)) * weight;
-                acc[3] += (*pixel.add(3)) * weight;
+                let pixel = vld1q_f32(src.add((src_x0 + tap) * 4));
+                acc = vaddq_f32(acc, vmulq_n_f32(pixel, weight));
             }
-            let out = dst.add(out_x * 4);
-            *out = quantize_channel(acc[0]);
-            *out.add(1) = quantize_channel(acc[1]);
-            *out.add(2) = quantize_channel(acc[2]);
-            *out.add(3) = quantize_channel(acc[3]);
+            let q = quantize_f32x4_neon(acc, max_half, ones);
+            let u16s = vmovn_u32(q);
+            let u8s = vmovn_u16(vcombine_u16(u16s, u16s));
+            let packed = vget_lane_u32::<0>(vreinterpret_u32_u8(u8s));
+            std::ptr::copy_nonoverlapping(packed.to_ne_bytes().as_ptr(), dst.add(out_x * 4), 4);
         }
     }
 }
@@ -1844,6 +2264,55 @@ mod tests {
         }
         for value in values {
             assert_eq!(quantize_channel(value), expected(value), "{value:?}");
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn quantize_f32x4_neon_matches_scalar() {
+        use std::arch::aarch64::*;
+        let mut values = vec![f32::NAN, f32::NEG_INFINITY, f32::INFINITY, -0.0, 0.0];
+        for n in 0..255 {
+            let half = n as f32 + 0.5;
+            values.extend([half.next_down(), half, half.next_up()]);
+        }
+        for n in 0..=255 {
+            let integer = n as f32;
+            values.extend([integer.next_down(), integer, integer.next_up()]);
+        }
+        values.extend([-1000.0, -1.5, -0.5, -0.1, 255.5, 256.0, 1000.0]);
+        while values.len() % 4 != 0 {
+            values.push(0.0);
+        }
+        unsafe {
+            let max_half = vdupq_n_u32(2 * 255);
+            let ones = vdupq_n_u32(1);
+            for chunk in values.as_chunks::<4>().0 {
+                let v = vld1q_f32(chunk.as_ptr());
+                let q = quantize_f32x4_neon(v, max_half, ones);
+                let mut lanes = [0u32; 4];
+                vst1q_u32(lanes.as_mut_ptr(), q);
+                for (i, &val) in chunk.iter().enumerate() {
+                    assert_eq!(lanes[i] as u8, quantize_channel(val), "{val:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blur_parallel_and_subrect_matches_image_triangle() {
+        let (frame_width, frame_height) = (1037u32, 531u32);
+        let rgba: Vec<u8> = (0..frame_width * frame_height * 4)
+            .map(|i| (i.wrapping_mul(37).wrapping_add(i >> 7) % 251) as u8)
+            .collect();
+        for region in [(0, 0, 640, 500), (11, 17, 1025, 513)] {
+            for level in [3.0, 8.0, 16.0, 40.0] {
+                let actual =
+                    mask_filter(&rgba, frame_width, frame_height, region, false, level).unwrap();
+                let expected = reference_blur(&rgba, frame_width, region, level);
+                assert_eq!(actual.dimensions(), (region.2, region.3));
+                assert_eq!(actual.into_raw(), expected, "{region:?} at {level}");
+            }
         }
     }
 
