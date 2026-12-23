@@ -70,7 +70,7 @@ class ScreenshotOutput(
     val onShare: () -> Unit,
     val onSave: () -> Unit,
     val onUpload: () -> Unit,
-    val fitsJpeg: Boolean = true,
+    val fitsJpeg: () -> Boolean = { true },
     val busy: Boolean = false,
 )
 
@@ -234,14 +234,15 @@ private fun More(model: ScreenshotEditorModel, output: ScreenshotOutput) {
                 icon = CapIcons.Download,
             )
             CapMenuDivider()
-            val format = if (output.fitsJpeg) model.taste.format else ImageFormat.PNG
+            val fitsJpeg = output.fitsJpeg()
+            val format = if (fitsJpeg) model.taste.format else ImageFormat.PNG
             CapMenuItem(
                 stringResource(R.string.screenshot_format_png),
                 { close { model.remember(ImageFormat.PNG) } },
                 detail = stringResource(R.string.screenshot_format_png_detail),
                 selected = format == ImageFormat.PNG,
             )
-            if (output.fitsJpeg)
+            if (fitsJpeg)
                 CapMenuItem(
                     stringResource(R.string.screenshot_format_jpeg),
                     { close { model.remember(ImageFormat.JPEG) } },

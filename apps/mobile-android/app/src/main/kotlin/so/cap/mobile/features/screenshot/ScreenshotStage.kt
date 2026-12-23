@@ -71,10 +71,15 @@ fun ScreenshotStage(
         remember(cropping) {
             derivedStateOf { if (cropping) model.project.uncropped() else model.project }
         }
-    val settled by remember(cropping) { derivedStateOf { shown.below(model.active) } }
-    val wallpaper = remember(settled.background.source) { settled.wallpaper(context) }
-    val under = remember(settled, wallpaper) { ScreenshotScene(settled, images, wallpaper, text) }
-    val content = under.content
+    val still by remember(cropping) { derivedStateOf { shown.around(model.active) } }
+    val wallpaper = remember(still.background.source) { still.wallpaper(context) }
+    val around = remember(still, wallpaper) { ScreenshotScene(still, images, wallpaper, text) }
+    val content = around.content
+    fun DrawScope.drawHeld(hidden: String?) {
+        val id = model.active ?: return
+        val scene = ScreenshotScene(shown, images, null, text)
+        drawShot(viewport, scene) { with(scene) { drawLive(id, hidden) } }
+    }
 
     model.onFeel = { feel ->
         when (feel) {
@@ -121,14 +126,15 @@ fun ScreenshotStage(
                 compositingStrategy = CompositingStrategy.Offscreen
             }
         ) {
-            drawShot(viewport, under) { seen ->
-                with(under) { drawAll(seen, finished = model.active == null) }
-            }
+            drawShot(viewport, around) { seen -> with(around) { drawBelow(seen, model.active) } }
         }
-        Canvas(Modifier.fillMaxSize()) {
-            val id = model.active ?: return@Canvas
-            val over = ScreenshotScene(shown, images, null, text)
-            drawShot(viewport, over) { with(over) { drawFrom(id, model.editingText) } }
+        Canvas(Modifier.fillMaxSize()) { drawHeld(model.editingText) }
+        Canvas(
+            Modifier.fillMaxSize().graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+        ) {
+            drawShot(viewport, around) { with(around) { drawAbove(model.active) } }
         }
         if (cropping) CropOverlay(model, viewport) else SelectionOverlay(model, viewport)
         if (edited != null) WordsField(model, edited, viewport)
@@ -136,10 +142,9 @@ fun ScreenshotStage(
         PictureRail(viewport)
         if (!cropping) MarkBubble(model, viewport)
         Loupe(hand, model, viewport) {
-            drawShot(viewport, under) { seen -> with(under) { drawAll(seen) } }
-            val id = model.active ?: return@Loupe
-            val over = ScreenshotScene(shown, images, null, text)
-            drawShot(viewport, over) { with(over) { drawFrom(id, null) } }
+            drawShot(viewport, around) { seen -> with(around) { drawBelow(seen, model.active) } }
+            drawHeld(null)
+            drawShot(viewport, around) { with(around) { drawAbove(model.active) } }
         }
     }
 }

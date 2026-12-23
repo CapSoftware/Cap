@@ -1,5 +1,6 @@
 package so.cap.mobile.features.screenshot
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -106,6 +107,10 @@ class ScreenshotEditorModel(
     val project: ScreenshotProject
         get() = draft ?: history.current
 
+    /** The project without the change a finger is still making. */
+    val finished: ScreenshotProject
+        get() = history.current
+
     var taste by mutableStateOf(taste)
         private set
 
@@ -148,12 +153,12 @@ class ScreenshotEditorModel(
     val busy: Boolean
         get() = gesture != null
 
-    val leaving: Boolean
-        get() {
-            val held = gesture as? Gesture.Moving ?: return false
-            val mark = project.annotations.firstOrNull { it.id == held.id } ?: return false
-            return !project.visible.contains(mark.centre)
-        }
+    // These are derived so that a moving finger wakes only what it changes.
+    val leaving: Boolean by derivedStateOf {
+        val held = gesture as? Gesture.Moving
+        val mark = held?.let { project.annotations.firstOrNull { mark -> mark.id == it.id } }
+        mark != null && !project.visible.contains(mark.centre)
+    }
 
     // The finger is placing one exact point, so a closer look at it helps.
     val aiming: Boolean
@@ -173,25 +178,18 @@ class ScreenshotEditorModel(
                 else -> false
             }
 
-    val kind: MarkKind?
-        get() = selectedAnnotation?.kind ?: taste.kind(tool)
+    val kind: MarkKind? by derivedStateOf { selectedAnnotation?.kind ?: this.taste.kind(tool) }
 
-    val colour: Rgb
-        get() {
-            val mark = selectedAnnotation
-            if (mark != null) return mark.strokeColor
-            return taste.colour(kind?.type ?: AnnotationType.ARROW)
-        }
+    val colour: Rgb by derivedStateOf {
+        selectedAnnotation?.strokeColor ?: this.taste.colour(kind?.type ?: AnnotationType.ARROW)
+    }
 
-    val size: Double?
-        get() {
-            val group = kind?.type?.size ?: return null
-            val mark = selectedAnnotation ?: return taste.size(group)
-            return group.place(
-                if (group == MarkSize.ZOOM) mark.zoom else mark.strokeWidth,
-                unit,
-            )
+    val size: Double? by derivedStateOf {
+        kind?.type?.size?.let { group ->
+            val mark = selectedAnnotation ?: return@let this.taste.size(group)
+            group.place(if (group == MarkSize.ZOOM) mark.zoom else mark.strokeWidth, unit)
         }
+    }
 
     fun choose(tool: Tool) {
         finishText()

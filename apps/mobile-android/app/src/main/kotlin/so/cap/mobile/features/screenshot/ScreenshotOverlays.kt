@@ -167,10 +167,10 @@ private fun ScreenshotViewport.space(mark: Annotation): Rect {
 
 @Composable
 fun MarkBubble(model: ScreenshotEditorModel, viewport: ScreenshotViewport) {
-    val mark = model.selectedAnnotation
+    val mark = if (model.busy) null else model.selectedAnnotation
     var last by remember { mutableStateOf<Annotation?>(null) }
     if (mark != null) last = mark
-    val shown = mark != null && !model.busy && model.editingText == null
+    val shown = mark != null && model.editingText == null
     AnimatedVisibility(
         shown,
         Modifier.layout { measurable, constraints ->
@@ -408,7 +408,8 @@ fun MarkNodes(
     content: Rect,
     hidden: Boolean,
 ) {
-    val marks = if (hidden) emptyList() else model.project.annotations
+    val finished = model.finished
+    val marks = if (hidden) emptyList() else finished.annotations
     val kind = model.taste.kind(model.tool)
     val name = kind?.let { stringResource(it.label).lowercase() }
     val actions: List<Pair<String, () -> Unit>> =
@@ -435,7 +436,7 @@ fun MarkNodes(
                     customActions = actions.map { (label, act) -> action(label, act) }
                 }
             )
-            for (mark in marks) key(mark.id) { MarkNode(model, mark) }
+            for (mark in marks) key(mark.id) { MarkNode(model, mark, finished.step(mark.id)) }
         }
     ) { measurables, constraints ->
         val scale = viewport.scale
@@ -475,27 +476,26 @@ fun MarkNodes(
 }
 
 @Composable
-private fun MarkNode(model: ScreenshotEditorModel, mark: Annotation) {
+private fun MarkNode(model: ScreenshotEditorModel, mark: Annotation, step: Int) {
     val name = stringResource(mark.kind.label)
     val lower = name.lowercase()
     val described =
         when (mark.type) {
             AnnotationType.TEXT ->
                 stringResource(R.string.screenshot_mark_text, mark.text.orEmpty())
-            AnnotationType.STEP ->
-                stringResource(R.string.screenshot_mark_step, model.project.step(mark.id))
+            AnnotationType.STEP -> stringResource(R.string.screenshot_mark_step, step)
             else -> name
         }
-    val step = model.unit * NUDGE
+    val far = model.unit * NUDGE
     val actions =
         listOf(
             stringResource(R.string.screenshot_action_edit).takeIf {
                 mark.type == AnnotationType.TEXT
             } to { model.edit(mark.id) },
-            stringResource(R.string.screenshot_action_left) to { model.nudge(mark.id, -step, 0.0) },
-            stringResource(R.string.screenshot_action_right) to { model.nudge(mark.id, step, 0.0) },
-            stringResource(R.string.screenshot_action_up) to { model.nudge(mark.id, 0.0, -step) },
-            stringResource(R.string.screenshot_action_down) to { model.nudge(mark.id, 0.0, step) },
+            stringResource(R.string.screenshot_action_left) to { model.nudge(mark.id, -far, 0.0) },
+            stringResource(R.string.screenshot_action_right) to { model.nudge(mark.id, far, 0.0) },
+            stringResource(R.string.screenshot_action_up) to { model.nudge(mark.id, 0.0, -far) },
+            stringResource(R.string.screenshot_action_down) to { model.nudge(mark.id, 0.0, far) },
             stringResource(R.string.screenshot_action_bigger) to { model.grow(mark.id, 1.25) },
             stringResource(R.string.screenshot_action_smaller) to { model.grow(mark.id, 0.8) },
             stringResource(R.string.screenshot_duplicate, lower) to { model.duplicate(mark.id) },

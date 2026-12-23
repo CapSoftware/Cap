@@ -228,10 +228,9 @@ private fun ScreenshotSession(
                         )
                     }
                 },
-                fitsJpeg =
-                    remember(model.project.visible, model.project.background) {
-                        ScreenshotExport(context, model.project, opened.images, null).fitsJpeg
-                    },
+                fitsJpeg = {
+                    ScreenshotExport(context, model.project, opened.images, null).fitsJpeg
+                },
                 busy = waiting,
             ),
     )

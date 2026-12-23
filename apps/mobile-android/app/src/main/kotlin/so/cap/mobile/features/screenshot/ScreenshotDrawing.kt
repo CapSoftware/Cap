@@ -96,18 +96,26 @@ class ScreenshotScene(
             size,
         )
 
-    fun DrawScope.drawAll(seen: Rect, finished: Boolean = true) {
+    fun DrawScope.drawAll(seen: Rect) {
+        drawBelow(seen, null)
+        drawHole()
+    }
+
+    fun DrawScope.drawBelow(seen: Rect, id: String?) {
         drawBackdrop()
         onCard {
             drawPicture(seen)
-            drawMarks(order)
+            drawMarks(order.subList(0, order.live(id).first))
         }
-        if (finished) drawHole()
     }
 
-    fun DrawScope.drawFrom(id: String, hidden: String?) {
-        val start = order.firstLive(id)
-        onCard { drawMarks(order.subList(start, order.size).filter { it.id != hidden }) }
+    fun DrawScope.drawLive(id: String, hidden: String?) = onCard {
+        drawMarks(order.slice(order.live(id)).filter { it.id != hidden })
+    }
+
+    fun DrawScope.drawAbove(id: String?) {
+        val rest = order.subList(order.live(id).last + 1, order.size)
+        if (rest.isNotEmpty()) onCard { drawMarks(rest) }
         drawHole()
     }
 
@@ -320,20 +328,32 @@ class ScreenshotScene(
     }
 }
 
-// Marks below the one in hand change only when something is finished, so they stay drawn while a
-// finger moves. All spotlights share one shade and move together.
-private fun List<Annotation>.firstLive(id: String): Int {
+// What has to be drawn again when the mark in hand moves. All spotlights share one shade, and a
+// magnifier shows the covers below it.
+private fun List<Annotation>.live(id: String?): IntRange {
     val index = indexOfFirst { it.id == id }
-    if (index < 0) return size
-    return if (get(index).type == AnnotationType.SPOTLIGHT)
-        indexOfFirst { it.type == AnnotationType.SPOTLIGHT }
-    else index
+    if (index < 0) return size until size
+    return when (get(index).type) {
+        AnnotationType.SPOTLIGHT ->
+            indexOfFirst { it.type == AnnotationType.SPOTLIGHT }..indexOfLast {
+                    it.type == AnnotationType.SPOTLIGHT
+                }
+        AnnotationType.MASK -> index..lastIndex
+        else -> index..index
+    }
 }
 
-fun ScreenshotProject.below(id: String?): ScreenshotProject {
-    id ?: return this
+// Equal for as long as only the mark in hand changes, so everything around it stays drawn.
+fun ScreenshotProject.around(id: String?): ScreenshotProject {
     val order = drawingOrder
-    return copy(annotations = order.subList(0, order.firstLive(id)))
+    val live = order.live(id).mapTo(HashSet()) { order[it].id }
+    if (live.isEmpty()) return this
+    return copy(
+        annotations =
+            annotations.map {
+                if (it.id in live) Annotation(it.id, it.type, 0.0, 0.0, 0.0, 0.0) else it
+            }
+    )
 }
 
 fun ScreenshotRect.toRect(): Rect =
