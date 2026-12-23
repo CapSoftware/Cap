@@ -183,10 +183,10 @@ mod benchmark {
             "aac"
         };
         assert_eq!(
-            file.encoder().codec_name().as_deref(),
+            file.codec_name(),
             Some(expected),
             "requested {expected} but the encoder opened {:?} (its init fell back)",
-            file.encoder().codec_name()
+            file.codec_name()
         );
         for (index, chunk) in mono.chunks(FRAME_SAMPLES).enumerate() {
             let mut frame = frame::Audio::new(

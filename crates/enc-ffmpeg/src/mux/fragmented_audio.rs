@@ -6,6 +6,17 @@ use super::write_behind::{AUDIO_BUDGET_BYTES, MuxSink, MuxTarget};
 use crate::audio::aac::{AACEncoder, AACEncoderError};
 
 pub struct FragmentedAudioFile {
+    file: Placement,
+    codec_name: Option<String>,
+}
+
+enum Placement {
+    Caller(Box<AudioFile>),
+    #[cfg(windows)]
+    Pinned(media_foundation::PinnedFile),
+}
+
+struct AudioFile {
     encoder: AACEncoder,
     output: MuxSink<AudioOutput>,
     finished: bool,
@@ -78,9 +89,16 @@ fn configure_fragmentation(output: &mut format::context::Output) -> Result<(), f
     }
 }
 
+type EncoderInit = dyn FnOnce(AudioInfo, &mut format::context::Output) -> Result<AACEncoder, AACEncoderError>
+    + Send;
+
 impl FragmentedAudioFile {
     pub fn init(output_path: PathBuf, audio_config: AudioInfo) -> Result<Self, InitError> {
-        Self::init_inner(output_path, audio_config, AACEncoder::init_for_recording)
+        Self::open(
+            output_path,
+            audio_config,
+            Box::new(AACEncoder::init_for_recording),
+        )
     }
 
     #[doc(hidden)]
@@ -89,18 +107,94 @@ impl FragmentedAudioFile {
         audio_config: AudioInfo,
         prefer_platform_encoder: bool,
     ) -> Result<Self, InitError> {
-        Self::init_inner(output_path, audio_config, |config, output| {
-            AACEncoder::init_for_recording_with(prefer_platform_encoder, config, output)
-        })
+        Self::open(
+            output_path,
+            audio_config,
+            Box::new(move |config, output| {
+                AACEncoder::init_for_recording_with(prefer_platform_encoder, config, output)
+            }),
+        )
     }
 
-    fn init_inner(
+    fn open(
+        output_path: PathBuf,
+        audio_config: AudioInfo,
+        encoder_init: Box<EncoderInit>,
+    ) -> Result<Self, InitError> {
+        #[cfg(windows)]
+        return media_foundation::open(output_path, audio_config, encoder_init);
+        #[cfg(not(windows))]
+        AudioFile::init(output_path, audio_config, encoder_init)
+            .map(|file| Self::on_caller(Box::new(file)))
+    }
+
+    fn on_caller(file: Box<AudioFile>) -> Self {
+        Self {
+            codec_name: file.encoder.codec_name(),
+            file: Placement::Caller(file),
+        }
+    }
+
+    fn with<R: Send + 'static>(
+        &mut self,
+        job: impl FnOnce(&mut AudioFile) -> R + Send + 'static,
+    ) -> Option<R> {
+        match &mut self.file {
+            Placement::Caller(file) => Some(job(file)),
+            #[cfg(windows)]
+            Placement::Pinned(file) => file.run(job),
+        }
+    }
+
+    /// Hands encoded packets to a dedicated writer thread so a stalled
+    /// output volume no longer blocks the caller (an async runtime worker in
+    /// the recording pipeline). Bytes on disk and their order are unchanged.
+    pub fn enable_write_behind(&mut self) -> std::io::Result<()> {
+        self.with(AudioFile::enable_write_behind)
+            .unwrap_or_else(|| Err(std::io::Error::other("audio encoder thread exited")))
+    }
+
+    pub fn codec_name(&self) -> Option<&str> {
+        self.codec_name.as_deref()
+    }
+
+    pub fn queue_frame(
+        &mut self,
+        frame: frame::Audio,
+        timestamp: Duration,
+    ) -> Result<(), ffmpeg::Error> {
+        self.with(move |file| file.queue_frame(frame, timestamp))
+            .unwrap_or(Err(ffmpeg::Error::Bug))
+    }
+
+    pub fn is_write_behind(&self) -> bool {
+        match &self.file {
+            Placement::Caller(file) => file.output.is_write_behind(),
+            #[cfg(windows)]
+            Placement::Pinned(file) => file
+                .run(|file| file.output.is_write_behind())
+                .unwrap_or(false),
+        }
+    }
+
+    pub fn finish(&mut self) -> Result<Result<(), ffmpeg::Error>, FinishError> {
+        self.finish_with_timestamp(Duration::ZERO)
+    }
+
+    pub fn finish_with_timestamp(
+        &mut self,
+        timestamp: Duration,
+    ) -> Result<Result<(), ffmpeg::Error>, FinishError> {
+        self.with(move |file| file.finish_with_timestamp(timestamp))
+            .unwrap_or(Err(FinishError::WriteTrailerFailed(ffmpeg::Error::Bug)))
+    }
+}
+
+impl AudioFile {
+    fn init(
         mut output_path: PathBuf,
         audio_config: AudioInfo,
-        encoder_init: impl FnOnce(
-            AudioInfo,
-            &mut format::context::Output,
-        ) -> Result<AACEncoder, AACEncoderError>,
+        encoder_init: Box<EncoderInit>,
     ) -> Result<Self, InitError> {
         output_path.set_extension("m4a");
 
@@ -124,18 +218,11 @@ impl FragmentedAudioFile {
         })
     }
 
-    /// Hands encoded packets to a dedicated writer thread so a stalled
-    /// output volume no longer blocks the caller (an async runtime worker in
-    /// the recording pipeline). Bytes on disk and their order are unchanged.
-    pub fn enable_write_behind(&mut self) -> std::io::Result<()> {
+    fn enable_write_behind(&mut self) -> std::io::Result<()> {
         self.output.enable_write_behind("audio", AUDIO_BUDGET_BYTES)
     }
 
-    pub fn encoder(&self) -> &AACEncoder {
-        &self.encoder
-    }
-
-    pub fn queue_frame(
+    fn queue_frame(
         &mut self,
         frame: frame::Audio,
         timestamp: Duration,
@@ -148,15 +235,7 @@ impl FragmentedAudioFile {
             .send_frame_to(frame, timestamp, &mut self.output)
     }
 
-    pub fn is_write_behind(&self) -> bool {
-        self.output.is_write_behind()
-    }
-
-    pub fn finish(&mut self) -> Result<Result<(), ffmpeg::Error>, FinishError> {
-        self.finish_with_timestamp(Duration::ZERO)
-    }
-
-    pub fn finish_with_timestamp(
+    fn finish_with_timestamp(
         &mut self,
         _: Duration,
     ) -> Result<Result<(), ffmpeg::Error>, FinishError> {
@@ -193,9 +272,119 @@ fn finish_result(
     Ok(flush_result)
 }
 
-impl Drop for FragmentedAudioFile {
+impl Drop for AudioFile {
     fn drop(&mut self) {
         let _ = self.finish_with_timestamp(Duration::ZERO);
+    }
+}
+
+/// FFmpeg's `aac_mf` initializes COM on the thread that opens it and
+/// uninitializes it on the thread that closes it, and the recording pipeline
+/// opens, feeds and finishes a file from different threads. A file using it
+/// therefore lives on one thread of its own, in a multithreaded apartment,
+/// from open to drop.
+#[cfg(windows)]
+mod media_foundation {
+    use super::*;
+    use std::{sync::mpsc, thread::JoinHandle};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
+    type Job = Box<dyn FnOnce(&mut AudioFile) + Send>;
+
+    pub(super) struct PinnedFile {
+        jobs: Option<mpsc::Sender<Job>>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    enum Opened {
+        Pinned,
+        HandedBack(Box<AudioFile>),
+    }
+
+    struct Apartment;
+
+    impl Apartment {
+        fn enter() -> Option<Self> {
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+                .is_ok()
+                .then_some(Self)
+        }
+    }
+
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    pub(super) fn open(
+        output_path: PathBuf,
+        audio_config: AudioInfo,
+        encoder_init: Box<EncoderInit>,
+    ) -> Result<FragmentedAudioFile, InitError> {
+        let (opened_tx, opened_rx) = mpsc::sync_channel(1);
+        let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
+        let thread = std::thread::Builder::new()
+            .name("aac-mf-encoder".into())
+            .spawn(move || {
+                let _apartment = Apartment::enter();
+                let mut file = match AudioFile::init(output_path, audio_config, encoder_init) {
+                    Ok(file) if file.encoder.codec_name().as_deref() == Some("aac_mf") => file,
+                    opened => {
+                        let _ =
+                            opened_tx.send(opened.map(|file| Opened::HandedBack(Box::new(file))));
+                        return;
+                    }
+                };
+                let _ = opened_tx.send(Ok(Opened::Pinned));
+                for job in jobs_rx {
+                    job(&mut file);
+                }
+            })?;
+
+        let opened = opened_rx.recv();
+        if let Ok(Ok(Opened::Pinned)) = opened {
+            return Ok(FragmentedAudioFile {
+                file: Placement::Pinned(PinnedFile {
+                    jobs: Some(jobs_tx),
+                    thread: Some(thread),
+                }),
+                codec_name: Some("aac_mf".to_owned()),
+            });
+        }
+        let _ = thread.join();
+        match opened {
+            Ok(Ok(Opened::HandedBack(file))) => Ok(FragmentedAudioFile::on_caller(file)),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(Opened::Pinned)) | Err(_) => Err(InitError::FFmpeg(ffmpeg::Error::Bug)),
+        }
+    }
+
+    impl PinnedFile {
+        pub(super) fn run<R: Send + 'static>(
+            &self,
+            job: impl FnOnce(&mut AudioFile) -> R + Send + 'static,
+        ) -> Option<R> {
+            let (result_tx, result_rx) = mpsc::sync_channel(1);
+            self.jobs
+                .as_ref()?
+                .send(Box::new(move |file| {
+                    let _ = result_tx.send(job(file));
+                }))
+                .ok()?;
+            result_rx.recv().ok()
+        }
+    }
+
+    impl Drop for PinnedFile {
+        fn drop(&mut self) {
+            self.jobs.take();
+            if let Some(thread) = self.thread.take()
+                && thread.join().is_err()
+            {
+                tracing::error!("Media Foundation AAC encoder thread panicked");
+            }
+        }
     }
 }
 
@@ -294,7 +483,7 @@ mod publication_tests {
         let mut behind = FragmentedAudioFile::init(behind_path.clone(), info).unwrap();
         behind.enable_write_behind().unwrap();
         queue_tone(&mut behind, 300);
-        behind.output.drain();
+        behind.with(|file| file.output.drain()).unwrap();
         let mut input = format::input(&behind_path).unwrap();
         assert!(input.packets().next().is_some());
         drop(input);
@@ -386,14 +575,16 @@ mod publication_tests {
     }
 
     fn set_output_error(output: &mut FragmentedAudioFile) {
-        unsafe {
-            let context = output.output.with_target(|output| output.0.as_mut_ptr());
-            assert!(!(*context).pb.is_null());
-            (*(*context).pb).error = ffmpeg::Error::Other {
-                errno: ffmpeg::error::EIO,
-            }
-            .into();
-        }
+        output
+            .with(|file| unsafe {
+                let context = file.output.with_target(|output| output.0.as_mut_ptr());
+                assert!(!(*context).pb.is_null());
+                (*(*context).pb).error = ffmpeg::Error::Other {
+                    errno: ffmpeg::error::EIO,
+                }
+                .into();
+            })
+            .unwrap();
     }
 
     #[test]
@@ -477,14 +668,14 @@ mod recording_encoder_tests {
         )
         .unwrap();
         assert_eq!(
-            file.encoder().codec_name().as_deref(),
+            file.codec_name(),
             Some(if prefer_platform_encoder {
                 PLATFORM_AAC
             } else {
                 "aac"
             }),
             "requested the platform encoder={prefer_platform_encoder}, but opened {:?}",
-            file.encoder().codec_name()
+            file.codec_name()
         );
 
         for &(start, len) in send_ranges {
@@ -534,14 +725,14 @@ mod recording_encoder_tests {
         )
         .unwrap();
         assert_eq!(
-            file.encoder().codec_name().as_deref(),
+            file.codec_name(),
             Some(if prefer_platform_encoder {
                 PLATFORM_AAC
             } else {
                 "aac"
             }),
             "requested the platform encoder={prefer_platform_encoder}, but opened {:?}",
-            file.encoder().codec_name()
+            file.codec_name()
         );
 
         let mut position = 0;
@@ -726,7 +917,7 @@ mod recording_encoder_tests {
         let directory = tempfile::tempdir().unwrap();
         let info = AudioInfo::new_raw(Sample::F32(Type::Packed), RATE, 1);
         let file = FragmentedAudioFile::init(directory.path().join("audio.m4a"), info).unwrap();
-        assert_eq!(file.encoder().codec_name().as_deref(), Some(PLATFORM_AAC));
+        assert_eq!(file.codec_name(), Some(PLATFORM_AAC));
     }
 
     #[cfg(target_os = "macos")]
@@ -738,6 +929,68 @@ mod recording_encoder_tests {
         assert!(
             bytes < 64 * 1024,
             "10s of stereo silence took {bytes} bytes"
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod media_foundation_thread_tests {
+    use super::*;
+    use ffmpeg::format::{Sample, sample::Type};
+    use windows::Win32::System::Com::{
+        APTTYPE, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA, COINIT_MULTITHREADED,
+        CoGetApartmentType, CoInitializeEx, CoUninitialize,
+    };
+
+    fn com_initialized() -> bool {
+        let mut kind = APTTYPE::default();
+        let mut qualifier = APTTYPEQUALIFIER::default();
+        unsafe { CoGetApartmentType(&mut kind, &mut qualifier) }.is_ok()
+            && qualifier != APTTYPEQUALIFIER_IMPLICIT_MTA
+    }
+
+    #[test]
+    fn media_foundation_aac_leaves_the_com_state_of_calling_threads_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("audio.m4a");
+        let info = AudioInfo::new_raw(Sample::F32(Type::Packed), 48_000, 1);
+
+        let (file, opener_has_com) = std::thread::spawn(move || {
+            let file = FragmentedAudioFile::init_with_encoder_preference(path, info, true).unwrap();
+            (file, com_initialized())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(file.codec_name(), Some("aac_mf"));
+        assert!(
+            !opener_has_com,
+            "opening the encoder left COM initialized on the opening thread"
+        );
+
+        let finisher_kept_com = std::thread::spawn(move || {
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+                .ok()
+                .unwrap();
+            let mut file = file;
+            for index in 0..50 {
+                let mut frame =
+                    frame::Audio::new(Sample::F32(Type::Packed), 960, info.channel_layout());
+                frame.set_rate(48_000);
+                frame.data_mut(0).fill(0);
+                file.queue_frame(frame, Duration::from_millis(20 * index))
+                    .unwrap();
+            }
+            file.finish().unwrap().unwrap();
+            drop(file);
+            let kept = com_initialized();
+            unsafe { CoUninitialize() };
+            kept
+        })
+        .join()
+        .unwrap();
+        assert!(
+            finisher_kept_com,
+            "closing the encoder uninitialized COM on the closing thread"
         );
     }
 }
