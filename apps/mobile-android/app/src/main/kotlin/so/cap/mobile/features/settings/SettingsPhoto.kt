@@ -37,6 +37,7 @@ import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.pictureEdge
 
 @Composable
 internal fun SettingsPhoto(
@@ -76,13 +77,14 @@ internal fun SettingsPhoto(
             ) {
                 Box(Modifier.graphicsLayer { alpha = strength }) {
                     preview()
-                    if (local != null)
+                    if (local != null) {
+                        val shape = if (round) CircleShape else RoundedCornerShape(ICON_PERCENT)
                         Image(
                             local,
                             null,
-                            Modifier.matchParentSize()
-                                .clip(if (round) CircleShape else RoundedCornerShape(ICON_PERCENT)),
+                            Modifier.matchParentSize().clip(shape).pictureEdge(shape),
                         )
+                    }
                 }
                 Text(label, color = CapTheme.colors.link, style = CapType.control)
             }
