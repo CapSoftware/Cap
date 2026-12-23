@@ -29,6 +29,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -37,10 +39,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.launch
+import so.cap.kit.BubbleLayout
 import so.cap.kit.BubbleSpot
+import so.cap.kit.OverlayArea
 import so.cap.kit.OverlaySide
 import so.cap.mobile.R
+import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
@@ -52,13 +60,10 @@ internal enum class BubbleCorner(val label: Int, val x: Int, val y: Int) {
     BottomStart(R.string.recorder_bubble_bottom_left, -1, 1),
     BottomEnd(R.string.recorder_bubble_bottom_right, 1, 1);
 
-    /** The floating camera starts in the same corner once the recording runs over other apps. */
-    fun spot(size: Double): BubbleSpot =
-        BubbleSpot(
-            if (x < 0) OverlaySide.LEFT else OverlaySide.RIGHT,
-            if (y < 0) .06 else .82,
-            size,
-        )
+    fun on(dial: Rect): Offset {
+        val reach = dial.width / 2f * (1f - SHARE)
+        return dial.center + Offset(x * reach, y * reach)
+    }
 
     companion object {
         fun of(spot: BubbleSpot): BubbleCorner = entries.first {
@@ -76,6 +81,37 @@ internal class CameraSeat(
 )
 
 private const val SHARE = .225f
+
+/**
+ * The floating camera takes over from the one on the dial, so it has to start in the same place.
+ * That also keeps it off the buttons underneath.
+ */
+@Composable
+internal fun SeatFloatingCamera(corner: BubbleCorner?, capture: CapturePreferences, dial: Rect?) {
+    val view = LocalView.current
+    val density = LocalDensity.current.density
+    LaunchedEffect(corner, dial, density) {
+        if (corner == null || dial == null) return@LaunchedEffect
+        val bars =
+            ViewCompat.getRootWindowInsets(view)
+                ?.getInsetsIgnoringVisibility(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                ) ?: Insets.NONE
+        val root = view.rootView
+        val area =
+            OverlayArea(
+                bars.left,
+                bars.top,
+                root.width - bars.right,
+                root.height - bars.bottom,
+                density.toDouble(),
+            )
+        val kept = capture.bubble()
+        val side = if (corner.x < 0) OverlaySide.LEFT else OverlaySide.RIGHT
+        val spot = BubbleLayout.at(side, corner.on(dial).y.toDouble(), kept.size, area)
+        if (spot != kept) capture.setBubble(spot, capture.bubbleRound())
+    }
+}
 
 @Composable
 internal fun CameraBubble(seat: CameraSeat?, dial: () -> Rect?, modifier: Modifier = Modifier) {
@@ -97,9 +133,7 @@ internal fun CameraBubble(seat: CameraSeat?, dial: () -> Rect?, modifier: Modifi
         animateFloatAsState(if (current.flipped) 180f else 0f, CapMotion.smooth(), label = "flip")
     var at by remember { mutableStateOf(current.corner) }
     fun centre(corner: BubbleCorner): Offset {
-        val rect = dial() ?: return Offset.Zero
-        val reach = rect.width / 2f * (1f - SHARE)
-        return rect.center + Offset(corner.x * reach, corner.y * reach)
+        return corner.on(dial() ?: return Offset.Zero)
     }
     LaunchedEffect(current.corner) {
         if (at == current.corner) return@LaunchedEffect

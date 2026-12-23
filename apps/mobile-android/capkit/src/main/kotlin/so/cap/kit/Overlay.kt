@@ -134,6 +134,16 @@ object BubbleLayout {
         )
     }
 
+    /** The spot whose middle is at [centre], so a bubble can start exactly where it was seen. */
+    fun at(side: OverlaySide, centre: Double, size: Double, area: OverlayArea): BubbleSpot {
+        val margin = px(MARGIN, area)
+        val across = px(fitted(size, area), area)
+        val first = area.top + margin
+        val range = area.bottom - margin - across - first
+        val along = if (range <= 0) 0.0 else (centre - across / 2.0 - first) / range
+        return BubbleSpot(side, along, size).held()
+    }
+
     fun land(
         x: Double,
         y: Double,

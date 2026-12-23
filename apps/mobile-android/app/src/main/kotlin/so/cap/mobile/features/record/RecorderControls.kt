@@ -26,7 +26,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.SoundLevel
 import so.cap.media.AudioSource
@@ -502,12 +501,16 @@ internal fun RecorderControls(
                 enabled = idle,
             )
         }
-    val corner = rememberBubbleCorner(capture)
+    var corner by remember { mutableStateOf<BubbleCorner?>(null) }
+    LaunchedEffect(capture) { if (corner == null) corner = BubbleCorner.of(capture.bubble()) }
     val bubbleFacing by BubbleCamera.facing.collectAsState()
     val withCamera =
         idle &&
             ((screenMode && overlay.screenCamera) ||
                 (captureMode == CaptureMode.STUDIO && studio.camera))
+    if (withCamera) {
+        SeatFloatingCamera(corner, capture, motion.space?.seat?.translate(motion.origin))
+    }
     val latest = rememberLatestCap(session)
     val account = session.bootstrap?.user?.displayName.orEmpty()
     RecorderHome(
@@ -560,8 +563,8 @@ internal fun RecorderControls(
             if (!withCamera) null
             else
                 CameraSeat(
-                    corner.value,
-                    onCorner = corner::choose,
+                    corner ?: BubbleCorner.BottomEnd,
+                    onCorner = { corner = it },
                     onFlip = BubbleCamera::flip,
                     flipped = bubbleFacing == Facing.BACK,
                     preview = preview,
@@ -871,35 +874,6 @@ private fun Context.openStorageSettings() {
             android.content.Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
         )
     } catch (_: android.content.ActivityNotFoundException) {}
-}
-
-private class CornerChoice(
-    private val capture: CapturePreferences,
-    private val scope: kotlinx.coroutines.CoroutineScope,
-) {
-    var value by mutableStateOf(BubbleCorner.BottomEnd)
-        private set
-
-    private var size = so.cap.kit.BubbleSpot.DEFAULT.size
-
-    suspend fun load() {
-        val spot = capture.bubble()
-        size = spot.size
-        value = BubbleCorner.of(spot)
-    }
-
-    fun choose(corner: BubbleCorner) {
-        value = corner
-        scope.launch { capture.setBubble(corner.spot(size)) }
-    }
-}
-
-@Composable
-private fun rememberBubbleCorner(capture: CapturePreferences): CornerChoice {
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val corner = remember(capture, scope) { CornerChoice(capture, scope) }
-    LaunchedEffect(corner) { corner.load() }
-    return corner
 }
 
 @Composable

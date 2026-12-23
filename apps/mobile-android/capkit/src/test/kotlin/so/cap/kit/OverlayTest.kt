@@ -23,6 +23,15 @@ class OverlayTest {
     }
 
     @Test
+    fun aBubbleStartsWhereItWasSeen() {
+        val spot = BubbleLayout.at(OverlaySide.RIGHT, 1480.0, 116.0, phone)
+        val placed = BubbleLayout.place(spot, phone)
+        assertEquals(1480, placed.y + placed.size / 2)
+        assertEquals(1.0, BubbleLayout.at(OverlaySide.LEFT, 5000.0, 116.0, phone).along, 0.0)
+        assertEquals(0.0, BubbleLayout.at(OverlaySide.LEFT, 0.0, 116.0, phone).along, 0.0)
+    }
+
+    @Test
     fun aBubbleLetGoSettlesInTheNearestCorner() {
         assertEquals(
             BubbleSpot(OverlaySide.LEFT, 0.0, 100.0),
