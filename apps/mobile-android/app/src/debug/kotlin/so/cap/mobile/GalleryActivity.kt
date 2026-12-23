@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -46,6 +47,11 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.awaitCancellation
+import so.cap.kit.AnalyticsBreakdowns
+import so.cap.kit.AnalyticsCounts
+import so.cap.kit.AnalyticsData
+import so.cap.kit.AnalyticsMetric
+import so.cap.kit.AnalyticsSnapshot
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.CapApiError
@@ -82,7 +88,9 @@ import so.cap.mobile.designsystem.StatLabel
 import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.designsystem.TonalButton
 import so.cap.mobile.designsystem.shimmering
-import so.cap.mobile.features.analytics.TrendCard
+import so.cap.mobile.features.analytics.AnalyticsModel
+import so.cap.mobile.features.analytics.TrendPanel
+import so.cap.mobile.features.analytics.rememberTrendFormat
 import so.cap.mobile.features.record.CaptureMode
 import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.studio.ExportFormat
@@ -585,15 +593,42 @@ private fun SkeletonSamples() {
 @Composable
 private fun ChartSamples() {
     val start = Instant.parse("2026-11-01T00:00:00Z")
-    fun day(offset: Long, views: Int) =
-        AnalyticsPoint(start.plus(offset, ChronoUnit.DAYS).toString(), views = views)
-    TrendCard(emptyList(), AnalyticsRange.WEEK, Modifier.testTag("chart-empty"))
-    TrendCard(listOf(day(0, 12)), AnalyticsRange.WEEK, Modifier.testTag("chart-one"))
-    TrendCard(
-        (0L until 30L).map { day(it, ((it * 37) % 23 + it).toInt()) },
-        AnalyticsRange.MONTH,
-        Modifier.testTag("chart-many"),
-    )
+    @Composable
+    fun sample(tag: String, range: AnalyticsRange, views: List<Int>) {
+        val shown = remember {
+            val points =
+                views.mapIndexed { day, count ->
+                    val at = start.plus(day.toLong(), ChronoUnit.DAYS)
+                    AnalyticsPoint(at.toString(), views = count)
+                }
+            AnalyticsModel.Shown(
+                range,
+                AnalyticsSnapshot(
+                    AnalyticsData(
+                        capName = null,
+                        AnalyticsCounts(views = views.sum()),
+                        points,
+                        AnalyticsBreakdowns(),
+                    ),
+                    start.plus(views.size.toLong(), ChronoUnit.DAYS),
+                ),
+            )
+        }
+        Column(Modifier.testTag(tag)) {
+            TrendPanel(
+                shown,
+                wider = null,
+                AnalyticsMetric.VIEWS,
+                rememberTrendFormat(),
+                isPending = false,
+                onZoom = { false },
+                chart = Modifier.height(256.dp),
+            )
+        }
+    }
+    sample("chart-empty", AnalyticsRange.WEEK, List(8) { 0 })
+    sample("chart-one", AnalyticsRange.WEEK, listOf(0, 0, 0, 12, 0, 0, 0, 0))
+    sample("chart-many", AnalyticsRange.MONTH, List(31) { it * 37 % 23 + it })
 }
 
 private fun sampleCap(
