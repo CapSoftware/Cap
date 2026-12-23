@@ -58,6 +58,7 @@ object CapIcons {
     @DrawableRes val Frame: Int = R.drawable.ic_frame
     @DrawableRes val Fullscreen: Int = R.drawable.ic_fullscreen
     @DrawableRes val Globe: Int = R.drawable.ic_globe
+    @DrawableRes val Grid: Int = R.drawable.ic_grid
     @DrawableRes val Grip: Int = R.drawable.ic_grip
     @DrawableRes val Help: Int = R.drawable.ic_help
     @DrawableRes val Highlight: Int = R.drawable.ic_highlight
@@ -70,6 +71,7 @@ object CapIcons {
     @DrawableRes val Library: Int = R.drawable.ic_library
     @DrawableRes val Line: Int = R.drawable.ic_line
     @DrawableRes val Link: Int = R.drawable.ic_link
+    @DrawableRes val List: Int = R.drawable.ic_list
     @DrawableRes val Lock: Int = R.drawable.ic_lock
     @DrawableRes val LongScreenshot: Int = R.drawable.ic_long_screenshot
     @DrawableRes val Mail: Int = R.drawable.ic_mail
