@@ -59,12 +59,14 @@ import so.cap.kit.CapFormat
 import so.cap.kit.CapId
 import so.cap.kit.Folder
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.LibrarySort
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapRadioRow
 import so.cap.mobile.designsystem.CapSecondaryButton
@@ -101,6 +103,7 @@ internal fun LibraryContent(
     val index =
         remember(library, caps, library.folders, untitled) { LibraryIndex(library, untitled) }
     val rows = remember(index, search) { index.rows(search) }
+    if (rows.count > 0) ContentMark("library")
     val status = library.status
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -360,7 +363,7 @@ internal fun LibraryContent(
                                 Alignment.Center,
                             ) {
                                 EmptyState(
-                                    icon = R.drawable.ic_warning,
+                                    icon = CapIcons.Warning,
                                     title = stringResource(R.string.home_load_failed),
                                     description = status.error.description,
                                     actions = {
@@ -507,7 +510,7 @@ private fun SortControl(sort: LibrarySort, onClick: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
         )
         Icon(
-            painter = painterResource(R.drawable.ic_cap_chevron_down),
+            painter = painterResource(CapIcons.ChevronDown),
             contentDescription = stringResource(R.string.library_sort_action),
             modifier = Modifier.padding(start = 6.dp).size(16.dp),
             tint = CapTheme.colors.onCanvasSecondary,

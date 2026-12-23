@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.annotation.PluralsRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -15,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -54,12 +56,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -82,10 +82,12 @@ import so.cap.kit.SpeechAnalysis
 import so.cap.kit.SpokenPage
 import so.cap.mobile.R
 import so.cap.mobile.app.SpeechModelStatus
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 internal enum class Connection {
     NONE,
@@ -160,9 +162,17 @@ internal fun WordsPanel(
         )
     }
     DisposableEffect(words) { onDispose { words.clear() } }
+    BackHandler(words.fixing != null || words.picked.isNotEmpty() || words.query != null) {
+        when {
+            words.fixing != null -> words.cancelFix()
+            words.picked.isNotEmpty() -> words.clear()
+            else -> words.search(null)
+        }
+    }
     val notice = notice(analysis, state, modelStatus)
     Column(modifier.testTag("studio-words")) {
-        WordsHeader(words, status(state, modelStatus), progress(state, modelStatus), onDone)
+        if (words.fixing == null)
+            WordsHeader(words, status(state, modelStatus), progress(state, modelStatus), onDone)
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val context = LocalContext.current
             val density = LocalDensity.current
@@ -309,7 +319,7 @@ private fun WordsHeader(
     val fill = CapTheme.colors.link
     Row(
         Modifier.fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = 48.dp)
             .drawBehind {
                 if (progress != null) {
                     drawRect(
@@ -319,18 +329,20 @@ private fun WordsHeader(
                     )
                 }
             }
-            .padding(start = SIDE, end = 8.dp),
+            .padding(end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (words.query != null) {
+            BackButton { words.search(null) }
             SearchField(words)
             return@Row
         }
+        BackButton(onDone)
         Text(
             stringResource(R.string.studio_tool_words),
             Modifier.semantics { heading() },
             color = Color.White,
-            style = CapType.panelHeading,
+            style = CapType.control,
         )
         Text(
             status.orEmpty(),
@@ -342,19 +354,13 @@ private fun WordsHeader(
         )
         if (words.page.hasWords) {
             EditorIcon(
-                R.drawable.ic_cap_search,
+                CapIcons.Search,
                 stringResource(R.string.words_search),
                 true,
             ) {
                 words.search("")
             }
         }
-        EditorAction(
-            stringResource(R.string.cap_done),
-            onDone,
-            Modifier.padding(horizontal = 8.dp).testTag("words-done"),
-            foreground = CapTheme.colors.link,
-        )
     }
 }
 
@@ -395,23 +401,20 @@ private fun RowScope.SearchField(words: WordsModel) {
         )
         if (words.matches.size > 1) {
             EditorIcon(
-                R.drawable.ic_arrow_upward,
+                CapIcons.ArrowUp,
                 stringResource(R.string.words_search_previous),
                 true,
             ) {
                 words.nextMatch(-1)
             }
             EditorIcon(
-                R.drawable.ic_expand_more,
+                CapIcons.ChevronDown,
                 stringResource(R.string.words_search_next),
                 true,
             ) {
                 words.nextMatch(1)
             }
         }
-    }
-    EditorIcon(R.drawable.ic_cap_close, stringResource(R.string.words_search_close), true) {
-        words.search(null)
     }
 }
 
@@ -427,14 +430,14 @@ private fun WordsBar(
     onTryAgain: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tray = CapTheme.colors.tray
+    val tray = CapTheme.colors.canvas
     AnimatedContent(
         bar,
         modifier.fillMaxWidth(),
         transitionSpec = {
-            fadeIn(CapMotion.colour()) togetherWith
-                fadeOut(CapMotion.tick()) using
-                SizeTransform(clip = false) { _, _ -> CapMotion.medium() }
+            fadeIn(CapMotion.fade()) togetherWith
+                fadeOut(CapMotion.fade()) using
+                SizeTransform(clip = false) { _, _ -> CapMotion.smooth() }
         },
         contentAlignment = Alignment.BottomCenter,
         label = "words bar",
@@ -574,7 +577,7 @@ private fun Suggestion(
 
 @Composable
 private fun PickedBar(words: WordsModel, editor: StudioEditorModel) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberCapHaptics()
     val resources = LocalResources.current
     val picked = words.picked
     if (picked.isEmpty()) return
@@ -628,7 +631,7 @@ private fun PickedBar(words: WordsModel, editor: StudioEditorModel) {
             if (possible) {
                 val hearing = editor.isTrying
                 EditorIcon(
-                    if (hearing) R.drawable.ic_cap_pause else R.drawable.ic_cap_play,
+                    if (hearing) CapIcons.Pause else CapIcons.Play,
                     stringResource(if (hearing) R.string.words_hear_stop else R.string.words_hear),
                     !editor.previewUnavailable,
                     words::hear,
@@ -647,7 +650,7 @@ private fun PickedBar(words: WordsModel, editor: StudioEditorModel) {
                     if (words.pickedWords == 0) R.string.words_shorten else R.string.words_cut
                 ),
                 {
-                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                    haptics.confirm()
                     words.cut()
                 },
                 Modifier.testTag("words-cut"),
@@ -659,7 +662,7 @@ private fun PickedBar(words: WordsModel, editor: StudioEditorModel) {
 }
 
 @Composable
-private fun FixBar(words: WordsModel) {
+private fun ColumnScope.FixBar(words: WordsModel) {
     val token = words.fixing ?: return
     val heard = words.page.tokens[token].text
     val typed = remember(token) { TextFieldState(heard, TextRange(0, heard.length)) }
@@ -669,51 +672,44 @@ private fun FixBar(words: WordsModel) {
     val label = stringResource(R.string.words_fix_label)
     val text = typed.text.toString().trim()
     val changed = text.isNotEmpty() && text != heard
-    BasicTextField(
-        state = typed,
-        modifier =
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CapTheme.colors.selectedTray)
-                .padding(horizontal = 16.dp, vertical = 13.dp)
-                .focusRequester(focus)
-                .semantics { contentDescription = label }
-                .testTag("words-fix-field"),
-        lineLimits = TextFieldLineLimits.SingleLine,
-        textStyle = CapType.reading.copy(color = Color.White),
-        cursorBrush = SolidColor(CapTheme.colors.link),
-        keyboardOptions =
-            KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                imeAction = ImeAction.Done,
-            ),
-        onKeyboardAction = { if (changed) words.fix(text, false) else words.cancelFix() },
-    )
-    FlowRow(
-        Modifier.fillMaxWidth().padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-    ) {
-        EditorAction(
-            stringResource(R.string.words_cancel),
-            words::cancelFix,
-            Modifier.padding(end = 8.dp),
-            foreground = CapTheme.colors.link,
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        EditorIcon(CapIcons.Close, stringResource(R.string.words_cancel), true, words::cancelFix)
+        BasicTextField(
+            state = typed,
+            modifier =
+                Modifier.weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CapTheme.colors.selectedTray)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .focusRequester(focus)
+                    .semantics { contentDescription = label }
+                    .testTag("words-fix-field"),
+            lineLimits = TextFieldLineLimits.SingleLine,
+            textStyle = CapType.reading.copy(color = Color.White),
+            cursorBrush = SolidColor(CapTheme.colors.link),
+            keyboardOptions =
+                KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    imeAction = ImeAction.Done,
+                ),
+            onKeyboardAction = { if (changed) words.fix(text, false) else words.cancelFix() },
         )
-        if (same > 1) {
-            EditorAction(
-                pluralStringResource(R.plurals.words_fix_all, same, same),
-                { words.fix(text, true) },
-                Modifier.testTag("words-fix-all"),
-                enabled = changed,
-                background = CapTheme.colors.selectedTray,
-            )
-        }
         EditorAction(
             stringResource(R.string.words_fix),
             { words.fix(text, false) },
             Modifier.testTag("words-fix-one"),
             enabled = changed,
             background = CapTheme.colors.action,
+        )
+    }
+    if (same > 1) {
+        EditorAction(
+            pluralStringResource(R.plurals.words_fix_all, same, same),
+            { words.fix(text, true) },
+            Modifier.align(Alignment.End).testTag("words-fix-all"),
+            enabled = changed,
+            foreground = CapTheme.colors.link,
         )
     }
 }

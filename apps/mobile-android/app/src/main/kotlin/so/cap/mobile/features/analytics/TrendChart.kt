@@ -64,6 +64,7 @@ import so.cap.kit.AnalyticsCounts
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -241,7 +242,7 @@ private fun MetricPicker(metric: TrendMetric, onSelect: (TrendMetric) -> Unit) {
             )
             Spacer(Modifier.width(4.dp))
             Icon(
-                painterResource(R.drawable.ic_cap_chevron_down),
+                painterResource(CapIcons.ChevronDown),
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
             )
@@ -257,7 +258,7 @@ private fun MetricPicker(metric: TrendMetric, onSelect: (TrendMetric) -> Unit) {
                     },
                     leadingIcon = {
                         if (option == metric) {
-                            Icon(painterResource(R.drawable.ic_check), contentDescription = null)
+                            Icon(painterResource(CapIcons.Check), contentDescription = null)
                         }
                     },
                 )

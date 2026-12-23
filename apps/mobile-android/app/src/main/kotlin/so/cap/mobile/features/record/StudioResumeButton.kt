@@ -6,10 +6,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 
 @Composable
@@ -21,11 +23,12 @@ fun StudioResumeButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
             stringResource(
                 if (compact) R.string.record_resume_edit else R.string.studio_panel_resume
             ),
-            Modifier.clip(RoundedCornerShape(12.dp))
+            Modifier.testTag("studio-resume")
+                .clip(RoundedCornerShape(12.dp))
                 .clickable(role = Role.Button, onClick = onClick),
             color = colors.link,
-            leading = { RecorderIcon(R.drawable.ic_cap_library, colors.link) },
-            trailing = { if (!compact) RecorderIcon(R.drawable.ic_cap_chevron_right, colors.link) },
+            leading = { RecorderIcon(CapIcons.Library, colors.link) },
+            trailing = { if (!compact) RecorderIcon(CapIcons.ChevronRight, colors.link) },
         )
     }
     RecorderDivider()

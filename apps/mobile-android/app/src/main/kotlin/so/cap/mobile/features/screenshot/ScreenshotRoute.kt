@@ -46,6 +46,7 @@ import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.studio.EditorAction
 import so.cap.mobile.features.studio.EditorLoad
@@ -113,7 +114,7 @@ private fun ScreenshotSession(
                 projects.saveLater(next) {
                     toasts.show(
                         resources.getString(R.string.studio_save_failed),
-                        R.drawable.ic_warning,
+                        CapIcons.Warning,
                         Toast.Style.Error,
                     )
                 }
@@ -211,7 +212,7 @@ private fun ScreenshotSession(
                                                 resources.getString(
                                                     R.string.screenshot_save_failed
                                                 ),
-                                                R.drawable.ic_warning,
+                                                CapIcons.Warning,
                                                 Toast.Style.Error,
                                             )
                                         }
@@ -226,7 +227,7 @@ private fun ScreenshotSession(
                                     )
                                     toasts.show(
                                         resources.getString(R.string.screenshot_uploading),
-                                        R.drawable.ic_arrow_upward,
+                                        CapIcons.ArrowUp,
                                     )
                                     showOutput = false
                                     rendered = null
@@ -290,7 +291,7 @@ private fun copy(context: Context, uri: Uri, toasts: ToastCenter) {
             )
         )
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        toasts.show(context.getString(R.string.screenshot_copied), R.drawable.ic_content_copy)
+        toasts.show(context.getString(R.string.screenshot_copied), CapIcons.Copy)
     }
 }
 

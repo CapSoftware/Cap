@@ -58,6 +58,7 @@ import so.cap.kit.TranscriptExport
 import so.cap.mobile.R
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -91,7 +92,7 @@ internal fun LazyListScope.transcriptSection(
         is Transcript.Unavailable ->
             item(key = TRANSCRIPT_NONE_KEY) {
                 EmptyState(
-                    icon = R.drawable.ic_closed_caption,
+                    icon = CapIcons.Captions,
                     title =
                         stringResource(
                             when (transcript.message) {
@@ -123,7 +124,7 @@ internal fun LazyListScope.transcriptSection(
             if (visible.isEmpty()) {
                 item(key = TRANSCRIPT_NO_RESULTS_KEY) {
                     EmptyState(
-                        icon = R.drawable.ic_search,
+                        icon = CapIcons.Search,
                         title = stringResource(R.string.transcript_no_results, trimmed),
                         description = stringResource(R.string.transcript_no_results_hint),
                         actions = {
@@ -215,7 +216,7 @@ internal fun TranscriptSearch(
                 ) {
                     if (searching)
                         Icon(
-                            painterResource(R.drawable.ic_cap_search),
+                            painterResource(CapIcons.Search),
                             null,
                             tint = colors.onCanvasSecondary,
                         )
@@ -231,7 +232,7 @@ internal fun TranscriptSearch(
                     }
                     if (searching) {
                         CapIconButton(
-                            R.drawable.ic_close,
+                            CapIcons.Close,
                             stringResource(R.string.transcript_clear),
                             onClick = {
                                 state.clearText()
@@ -266,13 +267,13 @@ private fun TranscriptOptions(title: String?, cues: List<TranscriptCue>, toasts:
     }
     if (compact) {
         CapIconButton(
-            R.drawable.ic_content_copy,
+            CapIcons.Copy,
             stringResource(R.string.transcript_copy),
             onClick = { copyOpen = true },
             tint = colors.link,
         )
         CapIconButton(
-            R.drawable.ic_share,
+            CapIcons.Share,
             stringResource(R.string.transcript_share),
             onClick = share,
             tint = colors.link,
@@ -307,7 +308,7 @@ private fun TranscriptOptions(title: String?, cues: List<TranscriptCue>, toasts:
                         style = CapType.panelHeading,
                     )
                     CapIconButton(
-                        R.drawable.ic_close,
+                        CapIcons.Close,
                         stringResource(R.string.action_cancel),
                         onClick = { copyOpen = false },
                     )
@@ -340,7 +341,7 @@ private fun TranscriptOptions(title: String?, cues: List<TranscriptCue>, toasts:
 private fun copyTranscript(context: Context, text: String, toasts: ToastCenter) {
     copyPlainText(context, R.string.cap_section_transcript, text)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        toasts.show(context.getString(R.string.transcript_copied), R.drawable.ic_content_copy)
+        toasts.show(context.getString(R.string.transcript_copied), CapIcons.Copy)
     }
 }
 
@@ -376,7 +377,7 @@ internal fun TimedTextRow(
         animateColorAsState(
             if (active) colors.link.copy(alpha = if (CapTheme.isDark) 0.18f else 0.10f)
             else Color.Transparent,
-            CapMotion.tick(),
+            CapMotion.fade(),
         )
     val play = stringResource(R.string.transcript_play_from, spokenTime(seconds))
     Row(

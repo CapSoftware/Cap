@@ -18,6 +18,7 @@ import so.cap.kit.ScreenshotRect
 import so.cap.kit.Screenshots
 import so.cap.kit.UndoHistory
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 
 class ScreenshotEditorModel(
     initial: ScreenshotProject,
@@ -30,25 +31,25 @@ class ScreenshotEditorModel(
         @StringRes val label: Int,
         val type: AnnotationType?,
     ) {
-        SELECT(R.drawable.ic_near_me, R.string.screenshot_tool_select, null),
-        ARROW(R.drawable.ic_north_east, R.string.screenshot_tool_arrow, AnnotationType.ARROW),
+        SELECT(CapIcons.Cursor, R.string.screenshot_tool_select, null),
+        ARROW(CapIcons.Arrow, R.string.screenshot_tool_arrow, AnnotationType.ARROW),
         RECTANGLE(
-            R.drawable.ic_crop_square,
+            CapIcons.Square,
             R.string.screenshot_tool_rectangle,
             AnnotationType.RECTANGLE,
         ),
-        CIRCLE(R.drawable.ic_circle, R.string.screenshot_tool_circle, AnnotationType.CIRCLE),
-        TEXT(R.drawable.ic_text_fields, R.string.screenshot_tool_text, AnnotationType.TEXT),
-        DRAW(R.drawable.ic_draw, R.string.screenshot_tool_draw, AnnotationType.DRAW),
+        CIRCLE(CapIcons.Circle, R.string.screenshot_tool_circle, AnnotationType.CIRCLE),
+        TEXT(CapIcons.Text, R.string.screenshot_tool_text, AnnotationType.TEXT),
+        DRAW(CapIcons.Pen, R.string.screenshot_tool_draw, AnnotationType.DRAW),
         HIGHLIGHT(
-            R.drawable.ic_border_color,
+            CapIcons.Highlight,
             R.string.screenshot_tool_highlight,
             AnnotationType.HIGHLIGHT,
         ),
-        BLUR(R.drawable.ic_blur_on, R.string.screenshot_tool_blur, AnnotationType.MASK),
-        PIXELATE(R.drawable.ic_grid_on, R.string.screenshot_tool_pixelate, AnnotationType.MASK),
-        CROP(R.drawable.ic_crop, R.string.screenshot_tool_crop, null),
-        STYLE(R.drawable.ic_palette, R.string.screenshot_tool_style, null),
+        BLUR(CapIcons.Blur, R.string.screenshot_tool_blur, AnnotationType.MASK),
+        PIXELATE(CapIcons.Pixelate, R.string.screenshot_tool_pixelate, AnnotationType.MASK),
+        CROP(CapIcons.Crop, R.string.screenshot_tool_crop, null),
+        STYLE(CapIcons.Style, R.string.screenshot_tool_style, null),
     }
 
     private enum class ArrowEnd {

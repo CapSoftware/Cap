@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.kit.BackgroundConfiguration
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
@@ -260,17 +261,17 @@ internal fun EditorHeader(
             CapTopBar(
                 modifier = Modifier.heightIn(min = 68.dp),
                 title = title.takeIf { onAction == null || room >= 370.dp },
-                navigation = { EditorIcon(R.drawable.ic_cap_close, closeLabel, true, onClose) },
+                navigation = { EditorIcon(CapIcons.Close, closeLabel, true, onClose) },
             ) {
                 if (onAction != null) {
                     EditorIcon(
-                        R.drawable.ic_cap_undo,
+                        CapIcons.Undo,
                         stringResource(R.string.studio_undo),
                         canUndo,
                         onUndo,
                     )
                     EditorIcon(
-                        R.drawable.ic_cap_redo,
+                        CapIcons.Redo,
                         stringResource(R.string.studio_redo),
                         canRedo,
                         onRedo,
@@ -357,7 +358,7 @@ internal fun CompactEditorTools(
 ) {
     var more by remember { mutableStateOf(false) }
     val opener =
-        EditorTool(stringResource(R.string.editor_more), R.drawable.ic_more_horiz, "$tag-more") {
+        EditorTool(stringResource(R.string.editor_more), CapIcons.More, "$tag-more") {
             more = true
         }
     EditorTools(primary + opener, columns, 68.dp, Modifier.testTag("$tag-tool-row"))
@@ -400,7 +401,7 @@ internal fun CompactEditorTools(
                             color = Color.White,
                         )
                         Icon(
-                            painterResource(R.drawable.ic_arrow_forward),
+                            painterResource(CapIcons.Forward),
                             null,
                             Modifier.size(18.dp),
                             tint = CapTheme.colors.link,
@@ -470,7 +471,7 @@ internal fun EditorTools(
                                                 RoundedCornerShape(50),
                                             )
                                             .padding(horizontal = 5.dp),
-                                        style = CapType.tinyLabel,
+                                        style = CapType.label,
                                         color = CapTheme.colors.viewer,
                                     )
                                 }

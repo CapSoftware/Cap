@@ -73,7 +73,7 @@ fun CaptionsPanel(
             if (state == StudioSpeech.State.Idle && modelStatus == SpeechModelStatus.Ready) {
                 Text(
                     stringResource(R.string.captions_no_transcript),
-                    color = CapTheme.colors.textSecondary,
+                    color = CapTheme.colors.onCanvasSecondary,
                     style = CapType.bodyText,
                     modifier = Modifier.padding(vertical = 12.dp),
                 )

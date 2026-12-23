@@ -10,7 +10,10 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,6 +24,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +41,8 @@ import java.io.IOException
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -45,6 +51,7 @@ import so.cap.kit.StudioProject
 import so.cap.kit.ZoomSegment
 import so.cap.kit.fixedWith
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StudioProjects
@@ -52,6 +59,7 @@ import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.edit.EditorPreview
 
 enum class ExportAction {
@@ -102,6 +110,7 @@ private fun StudioSession(
     speechModels: SpeechModels,
     onClose: () -> Unit,
 ) {
+    ContentMark("studio")
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -193,7 +202,7 @@ private fun StudioSession(
                             exports.failed()
                             toasts.show(
                                 resources.getString(result.message),
-                                R.drawable.ic_warning,
+                                CapIcons.Warning,
                                 Toast.Style.Error,
                             )
                         }
@@ -212,7 +221,7 @@ private fun StudioSession(
                 saved.total == 1 ->
                     toasts.show(
                         resources.getString(R.string.export_save_failed),
-                        R.drawable.ic_warning,
+                        CapIcons.Warning,
                         Toast.Style.Error,
                     )
                 else ->
@@ -223,7 +232,7 @@ private fun StudioSession(
                             saved.count,
                             saved.total,
                         ),
-                        R.drawable.ic_warning,
+                        CapIcons.Warning,
                         Toast.Style.Error,
                     )
             }
@@ -241,96 +250,109 @@ private fun StudioSession(
                 saveExports(if (exports.unsaved.isEmpty()) files else exports.unsaved)
         }
     }
+    val stills by
+        produceState(StudioStills.NONE, frames) {
+            snapshotFlow { frames.screenFrame to frames.cameraFrame }
+                .filter { it.first != null }
+                .collectLatest { (screen, camera) -> value = StudioStills.of(screen, camera) }
+        }
+    val thumbnails = remember { StudioThumbnails(projects.screen(initial.id), scope) }
+    val cameraPlayer = preview.cameraPlayer?.takeIf { preview.cameraShown }
     StudioEditorScreen(
         model = model,
+        export = exports,
+        picture =
+            StudioPicture(
+                screen = { modifier ->
+                    Box(modifier) {
+                        PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
+                        if (model.isTrimming) {
+                            PlayerSurface(
+                                player = preview.sourcePlayer,
+                                modifier = Modifier.fillMaxSize(),
+                                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                            )
+                        }
+                        PausedStill(frames.screenFrame.takeUnless { model.isPlaying })
+                    }
+                },
+                camera =
+                    cameraPlayer?.let { player ->
+                        { modifier ->
+                            BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+                                val track = initial.recording.camera
+                                val aspect = track?.let { it.width.toFloat() / it.height } ?: 1f
+                                val width = max(maxWidth.value, maxHeight.value * aspect)
+                                PlayerSurface(
+                                    player = player,
+                                    modifier = Modifier.requiredSize(width.dp, (width / aspect).dp),
+                                    surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                                )
+                                PausedStill(frames.cameraFrame.takeUnless { model.isPlaying })
+                            }
+                        }
+                    },
+                captions =
+                    captionTrack
+                        ?.takeIf { model.project.captions.enabled && !model.isTrimming }
+                        ?.let { StageCaptions(it, model.project.captions) { model.outputTime } },
+                stills = stills,
+                frameAt = thumbnails::at,
+            ),
+        slots =
+            StudioSlots(
+                timeline = { modifier ->
+                    StudioTimeline(
+                        model = model,
+                        big = true,
+                        modifier = modifier.padding(horizontal = 20.dp),
+                    )
+                },
+                words = { modifier ->
+                    WordsTray(model, speech, speechModels, modelStatus, scope, modifier)
+                },
+                captions = { modifier ->
+                    CaptionsPanel(
+                        model = model,
+                        transcript = speech.analysis?.transcript,
+                        state = speech.state,
+                        modelStatus = modelStatus,
+                        modelBytes = speechModels.model.bytes,
+                        onTranscribe = speech::analyse,
+                        onCancel = speech::cancel,
+                        onDownloadModel = { scope.launch { speechModels.download() } },
+                        onUseMobileData = { speechModels.allowMobileData(true) },
+                        modifier =
+                            modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp),
+                    )
+                },
+                export = { modifier ->
+                    StudioExportContent(
+                        exports = exports,
+                        duration = formatDuration(model.timeline.outputDuration),
+                        onExport = beginExport,
+                        failure = exportFailure,
+                        onUpload = { deliverExport(ExportAction.UPLOAD) },
+                        onShare = { deliverExport(ExportAction.SHARE) },
+                        onSave = { deliverExport(ExportAction.SAVE) },
+                        modifier = modifier,
+                    )
+                },
+            ),
         onClose = onClose,
         onSuggestZooms = suggest,
-        onRetrySave =
-            if (saveFailed) {
-                { save(latest) }
-            } else null,
         onExport = {
             exportFailure = null
             exports.open()
         },
-        export = exports,
-        exportContent = { modifier ->
-            StudioExportContent(
-                exports = exports,
-                duration = formatDuration(model.timeline.outputDuration),
-                onExport = beginExport,
-                failure = exportFailure,
-                onUpload = { deliverExport(ExportAction.UPLOAD) },
-                onShare = { deliverExport(ExportAction.SHARE) },
-                onSave = { deliverExport(ExportAction.SAVE) },
-                modifier = modifier,
-            )
-        },
-        camera =
-            preview.cameraPlayer
-                ?.takeIf { preview.cameraShown }
-                ?.let { player ->
-                    { modifier ->
-                        BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-                            val track = initial.recording.camera
-                            val aspect = track?.let { it.width.toFloat() / it.height } ?: 1f
-                            val width = max(maxWidth.value, maxHeight.value * aspect)
-                            PlayerSurface(
-                                player = player,
-                                modifier = Modifier.requiredSize(width.dp, (width / aspect).dp),
-                                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                            )
-                            PausedStill(frames.cameraFrame.takeUnless { model.isPlaying })
-                        }
-                    }
-                },
-        overlay =
-            captionTrack
-                ?.takeIf { model.project.captions.enabled && !model.isTrimming }
-                ?.let { track ->
-                    { modifier ->
-                        CaptionPreview(
-                            track,
-                            model.project.captions.style,
-                            model.outputTime,
-                            modifier,
-                        )
-                    }
-                },
-        captions = { modifier ->
-            CaptionsPanel(
-                model = model,
-                transcript = speech.analysis?.transcript,
-                state = speech.state,
-                modelStatus = modelStatus,
-                modelBytes = speechModels.model.bytes,
-                onTranscribe = speech::analyse,
-                onCancel = speech::cancel,
-                onDownloadModel = { scope.launch { speechModels.download() } },
-                onUseMobileData = { speechModels.allowMobileData(true) },
-                modifier = modifier,
-            )
-        },
-        words = { modifier ->
-            WordsTray(model, speech, speechModels, modelStatus, scope, modifier)
-        },
-        screen = { modifier ->
-            Box(modifier) {
-                PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
-                if (model.isTrimming) {
-                    PlayerSurface(
-                        player = preview.sourcePlayer,
-                        modifier = Modifier.fillMaxSize(),
-                        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                    )
-                }
-                PausedStill(frames.screenFrame.takeUnless { model.isPlaying })
-            }
-        },
+        onRetrySave =
+            if (saveFailed) {
+                { save(latest) }
+            } else null,
     )
 }
-
-private const val STILL_LONG_EDGE = 1280
 
 @Composable
 private fun WordsTray(
@@ -368,6 +390,8 @@ private fun WordsTray(
     )
 }
 
+private const val STILL_LONG_EDGE = 1280
+
 private fun deliver(
     context: Context,
     action: ExportAction,
@@ -379,7 +403,7 @@ private fun deliver(
     when (action) {
         ExportAction.UPLOAD -> {
             uploads.enqueue(Uri.fromFile(file), UploadSource.Files, null, copyShareLink = true)
-            toasts.show(context.getString(R.string.export_uploading), R.drawable.ic_arrow_upward)
+            toasts.show(context.getString(R.string.export_uploading), CapIcons.ArrowUp)
         }
         ExportAction.SHARE -> {
             val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
@@ -401,7 +425,7 @@ private fun deliver(
                 else
                     toasts.show(
                         context.getString(R.string.export_save_failed),
-                        R.drawable.ic_warning,
+                        CapIcons.Warning,
                         Toast.Style.Error,
                     )
             }

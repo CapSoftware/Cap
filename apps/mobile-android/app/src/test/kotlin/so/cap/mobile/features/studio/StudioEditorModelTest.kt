@@ -84,7 +84,7 @@ class StudioEditorModelTest {
             model.analysis,
         )
         model.choose(StudioEditorModel.Tool.ZOOM)
-        model.selectZoom(0)
+        model.select(TimelineSelection.Zoom(0))
 
         resume.complete(Unit)
 
@@ -98,20 +98,101 @@ class StudioEditorModelTest {
     }
 
     @Test
-    fun aSuggestionIsKeptOrDeletedWithOneTap() {
-        val model =
-            model(ZoomSegment(1.0, 3.0, suggested = true), ZoomSegment(5.0, 7.0, suggested = true))
-        model.choose(StudioEditorModel.Tool.ZOOM)
-        model.selectZoom(0)
-        model.keepZoom()
-        assertEquals(ZoomSegment(1.0, 3.0), model.project.zoomSegments[0])
-        assertEquals(0, model.selectedZoom)
-        model.selectZoom(1)
+    fun aSelectedZoomIsDeletedInOneUndoStepAndComesBack() {
+        val zooms = arrayOf(ZoomSegment(1.0, 3.0, suggested = true), ZoomSegment(5.0, 7.0))
+        val model = model(*zooms)
+        model.select(TimelineSelection.Zoom(1))
+
         model.deleteZoom()
-        assertEquals(listOf(ZoomSegment(1.0, 3.0)), model.project.zoomSegments)
+
+        assertEquals(listOf(zooms[0]), model.project.zoomSegments)
+        assertEquals(TimelineSelection.Nothing, model.selection)
         model.undo()
-        model.undo()
-        assertTrue(model.project.zoomSegments.all { it.suggested })
+        assertEquals(zooms.toList(), model.project.zoomSegments)
+        assertFalse(model.canUndo)
+    }
+
+    @Test
+    fun selectingAPausedZoomShowsItFullyIn() {
+        val model = model(ZoomSegment(4.0, 8.0, amount = 2.0))
+
+        model.select(TimelineSelection.Zoom(0))
+
+        assertEquals(1f, model.zoom.progress.toFloat(), 0.001f)
+        model.seek(6.0)
+        model.select(TimelineSelection.Nothing)
+        model.select(TimelineSelection.Zoom(0))
+        assertEquals(6.0, model.outputTime, 0.0)
+    }
+
+    @Test
+    fun selectingSomethingClosesTheToolAndAToolClearsTheSelection() {
+        val model = model(ZoomSegment(4.0, 8.0))
+        model.choose(StudioEditorModel.Tool.BACKGROUND)
+        model.select(TimelineSelection.Zoom(0))
+        assertNull(model.tool)
+
+        model.choose(StudioEditorModel.Tool.SHAPE)
+
+        assertEquals(TimelineSelection.Nothing, model.selection)
+        assertEquals(StudioEditorModel.Tool.SHAPE, model.tool)
+    }
+
+    @Test
+    fun theCameraIsOnlySelectableWhenThereIsOne() {
+        val without = model()
+        without.choose(StudioEditorModel.Tool.CAMERA)
+        assertEquals(TimelineSelection.Nothing, without.selection)
+
+        reframing.choose(StudioEditorModel.Tool.CAMERA)
+        assertEquals(TimelineSelection.Camera, reframing.selection)
+        assertNull(reframing.tool)
+    }
+
+    @Test
+    fun playRepeatsTheSelectedZoomUntilItIsLetGo() {
+        val model = model(ZoomSegment(4.0, 8.0))
+        model.select(TimelineSelection.Zoom(0))
+        model.togglePlay()
+
+        model.played(8.0)
+
+        assertEquals(4.0, model.outputTime, 0.0)
+        assertTrue(model.isPlaying)
+        model.select(TimelineSelection.Nothing)
+        model.played(8.5)
+        assertEquals(8.5, model.outputTime, 0.0)
+        assertTrue(model.isPlaying)
+    }
+
+    @Test
+    fun aClipThatRunsToTheEndRepeatsFromItsOwnStart() {
+        val model = model()
+        model.seek(10.0)
+        model.split()
+        model.togglePlay()
+
+        model.ended()
+
+        assertEquals(10.0, model.outputTime, 0.0)
+        assertTrue(model.isPlaying)
+    }
+
+    @Test
+    fun aFrameStepPausesAndMovesByExactlyOneFrame() {
+        val model = model()
+        model.seek(2.0)
+        model.togglePlay()
+
+        model.step(1)
+
+        assertFalse(model.isPlaying)
+        assertEquals(61.0 / 30, model.outputTime, 0.0001)
+        model.step(-2)
+        assertEquals(59.0 / 30, model.outputTime, 0.0001)
+        model.seek(0.0)
+        model.step(-1)
+        assertEquals(0.0, model.outputTime, 0.0)
     }
 
     private fun StudioEditorModel.suggestUntilStopped(stopped: CompletableDeferred<Unit>) =
@@ -165,7 +246,7 @@ class StudioEditorModelTest {
         assertEquals(StudioEditorModel.ZoomAnalysis.Finished(1), returned.analysis)
         assertTrue(returned.project.zoomSegments.single().isOnTheField())
         returned.choose(StudioEditorModel.Tool.ZOOM)
-        returned.selectZoom(0)
+        returned.select(TimelineSelection.Zoom(0))
         returned.deleteZoom()
         assertEquals(emptyList<ZoomSegment>(), saved.last().zoomSegments)
         assertTrue(saved.last().zoomsSuggested)
@@ -182,11 +263,15 @@ class StudioEditorModelTest {
     }
 
     @Test
-    fun undoingSuggestionsStillCountsThemAsOffered() {
+    fun zoomsAddedOnOpeningAreSaidOnceAndTakenBackWithOneTap() {
         val model = model()
         model.suggestZoomsOnOpen { report -> analyse(screen(typing = true), report) }
         assertEquals(1, model.project.zoomSegments.size)
-        model.undo()
+        assertEquals(StudioEditorModel.Note.ZoomsAdded(1), model.note)
+        assertFalse(model.canUndo)
+        model.undoNote()
+        assertNull(model.note)
+        assertTrue(model.canUndo)
         assertEquals(emptyList<ZoomSegment>(), model.project.zoomSegments)
         assertTrue(model.project.zoomsSuggested)
         assertTrue(saved.last().zoomsSuggested)
@@ -388,14 +473,14 @@ class StudioEditorModelTest {
     }
 
     @Test
-    fun openingAPanelPausesPlayback() {
+    fun openingAPanelKeepsPlaying() {
         val model = model()
         model.togglePlay()
         assertTrue(model.isPlaying)
 
         model.choose(StudioEditorModel.Tool.BACKGROUND)
 
-        assertTrue(!model.isPlaying)
+        assertTrue(model.isPlaying)
     }
 
     @Test
