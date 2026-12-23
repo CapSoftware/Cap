@@ -177,9 +177,12 @@ class ScreenshotEditorModelTest {
         assertFalse(model.leaving)
         model.drag(at(-80.0, 150.0), REACH)
         assertTrue(model.leaving)
+        val left = model.project.annotations.single()
         model.release()
 
         assertTrue(model.project.annotations.isEmpty())
+        val gone = checkNotNull(model.departed)
+        assertEquals(left, gone.project.annotations.single { it.id == gone.id })
         assertEquals(EditName(Edit.DELETE, MarkKind.BOX), model.undo())
         assertEquals(box, only())
     }

@@ -64,6 +64,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.Annotation
 import so.cap.kit.AnnotationType
+import so.cap.kit.LookKind
 import so.cap.kit.MaskType
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
@@ -186,6 +187,20 @@ class ScreenshotEditorTest {
             assertTrue(tools.all { it.height >= 48f * density - 1f })
             assertTrue(picture.bottom <= tools.first().top)
             assertEquals(picture.width, picture.height, 2f)
+        }
+
+    @Test
+    fun everyColourAndLookIsWholeOnANarrowPhone() =
+        showing(widthDp = 360) {
+            fun assertWhole(tag: String) {
+                val node = compose.onNodeWithTag(tag).fetchSemanticsNode()
+                assertEquals(tag, node.size.width.toFloat(), node.boundsInRoot.width, 0.5f)
+            }
+            for (index in Screenshots.COLORS.indices) assertWhole("screenshot-colour-$index")
+            choose(Tool.FRAME)
+            for (look in LookKind.entries) {
+                assertWhole("screenshot-look-${look.name.lowercase()}")
+            }
         }
 
     @Test

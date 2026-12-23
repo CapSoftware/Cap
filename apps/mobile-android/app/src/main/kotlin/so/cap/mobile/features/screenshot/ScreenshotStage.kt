@@ -123,7 +123,7 @@ fun ScreenshotStage(
     val margin = with(density) { (if (cropping) CROP_MARGIN else MARGIN).toPx() }
     val typing = model.editingText != null
     LaunchedEffect(content, size, margin, typing) {
-        viewport.show(content, size, margin, typing)
+        viewport.show(content, size, margin, typing, scope)
     }
 
     LaunchedEffect(images) {
