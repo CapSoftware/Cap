@@ -1,6 +1,5 @@
 <resources>
     <string name="remote_edit_title">Edit video</string>
-    <string name="remote_edit_loading">Loading video</string>
     <string name="remote_edit_start_here">Start here</string>
     <string name="remote_edit_end_here">End here</string>
     <string name="remote_edit_remove">Remove</string>
@@ -13,7 +12,6 @@
     <string name="remote_edit_facts">What saving does</string>
     <string name="remote_edit_removed_label">Removed part, %1$s</string>
     <string name="remote_edit_part_label">Part %1$d of %2$d, %3$s</string>
-    <string name="remote_edit_seconds">%1$s s</string>
     <string name="remote_edit_fact_link">The link stays the same</string>
     <string name="remote_edit_fact_link_body">Everyone who has it sees the new version.</string>
     <string name="remote_edit_fact_wait">Saving takes a moment</string>

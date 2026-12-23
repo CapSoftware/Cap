@@ -4,6 +4,7 @@ import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
@@ -29,7 +30,7 @@ internal class RemoteVideo(client: OkHttpClient, private val url: String, direct
         extractor.setDataSource(ExtractorSource(bytes))
     }
 
-    val forPlayer = DataSource.Factory { PlayerSource(bytes, Uri.parse(url)) }
+    val forPlayer = DataSource.Factory { PlayerSource(bytes, url.toUri()) }
 
     fun fill(limit: Long) = bytes.fill(limit)
 

@@ -150,6 +150,7 @@ fun EditorScreen(
                     keep = stringResource(R.string.action_cancel),
                     onAct = { model.restoreOriginal() },
                     onDismiss = { sheet = null },
+                    style = CapButtonStyle.Primary,
                 )
             EditorSheet.Facts -> Facts(model, { sheet = EditorSheet.Restore }, { sheet = null })
             null -> Unit
@@ -569,6 +570,7 @@ private fun Choice(
     onAct: () -> Unit,
     onDismiss: () -> Unit,
     message: String? = null,
+    style: CapButtonStyle = CapButtonStyle.Destructive,
 ) {
     CapSheet(onDismiss, title = title, closeLabel = null) {
         if (message != null) {
@@ -578,7 +580,7 @@ private fun Choice(
             act,
             { close(onAct) },
             Modifier.fillMaxWidth().padding(top = 16.dp),
-            style = CapButtonStyle.Destructive,
+            style = style,
         )
         CapButton(
             keep,
