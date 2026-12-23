@@ -383,6 +383,7 @@ fun MainShell(
                         HomeScreen(
                             session = session,
                             uploads = uploads,
+                            media = mediaClient,
                             onOpenFolder = { folder, scope ->
                                 backStack.openFromLibrary(
                                     Route.Caps,
@@ -403,6 +404,7 @@ fun MainShell(
                         FolderScreen(
                             session = session,
                             uploads = uploads,
+                            media = mediaClient,
                             folderId = route.id,
                             name = route.name,
                             scope =

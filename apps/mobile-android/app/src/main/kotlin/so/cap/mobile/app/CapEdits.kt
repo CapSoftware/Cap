@@ -11,13 +11,14 @@ class CapEdits {
     private val visibility = mutableMapOf<String, Visibility>()
     private val settled = mutableMapOf<String, Pair<Int, Boolean>>()
     private val deleted = mutableSetOf<String>()
+    private val hidden = mutableSetOf<String>()
 
     var stamp = 0
         private set
 
     fun shown(caps: List<CapSummary>, asked: Int): List<CapSummary> =
         caps
-            .filter { it.id !in deleted }
+            .filter { it.id !in deleted && it.id !in hidden }
             .map { cap ->
                 val pending = visibility[cap.id]?.pending
                 val isPublic =
@@ -62,7 +63,18 @@ class CapEdits {
     fun latestVisibility(id: String): Boolean? =
         visibility[id]?.pending?.let { it[it.lastKey()] } ?: settled[id]?.second
 
+    fun hide(ids: Set<String>) {
+        hidden += ids
+    }
+
+    fun show(ids: Set<String>) {
+        hidden -= ids
+    }
+
+    fun isHidden(id: String): Boolean = id in hidden
+
     fun deleted(id: String) {
         deleted += id
+        hidden -= id
     }
 }

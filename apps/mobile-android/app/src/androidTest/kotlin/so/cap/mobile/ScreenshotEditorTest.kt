@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
@@ -60,7 +63,10 @@ import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.ScreenshotOutput
+import so.cap.mobile.features.screenshot.ScreenshotScene
 import so.cap.mobile.features.screenshot.Tool
+import so.cap.mobile.features.screenshot.around
+import so.cap.mobile.features.screenshot.drawScreenshot
 import so.cap.mobile.features.screenshot.renderScreenshot
 import so.cap.mobile.features.screenshot.wordsSize
 import so.cap.mobile.features.studio.exportTextMeasurer
@@ -391,6 +397,58 @@ class ScreenshotEditorTest {
                     far++
             }
             assertTrue("$far of ${width * height} pixels differ", far < width * height / 200)
+        }
+    }
+
+    @Test
+    fun aMarkInHandIsDrawnWhereItBelongsBetweenTheOthers() {
+        val bitmap = createBitmap(400, 400)
+        for (y in 0 until 400) for (x in 0 until 400) bitmap[x, y] =
+            Color.rgb(x / 2, y / 2, (x / 40 + y / 40) % 2 * 200)
+        val images = ScreenshotImages.of(bitmap)
+        val marks = everyMark() + everyMark().map { it.moved(24.0, 16.0).copy(id = it.id + " 2") }
+        val project = ScreenshotProject("shot", 400, 400, annotations = marks)
+        val whole = renderScreenshot(app, project, images)
+
+        for (held in marks) {
+            val around = project.around(held.id)
+            assertEquals(around, project.replacing(held.moved(9.0, 9.0)).around(held.id))
+            val text = exportTextMeasurer(app)
+            val still = ScreenshotScene(around, images, null, text)
+            val live = ScreenshotScene(project, images, null, text)
+            val layered = createBitmap(400, 400)
+            Canvas(layered.asImageBitmap()).drawScreenshot(still.size) {
+                with(still) { drawBelow(Rect(Offset.Zero, still.size), held.id) }
+                with(live) { drawLive(held.id, null) }
+                with(still) { drawAbove(held.id) }
+            }
+            assertTrue("${held.id} changes places when held", layered.sameAs(whole))
+        }
+    }
+
+    @Test
+    fun aLongPageKeepsItsPlaceWhenTheToolChanges() {
+        val images = ScreenshotImages.of(createBitmap(200, 4000).apply { eraseColor(Color.WHITE) })
+        val middle = Annotation("middle", AnnotationType.RECTANGLE, 40.0, 1980.0, 100.0, 40.0)
+        showing(images, listOf(middle)) { model ->
+            fun box() =
+                compose.onNodeWithContentDescription("Box").fetchSemanticsNode().positionInRoot.y
+            val stage = compose.onNodeWithTag("screenshot-editor").fetchSemanticsNode().size.height
+            assertTrue(box() > stage)
+            compose.onNodeWithTag("screenshot-rail").performTouchInput {
+                down(center)
+                moveBy(Offset(0f, viewConfiguration.touchSlop + 1f))
+                moveBy(Offset(0f, (stage - 400 * density) / 2))
+                up()
+            }
+            val before = box()
+            assertTrue("$before is off a stage of $stage", before in 0f..stage.toFloat())
+
+            choose(Tool.CROP)
+            choose(Tool.FRAME)
+
+            assertEquals(before, box(), 80 * density)
+            compose.runOnIdle { assertEquals(Tool.FRAME, model.tool) }
         }
     }
 
