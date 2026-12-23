@@ -56,6 +56,8 @@
     <string name="recording_camera">Camera</string>
     <string name="recording_camera_detail">Screen and Studio recordings start with it on</string>
     <string name="recording_camera_corner">Camera corner</string>
+    <string name="recording_camera_left">Left side</string>
+    <string name="recording_camera_right">Right side</string>
     <string name="recording_camera_top_left">Top left</string>
     <string name="recording_camera_top_right">Top right</string>
     <string name="recording_camera_bottom_left">Bottom left</string>

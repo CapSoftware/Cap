@@ -1,15 +1,18 @@
 package so.cap.mobile.designsystem
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,17 +26,20 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import so.cap.mobile.R
@@ -86,6 +92,12 @@ fun CapSheet(
             confirmValueChange = { it != SheetValue.Hidden || canDismiss },
         )
     val scope = rememberCoroutineScope()
+    val lightStatusBar = statusBarBehindIsLight()
+    val statusBar = WindowInsets.statusBars.getTop(LocalDensity.current)
+    val underStatusBar by
+        remember(state, statusBar) {
+            derivedStateOf { state.top()?.let { it < statusBar / 2f } == true }
+        }
     CapRaisedTheme {
         val colors = CapTheme.colors
         ModalBottomSheet(
@@ -102,7 +114,13 @@ fun CapSheet(
             scrimColor = colors.scrim,
             dragHandle = null,
             contentWindowInsets = { BottomSheetDefaults.modalWindowInsets },
-            properties = ModalBottomSheetProperties(shouldDismissOnBackPress = dismissible),
+            properties =
+                ModalBottomSheetProperties(
+                    isAppearanceLightStatusBars =
+                        if (underStatusBar) !colors.isDark else lightStatusBar,
+                    isAppearanceLightNavigationBars = !colors.isDark,
+                    shouldDismissOnBackPress = dismissible,
+                ),
         ) {
             val sheet = remember(this, state) { CapSheetScope(this, state, scope, onDismiss) }
             Grabber()
@@ -150,6 +168,23 @@ fun CapSheet(
             }
         }
     }
+}
+
+// A restored sheet is open before it has been laid out, and has no place until then.
+@OptIn(ExperimentalMaterial3Api::class)
+private fun SheetState.top(): Float? =
+    try {
+        requireOffset()
+    } catch (_: IllegalStateException) {
+        null
+    }
+
+// A sheet has a window of its own, whose icons replace the page's. The page is still what shows
+// behind the status bar, so its choice stands.
+@Composable
+private fun statusBarBehindIsLight(): Boolean {
+    val window = LocalActivity.current?.window ?: return !CapTheme.isDark
+    return WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars
 }
 
 @Composable
