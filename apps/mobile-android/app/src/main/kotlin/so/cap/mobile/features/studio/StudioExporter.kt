@@ -44,7 +44,8 @@ class StudioExport internal constructor(private val run: ExportRun) {
 }
 
 /** What an edit draws over the recording's own pixels, before they are placed and zoomed. */
-private fun pictureEffects(project: StudioProject, screen: File): List<PictureEffect> = emptyList()
+private fun pictureEffects(project: StudioProject, screen: VideoTrack): List<PictureEffect> =
+    listOfNotNull(HiddenPictures.of(project, screen.samples))
 
 fun startStudioExport(
     context: Context,
@@ -230,7 +231,6 @@ internal class ExportRun(
     private fun canCopy(screen: VideoTrack, plan: ExportPlan): Boolean =
         captions == null &&
             project.leavesPictureAlone &&
-            pictureEffects(project, sources.screen).isEmpty() &&
             min(screen.width, screen.height) <= quality.shortEdge &&
             screen.inOrder &&
             screen.format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC &&
@@ -423,7 +423,7 @@ internal class ExportRun(
                         height,
                         motionBlur && project.zoomSegments.isNotEmpty(),
                         captions,
-                        pictureEffects(project, sources.screen),
+                        pictureEffects(project, screen),
                     )
                 shots.forEachIndexed { index, shot ->
                     checkRunning()
