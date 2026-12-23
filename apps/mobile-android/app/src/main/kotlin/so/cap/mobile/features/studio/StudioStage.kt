@@ -463,7 +463,7 @@ private fun SweepHand(sweep: ExportSweep) {
         val margin = 7.dp.toPx()
         val x = margin + (size.width - margin * 2) * sweep.made.value.coerceIn(0f, 1f)
         drawRect(
-            shade.copy(alpha = 0.72f * shown),
+            shade.copy(alpha = 0.78f * shown),
             Offset(x, 0f),
             Size(size.width - x, size.height),
         )
