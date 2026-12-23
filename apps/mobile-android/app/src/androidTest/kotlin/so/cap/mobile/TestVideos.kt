@@ -106,38 +106,37 @@ fun recordedVideo(
     val whole = StudioRect(0.0, 0.0, width.toDouble(), height.toDouble())
     val base = 900_000_000L
     var frame = 0
-    var start = 0L
     ExportCanvas().use { canvas ->
         canvas.attach(writer.inputSurface, width, height)
         for ((bitmap, millis) in stretches) {
             val picture = canvas.upload(bitmap)
             repeat((millis * 30 / 1_000).toInt()) {
+                val timeUs = base + frame * 1_000_000L / 30
                 canvas.begin()
                 canvas.draw(picture, whole, opaque = true)
-                canvas.show(base + frame * 1_000_000L / 30)
+                canvas.show(timeUs)
+                writer.appendAudio(tone(frame * TONE_CHUNK, TONE_CHUNK), timeUs)
                 frame += 1
             }
-            start += millis
         }
         canvas.detach()
     }
-    val tone = ByteBuffer.allocate(TONE_CHUNK * 2).order(ByteOrder.LITTLE_ENDIAN)
-    for (chunk in 0 until start * 48 / TONE_CHUNK) {
-        tone.clear()
-        repeat(TONE_CHUNK) {
-            val at = (chunk * TONE_CHUNK + it) / 48_000.0
-            tone.putShort((8_000 * sin(2 * PI * 440 * at)).toInt().toShort())
-        }
-        writer.appendAudio(tone.array().copyOf(), base + chunk * TONE_CHUNK * 1_000 / 48)
-    }
     val finished = CompletableFuture<Result<Double>>()
-    writer.finish(base + start * 1_000, finished::complete)
+    writer.finish(base + frame * 1_000_000L / 30, finished::complete)
     finished.get(60, TimeUnit.SECONDS).getOrThrow()
     TrackFile.finish(file)
     return file
 }
 
-private const val TONE_CHUNK = 960
+private const val TONE_CHUNK = 1_600
+
+private fun tone(from: Int, frames: Int): ByteArray {
+    val pcm = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+    for (at in from until from + frames) {
+        pcm.putShort((8_000 * sin(2 * PI * 440 * at / 48_000)).toInt().toShort())
+    }
+    return pcm.array()
+}
 
 /** A video with a picture at each of [timesUs], drawn by [draw], that ends at [endUs]. */
 internal fun drawnVideo(

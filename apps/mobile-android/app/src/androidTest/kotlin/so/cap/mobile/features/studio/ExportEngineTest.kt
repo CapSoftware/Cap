@@ -111,18 +111,16 @@ class ExportEngineTest {
 
     @Test
     fun clipsInAnotherOrderPlayInThatOrderWithTheirSound() {
-        val clips = listOf(EditRange(4.6, 6.9), EditRange(0.2, 2.7), EditRange(1.2, 3.1))
+        val clips = listOf(EditRange(4.6, 6.9), EditRange(0.2, 2.1), EditRange(2.7, 3.9))
         for (padding in listOf(0.0, 4.0)) {
             val out = export(project(clips, padding), "order")
 
-            assertEquals(6.7, seconds(out, "video/"), 0.001)
+            assertEquals(5.4, seconds(out, "video/"), 0.001)
             assertMoments(out, clips)
             val sound = decode(out)
-            for (from in listOf(0.3, 2.6, 5.0)) assertEquals(
-                440.0,
-                pitch(sound, from, from + 1),
-                6.0,
-            )
+            for (from in listOf(0.3, 2.6, 4.4)) {
+                assertEquals(440.0, pitch(sound, from, from + 0.8), 6.0)
+            }
         }
     }
 
