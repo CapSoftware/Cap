@@ -28,7 +28,8 @@ internal object Journeys {
     private val list = listOf(By.res("library"), By.scrollable(true))
     private val firstCap = listOf(By.textStartsWith("Product update:"))
     private val settings = listOf(By.desc("Settings"), By.descContains("ettings"))
-    private val resume = listOf(By.textStartsWith("Resume"), By.descStartsWith("Resume"))
+    private val resume =
+        listOf(By.res("studio-resume"), By.textStartsWith("Continue"), By.textStartsWith("Resume"))
 
     private fun mode(id: String, title: String) =
         listOf(By.res("recorder-dial-label-$id"), By.desc(title), By.text(title))
