@@ -117,7 +117,7 @@ fun StudioEditorScreen(
     val exporting = export.isOpen && export.stage == StudioExportModel.Stage.EXPORTING
     val back: () -> Unit = {
         when {
-            exporting -> export.cancel()
+            exporting -> onClose()
             export.isOpen -> export.dismiss()
             full -> full = false
             model.tool != null -> model.closePanel()
