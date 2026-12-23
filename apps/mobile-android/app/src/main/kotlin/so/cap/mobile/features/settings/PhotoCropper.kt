@@ -29,6 +29,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -204,6 +205,7 @@ private fun CropStage(
     val description = stringResource(R.string.photo_crop_description)
     Canvas(
         Modifier.fillMaxSize()
+            .clipToBounds()
             .semantics { contentDescription = description }
             .pointerInput(Unit) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
