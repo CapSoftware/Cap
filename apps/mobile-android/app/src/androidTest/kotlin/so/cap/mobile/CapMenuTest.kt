@@ -238,7 +238,7 @@ class CapMenuTest {
         compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
 
         relay.sharingAudienceStatus = null
-        choose("Retry")
+        choose("Try again")
 
         compose.waitUntil(10_000) {
             compose

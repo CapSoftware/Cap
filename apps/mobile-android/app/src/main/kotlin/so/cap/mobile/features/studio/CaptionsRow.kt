@@ -237,6 +237,8 @@ private fun CaptionsStatus(state: CaptionsState, actions: CaptionsActions) {
             action?.let { stringResource(it.first) },
             "studio-captions-action",
             action?.second ?: {},
+            if (speech == StudioSpeech.State.Idle && !state.isFetching && action == null) 108.dp
+            else 196.dp,
         )
     }
 }

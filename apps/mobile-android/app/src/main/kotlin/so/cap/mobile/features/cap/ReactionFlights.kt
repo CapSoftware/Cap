@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -35,7 +36,12 @@ import so.cap.mobile.designsystem.rememberCapHaptics
 internal class ReactionFlightState {
     class Flight(val id: Long, val emoji: String, val time: Double, val from: Offset)
 
-    var track: Rect? by mutableStateOf(null)
+    var timeline: Rect? by mutableStateOf(null)
+
+    var strip: Rect? by mutableStateOf(null)
+
+    val track: Rect?
+        get() = strip ?: timeline
 
     var origin: Offset? = null
 
@@ -61,7 +67,19 @@ internal class ReactionFlightState {
 }
 
 internal fun Modifier.reactionLanding(model: CapDetailModel): Modifier = onGloballyPositioned {
-    model.flights.track = it.boundsInRoot()
+    model.flights.timeline = it.boundsInRoot()
+}
+
+/**
+ * The strip's progress runs along its lower edge, and stands in for the timeline while it shows.
+ */
+@Composable
+internal fun Modifier.reactionLandingOnStrip(model: CapDetailModel): Modifier {
+    DisposableEffect(model) { onDispose { model.flights.strip = null } }
+    return onGloballyPositioned {
+        val at = it.boundsInRoot()
+        model.flights.strip = at.takeUnless(Rect::isEmpty)?.copy(top = at.bottom - 1f)
+    }
 }
 
 @Composable

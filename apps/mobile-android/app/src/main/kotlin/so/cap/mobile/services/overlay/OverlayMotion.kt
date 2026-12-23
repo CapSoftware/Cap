@@ -88,14 +88,15 @@ internal class ThrowGesture(context: Context, private val hand: Hand) {
                 val byX = event.rawX - fromX
                 val byY = event.rawY - fromY
                 if (!dragging) {
-                    if (hypot(byX, byY) <= slop) return true
+                    val far = hypot(byX, byY)
+                    if (far <= slop) return true
                     dragging = true
-                    fromX = event.rawX
-                    fromY = event.rawY
+                    // A quick flick is already well past the slop when its first move arrives.
+                    fromX += byX * slop / far
+                    fromY += byY * slop / far
                     hand.grabbed()
-                } else {
-                    hand.dragged(byX, byY)
                 }
+                hand.dragged(event.rawX - fromX, event.rawY - fromY)
             }
             MotionEvent.ACTION_UP -> {
                 val velocity = tracker ?: return true
@@ -106,6 +107,8 @@ internal class ThrowGesture(context: Context, private val hand: Hand) {
                 end()
                 if (dragging) {
                     dragging = false
+                    // On a busy phone the last move can be missing, and only the lift says where.
+                    hand.dragged(event.rawX - fromX, event.rawY - fromY)
                     hand.thrown(velocityX, velocityY)
                 } else {
                     hand.tapped()

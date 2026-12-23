@@ -181,7 +181,7 @@ private fun Viewer(
     }
     FullscreenEffect(viewer, playable)
     var isWriting by remember { mutableStateOf(false) }
-    KeyboardEffect(viewer, isWriting)
+    KeyboardEffect(viewer, isWriting) { model.highlightedCommentId != null }
     Box(Modifier.fillMaxSize()) {
         ViewerScaffold(
             viewer = viewer,
@@ -233,6 +233,7 @@ private fun Viewer(
                             playable,
                             model.knownCap?.title.orEmpty(),
                             onOpen = viewer::expand,
+                            Modifier.reactionLandingOnStrip(model),
                         )
                     }
                 }
@@ -320,10 +321,15 @@ private val LazyListState.place: Long
     get() = (firstVisibleItemIndex.toLong() shl Int.SIZE_BITS) + firstVisibleItemScrollOffset
 
 @Composable
-private fun ViewerStrip(player: CapPlayer?, title: String, onOpen: () -> Unit) {
+private fun ViewerStrip(
+    player: CapPlayer?,
+    title: String,
+    onOpen: () -> Unit,
+    modifier: Modifier,
+) {
     val label = stringResource(R.string.viewer_open_video)
     Box(
-        Modifier.fillMaxSize().drawBehind {
+        modifier.fillMaxSize().drawBehind {
             if (player == null) return@drawBehind
             val line = 2.dp.toPx()
             val end = player.progress(player.duration ?: 0.0) * size.width
@@ -392,9 +398,10 @@ private fun ViewerStrip(player: CapPlayer?, title: String, onOpen: () -> Unit) {
     }
 }
 
+/** Typing tucks the video away and brings it back, unless there is a sent comment to look at. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeyboardEffect(viewer: ViewerState, isWriting: Boolean) {
+private fun KeyboardEffect(viewer: ViewerState, isWriting: Boolean, hasSent: () -> Boolean) {
     val typing = isWriting && WindowInsets.isImeVisible
     var made by remember { mutableStateOf(false) }
     LaunchedEffect(typing) {
@@ -403,7 +410,7 @@ private fun KeyboardEffect(viewer: ViewerState, isWriting: Boolean) {
             viewer.shrink()
         } else if (!typing && made) {
             made = false
-            viewer.expand()
+            if (!hasSent()) viewer.expand()
         }
     }
 }
