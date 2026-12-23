@@ -10,16 +10,27 @@ internal const val SHORTEST_SCREENSHOT_DELAY = 3
 
 /** What Screenshot mode shows under the dial. There is room for three. */
 @Composable
-internal fun screenshotChoices(onImport: () -> Unit): RecorderChoices =
+internal fun screenshotChoices(
+    wholePage: Boolean,
+    onWholePage: (Boolean) -> Unit,
+    onImport: () -> Unit,
+): RecorderChoices =
     RecorderChoices(
         "screenshot",
         listOf(
+            RecorderChoice(
+                "whole-page",
+                stringResource(R.string.long_screenshot_whole_page),
+                CapIcons.LongScreenshot,
+                on = wholePage,
+                onClick = { onWholePage(!wholePage) },
+            ),
             RecorderChoice(
                 "import",
                 stringResource(R.string.screenshot_import_short),
                 CapIcons.ImageAdd,
                 description = stringResource(R.string.screenshot_import),
                 onClick = onImport,
-            )
+            ),
         ),
     )

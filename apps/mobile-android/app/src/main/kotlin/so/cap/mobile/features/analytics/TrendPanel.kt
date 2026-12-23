@@ -16,6 +16,7 @@ import so.cap.kit.AnalyticsMetric
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.TrendComparison
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.designsystem.rememberCapHaptics
 
 internal val HeadlineSize = 76.sp
@@ -38,6 +39,7 @@ internal fun TrendPanel(
     modifier: Modifier,
     size: TextUnit = HeadlineSize,
 ) {
+    if (shown != null) ContentMark("analytics")
     val haptics = rememberCapHaptics()
     val state = rememberTrendChartState()
     // Every metric is read against the same width of scale, so the days stay where they are
