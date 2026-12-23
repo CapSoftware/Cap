@@ -243,6 +243,7 @@ private fun Editor(
                     model,
                     preview?.film,
                     preview?.sound,
+                    preview?.opening,
                     preview?.aspect ?: (16f / 9f),
                     enabled = !model.isSaving && model.phase == EditorModel.Phase.Ready,
                     reducedMotion = remember { !ValueAnimator.areAnimatorsEnabled() },
@@ -289,7 +290,7 @@ private fun Picture(
             preview?.player?.let { PlayerSurface(it, Modifier.fillMaxSize()) }
             if (still != null) {
                 Image(still, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-            } else if (preview == null || !preview.hasShown) {
+            } else if (preview?.opening == null) {
                 poster()
             }
         }
@@ -373,7 +374,7 @@ private fun Tools(model: EditorModel) {
     }
     AnimatedContent(
         tools,
-        Modifier.fillMaxWidth().widthIn(max = 480.dp),
+        Modifier.widthIn(max = 480.dp).fillMaxWidth(),
         transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
         label = "tools",
     ) { shown ->

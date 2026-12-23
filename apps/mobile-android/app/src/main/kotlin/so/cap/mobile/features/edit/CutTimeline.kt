@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -245,6 +246,7 @@ internal fun CutTimeline(
     model: EditorModel,
     film: FilmFrames?,
     sound: FilmSound?,
+    opening: ImageBitmap?,
     aspect: Float,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
@@ -305,7 +307,7 @@ internal fun CutTimeline(
                 )
                 .drawBehind {
                     drawRuler(cut, measurer, timeStyle, colors)
-                    drawFilm(cut, film, sound, colors)
+                    drawFilm(cut, film, sound, opening, colors)
                     drawChips(cut, measurer, timeStyle, colors)
                     drawCapHand(
                         Offset(
@@ -502,6 +504,7 @@ private fun DrawScope.drawFilm(
     cut: CutFilm,
     film: FilmFrames?,
     sound: FilmSound?,
+    opening: ImageBitmap?,
     colors: CapColors,
 ) {
     film?.revision
@@ -536,7 +539,18 @@ private fun DrawScope.drawFilm(
             for (at in first until index) {
                 val from = axis.position(positions[at]).toFloat()
                 val to = axis.position(positions[at + 1]).toFloat()
-                drawPiece(cut, fold.piece(at).source, from, to, top, film, sound, colors, fade)
+                drawPiece(
+                    cut,
+                    fold.piece(at).source,
+                    from,
+                    to,
+                    top,
+                    film,
+                    sound,
+                    opening,
+                    colors,
+                    fade,
+                )
             }
         }
         if (part >= 0 && part == cut.model.activePart && progress == 1.0) {
@@ -556,6 +570,7 @@ private fun DrawScope.drawPiece(
     top: Float,
     film: FilmFrames?,
     sound: FilmSound?,
+    opening: ImageBitmap?,
     colors: CapColors,
     alpha: Float,
 ) {
@@ -566,7 +581,7 @@ private fun DrawScope.drawPiece(
     fun time(x: Float) = source.start + (x - left) / scale
     fun x(time: Double) = left + ((time - source.start) * scale).toFloat()
     val height = FilmHeight.toPx()
-    if (film != null) {
+    if (film != null || opening != null) {
         val seconds = cut.tile / scale
         val step = FilmstripPlan.step(seconds)
         val size = IntSize(cut.tile.roundToInt() + 1, height.roundToInt())
@@ -575,10 +590,11 @@ private fun DrawScope.drawPiece(
             val at = x(tile * seconds)
             if (at >= to) break
             val slot = FilmstripPlan.slot(tile * seconds, step)
-            (film.exact(slot) ?: film.coarser(slot, step))?.let { frame ->
+            val frame = film?.exact(slot) ?: film?.coarser(slot, step)
+            (frame?.image ?: opening)?.let { image ->
                 drawImage(
-                    frame.image,
-                    srcSize = IntSize(frame.image.width, frame.image.height),
+                    image,
+                    srcSize = IntSize(image.width, image.height),
                     dstOffset = IntOffset(at.roundToInt(), top.roundToInt()),
                     dstSize = size,
                     alpha = alpha,

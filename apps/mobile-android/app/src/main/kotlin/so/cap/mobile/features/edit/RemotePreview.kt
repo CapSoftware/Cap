@@ -67,7 +67,8 @@ class RemotePreview(
     var still: ImageBitmap? by mutableStateOf(null)
         private set
 
-    var hasShown by mutableStateOf(false)
+    /** The first picture there was. The film shows it until it has its own. */
+    var opening: ImageBitmap? by mutableStateOf(null)
         private set
 
     var aspect by mutableFloatStateOf(16f / 9f)
@@ -197,7 +198,7 @@ class RemotePreview(
     private fun show(picture: Bitmap, source: Double) {
         if (playing) return
         still = picture.asImageBitmap()
-        hasShown = true
+        if (opening == null) opening = still
         stillAt = source
     }
 
