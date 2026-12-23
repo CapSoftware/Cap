@@ -365,7 +365,7 @@ private fun PeekLayout(modifier: Modifier, content: @Composable () -> Unit) {
         val pictureHeight = pictureWidth * 9 / 16
         val panelWidth =
             if (side) minOf(width - pictureWidth - gap, 320.dp.roundToPx())
-            else minOf(pictureWidth, 340.dp.roundToPx())
+            else minOf(pictureWidth, 288.dp.roundToPx())
         val shown = picture.measure(Constraints.fixed(pictureWidth, pictureHeight))
         val actions =
             panel.measure(

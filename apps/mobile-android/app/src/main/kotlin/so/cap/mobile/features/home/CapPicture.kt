@@ -15,7 +15,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,9 +89,14 @@ internal fun CapPicture(
                 )
             }
         }
+    var isMissing by remember(request) { mutableStateOf(request == null) }
     Box(modifier.clip(PictureShape)) {
-        RemoteImage(request, Modifier.fillMaxSize().pictureProgress(progress)) {
-            BlankPicture(showsDial = request == null)
+        RemoteImage(
+            request,
+            Modifier.fillMaxSize().pictureProgress(progress),
+            onError = { isMissing = true },
+        ) {
+            BlankPicture(showsDial = isMissing)
         }
         Box(Modifier.matchParentSize().border(1.dp, pictureEdge(), PictureShape))
         if (showsLabels) PictureLabels(cap, progress, labels.align(Alignment.BottomEnd))
