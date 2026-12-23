@@ -471,7 +471,7 @@ class OverlayTest {
     fun withoutThePermissionCapExplainsAndNotNowRecordsAsBefore() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasText(OFF)).assertExists()
         save("overlay-off-chip")
@@ -498,7 +498,7 @@ class OverlayTest {
         app.services.capture.setOverlayDeclined(true)
         waitFor { app.services.capture.overlayDeclined.first { it } }
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
 
@@ -513,7 +513,7 @@ class OverlayTest {
     fun continuingOpensSettingsAndRecordingStartsWithTheOverlayOnReturn() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Continue")).performClick()
@@ -534,7 +534,7 @@ class OverlayTest {
     fun comingBackFromSettingsWithoutThePermissionRecordsWithoutTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Continue")).performClick()
@@ -653,7 +653,7 @@ class OverlayTest {
     fun backingOutOfTheSheetStartsNothingAndAsksAgainNextTime() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText(SHEET_TITLE)).assertExists()
@@ -677,7 +677,7 @@ class OverlayTest {
     fun returningFromTheOverlaySettingsStartsTheRecordingWithTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Continue")).performClick()
@@ -843,7 +843,7 @@ class OverlayTest {
     }
 
     private fun beginInstant() {
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()

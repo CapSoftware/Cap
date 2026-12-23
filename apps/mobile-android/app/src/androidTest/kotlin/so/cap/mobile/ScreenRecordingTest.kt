@@ -100,7 +100,7 @@ class ScreenRecordingTest {
                         "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
                     )
             )
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
     }
 
@@ -183,7 +183,7 @@ class ScreenRecordingTest {
 
     @Test
     fun aFailedCameraUploadStopsAndKeepsAPlayableRecording() {
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).performClick()
         failAnActiveRecording(screen = false)
     }
@@ -245,7 +245,7 @@ class ScreenRecordingTest {
         relay.createsRecordings = true
         val create = "POST /api/mobile/recordings"
         fun record(): JSONObject {
-            compose.onNode(hasText("Source")).performClick()
+            compose.onNode(hasTestTag("recording-source")).performClick()
             compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
             compose.onNode(hasContentDescription("Start recording")).performClick()
             acceptCaptureConsent()

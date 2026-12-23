@@ -101,7 +101,7 @@ class AfterScreenTest {
         }
 
         RecordingUploads.markActive(job.id, false)
-        compose.onNode(hasTestTag("afterOpenCap")).assertIsNotEnabled()
+        compose.onNode(hasTestTag("afterOpenCap")).assertDoesNotExist()
     }
 
     @Test
@@ -118,7 +118,10 @@ class AfterScreenTest {
         relay.refusesCompletion = false
         compose.onNode(hasTestTag("afterRetry")).performScrollTo().performClick()
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
+            compose
+                .onAllNodes(hasText("Live.", substring = true))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
         assertNull(app.services.recordingUploads.job(id))
         compose.onNode(hasTestTag("afterClose")).performClick()
@@ -144,7 +147,7 @@ class AfterScreenTest {
         assertNull(app.services.recordingUploads.job(id))
         assertEquals(RecordingJob.Phase.FAILED, app.services.recordingUploads.job(other)?.phase)
         openFailure()
-        compose.onNode(hasText("· 0:07", substring = true)).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("0:07")).performScrollTo().assertIsDisplayed()
     }
 
     private fun failUpload(seconds: Int = 2): String {

@@ -48,10 +48,10 @@ class RecorderModeChoiceTest {
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
         launch()
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Source")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasTestTag("recording-source")).fetchSemanticsNodes().isNotEmpty()
         }
 
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
 
         compose.waitUntil(UI_TIMEOUT) { savedInstantMode() == "SCREEN" }
@@ -100,7 +100,7 @@ class RecorderModeChoiceTest {
                 .isNotEmpty()
         }
 
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).performClick()
 
         compose.onNode(hasText("Cap needs your camera")).assertDoesNotExist()
@@ -114,13 +114,13 @@ class RecorderModeChoiceTest {
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
         launch()
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Source")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasTestTag("recording-source")).fetchSemanticsNodes().isNotEmpty()
         }
 
         compose.onNode(hasContentDescription("Studio Mode")).performClick()
 
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Source")).fetchSemanticsNodes().isEmpty()
+            compose.onAllNodes(hasTestTag("recording-source")).fetchSemanticsNodes().isEmpty()
         }
     }
 
@@ -142,7 +142,7 @@ class RecorderModeChoiceTest {
     fun aColdRecorderRestoresCameraAndOffersScreenWithoutRequiringAccess() {
         app.deniedRuntimePermissions = setOf(RuntimeAppPermission.Camera)
         launch()
-        compose.onNode(hasText("Source")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("recording-source")).performScrollTo().performClick()
         compose.onNode(hasTestTag("source-CAMERA")).performClick()
         compose.waitUntil(UI_TIMEOUT) { savedInstantMode() == "CAMERA" }
         compose.onNode(hasText("Not now")).performClick()
