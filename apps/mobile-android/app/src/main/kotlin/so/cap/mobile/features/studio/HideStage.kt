@@ -425,13 +425,19 @@ private fun RemoveButton(
 ) {
     val label = stringResource(R.string.hide_remove)
     val gap = with(LocalDensity.current) { 4.dp.toPx() }
-    val y =
+    val beside = with(LocalDensity.current) { 8.dp.toPx() }
+    val (x, y) =
         when {
-            place.top - gap - side >= 0 -> place.top - gap - side
-            place.bottom + gap + side <= output.height -> place.bottom + gap
-            else -> place.center.y - side / 2
+            place.right + beside + side <= output.width ->
+                place.right + beside to place.center.y - side / 2
+            place.top - gap - side >= 0 -> place.center.x - side / 2 to place.top - gap - side
+            place.bottom + gap + side <= output.height ->
+                place.center.x - side / 2 to place.bottom + gap
+            else -> place.center.x - side / 2 to place.center.y - side / 2
+        }.let { (x, y) ->
+            x.coerceIn(0f, (output.width - side).coerceAtLeast(0f)) to
+                y.coerceIn(0f, (output.height - side).coerceAtLeast(0f))
         }
-    val x = (place.center.x - side / 2).coerceIn(0f, (output.width - side).coerceAtLeast(0f))
     Box(
         Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }
             .size(REMOVE)
