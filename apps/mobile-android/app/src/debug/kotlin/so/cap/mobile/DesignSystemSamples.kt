@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,12 +34,14 @@ import androidx.compose.ui.unit.dp
 import java.util.UUID
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.CapAlert
 import so.cap.mobile.designsystem.CapAnnotationColors
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonSize
 import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapChoiceRow
 import so.cap.mobile.designsystem.CapColorSwatch
+import so.cap.mobile.designsystem.CapField
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapListGroup
@@ -197,6 +200,8 @@ fun FloatingSamples(toasts: ToastCenter) {
     var menu by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(false) }
     var tall by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -239,6 +244,40 @@ fun FloatingSamples(toasts: ToastCenter) {
             style = CapButtonStyle.Quiet,
             size = CapButtonSize.Medium,
         )
+        CapButton(
+            "Ask first",
+            { deleting = true },
+            style = CapButtonStyle.Quiet,
+            size = CapButtonSize.Medium,
+        )
+        CapButton(
+            "Rename",
+            { renaming = true },
+            style = CapButtonStyle.Quiet,
+            size = CapButtonSize.Medium,
+        )
+    }
+    if (deleting) {
+        CapAlert(
+            title = "Delete this Cap?",
+            confirm = "Delete",
+            onConfirm = { deleting = false },
+            onDismiss = { deleting = false },
+            body = "Its link stops working for everyone. You can't undo this.",
+            destructive = true,
+        )
+    }
+    if (renaming) {
+        val name = rememberTextFieldState("Product update, week 51")
+        CapAlert(
+            title = "Rename Cap",
+            confirm = "Save",
+            onConfirm = { renaming = false },
+            onDismiss = { renaming = false },
+            confirmEnabled = name.text.isNotBlank(),
+        ) {
+            CapField(name, "Name", showsLabel = false, clearable = true)
+        }
     }
     if (sheet) {
         CapSheet({ sheet = false }, title = "Share this Cap") {
@@ -330,6 +369,27 @@ fun MediaSamples() {
                 CapIconButton(CapIcons.Undo, "Undo", {})
             }
         }
+    }
+}
+
+@Composable
+fun FieldSamples() {
+    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        CapField(
+            rememberTextFieldState(),
+            "Work email",
+            placeholder = "you@company.com",
+            hint = "We send you a code. No password needed.",
+            icon = CapIcons.Mail,
+        )
+        CapField(rememberTextFieldState("Product update"), "Title", clearable = true)
+        CapField(
+            rememberTextFieldState("cap.so/s/nope"),
+            "Cap link",
+            problem = "That link doesn't open a Cap. Check it and try again.",
+            icon = CapIcons.Link,
+        )
+        CapField(rememberTextFieldState("Lumen"), "Organisation", enabled = false)
     }
 }
 

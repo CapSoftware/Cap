@@ -163,6 +163,7 @@ enum class GallerySection(
     Icons("Icons", content = { IconSamples() }),
     Controls("Controls", content = { ControlSamples() }),
     Lists("Lists", content = { ListSamples() }),
+    Fields("Fields", content = { FieldSamples() }),
     Floating("Menus, sheets and toasts", content = { FloatingSamples(it) }),
     Media("On media", content = { MediaSamples() }),
     Panels("Panels", content = { PanelSamples() }),
