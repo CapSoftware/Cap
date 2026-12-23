@@ -29,6 +29,9 @@ import so.cap.mobile.features.edit.CAMERA_HOLD_MILLIS
 import so.cap.mobile.features.edit.EditorPreview
 import so.cap.mobile.features.edit.PreviewPlayback
 
+/** A picture of the recording, and when in the recording that picture appeared. */
+class StillFrame(val image: ImageBitmap, val time: Double)
+
 /**
  * The preview while nothing plays, decoded on its own rather than read back from the player's
  * surface. A frame the player renders while paused does not always reach the screen: on the
@@ -45,7 +48,7 @@ class PausedFrames(
     private val longEdge: Int,
     scope: CoroutineScope,
 ) {
-    var screenFrame: ImageBitmap? by mutableStateOf(null)
+    var screenStill: StillFrame? by mutableStateOf(null)
         private set
 
     var cameraFrame: ImageBitmap? by mutableStateOf(null)
@@ -70,24 +73,27 @@ class PausedFrames(
                     val cameraTime = cameraTime(request.source)
                     if (request.moving) {
                         withContext(Dispatchers.IO) { quick.nearby(request.source) }
-                            ?.let { if (request.generation == generation) screenFrame = it }
+                            ?.let { if (request.generation == generation) screenStill = it }
                         withContext(Dispatchers.IO) { quick.at(request.source) }
-                            ?.let { if (request.generation == generation) screenFrame = it }
+                            ?.let { if (request.generation == generation) screenStill = it }
                         if (cameraTime == null) {
                             cameraFrame = null
                         } else {
                             withContext(Dispatchers.IO) { quickCamera?.at(cameraTime) }
-                                ?.let { if (request.generation == generation) cameraFrame = it }
+                                ?.let {
+                                    if (request.generation == generation) cameraFrame = it.image
+                                }
                         }
                         continue
                     }
                     val (screenImage, cameraImage) =
                         withContext(Dispatchers.IO) {
-                            sharp?.at(request.source, longEdge) to
-                                cameraTime?.let { sharpCamera?.at(it, longEdge) }
+                            sharp?.at(request.source, longEdge)?.let {
+                                StillFrame(it, quick.shown(request.source))
+                            } to cameraTime?.let { sharpCamera?.at(it, longEdge) }
                         }
                     if (request.generation != generation) continue
-                    screenFrame = screenImage
+                    screenStill = screenImage
                     cameraFrame = cameraImage
                 }
             } finally {
@@ -111,7 +117,7 @@ class PausedFrames(
 
     fun hide() {
         generation++
-        screenFrame = null
+        screenStill = null
         cameraFrame = null
     }
 
@@ -134,7 +140,7 @@ class PausedFrames(
         private var group = Long.MIN_VALUE
 
         /** Landing in another group of frames, its first one is there long before the exact one. */
-        fun nearby(time: Double): ImageBitmap? = reading { decoder ->
+        fun nearby(time: Double): StillFrame? = reading { decoder ->
             val next = decoder.group(micros(time))
             if (next == group) null
             else {
@@ -143,14 +149,24 @@ class PausedFrames(
             }
         }
 
-        fun at(time: Double): ImageBitmap? = reading { it.follow(micros(time), sampler) }
+        fun at(time: Double): StillFrame? = reading { it.follow(micros(time), sampler) }
 
-        private fun reading(read: (FrameDecoder) -> Bitmap?): ImageBitmap? {
+        fun shown(time: Double): Double {
+            var shown = time
+            using { shown = it.shown(micros(time)).toDouble() / MICROS }
+            return shown
+        }
+
+        private fun reading(read: (FrameDecoder) -> Bitmap?): StillFrame? = using { open ->
+            read(open)?.let { StillFrame(it.asImageBitmap(), open.position.toDouble() / MICROS) }
+        }
+
+        private fun <T> using(use: (FrameDecoder) -> T): T? {
             if (broken) return null
             return try {
                 val open = decoder ?: FrameDecoder.open(file, spare = false).also { decoder = it }
                 broken = open == null
-                open?.let(read)?.asImageBitmap()
+                open?.let(use)
             } catch (failure: IllegalStateException) {
                 Log.w(TAG, "The moving preview stopped", failure)
                 release()

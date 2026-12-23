@@ -372,7 +372,7 @@ private fun StudioSession(
         screen = { modifier ->
             Box(modifier) {
                 PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
-                PausedStill(frames.screenFrame.takeUnless { model.isPlaying })
+                PausedStill(frames.screenStill?.image.takeUnless { model.isPlaying })
             }
         },
     )

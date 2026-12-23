@@ -42,6 +42,18 @@ private constructor(
         return index.sampleTime
     }
 
+    /** When the frame on show at [time] appeared. A still screen is one long frame. */
+    fun shown(time: Long): Long {
+        val sync = group(time)
+        return if (sync < 0) time else shown(time, sync)
+    }
+
+    private fun shown(time: Long, sync: Long): Long {
+        val shown = longArrayOf(sync)
+        shownAt(index, longArrayOf(time), 0, sync, shown)
+        return shown[0]
+    }
+
     /**
      * The frame on show at [time], or null when it is the one given last. Moving forward carries on
      * from where the decoder is, which makes following a finger much cheaper than [read].
@@ -49,9 +61,7 @@ private constructor(
     fun follow(time: Long, sampler: FrameSampler): Bitmap? {
         val sync = group(time)
         if (sync < 0) return null
-        val wanted = longArrayOf(sync)
-        shownAt(index, longArrayOf(time), 0, sync, wanted)
-        val target = wanted[0]
+        val target = shown(time, sync)
         if (target == position) return null
         if (target < position || sync > fed || ended || position == NOWHERE) {
             stopFollowing()
