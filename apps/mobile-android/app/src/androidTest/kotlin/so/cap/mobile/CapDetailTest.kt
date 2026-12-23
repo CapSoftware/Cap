@@ -188,6 +188,22 @@ class CapDetailTest {
     }
 
     @Test
+    fun backStillLeavesTheCapWhileTheVideoIsSmall() {
+        open("cap://s/cap_london")
+        pause(player(Route.Cap("cap_london")))
+        val step = with(compose.density) { 48.dp.toPx() }
+        compose.onNode(hasScrollToNodeAction()).performSemanticsAction(SemanticsActions.ScrollBy) {
+            it(0f, step)
+        }
+
+        compose
+            .onNode(hasContentDescription(app.getString(R.string.navigate_back)))
+            .performTouchInput { click() }
+
+        compose.onNode(hasText("Transcript")).assertDoesNotExist()
+    }
+
+    @Test
     fun aChosenSpeedIsKeptAfterTheAppIsOpenedAgain() {
         val route = Route.Cap("cap_stress")
         open("cap://s/cap_stress")
