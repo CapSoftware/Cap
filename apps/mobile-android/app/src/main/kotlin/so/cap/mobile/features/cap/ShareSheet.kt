@@ -59,6 +59,7 @@ import so.cap.mobile.designsystem.CapSwitchRow
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.capIconSize
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.features.home.copyLink
@@ -278,7 +279,6 @@ private fun DownloadRow(management: CapManagement, enabled: Boolean, onDownload:
                 val left = if (layoutDirection == LayoutDirection.Rtl) size.width - done else 0f
                 drawRect(fill, Offset(left, 0f), Size(done, size.height))
             },
-        icon = CapIcons.Download,
         value =
             management.saveProgress
                 ?.takeIf { saving }
@@ -288,6 +288,18 @@ private fun DownloadRow(management: CapManagement, enabled: Boolean, onDownload:
         enabled = enabled && !saving,
         chevron = false,
         onClick = onDownload,
+        trailing =
+            if (saving) null
+            else {
+                {
+                    Icon(
+                        painterResource(CapIcons.Download),
+                        contentDescription = null,
+                        modifier = Modifier.size(capIconSize(22.dp)),
+                        tint = CapTheme.colors.onCanvasSecondary,
+                    )
+                }
+            },
     )
 }
 
