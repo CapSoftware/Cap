@@ -189,18 +189,21 @@ internal fun ViewerScaffold(
                 } else {
                     headerBottom - track.height
                 }
-            track.placeWithLayer(inset, timelineTop) {
-                if (full) {
-                    translationX = shift.x
-                    translationY = shift.y
-                    alpha =
-                        viewer.controlsAlpha * ((viewer.fullness - 0.7f) / 0.3f).coerceIn(0f, 1f)
-                } else {
-                    alpha =
-                        (1f - viewer.shrunk * 4f).coerceIn(0f, 1f) *
-                            (1f - viewer.fullness * 4f).coerceIn(0f, 1f)
+            // Seen or not, a placed timeline takes the taps meant for the strip under it.
+            if (viewer.showsTimeline)
+                track.placeWithLayer(inset, timelineTop) {
+                    if (full) {
+                        translationX = shift.x
+                        translationY = shift.y
+                        alpha =
+                            viewer.controlsAlpha *
+                                ((viewer.fullness - 0.7f) / 0.3f).coerceIn(0f, 1f)
+                    } else {
+                        alpha =
+                            (1f - viewer.shrunk / TIMELINE_GONE).coerceIn(0f, 1f) *
+                                (1f - viewer.fullness * 4f).coerceIn(0f, 1f)
+                    }
                 }
-            }
         }
     }
 }
