@@ -75,7 +75,10 @@ fun RecordingDefaultsScreen(
             RecordingChoices(
                 defaults,
                 rates,
-                { RecordingSize(screen, it, defaults.framesPerSecond).instantBytesPerMinute },
+                {
+                    val rate = shownFrameRate(defaults.copy(quality = it), rates)
+                    RecordingSize(screen, it, rate).instantBytesPerMinute
+                },
                 settings::setRecordingQuality,
                 settings::setRecordingFramesPerSecond,
             )
