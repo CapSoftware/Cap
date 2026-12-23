@@ -21,14 +21,14 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: String
         Text(
             text = title,
             modifier = Modifier.weight(1f).alignByBaseline().semantics { heading() },
-            style = CapType.title3.copy(fontWeight = FontWeight.SemiBold),
+            style = CapType.rowTitle.copy(fontWeight = FontWeight.Medium),
         )
         if (trailing != null) {
             Text(
                 text = trailing,
                 modifier = Modifier.alignByBaseline(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = CapType.subheadline.monospacedDigit(),
+                style = CapType.secondary.monospacedDigit(),
             )
         }
     }

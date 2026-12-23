@@ -8,8 +8,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import so.cap.kit.CapApiException
 import so.cap.kit.CapUser
-import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.CapIcons
 
 class ProfileModel(private val session: SessionModel) {
     var isSaving: Boolean by mutableStateOf(false)
@@ -32,7 +32,7 @@ class ProfileModel(private val session: SessionModel) {
             session.profileWrites.withLock {
                 try {
                     session.updateUser(session.api.updateProfile(first, last.ifEmpty { null }))
-                    session.toasts.show(done, R.drawable.ic_person)
+                    session.toasts.show(done, CapIcons.Person)
                 } catch (failure: CapApiException) {
                     error = failure.error.description
                 } finally {
@@ -48,7 +48,7 @@ class ProfileModel(private val session: SessionModel) {
             session.profileWrites.withLock {
                 try {
                     session.updateUser(change())
-                    session.toasts.show(done, R.drawable.ic_photo_library)
+                    session.toasts.show(done, CapIcons.Image)
                 } catch (failure: CapApiException) {
                     session.toasts.show(failure.error)
                 } finally {

@@ -82,7 +82,7 @@ fun CapThumbnail(
             ScrimBadge(
                 text = stringResource(R.string.thumbnail_protected),
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                icon = R.drawable.ic_lock,
+                icon = CapIcons.Lock,
             )
         }
         if (upload != null && showsUploadOverlay) {
@@ -109,7 +109,7 @@ fun ThumbnailPlaceholder(modifier: Modifier = Modifier, isProcessing: Boolean = 
     ) {
         if (!isProcessing) {
             Icon(
-                painter = painterResource(R.drawable.ic_smart_display),
+                painter = painterResource(CapIcons.Play),
                 contentDescription = null,
                 modifier = Modifier.size(34.dp),
                 tint = Color.White.copy(alpha = 0.85f),
@@ -133,7 +133,7 @@ fun UploadProgressOverlay(progress: UploadProgress, modifier: Modifier = Modifie
         ) {
             if (progress.phase == UploadPhase.ERROR) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_warning),
+                    painter = painterResource(CapIcons.Warning),
                     contentDescription = null,
                     modifier = Modifier.size(28.dp),
                     tint = CapTheme.colors.caution,
@@ -153,7 +153,7 @@ fun UploadProgressOverlay(progress: UploadProgress, modifier: Modifier = Modifie
                 textAlign = TextAlign.Center,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = 2,
-                style = CapType.footnote.copy(fontWeight = FontWeight.SemiBold),
+                style = CapType.caption.copy(fontWeight = FontWeight.Medium),
             )
         }
     }

@@ -50,6 +50,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.text
+import so.cap.mobile.designsystem.CapIcons
 
 class CapDetailModel(
     val target: ShareTarget,
@@ -600,7 +601,7 @@ class CapDetailModel(
             }
             edits.recordDeleted(comment.id)
             edits.pages.toList().forEach { it.removeDeleted(comment.id) }
-            session.toasts.show("Comment deleted", R.drawable.ic_delete)
+            session.toasts.show("Comment deleted", CapIcons.Delete)
         }
     }
 
@@ -699,13 +700,13 @@ class CapDetailModel(
                     CapEditState.Status.BUSY ->
                         session.toasts.show(
                             EDITING_BUSY,
-                            icon = R.drawable.ic_hourglass,
+                            icon = CapIcons.Clock,
                             style = Toast.Style.Info,
                         )
                     CapEditState.Status.NOT_EDITABLE ->
                         session.toasts.show(
                             "This Cap can't be edited until it has finished processing.",
-                            icon = R.drawable.ic_hourglass,
+                            icon = CapIcons.Clock,
                             style = Toast.Style.Info,
                         )
                 }
