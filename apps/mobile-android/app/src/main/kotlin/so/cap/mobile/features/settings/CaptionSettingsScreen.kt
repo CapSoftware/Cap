@@ -1,5 +1,6 @@
 package so.cap.mobile.features.settings
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LinearProgressIndicator
@@ -94,40 +95,49 @@ fun CaptionSettingsContent(
                     else -> null
                 },
         ) {
-            SettingsRow(
-                title = stringResource(R.string.captions_state),
-                value =
-                    when (status) {
-                        SpeechModelStatus.Ready ->
-                            stringResource(R.string.settings_captions_model_ready)
-                        SpeechModelStatus.Waiting -> stringResource(R.string.captions_model_waiting)
-                        is SpeechModelStatus.Downloading ->
-                            if (status.received > 0)
-                                stringResource(
-                                    R.string.captions_summary_downloading,
-                                    status.percent(),
-                                )
-                            else stringResource(R.string.settings_captions_starting)
-                        is SpeechModelStatus.Failed ->
-                            stringResource(R.string.settings_captions_model_failed)
-                        SpeechModelStatus.Absent -> stringResource(R.string.captions_summary_absent)
-                        SpeechModelStatus.Unsupported ->
-                            stringResource(R.string.captions_summary_unsupported)
-                    },
-                modifier = Modifier.testTag("speech-model"),
-            )
-            if (status is SpeechModelStatus.Downloading) {
-                LinearProgressIndicator(
-                    progress = {
-                        (status.received.toFloat() / status.total.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    },
-                    modifier =
-                        Modifier.fillMaxWidth()
-                            .padding(horizontal = SettingsInset, vertical = 8.dp)
-                            .testTag("caption-model-progress"),
-                    color = CapTheme.colors.link,
-                    trackColor = CapTheme.colors.hairline,
+            Column {
+                SettingsRow(
+                    title = stringResource(R.string.captions_state),
+                    value =
+                        when (status) {
+                            SpeechModelStatus.Ready ->
+                                stringResource(R.string.settings_captions_model_ready)
+                            SpeechModelStatus.Waiting ->
+                                stringResource(R.string.captions_model_waiting)
+                            is SpeechModelStatus.Downloading ->
+                                if (status.received > 0)
+                                    stringResource(
+                                        R.string.captions_summary_downloading,
+                                        status.percent(),
+                                    )
+                                else stringResource(R.string.settings_captions_starting)
+                            is SpeechModelStatus.Failed ->
+                                stringResource(R.string.settings_captions_model_failed)
+                            SpeechModelStatus.Absent ->
+                                stringResource(R.string.captions_summary_absent)
+                            SpeechModelStatus.Unsupported ->
+                                stringResource(R.string.captions_summary_unsupported)
+                        },
+                    modifier = Modifier.testTag("speech-model"),
                 )
+                if (status is SpeechModelStatus.Downloading) {
+                    LinearProgressIndicator(
+                        progress = {
+                            (status.received.toFloat() / status.total.coerceAtLeast(1)).coerceIn(
+                                0f,
+                                1f,
+                            )
+                        },
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .padding(start = SettingsInset, end = SettingsInset, bottom = 14.dp)
+                                .testTag("caption-model-progress"),
+                        color = CapTheme.colors.link,
+                        trackColor = CapTheme.colors.hairline,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
+                    )
+                }
             }
             SettingsRow(
                 stringResource(R.string.captions_language),
