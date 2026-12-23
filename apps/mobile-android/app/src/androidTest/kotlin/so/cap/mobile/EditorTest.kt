@@ -272,7 +272,9 @@ class EditorTest {
         val kept = editor.timeline.keepRanges.single()
 
         compose.onNode(hasText("Save") and hasClickAction()).performClick()
-        await { compose.onAllNodes(hasText(SAVING)).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasText(SAVING)).fetchSemanticsNodes().isNotEmpty()
+        }
 
         compose.onNode(hasText(SAVING)).assertIsDisplayed()
         assertNotNull(checkNotNull(sessions.session).editSaves.progress(id))
@@ -298,7 +300,9 @@ class EditorTest {
         await { hold.isHolding }
         checkNotNull(scenario).recreate()
         hold.release()
-        await { compose.onAllNodes(hasText(SAVING)).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasText(SAVING)).fetchSemanticsNodes().isNotEmpty()
+        }
 
         compose.onNode(hasText(SAVING)).assertIsDisplayed()
         assertNotNull(checkNotNull(sessions.session).editSaves.progress(id))
@@ -364,6 +368,7 @@ class EditorTest {
         const val STORED_SECONDS = 312.0
         const val FILE_SECONDS = 70.0
         const val FAR_DOWN = "Bug report: export stalls at 99%"
+        const val UI_TIMEOUT = 15_000L
         const val SAVING = "Applying your edit"
     }
 }
