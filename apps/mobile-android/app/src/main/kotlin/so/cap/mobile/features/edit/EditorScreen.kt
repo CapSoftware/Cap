@@ -468,7 +468,7 @@ private fun RowScope.Tool(
 private fun Consequences(model: EditorModel, onSheet: (EditorSheet) -> Unit) {
     val problem = model.problem
     Box(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = CapTheme.compactMargin),
+        Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = CapTheme.compactMargin),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -480,7 +480,13 @@ private fun Consequences(model: EditorModel, onSheet: (EditorSheet) -> Unit) {
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        stringResource(R.string.remote_edit_hint),
+                        stringResource(
+                            when {
+                                model.timeline.clips.size < 2 -> R.string.remote_edit_hint
+                                model.selection == null -> R.string.remote_edit_hint_split
+                                else -> R.string.remote_edit_hint_part
+                            }
+                        ),
                         style = CapType.secondary,
                         color = CapTheme.colors.onCanvasSecondary,
                         textAlign = TextAlign.Center,

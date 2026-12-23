@@ -7,6 +7,8 @@
     <string name="remote_edit_previous">Previous cut</string>
     <string name="remote_edit_next">Next cut</string>
     <string name="remote_edit_hint">Drag the film to choose where to cut.</string>
+    <string name="remote_edit_hint_split">Tap the part you don\'t want.</string>
+    <string name="remote_edit_hint_part">Remove cuts this part out. You can put it back.</string>
     <string name="remote_edit_shorter">%1$s shorter</string>
     <string name="remote_edit_same_link">Same link</string>
     <string name="remote_edit_facts">What saving does</string>

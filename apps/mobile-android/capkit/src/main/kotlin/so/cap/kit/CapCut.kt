@@ -48,7 +48,7 @@ val EditTimeline.seams: List<CutSeam>
  * comment and reaction on a kept part and clears it on a removed one.
  */
 fun EditTimeline.losing(moments: List<Double>): Int = moments.count { moment ->
-    clips.none { moment >= it.start - SERVER_SLACK && moment <= it.end + SERVER_SLACK }
+    removedRanges.any { moment > it.start + SERVER_SLACK && moment < it.end - SERVER_SLACK }
 }
 
 /**
