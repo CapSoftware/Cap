@@ -42,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -221,7 +220,8 @@ private fun Viewer(
                             detail.chaptersShown,
                             detail.comments,
                             onMarker = { model.markerSelected(it) },
-                            trackModifier = Modifier.reactionLanding(model),
+                            trackModifier =
+                                if (viewer.isStrip) Modifier else Modifier.reactionLanding(model),
                         )
                     }
                 }
@@ -233,6 +233,8 @@ private fun Viewer(
                             playable,
                             model.knownCap?.title.orEmpty(),
                             onOpen = viewer::expand,
+                            lineModifier =
+                                if (viewer.isStrip) Modifier.reactionLanding(model) else Modifier,
                         )
                     }
                 }
@@ -320,25 +322,27 @@ private val LazyListState.place: Long
     get() = (firstVisibleItemIndex.toLong() shl Int.SIZE_BITS) + firstVisibleItemScrollOffset
 
 @Composable
-private fun ViewerStrip(player: CapPlayer?, title: String, onOpen: () -> Unit) {
+private fun ViewerStrip(
+    player: CapPlayer?,
+    title: String,
+    onOpen: () -> Unit,
+    lineModifier: Modifier = Modifier,
+) {
     val label = stringResource(R.string.viewer_open_video)
-    Box(
-        Modifier.fillMaxSize().drawBehind {
-            if (player == null) return@drawBehind
-            val line = 2.dp.toPx()
-            val end = player.progress(player.duration ?: 0.0) * size.width
-            drawRect(
-                Color.White.copy(alpha = 0.2f),
-                topLeft = Offset(0f, size.height - line),
-                size = Size(size.width, line),
-            )
-            drawRect(
-                Color.White,
-                topLeft = Offset(0f, size.height - line),
-                size = Size(end, line),
+    Box(Modifier.fillMaxSize()) {
+        if (player != null) {
+            Box(
+                Modifier.align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .then(lineModifier)
+                    .drawBehind {
+                        val end = player.progress(player.duration ?: 0.0) * size.width
+                        drawRect(Color.White.copy(alpha = 0.2f))
+                        drawRect(Color.White, size = Size(end, size.height))
+                    }
             )
         }
-    ) {
         Row(
             Modifier.fillMaxSize()
                 .clickable(onClickLabel = label, onClick = onOpen)
