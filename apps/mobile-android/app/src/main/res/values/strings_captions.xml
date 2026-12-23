@@ -2,14 +2,23 @@
 <resources>
     <string name="studio_tool_captions">Captions</string>
     <string name="studio_tool_cleanup">Clean up</string>
-    <string name="captions_show">Show captions</string>
     <string name="captions_on_device">Written on this phone. Nothing is sent.</string>
+    <string name="captions_off">Off</string>
+    <string name="captions_edit_words">Edit words</string>
+    <string name="captions_writing">Writing your captions, %1$d%%. You can keep editing.</string>
+    <string name="captions_hearing">Listening to your recording</string>
+    <string name="captions_no_speech">Nobody speaks in this recording.</string>
+    <string name="captions_first_time">Written on your phone. The first time needs a %1$s download.</string>
+    <string name="captions_fetching">Getting ready, %1$d%% of %2$s. This happens once.</string>
+    <string name="captions_waiting">Waiting for Wi-Fi to download %1$s.</string>
+    <string name="captions_fetch_failed">The download stopped. Check your connection.</string>
+    <string name="captions_stop">Stop</string>
+    <string name="captions_sample_first">Like</string>
+    <string name="captions_sample_second">this</string>
     <string name="captions_style_plain">Plain</string>
     <string name="captions_style_block">Block</string>
     <string name="captions_style_word_by_word">Word by word</string>
-    <string name="captions_transcript_hint">Tap a line to go to that moment.</string>
     <string name="captions_transcribe">Transcribe</string>
-    <string name="captions_no_transcript">Transcribe your recording to add captions.</string>
     <string name="captions_listening">Finding pauses…</string>
     <string name="captions_transcribing">Transcribing on this device, %1$d%%</string>
     <string name="captions_notification_title">Transcribing your recording</string>
@@ -72,7 +81,6 @@
     <string name="settings_captions_mobile_data">Use mobile data</string>
     <string name="settings_captions_mobile_data_detail">For model downloads. Otherwise Cap waits for Wi-Fi.</string>
     <string name="settings_captions_footer">Studio transcribes recordings on this device with Whisper. The model is downloaded once and kept when you sign out; transcripts are deleted with your recordings.</string>
-    <string name="captions_cleanup">Remove pauses and filler words</string>
     <string name="captions_unavailable">Captions unavailable</string>
     <string name="captions_ready">Ready to transcribe</string>
     <string name="captions_stopped">Transcription stopped</string>

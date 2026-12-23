@@ -67,6 +67,9 @@ import so.cap.kit.StudioTouch
 import so.cap.kit.StudioTrack
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapButtonSize
+import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -514,7 +517,7 @@ internal fun ZoomTray(
 }
 
 @Composable
-internal fun TrayStatus(text: String, action: String, tag: String, onAction: () -> Unit) {
+internal fun TrayStatus(text: String, action: String?, tag: String, onAction: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text,
@@ -523,12 +526,14 @@ internal fun TrayStatus(text: String, action: String, tag: String, onAction: () 
             color = CapTheme.colors.onCanvasSecondary,
             maxLines = 3,
         )
-        EditorAction(
-            action,
-            onAction,
-            Modifier.padding(horizontal = 8.dp).testTag(tag),
-            foreground = CapTheme.colors.link,
-        )
+        if (action != null)
+            CapButton(
+                action,
+                onAction,
+                Modifier.testTag(tag),
+                CapButtonStyle.Plain,
+                CapButtonSize.Medium,
+            )
     }
 }
 

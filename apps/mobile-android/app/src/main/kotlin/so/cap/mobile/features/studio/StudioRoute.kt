@@ -136,6 +136,10 @@ private fun StudioSession(
     }
     LaunchedEffect(speech) { speech.follow() }
     val modelStatus by speechModels.status.collectAsState(SpeechModelStatus.Absent)
+    val listening = remember {
+        SpeechStart(speech::analyse) { scope.launch { speechModels.download() } }
+    }
+    LaunchedEffect(modelStatus) { listening.follow(modelStatus) }
     val words = speech.analysis?.transcript?.words
     val captionTimeline = model.project.timeline
     val captionTrack =
@@ -313,20 +317,27 @@ private fun StudioSession(
                     WordsTray(model, speech, speechModels, modelStatus, scope, modifier)
                 },
                 captions = { modifier ->
-                    CaptionsPanel(
-                        model = model,
-                        transcript = speech.analysis?.transcript,
-                        state = speech.state,
-                        modelStatus = modelStatus,
-                        modelBytes = speechModels.model.bytes,
-                        onTranscribe = speech::analyse,
-                        onCancel = speech::cancel,
-                        onDownloadModel = { scope.launch { speechModels.download() } },
-                        onUseMobileData = { speechModels.allowMobileData(true) },
-                        modifier =
-                            modifier
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp),
+                    CaptionsRow(
+                        model,
+                        CaptionsState(
+                            speech.analysis?.transcript?.words,
+                            speech.state,
+                            modelStatus,
+                            speechModels.model.bytes,
+                            listening.isFetching,
+                        ),
+                        CaptionsActions(
+                            onBegin = { listening.begin(modelStatus) },
+                            onStop = {
+                                if (listening.isFetching) speechModels.cancel()
+                                listening.stop()
+                                speech.cancel()
+                            },
+                            onUseMobileData = {
+                                scope.launch { speechModels.download(onMobileData = true) }
+                            },
+                        ),
+                        modifier,
                     )
                 },
                 export = { modifier ->

@@ -92,9 +92,9 @@ private val StudioEditorModel.Tool.tray: StudioTraySize
         when (this) {
             StudioEditorModel.Tool.BACKGROUND,
             StudioEditorModel.Tool.SHAPE -> StudioTraySize.COVER
-            StudioEditorModel.Tool.WORDS,
-            StudioEditorModel.Tool.CAPTIONS -> StudioTraySize.TALL
+            StudioEditorModel.Tool.WORDS -> StudioTraySize.TALL
             StudioEditorModel.Tool.ZOOM,
+            StudioEditorModel.Tool.CAPTIONS,
             StudioEditorModel.Tool.CAMERA,
             StudioEditorModel.Tool.HIDE -> StudioTraySize.ROW
         }
@@ -274,7 +274,9 @@ private fun Stage(
 ) {
     val project = model.shown
     val touch = remember(model) { StudioTouchActions(model) }
-    val hiding = model.tool == StudioEditorModel.Tool.HIDE
+    val hiding =
+        model.tool == StudioEditorModel.Tool.HIDE ||
+            (model.selection is TimelineSelection.Hidden && !model.isPlaying)
     val previewBar = LocalStatusBarPreview.current.value
     val aim =
         model.selectedZoom
@@ -286,13 +288,13 @@ private fun Stage(
         project =
             if (previewBar) project.copy(background = project.background.withCleanStatusBar())
             else project,
-        zoom = if (previewBar) Unzoomed else zoom,
+        zoom = if (previewBar || hiding) Unzoomed else zoom,
         modifier = modifier,
         aim = aim,
         touch = touch.takeUnless { export.isOpen || full || hiding || previewBar },
         cameraSelected = model.selection == TimelineSelection.Camera && !full,
-        camera = picture.camera,
-        captions = picture.captions,
+        camera = picture.camera.takeUnless { hiding },
+        captions = picture.captions.takeUnless { hiding },
         insets = insets,
         layer = slots.stage,
         screen = picture.screen,
@@ -305,6 +307,8 @@ private sealed interface BenchRow {
     data object Tools : BenchRow
 
     data object Zooms : BenchRow
+
+    data object Captions : BenchRow
 
     data object Hide : BenchRow
 
@@ -327,6 +331,7 @@ private fun Bench(
     val rest =
         when {
             tool == StudioEditorModel.Tool.ZOOM -> BenchRow.Zooms
+            tool == StudioEditorModel.Tool.CAPTIONS -> BenchRow.Captions
             tool == StudioEditorModel.Tool.HIDE && slots.hide != null -> BenchRow.Hide
             model.selection != TimelineSelection.Nothing -> BenchRow.Selected(model.selection)
             else -> BenchRow.Tools
@@ -355,6 +360,7 @@ private fun Bench(
                 when (shown) {
                     BenchRow.Tools -> StudioToolRow(model, slots.hide != null, fill)
                     BenchRow.Zooms -> ZoomTray(model, onSuggestZooms, picture.frameAt, fill)
+                    BenchRow.Captions -> slots.captions(fill)
                     BenchRow.Hide -> slots.hide?.invoke(fill)
                     is BenchRow.Selected -> StudioSelectionRow(model, shown.selection, fill)
                 }
@@ -380,8 +386,6 @@ private fun Bench(
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.WORDS -> TallTray(model, shown, fill, slots.words)
-                shown == StudioEditorModel.Tool.CAPTIONS ->
-                    TallTray(model, shown, fill, slots.captions)
             }
         }
     }

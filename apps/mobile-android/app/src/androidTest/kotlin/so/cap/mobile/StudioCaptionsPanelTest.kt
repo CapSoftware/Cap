@@ -1,14 +1,22 @@
 package so.cap.mobile
 
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.MainScope
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -23,7 +31,9 @@ import so.cap.kit.StudioTrack
 import so.cap.kit.Transcript
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.features.studio.CaptionsPanel
+import so.cap.mobile.features.studio.CaptionsActions
+import so.cap.mobile.features.studio.CaptionsRow
+import so.cap.mobile.features.studio.CaptionsState
 import so.cap.mobile.features.studio.CleanupPanel
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioSpeech
@@ -32,36 +42,81 @@ class StudioCaptionsPanelTest {
     @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
-    @Test
-    fun captionsExposeTheDesignStylesAndTappableTranscriptLines() {
-        lateinit var editor: StudioEditorModel
-        compose.setContent {
-            CapTheme(darkTheme = true) {
-                val scope = rememberCoroutineScope()
-                editor = remember { StudioEditorModel(project(), scope) {} }
-                CaptionsPanel(
-                    model = editor,
-                    transcript = transcript(),
-                    state = StudioSpeech.State.Idle,
-                    modelStatus = SpeechModelStatus.Ready,
-                    modelBytes = 1,
-                    onTranscribe = {},
-                    onCancel = {},
-                    onDownloadModel = {},
-                    onUseMobileData = {},
-                )
-            }
+    private var state by
+        mutableStateOf(
+            CaptionsState(
+                null,
+                StudioSpeech.State.Idle,
+                SpeechModelStatus.Absent,
+                32_000_000,
+                isFetching = false,
+            )
+        )
+    private val editor = StudioEditorModel(project(), MainScope()) {}
+    private val calls = mutableListOf<String>()
+
+    private fun showCaptions() = compose.setContent {
+        CapTheme(darkTheme = true) {
+            CaptionsRow(
+                editor,
+                state,
+                CaptionsActions({ calls += "begin" }, { calls += "stop" }, { calls += "data" }),
+                Modifier.fillMaxWidth().height(72.dp),
+            )
         }
+    }
 
-        compose.onNodeWithTag("studio-captions-style-plain").assertIsSelected()
-        compose.onNode(hasText("Block")).assertExists()
-        compose.onNode(hasText("Word by word")).assertExists()
+    private fun style(name: String) = compose.onNodeWithTag("studio-captions-style-$name")
 
-        compose.onNodeWithTag("studio-captions-style-block").performClick()
-        compose.runOnIdle { assertEquals(CaptionStyle.BOLD, editor.project.captions.style) }
+    @Test
+    fun choosingAStyleTurnsCaptionsOnAndStartsWritingThemOnce() {
+        showCaptions()
+        style("off").assertIsSelected()
 
-        compose.onNodeWithTag("transcript-line-1").performClick()
-        compose.runOnIdle { assertEquals(6.0, editor.outputTime, 0.001) }
+        style("block").performScrollTo().performClick()
+
+        style("block").assertIsSelected()
+        compose.runOnIdle {
+            assertEquals(CaptionStyle.BOLD, editor.project.captions.style)
+            assertTrue(editor.project.captions.enabled)
+            assertEquals(listOf("begin"), calls)
+            state =
+                CaptionsState(transcript().words, state.speech, SpeechModelStatus.Ready, 1, false)
+        }
+        style("wordbyword").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(CaptionStyle.HIGHLIGHT, editor.project.captions.style)
+            assertEquals(listOf("begin"), calls)
+        }
+        style("off").performScrollTo().performClick()
+        compose.runOnIdle { assertFalse(editor.project.captions.enabled) }
+        compose.onNodeWithTag("studio-captions-words").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(StudioEditorModel.Tool.WORDS, editor.tool) }
+    }
+
+    @Test
+    fun theRowSaysWhatIsHappeningAndOffersTheOneThingToDoAboutIt() {
+        showCaptions()
+        val action = compose.onNodeWithTag("studio-captions-action")
+        action.assertDoesNotExist()
+
+        compose.runOnIdle {
+            state = CaptionsState(null, StudioSpeech.State.Idle, SpeechModelStatus.Waiting, 1, true)
+        }
+        action.performClick()
+        compose.runOnIdle {
+            state =
+                CaptionsState(
+                    null,
+                    StudioSpeech.State.Transcribing(40, null),
+                    SpeechModelStatus.Ready,
+                    1,
+                    false,
+                )
+        }
+        action.performClick()
+
+        compose.runOnIdle { assertEquals(listOf("data", "stop"), calls) }
     }
 
     @Test

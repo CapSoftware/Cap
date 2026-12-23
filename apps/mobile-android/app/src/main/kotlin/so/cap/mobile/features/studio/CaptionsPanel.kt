@@ -2,11 +2,9 @@ package so.cap.mobile.features.studio
 
 import android.content.res.Resources
 import android.text.format.Formatter
-import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -24,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
@@ -38,166 +34,16 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.roundToInt
 import so.cap.kit.CapFormat
-import so.cap.kit.CaptionStyle
-import so.cap.kit.CaptionTrack
 import so.cap.kit.Cut
 import so.cap.kit.CutKind
 import so.cap.kit.CutList
 import so.cap.kit.ModelFailure
-import so.cap.kit.Transcript
 import so.cap.mobile.R
 import so.cap.mobile.app.SpeechModelStatus
-import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
-
-internal enum class CaptionStyleChoice(@StringRes val label: Int) {
-    Plain(R.string.captions_style_plain),
-    Block(R.string.captions_style_block),
-    WordByWord(R.string.captions_style_word_by_word),
-}
-
-internal fun CaptionStyle.choice(): CaptionStyleChoice =
-    when (this) {
-        CaptionStyle.CLEAN,
-        CaptionStyle.MINIMAL -> CaptionStyleChoice.Plain
-        CaptionStyle.BOLD -> CaptionStyleChoice.Block
-        CaptionStyle.HIGHLIGHT -> CaptionStyleChoice.WordByWord
-    }
-
-internal fun CaptionStyleChoice.style(): CaptionStyle =
-    when (this) {
-        CaptionStyleChoice.Plain -> CaptionStyle.CLEAN
-        CaptionStyleChoice.Block -> CaptionStyle.BOLD
-        CaptionStyleChoice.WordByWord -> CaptionStyle.HIGHLIGHT
-    }
-
-@Composable
-fun CaptionsPanel(
-    model: StudioEditorModel,
-    transcript: Transcript?,
-    state: StudioSpeech.State,
-    modelStatus: SpeechModelStatus,
-    modelBytes: Long,
-    onTranscribe: () -> Unit,
-    onCancel: () -> Unit,
-    onDownloadModel: () -> Unit,
-    onUseMobileData: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val project = model.project
-    Column(modifier.testTag("studio-captions")) {
-        if (transcript == null) {
-            SpeechSetup(
-                state = state,
-                modelStatus = modelStatus,
-                modelBytes = modelBytes,
-                onTranscribe = onTranscribe,
-                onCancel = onCancel,
-                onDownloadModel = onDownloadModel,
-                onUseMobileData = onUseMobileData,
-            )
-            if (state == StudioSpeech.State.Idle && modelStatus == SpeechModelStatus.Ready) {
-                Text(
-                    stringResource(R.string.captions_no_transcript),
-                    color = CapTheme.colors.onCanvasSecondary,
-                    style = CapType.bodyText,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            }
-        } else {
-            PanelSwitchRow(
-                title = stringResource(R.string.captions_show),
-                subtitle = stringResource(R.string.captions_on_device),
-                checked = project.captions.enabled,
-                onChange = {
-                    model.change(project.copy(captions = project.captions.copy(enabled = it)))
-                },
-                modifier = Modifier.testTag("studio-captions-enabled-row"),
-            )
-            CaptionStyleChoices(model)
-            EditorAction(
-                stringResource(R.string.captions_cleanup),
-                { model.choose(StudioEditorModel.Tool.WORDS) },
-                Modifier.fillMaxWidth(),
-                icon = CapIcons.Cut,
-                foreground = CapTheme.colors.link,
-            )
-            TranscriptLines(model, transcript)
-            Text(
-                stringResource(R.string.captions_transcript_hint),
-                color = CapTheme.colors.onCanvasSecondary,
-                style = CapType.secondary,
-                modifier = Modifier.padding(top = 10.dp),
-            )
-            if (state != StudioSpeech.State.Idle) {
-                SpeechSetup(
-                    state = state,
-                    modelStatus = modelStatus,
-                    modelBytes = modelBytes,
-                    onTranscribe = onTranscribe,
-                    onCancel = onCancel,
-                    onDownloadModel = onDownloadModel,
-                    onUseMobileData = onUseMobileData,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CaptionStyleChoices(model: StudioEditorModel) {
-    PanelTextChoices(
-        options = CaptionStyleChoice.entries.map { it to stringResource(it.label) },
-        selected = model.project.captions.style.choice(),
-        onSelect = { choice ->
-            val project = model.project
-            model.change(
-                project.copy(
-                    captions = project.captions.copy(enabled = true, style = choice.style())
-                )
-            )
-        },
-        tag = "studio-captions-style",
-    )
-}
-
-@Composable
-private fun TranscriptLines(model: StudioEditorModel, transcript: Transcript) {
-    val timeline = model.project.timeline
-    val track =
-        remember(transcript, timeline.sourceDuration, timeline.clips) {
-            CaptionTrack(transcript.words, timeline)
-        }
-    track.pages.forEachIndexed { index, page ->
-        val active = model.outputTime >= page.start && model.outputTime < page.end
-        Row(
-            Modifier.fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (active) CapTheme.colors.selectedTray else Color.Transparent)
-                .testTag("transcript-line-$index")
-                .clickable(role = Role.Button) { model.seek(page.start) }
-                .padding(horizontal = 6.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                CapFormat.timestamp(page.start),
-                style = CapType.timeLink,
-                color = CapTheme.colors.link,
-            )
-            Text(
-                page.words.joinToString(" ") { it.text },
-                Modifier.weight(1f),
-                style = CapType.bodyText,
-                color = Color.White,
-            )
-        }
-    }
-}
 
 @Composable
 internal fun SpeechSetup(

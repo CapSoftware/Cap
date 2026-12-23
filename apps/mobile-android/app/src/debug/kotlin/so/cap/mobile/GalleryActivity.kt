@@ -306,10 +306,15 @@ enum class GallerySection(
         true,
         { StudioCaptionsTranscribingSample() },
     ),
-    StudioCaptionsSmallPhone(
-        "Studio editor, captions on a small phone",
+    StudioCaptionsFirstTime(
+        "Studio editor, first captions",
         true,
-        { StudioCaptionsSmallPhoneSample() },
+        { StudioCaptionsFirstTimeSample() },
+    ),
+    StudioCaptionsFetching(
+        "Studio editor, fetching the speech model",
+        true,
+        { StudioCaptionsFetchingSample() },
     ),
     StudioTidy("Studio clean up", true, { StudioCleanupSample(fillersUnavailable = false) }),
     StudioTidySmallPhone(
