@@ -367,7 +367,8 @@ internal fun LoadingDetails(title: String?) {
     val loading = stringResource(R.string.cap_loading)
     Column(
         Modifier.semantics { contentDescription = loading }
-            .fillMaxWidth().padding(horizontal = CapTheme.compactMargin, vertical = 14.dp),
+            .fillMaxWidth()
+            .padding(horizontal = CapTheme.compactMargin, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (title != null) {
