@@ -7830,7 +7830,7 @@ fn prepare_caption_trim(
         source.text = caption_text_from_words(&source.words);
     }
     let mut projected = timeline.caption_tracks_after_cut(
-        &source.id,
+        project.captions.as_ref()?.segments.get(source_index)?,
         std::slice::from_ref(&source),
         recording_durations,
         None,
@@ -7908,6 +7908,13 @@ fn split_caption_segment(
         "cap-split"
     };
     let tail_id = fresh_caption_source_id(project, tail_prefix);
+    let Some(original) = project
+        .captions
+        .as_ref()
+        .and_then(|c| c.segments.get(source_index))
+    else {
+        return false;
+    };
     let Some(timeline) = project.timeline.as_mut() else {
         return false;
     };
@@ -7921,7 +7928,7 @@ fn split_caption_segment(
             piece.piece_clip.is_some() && cap_project::source_caption_id(&piece.id) == source_id
         })
         .then(|| {
-            timeline.caption_tracks_after_cut(source_id, &pieces, recording_durations, split_output)
+            timeline.caption_tracks_after_cut(original, &pieces, recording_durations, split_output)
         });
     if !edits::split_segment(timeline, TrackKind::Caption, index, at) {
         return false;

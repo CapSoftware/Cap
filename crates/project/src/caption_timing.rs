@@ -5,6 +5,7 @@ use crate::{
 };
 use either::Either;
 use std::collections::HashMap;
+use std::ops::Range;
 
 #[cfg(test)]
 mod unordered_projection_tests;
@@ -280,6 +281,7 @@ fn effective_to_output_end(holds: &[(f64, f64)], effective: f64) -> f64 {
     output
 }
 
+#[derive(Clone)]
 struct MappedCaption {
     source_words: Vec<usize>,
     clip_index: usize,
@@ -514,6 +516,34 @@ fn typed_tokens(text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+impl CaptionPieceEdit {
+    fn remapped(&self, positions: &[Range<usize>]) -> Option<Self> {
+        let indices = |i: &usize| positions.get(*i).cloned().unwrap_or_default();
+        let source_words: Vec<_> = self.source_words.iter().flat_map(indices).collect();
+        if source_words.is_empty() {
+            return None;
+        }
+        let complete = self.source_words.iter().all(|i| !indices(i).is_empty());
+        let text = if complete {
+            self.text.clone()
+        } else {
+            let mut text = String::new();
+            for (i, (typed, token)) in typed_tokens(&self.text).enumerate() {
+                let source = self.source_words[i.min(self.source_words.len() - 1)];
+                if !indices(&source).is_empty() {
+                    text.push_str(if text.is_empty() { token } else { typed });
+                }
+            }
+            text
+        };
+        Some(Self {
+            source_words,
+            text,
+            source_span: if complete { self.source_span } else { None },
+        })
+    }
+}
+
 impl CaptionTrackSegment {
     pub fn remap_clip(&mut self, clip: Option<usize>) {
         self.projected_clip = clip;
@@ -522,22 +552,14 @@ impl CaptionTrackSegment {
         }
     }
 
-    pub fn follow_recovered_words(&mut self, before: &[CaptionWord], after: &[CaptionWord]) {
-        let mut next = 0;
-        let positions: Vec<_> = before
+    pub fn remap_caption_words(&mut self, positions: &[Range<usize>]) {
+        self.piece_edits = self
+            .piece_edits
             .iter()
-            .map(|word| {
-                let index = next + after[next..].iter().position(|new| new.text == word.text)?;
-                next = index + 1;
-                Some(index)
-            })
+            .filter_map(|edit| edit.remapped(positions))
             .collect();
-        for edit in &mut self.piece_edits {
-            for index in &mut edit.source_words {
-                if let Some(Some(position)) = positions.get(*index) {
-                    *index = *position;
-                }
-            }
+        if self.piece_edits.is_empty() {
+            self.piece_clip = None;
         }
     }
 
@@ -555,11 +577,10 @@ impl CaptionTrackSegment {
     }
 
     pub fn retain_display_words(&mut self, start: f64, end: f64) {
-        let keep = |word: &CaptionWord| word.end > start as f32 && word.start < end as f32;
+        let keep = |word: &CaptionWord| f64::from(word.end) > start && f64::from(word.start) < end;
         if !self.words.iter().all(keep) {
             self.text = self.filtered_text(keep);
             self.words.retain(keep);
-            self.piece_edits.clear();
         }
     }
 }
@@ -567,14 +588,21 @@ impl CaptionTrackSegment {
 impl MappedCaption {
     fn correction(&self, text: &str) -> CaptionPieceEdit {
         CaptionPieceEdit {
+            source_span: None,
             source_words: self.source_words.clone(),
             text: text.into(),
         }
     }
 
-    fn apply_edits(&mut self, edits: &[CaptionPieceEdit]) {
+    fn apply_edits(
+        &mut self,
+        edits: &[CaptionPieceEdit],
+        mapping: Option<&SourceToEditedMapping>,
+        holds: &[(f64, f64)],
+    ) {
         if let [edit] = edits
             && edit.source_words == self.source_words
+            && edit.source_span.is_none()
         {
             self.correct_text(&edit.text);
             return;
@@ -613,16 +641,39 @@ impl MappedCaption {
             } else {
                 let mut start = f64::INFINITY;
                 let mut end = f64::NEG_INFINITY;
-                for position in positions {
+                for &position in &positions {
                     let word = &self.words[position];
                     start = start.min(f64::from(word.start));
                     end = end.max(f64::from(word.end));
                     parts[position] = Default::default();
                 }
-                parts[first] = (
-                    edit.text.clone(),
-                    sync_caption_words_with_text(&edit.text, &[], start, end),
-                );
+                let (from, to) = if let (Some([a, b]), Some(mapping)) = (edit.source_span, mapping)
+                {
+                    let time =
+                        |t| mapping.edited_start + (t - mapping.source_start) / mapping.timescale;
+                    (
+                        effective_to_output(holds, time(a)),
+                        effective_to_output_end(holds, time(b)),
+                    )
+                } else {
+                    (start, end)
+                };
+                let tokens = sync_caption_words_with_text(&edit.text, &[], from, to);
+                let mut first_visible = true;
+                for (index, (mut word, (typed, token))) in
+                    tokens.into_iter().zip(typed_tokens(&edit.text)).enumerate()
+                {
+                    if f64::from(word.end) <= start || f64::from(word.start) >= end {
+                        continue;
+                    }
+                    word.start = word.start.max(start as f32);
+                    word.end = word.end.min(end as f32);
+                    let position = positions[index.min(positions.len() - 1)];
+                    let (text, words) = &mut parts[position];
+                    text.push_str(if first_visible { token } else { typed });
+                    first_visible = false;
+                    words.push(word);
+                }
             }
         }
         self.words.clear();
@@ -675,12 +726,41 @@ impl TimelineConfiguration {
         else {
             return;
         };
+        let mappings = build_source_to_edited_mappings(self, durations);
+        let mapping = mappings.get(base.clip_index);
+        if !track.piece_edits.is_empty() {
+            let mut current = base.clone();
+            current.apply_edits(&track.piece_edits, mapping, &self.hold_windows());
+            if current.text == track.text {
+                let track = &mut self.caption_segments[index];
+                track.words = current.words;
+                track.start = current.start;
+                track.end = current.end;
+                return;
+            }
+        }
         let track = &mut self.caption_segments[index];
         track.projected_clip = Some(base.clip_index);
         track.piece_clip = (base.text != track.text).then_some(base.clip_index);
         track.piece_edits.clear();
         if track.piece_clip.is_some() {
-            track.piece_edits.push(base.correction(&track.text));
+            let mut edit = base.correction(&track.text);
+            if edit.source_words.len() != edit.text.split_whitespace().count()
+                && let Some(mapping) = mapping
+            {
+                let mut start = f64::INFINITY;
+                let mut end = f64::NEG_INFINITY;
+                for &index in &edit.source_words {
+                    let word = &source.words[index];
+                    start = start.min(f64::from(word.start));
+                    end = end.max(f64::from(
+                        word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
+                    ));
+                }
+                edit.source_span =
+                    Some([start.max(mapping.source_start), end.min(mapping.source_end)]);
+            }
+            track.piece_edits.push(edit);
             base.correct_text(&track.text);
         }
         track.words = base.words;
@@ -700,12 +780,12 @@ pub fn derive_caption_track_segments(
 impl TimelineConfiguration {
     pub fn caption_tracks_after_cut(
         &self,
-        source_id: &str,
+        original: &CaptionSegment,
         pieces: &[CaptionSegment],
         durations: &[f64],
         split: Option<(usize, f64)>,
     ) -> Vec<CaptionTrackSegment> {
-        project_caption_tracks(self, pieces, durations, Some(source_id), split)
+        project_caption_tracks(self, pieces, durations, Some(original), split)
     }
 }
 
@@ -713,7 +793,7 @@ fn project_caption_tracks(
     timeline: &TimelineConfiguration,
     source_segments: &[CaptionSegment],
     recording_durations: &[f64],
-    cut_source: Option<&str>,
+    original: Option<&CaptionSegment>,
     split_output: Option<(usize, f64)>,
 ) -> Vec<CaptionTrackSegment> {
     let overrides_by_source_id = timeline
@@ -742,16 +822,22 @@ fn project_caption_tracks(
         .iter()
         .filter_map(|track| Some(((source_caption_id(&track.id), track.piece_clip?), track)))
         .collect();
+    let mappings = if edits.is_empty() {
+        Vec::new()
+    } else {
+        build_source_to_edited_mappings(timeline, recording_durations)
+    };
+    let holds = if edits.is_empty() {
+        Vec::new()
+    } else {
+        timeline.hold_windows()
+    };
+    let cut_source = original.map(|s| s.id.as_str());
     let split = cut_source.and_then(|_| {
         let [head, tail] = source_segments else {
             return None;
         };
-        Some((
-            head,
-            tail,
-            build_source_to_edited_mappings(timeline, recording_durations),
-            timeline.hold_windows(),
-        ))
+        Some((head, tail))
     });
     let mut tracks: Vec<_> = map_caption_pieces(
         source_segments,
@@ -767,24 +853,62 @@ fn project_caption_tracks(
             .as_ref()
             .and_then(|by_id| by_id.get(source));
         let mut piece_edits = Vec::new();
-        let piece_clip = edits.get(&(source, segment.clip_index)).map(|track| {
-            if cut_source.is_none() && !track.piece_edits.is_empty() {
-                piece_edits.clone_from(&track.piece_edits);
-                segment.apply_edits(&piece_edits);
-                return segment.clip_index;
+        let piece_clip = edits.get(&(source, segment.clip_index)).and_then(|track| {
+            let crossing = split.and_then(|(head, tail)| {
+                let mapping = mappings.get(segment.clip_index)?;
+                (f64::from(head.end) > mapping.source_start
+                    && f64::from(head.end) < mapping.source_end)
+                    .then_some((head, tail, mapping))
+            });
+            if crossing.is_none() && !track.piece_edits.is_empty() {
+                if let Some(original) = original {
+                    let piece = source_segments
+                        .iter()
+                        .find(|s| s.id == source_caption_id(&id))?;
+                    let mut next = 0;
+                    let positions: Vec<_> = original
+                        .words
+                        .iter()
+                        .map(|old| {
+                            let Some(offset) = piece.words[next..].iter().position(|word| {
+                                word.text == old.text
+                                    && word.start >= old.start
+                                    && word.end <= old.end
+                            }) else {
+                                return 0..0;
+                            };
+                            let i = next + offset;
+                            next = i + 1;
+                            i..next
+                        })
+                        .collect();
+                    piece_edits = track
+                        .piece_edits
+                        .iter()
+                        .filter_map(|edit| edit.remapped(&positions))
+                        .collect();
+                } else {
+                    piece_edits.clone_from(&track.piece_edits);
+                }
+                if !piece_edits
+                    .iter()
+                    .flat_map(|edit| &edit.source_words)
+                    .any(|index| segment.source_words.binary_search(index).is_ok())
+                {
+                    piece_edits.clear();
+                    return None;
+                }
+                segment.apply_edits(&piece_edits, mappings.get(segment.clip_index), &holds);
+                return Some(segment.clip_index);
             }
             let mut text = track.text.clone();
-            if let Some((head, tail, mappings, holds)) = &split
-                && let Some(mapping) = mappings.get(segment.clip_index)
-                && f64::from(head.end) > mapping.source_start
-                && f64::from(head.end) < mapping.source_end
-            {
+            if let Some((head, tail, mapping)) = crossing {
                 let cut = split_output
                     .filter(|(clip, _)| *clip == segment.clip_index)
                     .map(|(_, time)| time)
                     .unwrap_or_else(|| {
                         effective_to_output(
-                            holds,
+                            &holds,
                             mapping.edited_start
                                 + (f64::from(head.end) - mapping.source_start) / mapping.timescale,
                         )
@@ -796,7 +920,7 @@ fn project_caption_tracks(
             }
             piece_edits.push(segment.correction(&text));
             segment.correct_text(&text);
-            segment.clip_index
+            Some(segment.clip_index)
         });
         CaptionTrackSegment {
             id,

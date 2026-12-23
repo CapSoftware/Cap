@@ -213,6 +213,77 @@ fn match_retimes(
     retimed
 }
 
+fn follow_caption_corrections(
+    timeline: &mut cap_project::TimelineConfiguration,
+    before: &[CaptionSegment],
+    after: &[CaptionSegment],
+) {
+    let originals: HashMap<_, _> = before.iter().map(|s| (s.id.as_str(), s)).collect();
+    let starts: HashMap<_, _> = after
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.id.as_str(), i))
+        .collect();
+    let mut continuations = Vec::new();
+    for track in &mut timeline.caption_segments {
+        if track.piece_edits.is_empty() || track.piece_clip.is_none() {
+            continue;
+        }
+        let id = cap_project::source_caption_id(&track.id);
+        let (Some(original), Some(&start)) = (originals.get(id), starts.get(id)) else {
+            continue;
+        };
+        let count = 1 + after[start + 1..]
+            .iter()
+            .take_while(|s| !originals.contains_key(s.id.as_str()))
+            .count();
+        let chunks = &after[start..start + count];
+        let words: Vec<_> = chunks
+            .iter()
+            .enumerate()
+            .flat_map(|(chunk, s)| {
+                s.words
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, w)| (chunk, index, w))
+            })
+            .collect();
+        if words.len() < original.words.len() {
+            continue;
+        }
+        // Recovered speech can repeat a nearby word and push the last word into a new chunk.
+        let mut next = 0;
+        let mut positions = vec![vec![0..0; original.words.len()]; count];
+        for (old, word) in original.words.iter().enumerate() {
+            let last = words.len() - (original.words.len() - old);
+            let key = cap_project::disfluency::normalize_word(&word.text);
+            let rank = |i: usize| {
+                let candidate = words[i].2;
+                let changed = candidate.text != word.text
+                    && (key.is_empty()
+                        || cap_project::disfluency::normalize_word(&candidate.text) != key);
+                let distance =
+                    (candidate.start - word.start).abs() + (candidate.end - word.end).abs();
+                (changed, distance.to_bits())
+            };
+            let chosen = (next..=last).min_by_key(|&i| rank(i)).unwrap_or(next);
+            let (chunk, index, _) = words[chosen];
+            positions[chunk][old] = index..index + 1;
+            next = chosen + 1;
+        }
+        for (chunk, map) in chunks.iter().zip(&positions).skip(1) {
+            let mut continuation = track.clone();
+            continuation.remap_caption_words(map);
+            if continuation.piece_clip.is_some() {
+                continuation.id.clone_from(&chunk.id);
+                continuations.push(continuation);
+            }
+        }
+        track.remap_caption_words(&positions[0]);
+    }
+    timeline.caption_segments.extend(continuations);
+}
+
 /// Swaps refined word times into the project. Captions untouched since the
 /// refinement started are replaced whole, recovered words included; edited
 /// captions keep their edits and only the words still as transcribed move.
@@ -236,23 +307,7 @@ pub fn apply_refined_captions(
                 .iter()
                 .any(|track| track.piece_clip.is_some())
         {
-            fn by_id(segments: &[CaptionSegment]) -> HashMap<&str, &[CaptionWord]> {
-                segments
-                    .iter()
-                    .map(|s| (s.id.as_str(), s.words.as_slice()))
-                    .collect()
-            }
-            let old = by_id(&captions.segments);
-            let new = by_id(&refined.segments);
-            for track in &mut timeline.caption_segments {
-                let id = cap_project::source_caption_id(&track.id);
-                if track.piece_clip.is_some()
-                    && let (Some(before), Some(after)) = (old.get(id), new.get(id))
-                    && after.len() > before.len()
-                {
-                    track.follow_recovered_words(before, after);
-                }
-            }
+            follow_caption_corrections(timeline, &captions.segments, &refined.segments);
         }
         captions.segments = refined.segments.clone();
     } else {

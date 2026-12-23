@@ -2610,6 +2610,8 @@ pub enum TimelineFrameMapping<'a> {
 #[derive(Type, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionPieceEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_span: Option<[f64; 2]>,
     pub(crate) source_words: Vec<usize>,
     pub(crate) text: String,
 }

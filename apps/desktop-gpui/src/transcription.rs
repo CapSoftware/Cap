@@ -4239,6 +4239,111 @@ mod tests {
     }
 
     #[test]
+    fn merging_a_shared_word_keeps_the_extra_words_after_it() {
+        use crate::editor_edits::{ClipMergeDirection, merge_clip_segments};
+        let mut p = cut_caption_project(
+            &[(0., 5., 1.), (5., 10., 1.)],
+            &[("first", 1., 2.), ("shared", 4.5, 5.5), ("last", 7., 8.)],
+        );
+        edit_caption_piece(&mut p, 0, |t| t.text = "First Shared".into());
+        edit_caption_piece(&mut p, 1, |t| t.text = "Shared extra Last".into());
+        assert_eq!(
+            merge_clip_segments(p.timeline.as_mut().unwrap(), 0, ClipMergeDirection::Next),
+            Some(0)
+        );
+        cap_project::synchronize_captions(&mut p, &[10.]);
+        assert_eq!(shown_pieces(&p)[0].0, "First Shared extra Last");
+    }
+
+    #[test]
+    fn splitting_a_later_piece_keeps_the_merged_pieces_word_times() {
+        use crate::editor_edits::{ClipMergeDirection, merge_clip_segments};
+        let mut p = cut_caption_project(
+            &[(0., 3., 1.), (3., 6., 1.), (6., 10., 1.)],
+            &[
+                ("one", 1., 2.),
+                ("two", 4., 5.),
+                ("three", 7., 8.),
+                ("four", 9., 10.),
+            ],
+        );
+        edit_caption_piece(&mut p, 0, |t| t.text = "one more".into());
+        assert_eq!(
+            merge_clip_segments(p.timeline.as_mut().unwrap(), 0, ClipMergeDirection::Next),
+            Some(0)
+        );
+        cap_project::synchronize_captions(&mut p, &[10.]);
+        let original = &p.captions.as_ref().unwrap().segments[0];
+        let mut head = original.clone();
+        head.end = 8.5;
+        let tail = caption("tail", 8.5, 10., &[("four", 9., 10.)]);
+        head.words.pop().unwrap();
+        let pieces = p.timeline.as_ref().unwrap().caption_tracks_after_cut(
+            original,
+            &[head, tail],
+            &[10.],
+            Some((1, 8.5)),
+        );
+        assert_eq!(pieces[0].text, "one more two");
+        assert_eq!(
+            word_timings(&pieces[0].words),
+            [(1., 1.5), (1.5, 2.), (4., 5.)]
+        );
+    }
+
+    #[test]
+    fn a_cut_just_after_a_word_starts_keeps_its_correction() {
+        use crate::editor_edits::{RangeCut, cut_clip_range};
+        let mut p = cut_caption_project(
+            &[(0., 6., 1.), (7., 10., 1.)],
+            &[("one", 1., 2.), ("two", 5., 6.), ("three", 8., 9.)],
+        );
+        edit_caption_piece(&mut p, 0, |t| t.text = "One Two".into());
+        assert_eq!(
+            cut_clip_range(p.timeline.as_mut().unwrap(), 0, 5.0000001, 6.),
+            RangeCut::Applied
+        );
+        cap_project::synchronize_captions(&mut p, &[10.]);
+        assert_eq!(shown_pieces(&p)[0].0, "One Two");
+    }
+
+    #[test]
+    fn trimming_a_retyped_word_hides_only_the_removed_tokens() {
+        let mut p = cut_caption_project(
+            &[(0., 5., 1.), (5., 10., 1.)],
+            &[("greeting", 1., 3.), ("other", 7., 8.)],
+        );
+        edit_caption_piece(&mut p, 0, |t| t.text = "hello world".into());
+        p.timeline.as_mut().unwrap().segments[0].end = 2.;
+        cap_project::synchronize_captions(&mut p, &[10.]);
+        assert_eq!(
+            shown_pieces(&p)[0],
+            ("hello".into(), 1., 2., vec![(1., 2.)])
+        );
+        let mut reopened: ProjectConfiguration =
+            serde_json::from_value(serde_json::to_value(p).unwrap()).unwrap();
+        reopened.timeline.as_mut().unwrap().segments[0].end = 5.;
+        cap_project::synchronize_captions(&mut reopened, &[10.]);
+        assert_eq!(shown_pieces(&reopened)[0].0, "hello world");
+    }
+
+    #[test]
+    fn timing_a_trimmed_piece_keeps_the_hidden_correction() {
+        let mut p = cut_caption_project(
+            &[(0., 5., 1.), (5., 10., 1.)],
+            &[("one", 1., 2.), ("two", 3., 4.), ("other", 7., 8.)],
+        );
+        edit_caption_piece(&mut p, 0, |t| t.text = "One Two".into());
+        p.timeline.as_mut().unwrap().segments[0].end = 2.;
+        cap_project::synchronize_captions(&mut p, &[10.]);
+        assert_eq!(shown_pieces(&p)[0].0, "One");
+        edit_caption_piece(&mut p, 0, |t| t.start += 0.1);
+        p.timeline.as_mut().unwrap().segments[0].end = 5.;
+        cap_project::synchronize_captions(&mut p, &[10.]);
+        assert_eq!(shown_pieces(&p)[0].0, "One Two");
+    }
+
+    #[test]
     fn trimming_and_extending_a_clip_restores_hidden_corrections() {
         let mut p = cut_caption_project(
             &[(0., 8., 3.), (8., 10., 1.)],

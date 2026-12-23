@@ -2035,6 +2035,109 @@ fn refining_a_cut_reveals_recovered_words_before_a_corrected_piece() {
 }
 
 #[test]
+fn refining_a_cut_keeps_corrections_on_both_sides() {
+    let durations = &[5.16];
+    let mut cut = project(&FIRST_PASS, durations);
+    let refined = crate::transcription::RefinedCaptions::new(
+        &cut.captions.as_ref().unwrap().segments,
+        captions(&REFINED).segments,
+    );
+    cut_words(&mut cut, durations, &[(3, 4)]);
+    cap_project::synchronize_captions(&mut cut, durations);
+    for (index, text) in ["Feels The Same,", "Works Very"].into_iter().enumerate() {
+        timeline_mut(&mut cut).caption_segments[index].text = text.into();
+        crate::transcription::write_caption_edit_to_source(&mut cut, index, durations);
+    }
+    let mut landing = super::RefinementLanding::new(&refined, durations, &[], None);
+    assert_eq!(landing.land(&mut cut), Some(1));
+    let tracks = &timeline(&cut).caption_segments;
+    assert_eq!(tracks[0].text, "Feels The Same,");
+    assert_eq!(tracks[1].text, "Works Very");
+}
+
+#[test]
+fn recovered_words_keep_corrections_on_their_original_occurrences_and_chunks() {
+    let durations = &[5., 5.];
+    let check = |before: &[(&str, f64, f64)],
+                 after: &[(&str, f64, f64)],
+                 index: usize,
+                 text: &str,
+                 expected: &[&str]| {
+        let mut p = project(before, durations);
+        cap_project::synchronize_captions(&mut p, durations);
+        timeline_mut(&mut p).caption_segments[index].text = text.into();
+        crate::transcription::write_caption_edit_to_source(&mut p, index, durations);
+        let refined = crate::transcription::RefinedCaptions::new(
+            &p.captions.as_ref().unwrap().segments,
+            captions(after).segments,
+        );
+        assert!(crate::transcription::apply_refined_captions(
+            &mut p, &refined, durations
+        ));
+        let shown: Vec<_> = timeline(&p)
+            .caption_segments
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(shown, expected);
+    };
+    check(
+        &[("red", 1., 2.), ("blue", 7., 8.)],
+        &[("red", 1., 2.), ("blue", 3., 4.), ("blue", 7., 8.)],
+        1,
+        "Blue",
+        &["red blue", "Blue"],
+    );
+    check(
+        &[("hello", 2., 3.), ("world", 7., 8.)],
+        &[("recovered", 1., 1.5), ("Hello", 2., 3.), ("world", 7., 8.)],
+        0,
+        "Hi",
+        &["recovered Hi", "world"],
+    );
+    let mut words = vec![
+        ("a", 0., 1.),
+        ("b", 1., 2.),
+        ("c", 2., 3.),
+        ("d", 3., 4.),
+        ("echo", 6., 7.),
+        ("foxtrot", 7., 8.),
+    ];
+    let original = words.clone();
+    words.insert(4, ("recovered", 5., 5.5));
+    check(
+        &original,
+        &words,
+        1,
+        "Echo Foxtrot",
+        &["a b c d", "recovered Echo", "Foxtrot"],
+    );
+    check(
+        &original,
+        &words,
+        1,
+        "Echo and Foxtrot",
+        &["a b c d", "recovered Echo", "and Foxtrot"],
+    );
+}
+
+#[test]
+fn replacing_one_transcript_word_with_two_preserves_the_corrected_piece() {
+    let durations = &[5., 5.];
+    let mut p = project(
+        &[("one", 1., 2.), ("shared", 3., 4.), ("other", 7., 8.)],
+        durations,
+    );
+    cap_project::synchronize_captions(&mut p, durations);
+    timeline_mut(&mut p).caption_segments[0].text = "one new shared".into();
+    crate::transcription::write_caption_edit_to_source(&mut p, 0, durations);
+    assert!(edit_word(&mut p, 0, "one first"));
+    cap_project::synchronize_captions(&mut p, durations);
+    assert_eq!(timeline(&p).caption_segments[0].text, "one new shared");
+    assert_eq!(doc_texts(&p), ["one", "first", "shared", "other"]);
+}
+
+#[test]
 fn refining_a_cut_keeps_the_correction_on_the_words_after_it() {
     for durations in [&[5.16][..], &[1.65, 3.51]] {
         let mut cut = project(&FIRST_PASS, durations);
@@ -2259,7 +2362,7 @@ fn a_cut_stays_put_when_the_music_split_by_it_was_given_a_fade_since() {
 }
 
 fn edit_word(project: &mut ProjectConfiguration, word: usize, text: &str) -> bool {
-    super::word_edit::replace_word(project.captions.as_mut().unwrap(), word, text)
+    super::word_edit::replace_word(project, word, text)
 }
 
 fn doc_texts(project: &ProjectConfiguration) -> Vec<String> {
