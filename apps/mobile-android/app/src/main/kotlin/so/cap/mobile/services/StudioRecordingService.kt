@@ -253,6 +253,7 @@ class StudioRecordingService : Service() {
         if (countdown.counts) {
             status.recordingAt = recordingAt
             state.value = StudioRecordingState.Counting(recordingAt)
+            if (intent.getBooleanExtra(EXTRA_OVERLAY, false)) overlay = overlay(status)
         }
         preparing = scope.launch {
             var prepared: Prepared? = null
@@ -449,18 +450,8 @@ class StudioRecordingService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         if (intent.getBooleanExtra(EXTRA_OVERLAY, false)) {
-            overlay =
-                RecordingOverlay(
-                        this,
-                        services.capture,
-                        scope,
-                        status,
-                        mutedLevel = { prepared.audio?.microphone?.mutedLevel ?: 0f },
-                        onPauseToggle = ::togglePause,
-                        onStop = { stop(ScreenRecordingStop.OVERLAY) },
-                        onMicrophoneToggle = ::toggleMicrophone,
-                    )
-                    .takeIf { it.show(withCamera = false) }
+            overlay = overlay ?: overlay(status)
+            overlay?.begin(withCamera = false)
         }
         scope.launch {
             val unlimited =
@@ -570,6 +561,19 @@ class StudioRecordingService : Service() {
         microphoneOn.value = control.on
         overlay?.update()
     }
+
+    private fun overlay(live: LiveRecording): RecordingOverlay? =
+        RecordingOverlay(
+                this,
+                services.capture,
+                scope,
+                live,
+                mutedLevel = { recording?.audio?.microphone?.mutedLevel ?: 0f },
+                onPauseToggle = ::togglePause,
+                onStop = { stop(ScreenRecordingStop.OVERLAY) },
+                onMicrophoneToggle = ::toggleMicrophone,
+            )
+            .takeIf(RecordingOverlay::show)
 
     private fun dismissOverlay() {
         overlay?.dismiss()
@@ -765,6 +769,7 @@ class StudioRecordingService : Service() {
     }
 
     private fun end() {
+        dismissOverlay()
         preparing?.cancel()
         preparing = null
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotations)

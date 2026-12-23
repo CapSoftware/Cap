@@ -1,5 +1,6 @@
 package so.cap.mobile.services.overlay
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -9,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -70,15 +72,19 @@ internal class RecordingControls(
 
         fun lifted()
 
-        fun pull(x: Float, y: Float): PointF?
+        fun pull(x: Float, y: Float, reach: Float): PointF?
 
         fun landed(spot: DockSpot)
+
+        /** What the controls take up has changed, and what floats beside them may have to move. */
+        fun reshaped()
 
         fun putAway()
     }
 
     private enum class State {
         SLIVER,
+        COUNT,
         DIAL,
         CARD,
         DOCK,
@@ -104,12 +110,12 @@ internal class RecordingControls(
     private val pad = style.dp(SHADOW_ROOM)
     private val centreX = SpringValue(0.0, SpringSpec.THROWN)
     private val centreY = SpringValue(0.0, SpringSpec.THROWN)
-    private val left = SpringValue(-half.toDouble(), SpringSpec.SMOOTH)
-    private val top = SpringValue(-half.toDouble(), SpringSpec.SMOOTH)
-    private val right = SpringValue(half.toDouble(), SpringSpec.SMOOTH)
-    private val bottom = SpringValue(half.toDouble(), SpringSpec.SMOOTH)
-    private val radius = SpringValue(half.toDouble(), SpringSpec.SMOOTH)
-    private val thin = SpringValue(0.0, SpringSpec.SMOOTH, FINE)
+    private val left = SpringValue(-half.toDouble(), SpringSpec.SNAPPY)
+    private val top = SpringValue(-half.toDouble(), SpringSpec.SNAPPY)
+    private val right = SpringValue(half.toDouble(), SpringSpec.SNAPPY)
+    private val bottom = SpringValue(half.toDouble(), SpringSpec.SNAPPY)
+    private val radius = SpringValue(half.toDouble(), SpringSpec.SNAPPY)
+    private val thin = SpringValue(0.0, SpringSpec.SNAPPY, FINE)
     private val shown = SpringValue(0.0, SpringSpec.STILL, FINE)
     private val extents = listOf(left, top, right, bottom, radius, thin)
     private val springs = extents + listOf(centreX, centreY, shown)
@@ -117,21 +123,23 @@ internal class RecordingControls(
     private val fold = Runnable { foldAway() }
     private val pulse = Runnable { beat() }
 
-    /** Out of the way while a screen with the same controls is in front. */
-    var tucked = false
+    /** Gone while a screen with the same controls is in front. */
+    var away = false
         set(value) {
             if (field == value) return
             field = value
-            if (value && state == State.DIAL) go(State.SLIVER)
-            if (!value && state == State.SLIVER) go(State.DIAL)
+            if (value) leave() else come()
         }
 
     private var state = State.DIAL
     private var area = OverlayArea(0, 0, 1, 1, style.density.toDouble())
-    private var avoid: OverlayBounds? = null
     private var spot = DockSpot.DEFAULT
     private var opensUp = false
+    private var rises = false
     private var closing = false
+
+    // The shape waits for what is on it to go before it changes.
+    private var late = false
     private var openedAt = 0L
     private var beats = 0
     private var level = 0f
@@ -145,16 +153,46 @@ internal class RecordingControls(
     private var drawing = false
     private var noticeAction: () -> Unit = {}
 
+    private val counting
+        get() = live.stage == RecordingStage.COUNTING
+
+    private val startsIn
+        get() = (live.recordingAt - System.currentTimeMillis()).coerceAtLeast(0)
+
     private val paused
         get() = live.stage == RecordingStage.PAUSED
 
-    var hidden = false
-        private set
+    private var hidden = false
+
+    private val absent
+        get() = hidden || away
+
+    val held
+        get() = face.gesture.dragging
 
     val canSpeak
-        get() = !hidden && !face.gesture.dragging && state != State.CARD && state != State.PALETTE
+        get() = !absent && !counting && !held && state != State.CARD && state != State.PALETTE
 
-    private val status = label(15f)
+    /**
+     * The place the controls take, wherever their springs are. Drawing takes the room of both its
+     * sizes, so the camera moves once and not with every stroke.
+     */
+    val claim: OverlayBounds?
+        get() {
+            if (absent) return null
+            val placed = place()
+            val wide = if (drawing) palette.wide else groupOf(state)?.wide ?: dial
+            val tall = tall()
+            val x = placed.x + if (spot.side == OverlaySide.RIGHT) half - wide else -half
+            val y = placed.y + if (placed.up) half - tall else -half
+            return OverlayBounds(
+                x.roundToInt(),
+                y.roundToInt(),
+                x.roundToInt() + wide,
+                y.roundToInt() + tall,
+            )
+        }
+
     private val stopKey = key(OverlayKey.Look.STRONG, CapIcons.Stop) { stopIfMeant() }
     private val pauseKey =
         key(OverlayKey.Look.CELL, CapIcons.Pause) {
@@ -176,7 +214,6 @@ internal class RecordingControls(
         key(OverlayKey.Look.ICON, CapIcons.Check) {
             actions.draw(false)
         }
-    private val paletteTitle = label(15f)
     private val paletteDone =
         key(OverlayKey.Look.STRONG, CapIcons.Check) {
             actions.draw(false)
@@ -210,42 +247,34 @@ internal class RecordingControls(
         }
 
     init {
-        card.fill(CARD_WIDTH, CARD_HEIGHT)
-        card.put(status, 0, DIAL)
-        card.put(stopKey, STOP_WIDTH, STOP_HEIGHT)
-        for (cell in listOf(pauseKey, drawKey, cameraKey, microphoneKey)) {
-            card.put(cell, CELL_WIDTH, CELL_HEIGHT)
-        }
-        dock.fill(DIAL, DOCK_HEIGHT)
-        for (item in listOf(toolKey, dockUndo, dockDone)) dock.put(item, TARGET, TARGET)
-        palette.fill(PALETTE_WIDTH, PALETTE_HEIGHT)
-        palette.put(paletteTitle, 0, DIAL)
-        palette.put(paletteDone, STOP_WIDTH, STOP_HEIGHT)
-        tools.values.forEach { palette.put(it, TOOL_WIDTH, CELL_HEIGHT) }
-        colours.values.forEach { palette.put(it, TARGET, TARGET) }
-        palette.put(paletteUndo, TARGET, TARGET)
-        palette.put(paletteClear, TARGET, TARGET)
-        palette.put(fades, PALETTE_WIDTH - 2 * TEXT_INSET, TARGET)
-        notice.fill(NOTICE_WIDTH, DIAL)
-        notice.put(noticeText, 0, DIAL)
-        notice.put(noticeKey, NOTICE_KEY_WIDTH, STOP_HEIGHT)
+        for (key in listOf(stopKey, pauseKey, drawKey, cameraKey, microphoneKey)) card.addView(key)
+        for (key in listOf(toolKey, dockUndo, dockDone)) dock.addView(key)
+        tools.values.forEach(palette::addView)
+        colours.values.forEach(palette::addView)
+        for (key in listOf(paletteUndo, paletteClear, fades, paletteDone)) palette.addView(key)
+        notice.addView(noticeText)
+        notice.addView(noticeKey)
         base.addView(face, FrameLayout.LayoutParams(face.side, face.side))
         sheet.root.visibility = View.GONE
         restyle()
         describe()
     }
 
-    fun show(spot: DockSpot, area: OverlayArea, avoid: OverlayBounds?): Boolean {
+    fun show(spot: DockSpot, area: OverlayArea): Boolean {
         this.spot = spot
         this.area = area
-        this.avoid = avoid
+        fit()
         val placed = place()
         val outside = if (spot.side == OverlaySide.LEFT) -dial * 0.6 else dial * 0.6
         centreX.snapTo(placed.x + outside)
         centreY.snapTo(placed.y)
         sync()
         if (!sheetWindow.add() || !dialWindow.add()) return false
-        go(if (tucked) State.SLIVER else State.DIAL)
+        if (counting) {
+            count()
+            words(context.getString(R.string.action_cancel), CapIcons.Close, actions::stop)
+        }
+        if (absent) base.root.visibility = View.GONE else go(home())
         main.post(pulse)
         return true
     }
@@ -258,16 +287,16 @@ internal class RecordingControls(
         sheetWindow.remove()
     }
 
-    fun relayout(area: OverlayArea, avoid: OverlayBounds?) {
+    fun relayout(area: OverlayArea) {
         this.area = area
-        this.avoid = avoid
-        if (!face.gesture.dragging && !hidden) settle()
+        fit()
+        if (!held && !absent) settle()
     }
 
     fun restyle() {
         base.restyle()
         sheet.restyle()
-        for (text in listOf(status, paletteTitle, noticeText)) text.setTextColor(style.ink)
+        noticeText.setTextColor(style.ink)
         groups.forEach { group ->
             for (index in 0 until group.childCount) group.getChildAt(index).invalidate()
         }
@@ -277,7 +306,8 @@ internal class RecordingControls(
         this.microphone = microphone
         this.camera = camera
         describe()
-        if (paused && state == State.SLIVER) go(State.DIAL) else rest()
+        if (paused && state == State.SLIVER) go(State.DIAL)
+        else if (state == State.CARD) go(State.CARD) else rest()
         face.invalidate()
     }
 
@@ -300,37 +330,64 @@ internal class RecordingControls(
 
     fun say(text: String, action: String, icon: Int, onAction: () -> Unit) {
         noticeText.text = text
+        words(action, icon, onAction)
+        go(State.NOTICE)
+    }
+
+    private fun words(action: String, icon: Int, onAction: () -> Unit) {
         noticeKey.label = action
         noticeKey.contentDescription = action
         noticeKey.icon(icon)
         noticeAction = onAction
-        go(State.NOTICE)
+    }
+
+    private fun count() {
+        val seconds = ((startsIn + 999) / 1_000).coerceAtLeast(1).toInt()
+        val text = context.getString(R.string.overlay_starts_in, seconds)
+        if (noticeText.text.toString() != text) noticeText.text = text
     }
 
     fun hide() {
         hidden = true
-        main.removeCallbacks(fold)
-        shown.moveTo(0.0)
-        for (edge in listOf(left, top)) edge.moveTo(-half * 0.4)
-        for (edge in listOf(right, bottom)) edge.moveTo(half * 0.4)
-        loop.start()
+        leave()
     }
 
     fun bringBack() {
-        if (!hidden) return
         hidden = false
+        come()
+    }
+
+    private fun leave() {
+        main.removeCallbacks(fold)
+        state = home()
+        groups.forEach { it.live(false) }
+        late = false
+        shown.moveTo(0.0)
+        for (edge in listOf(left, top)) edge.moveTo(-half * SHRUNK)
+        for (edge in listOf(right, bottom)) edge.moveTo(half * SHRUNK)
+        loop.start()
+    }
+
+    private fun come() {
+        if (absent) return
         base.root.visibility = View.VISIBLE
         go(home())
     }
 
-    private fun home() = if (drawing) State.DOCK else State.DIAL
+    // It folds just before the recording starts, so the first picture is of the app underneath.
+    private fun home() =
+        when {
+            counting && startsIn > FOLDS_BEFORE_MILLIS -> State.COUNT
+            drawing -> State.DOCK
+            else -> State.DIAL
+        }
 
     private fun stopIfMeant() {
         if (SystemClock.uptimeMillis() - openedAt >= STOP_GUARD_MILLIS) actions.stop()
     }
 
     private fun go(next: State) {
-        if (hidden) return
+        if (absent) return
         if (next == State.CARD && state != State.CARD) openedAt = SystemClock.uptimeMillis()
         state = next
         for (group in groups) group.live(group === groupOf(next))
@@ -339,9 +396,13 @@ internal class RecordingControls(
                 if (next == State.CARD || next == State.PALETTE) R.string.overlay_close_controls
                 else R.string.overlay_show_controls
             )
+        face.importantForAccessibility =
+            if (next == State.COUNT) View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            else View.IMPORTANT_FOR_ACCESSIBILITY_YES
         settle()
         if (groupOf(next)?.host === sheet) openSheet()
         rest()
+        actions.reshaped()
     }
 
     private fun groupOf(state: State): Group? =
@@ -349,29 +410,41 @@ internal class RecordingControls(
             State.CARD -> card
             State.DOCK -> dock
             State.PALETTE -> palette
+            State.COUNT,
             State.NOTICE -> notice
             State.SLIVER,
             State.DIAL -> null
         }
 
     private fun place(): Placed {
-        val placed = DockLayout.place(spot, dial, area, avoid)
+        val placed = DockLayout.place(spot, dial, area)
         // The dial must not move between the drawing tools' two sizes, and the small one has to
         // open downwards.
-        val tall = if (drawing) palette.tall else groupOf(state)?.tall ?: dial
+        val tall = tall()
         val up = !drawing && DockLayout.opensUp(placed.y, dial, tall, area)
         val lowest = area.floor - style.dp(DockLayout.MARGIN.toInt()) - tall
         val y = if (up) placed.y else minOf(placed.y, maxOf(area.top, lowest))
         return Placed(placed.x + dial / 2.0, y + dial / 2.0, up)
     }
 
+    private fun tall(): Int =
+        if (drawing) maxOf(palette.tall, dock.tall) else groupOf(state)?.tall ?: dial
+
     private class Placed(val x: Double, val y: Double, val up: Boolean)
 
     private fun settle(velocityX: Double = centreX.velocity, velocityY: Double = centreY.velocity) {
         val placed = place()
-        opensUp = placed.up
         centreX.moveTo(placed.x, velocityX)
         centreY.moveTo(placed.y, velocityY)
+        reshape()
+        dim()
+        loop.start()
+    }
+
+    private fun reshape() {
+        late = groups.any { it.leaving }
+        if (late) return
+        opensUp = place().up
         val onRight = spot.side == OverlaySide.RIGHT
         val group = groupOf(state)
         if (state == State.SLIVER) {
@@ -392,16 +465,16 @@ internal class RecordingControls(
             radius.moveTo(half.toDouble())
         }
         thin.moveTo(if (state == State.SLIVER) 1.0 else 0.0)
-        if (group != null) arrange(onRight)
-        dim()
-        loop.start()
+        arrange()
     }
 
+    // Only the small tools let the drawing through: a big card would be a grey veil on its way out.
     private fun dim() {
-        if (hidden) return
+        if (absent) return
+        if (state != State.SLIVER && shown.target == WHILE_AWAY) shown.snapTo(1.0)
         shown.moveTo(
             when {
-                inking -> WHILE_INKING
+                inking && still() -> WHILE_INKING
                 state == State.SLIVER -> WHILE_AWAY
                 else -> 1.0
             }
@@ -409,13 +482,15 @@ internal class RecordingControls(
         loop.start()
     }
 
+    private fun still() = !late && extents.all { it.settled }
+
     private fun rest() {
         main.removeCallbacks(fold)
-        if (face.gesture.dragging || hidden) return
+        if (held || absent) return
         val folds =
             state == State.CARD ||
                 state == State.NOTICE ||
-                (state == State.DIAL && (!paused || tucked))
+                (state == State.DIAL && !paused && !counting)
         val wait = foldMillis() ?: return
         if (folds) {
             val shortest = if (state == State.NOTICE) wait * 2 else wait
@@ -435,8 +510,9 @@ internal class RecordingControls(
         when (state) {
             State.CARD,
             State.NOTICE -> go(home())
-            State.DIAL -> if (!paused || tucked) go(State.SLIVER)
+            State.DIAL -> if (!paused && !counting) go(State.SLIVER)
             State.SLIVER,
+            State.COUNT,
             State.DOCK,
             State.PALETTE -> Unit
         }
@@ -444,12 +520,14 @@ internal class RecordingControls(
 
     private fun step(seconds: Double): Boolean {
         springs.forEach { it.step(seconds) }
-        groups.forEach { it.appear.step(seconds) }
+        val clear = groups.none { it.leaving }
+        groups.forEach { it.step(seconds, clear) }
+        if (late) reshape()
+        if (inking && shown.target != WHILE_INKING && still()) dim()
         sync()
-        val moving = springs.any { !it.settled } || groups.any { !it.appear.settled }
-        val still = extents.all { it.settled }
-        if (still && groupOf(state)?.host !== sheet) closeSheet()
-        if (!moving && hidden) {
+        val moving = late || springs.any { !it.settled } || groups.any { !it.settled }
+        if (still() && groupOf(state)?.host !== sheet) closeSheet()
+        if (!moving && absent) {
             base.root.visibility = View.GONE
             sheet.root.visibility = View.GONE
         }
@@ -468,22 +546,25 @@ internal class RecordingControls(
         val room = half + pad
         val side = (2 * room).roundToInt()
         val long = if (reachesDown()) dock.tall - dial else 0
+        val tuck = tuck()
+        val slides = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
         dialWindow.frame(
-            (x - room + tuck()).roundToInt(),
+            (x - room + if (slides) tuck else 0f).roundToInt(),
             (y - room).roundToInt(),
             side,
             side + long,
         )
         if (sheet.root.isVisible) placeSheet(x, y)
         for (panel in listOf(base, sheet)) panel.follow(x, y)
-        face.translationX = base.fromX - face.side / 2f
+        face.translationX = base.fromX - face.side / 2f + if (slides) 0f else tuck
         face.translationY = base.fromY - face.side / 2f
+        if (!slides) dialWindow.takesTouchesOn(if (state == State.SLIVER) face else null)
         for (group in groups) group.follow()
         face.invalidate()
     }
 
-    // The sliver is the dial slid under the edge of the screen: its visible edge stays where it is
-    // in the window, and the window moves.
+    // The sliver is the dial slid under the edge of the screen, so it takes no more touches than it
+    // shows. Before Android 13 a window could only do that by moving.
     private fun tuck(): Float {
         val slide =
             if (spot.side == OverlaySide.RIGHT) maxOf(0f, left.value.toFloat() + half)
@@ -492,29 +573,29 @@ internal class RecordingControls(
     }
 
     private fun reachesDown(): Boolean =
-        state == State.DOCK || (!base.bare && bottom.value > half + 1)
+        state == State.DOCK || dock.seen || (!base.bare && bottom.value > half + 1)
 
     private fun placeSheet(x: Float, y: Float) {
         val room = half + pad
-        val wide = palette.wide + 2 * pad
-        val tall =
-            if (opensUp) (if (state == State.NOTICE) notice.tall else palette.tall).toFloat()
-            else maxOf(bottom.value, bottom.target).toFloat() + half
-        val high = (tall + 2 * pad).roundToInt()
+        val wide = maxOf(card.wide, palette.wide, notice.wide) + 2 * pad
+        val above = if (rises) card.tall - dial else 0
+        val below = maxOf(bottom.value, bottom.target).toFloat() + pad
         sheetWindow.frame(
             (if (spot.side == OverlaySide.RIGHT) x + room - wide else x - room).roundToInt(),
-            (if (opensUp) y + room - high else y - room).roundToInt(),
+            (y - room).roundToInt() - above,
             wide.roundToInt(),
-            high,
+            (room + below).roundToInt() + above,
         )
     }
 
     private fun openSheet() {
         closing = false
         if (sheet.root.isVisible) {
+            rises = rises || opensUp
             base.bare = true
             return
         }
+        rises = opensUp
         sheet.root.visibility = View.VISIBLE
         sync()
         sheet.onceDrawn {
@@ -541,16 +622,19 @@ internal class RecordingControls(
     private fun beat() {
         beats++
         actions.beat()
+        if (state == State.COUNT) {
+            count()
+            if (home() != State.COUNT) go(home())
+        }
         val heard = live.level
+        val listening = state == State.CARD && microphone == true
         level += (heard - level) * if (heard > level) LEVEL_RISE else LEVEL_FALL
-        val open = state != State.SLIVER
-        if (!paused && (open || beats % SLIVER_BEATS == 0)) face.invalidate()
-        if (state == State.CARD) microphoneKey.level = if (microphone == true) level else 0f
-        main.postDelayed(pulse, if (open && microphone == true) QUICK_BEAT else SLOW_BEAT)
+        if (!paused && (state != State.SLIVER || beats % SLIVER_BEATS == 0)) face.invalidate()
+        if (listening) microphoneKey.level = level
+        main.postDelayed(pulse, if (listening) QUICK_BEAT else SLOW_BEAT)
     }
 
     private fun describe() {
-        status.setText(if (paused) R.string.overlay_paused else R.string.overlay_recording)
         stopKey.label = context.getString(R.string.overlay_stop_label)
         stopKey.contentDescription = context.getString(R.string.overlay_stop)
         pauseKey.icon(if (paused) CapIcons.Play else CapIcons.Pause)
@@ -589,7 +673,8 @@ internal class RecordingControls(
                 if (withMicrophone == true) R.string.overlay_mic_off else R.string.overlay_mic_on
             )
         describeInk()
-        arrange(spot.side == OverlaySide.RIGHT)
+        fit()
+        arrange()
     }
 
     private fun describeInk() {
@@ -599,12 +684,11 @@ internal class RecordingControls(
             context.getString(R.string.ink_tool, context.getString(choice.tool.spoken))
         dockUndo.contentDescription = context.getString(R.string.ink_undo)
         dockDone.contentDescription = context.getString(R.string.overlay_draw_done)
-        paletteTitle.setText(R.string.ink_title)
         paletteDone.label = context.getString(R.string.ink_done)
         paletteDone.contentDescription = context.getString(R.string.overlay_draw_done)
         for ((tool, key) in tools) {
             val chosen = tool == choice.tool
-            key.label = context.getString(tool.short)
+            key.label = context.getString(tool.spoken)
             key.contentDescription = context.getString(tool.spoken)
             key.on = chosen
             key.tint =
@@ -627,22 +711,52 @@ internal class RecordingControls(
         fades.on = choice.fades
     }
 
-    private fun arrange(onRight: Boolean) {
-        card.header(status, stopKey, onRight)
-        val cells = listOf(pauseKey, drawKey, cameraKey, microphoneKey).filter { it.isVisible }
-        card.row(cells, DIAL, CELL_HEIGHT)
-        listOf(toolKey, dockUndo, dockDone).forEachIndexed { index, item ->
-            dock.at(item, (DIAL - TARGET) / 2, DIAL + index * TARGET, TARGET)
+    private fun fit() {
+        val across = area.width / style.density - 2 * DockLayout.MARGIN.toFloat()
+        val cells = cells().size
+        val oneRow = across >= CARD_ROW + MOST_CELLS * CELL_WIDTH && style.textScale <= ROOMY_TEXT
+        if (oneRow) card.size(CARD_ROW + cells * CELL_WIDTH, DIAL)
+        else card.size(CARD_BLOCK, DIAL + TALL_CELL + EDGE)
+        dock.size(DIAL, DIAL + 3 * TARGET + EDGE)
+        palette.size(PALETTE_WIDTH.coerceAtMost(across), DIAL + 2 * TARGET + EDGE)
+        notice.size(NOTICE_WIDTH, DIAL)
+    }
+
+    private fun cells() =
+        listOf(pauseKey, drawKey, cameraKey, microphoneKey).filter { it.visibility != View.GONE }
+
+    private fun arrange() {
+        val beside = (DIAL - KEY_HEIGHT) / 2
+        if (card.tall == dial) {
+            card.at(stopKey, EDGE, beside, STOP_WIDTH, KEY_HEIGHT)
+            card.row(cells(), EDGE + STOP_WIDTH + CELL_GAP, 0f, CELL_WIDTH, DIAL)
+        } else {
+            card.at(stopKey, EDGE, beside, CARD_BLOCK - DIAL - 2 * EDGE, KEY_HEIGHT)
+            val cells = cells()
+            card.row(cells, EDGE, DIAL, (CARD_BLOCK - 2 * EDGE) / cells.size, TALL_CELL)
         }
-        palette.header(paletteTitle, paletteDone, onRight)
-        palette.row(tools.values.toList(), DIAL, CELL_HEIGHT)
-        palette.row(
-            colours.values.toList() + paletteUndo + paletteClear,
-            DIAL + CELL_HEIGHT,
+        listOf(toolKey, dockUndo, dockDone).forEachIndexed { index, key ->
+            dock.at(key, (DIAL - TARGET) / 2, DIAL + index * TARGET, TARGET, TARGET)
+        }
+        val wide = palette.wide / style.density
+        val inks = colours.values + paletteUndo + paletteClear
+        val done = DIAL + TARGET + (TARGET - KEY_HEIGHT) / 2
+        palette.row(tools.values, EDGE, 0f, (wide - DIAL - EDGE) / tools.size, DIAL)
+        palette.row(inks, EDGE, DIAL, (wide - 2 * EDGE) / inks.size, TARGET)
+        palette.at(paletteDone, wide - EDGE - DONE_WIDTH, done, DONE_WIDTH, KEY_HEIGHT)
+        palette.at(
+            fades,
+            TEXT_INSET,
+            DIAL + TARGET,
+            wide - EDGE - DONE_WIDTH - 2 * TEXT_INSET,
             TARGET,
         )
-        palette.at(fades, TEXT_INSET, DIAL + CELL_HEIGHT + TARGET, TARGET)
-        notice.header(noticeText, noticeKey, onRight)
+        val said = EDGE + NOTICE_KEY_WIDTH + TEXT_GAP
+        notice.at(noticeKey, EDGE, beside, NOTICE_KEY_WIDTH, KEY_HEIGHT)
+        notice.at(noticeText, said, 0f, NOTICE_WIDTH - said - DIAL - TEXT_GAP, DIAL)
+        noticeText.textAlignment =
+            if (spot.side == OverlaySide.RIGHT) View.TEXT_ALIGNMENT_VIEW_END
+            else View.TEXT_ALIGNMENT_VIEW_START
     }
 
     private fun label(size: Float) =
@@ -792,10 +906,11 @@ internal class RecordingControls(
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             go(
                 when (state) {
+                    State.COUNT -> home()
                     State.SLIVER,
                     State.DIAL,
                     State.DOCK,
-                    State.NOTICE -> State.CARD
+                    State.NOTICE -> if (counting) home() else State.CARD
                     State.CARD,
                     State.PALETTE -> home()
                 }
@@ -823,14 +938,14 @@ internal class RecordingControls(
         override fun dragged(byX: Float, byY: Float) {
             var x = startX + byX
             var y = startY + byY
-            val pull = actions.pull(x.toFloat(), y.toFloat())
+            val pull = actions.pull(x.toFloat(), y.toFloat(), half)
             if ((pull != null) != pulled) {
                 pulled = pull != null
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             }
             if (pull != null) {
                 x += (pull.x - x) * PULL
-                y += (pull.y - y) * PULL
+                y = minOf(y + (pull.y - y) * PULL, pull.y.toDouble())
             }
             centreX.snapTo(x.coerceIn(area.left.toDouble(), area.right.toDouble()))
             centreY.snapTo(y.coerceIn(area.top.toDouble(), area.bottom.toDouble()))
@@ -863,19 +978,11 @@ internal class RecordingControls(
                 second = elapsed / 1_000
                 time = recordingClock(second)
             }
-            val seconds = elapsed % 60_000 / 1_000f
+            // Winds up to the twelve while it counts down, and runs on from there.
+            val hand = if (counting) 60_000 - startsIn % 60_000 else elapsed % 60_000
+            val seconds = hand / 1_000f
             val away = thin.value.toFloat().coerceIn(0f, 1f)
-            painter.face(
-                canvas,
-                side / 2f,
-                side / 2f,
-                time,
-                seconds,
-                paused,
-                microphone,
-                level,
-                (1f - away * 1.6f).coerceIn(0f, 1f),
-            )
+            painter.face(canvas, side / 2f, side / 2f, time, seconds, paused, uncovered())
             bar.set(base.shape)
             bar.offset(-translationX, -translationY)
             val slim = this@RecordingControls.style.dp(SLIVER_WIDTH)
@@ -887,8 +994,19 @@ internal class RecordingControls(
         }
     }
 
+    // Nothing may cut the dial, so it is only there once the shape is big enough for all of it.
+    private fun uncovered(): Float {
+        val across = minOf(-left.value, right.value)
+        val along = minOf(-top.value, bottom.value)
+        val share = (minOf(across, along) / half).toFloat()
+        return ((share - NEARLY_WHOLE) / (1 - NEARLY_WHOLE)).coerceIn(0f, 1f)
+    }
+
+    /**
+     * What lies on the shape in one state. It goes before the shape changes, and each part of the
+     * next arrives once the shape reaches all of it.
+     */
     private inner class Group(val host: Panel) : FrameLayout(context) {
-        val appear = SpringValue(0.0, SpringSpec.STILL, FINE)
         var wide = 0
             private set
 
@@ -896,22 +1014,32 @@ internal class RecordingControls(
             private set
 
         private var live = false
+        private var arrived = FloatArray(0)
 
-        fun fill(width: Int, height: Int) {
-            wide = this@RecordingControls.style.dp(width)
-            tall = this@RecordingControls.style.dp(height)
+        val seen
+            get() = arrived.any { it > 0f }
+
+        val leaving
+            get() = !live && seen
+
+        val settled
+            get() = if (live) arrived.all { it == 1f } else !seen
+
+        init {
             visibility = INVISIBLE
-            host.addView(this, LayoutParams(wide, tall))
+            host.addView(this, LayoutParams(0, 0))
         }
 
-        fun put(view: View, width: Int, height: Int) {
-            addView(
-                view,
-                LayoutParams(
-                    this@RecordingControls.style.dp(width),
-                    this@RecordingControls.style.dp(height),
-                ),
-            )
+        override fun onViewAdded(child: View) {
+            super.onViewAdded(child)
+            child.transitionAlpha = 0f
+            arrived = FloatArray(childCount)
+        }
+
+        fun size(width: Float, height: Float) {
+            wide = this@RecordingControls.style.dp(width).roundToInt()
+            tall = this@RecordingControls.style.dp(height).roundToInt()
+            resize(this, wide, tall)
         }
 
         fun live(live: Boolean) {
@@ -919,59 +1047,76 @@ internal class RecordingControls(
             importantForAccessibility =
                 if (live) IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            appear.moveTo(if (live) 1.0 else 0.0)
+        }
+
+        fun step(seconds: Double, clear: Boolean) {
+            val pace = if (ValueAnimator.areAnimatorsEnabled()) seconds.toFloat() else 1f
+            for (index in arrived.indices) {
+                val view = getChildAt(index)
+                val before = arrived[index]
+                val now =
+                    when {
+                        !live -> before - pace / LEAVES_SECONDS
+                        before > 0f || (clear && reaches(view)) -> before + pace / ARRIVES_SECONDS
+                        else -> 0f
+                    }.coerceIn(0f, 1f)
+                if (now == before) continue
+                arrived[index] = now
+                view.transitionAlpha = now
+            }
+            visibility = if (seen) VISIBLE else INVISIBLE
+        }
+
+        private fun reaches(view: View): Boolean {
+            if (view.visibility == GONE) return true
+            val x = translationX + view.translationX
+            val y = translationY + view.translationY
+            return view.width > 0 &&
+                x >= host.shape.left - 1 &&
+                y >= host.shape.top - 1 &&
+                x + view.width <= host.shape.right + 1 &&
+                y + view.height <= host.shape.bottom + 1
         }
 
         fun follow() {
             translationX =
                 if (spot.side == OverlaySide.RIGHT) host.fromX + half - wide else host.fromX - half
             translationY = if (opensUp) host.fromY + half - tall else host.fromY - half
-            alpha = appear.value.toFloat().coerceIn(0f, 1f)
-            visibility = if (alpha > 0f) VISIBLE else INVISIBLE
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean = !live
 
-        fun at(view: View, x: Int, y: Int, height: Int) {
-            view.translationX = this@RecordingControls.style.dp(x.toFloat())
-            val top = this@RecordingControls.style.dp(y.toFloat())
-            view.translationY =
-                if (opensUp) tall - top - this@RecordingControls.style.dp(height) else top
+        /** Measured from the corner across from the dial, so the dial's side only says it once. */
+        fun at(view: View, x: Float, y: Float, width: Float, height: Float) {
+            val look = this@RecordingControls.style
+            resize(view, look.dp(width).roundToInt(), look.dp(height).roundToInt())
+            val from = look.dp(x)
+            val down = look.dp(y)
+            view.translationX =
+                if (spot.side == OverlaySide.RIGHT) from else wide - from - look.dp(width)
+            view.translationY = if (opensUp) tall - down - look.dp(height) else down
         }
 
-        fun row(views: List<View>, y: Int, height: Int) {
-            val inset = this@RecordingControls.style.dp(ROW_INSET)
-            val cell = (wide - 2 * inset) / views.size.coerceAtLeast(1)
+        /** Keeps its order on both sides, because it is read from left to right. */
+        fun row(views: Collection<View>, x: Float, y: Float, width: Float, height: Float) {
+            val onRight = spot.side == OverlaySide.RIGHT
             views.forEachIndexed { index, view ->
-                if (view.layoutParams.width != cell.toInt()) {
-                    view.layoutParams = view.layoutParams.apply { width = cell.toInt() }
-                }
-                at(view, 0, y, height)
-                view.translationX = inset + index * cell
+                at(
+                    view,
+                    x + (if (onRight) index else views.size - 1 - index) * width,
+                    y,
+                    width,
+                    height,
+                )
             }
         }
 
-        @SuppressLint("RtlHardcoded")
-        fun header(text: TextView, key: View, onRight: Boolean) {
-            val inset = this@RecordingControls.style.dp(TEXT_INSET)
-            val keyWidth = key.layoutParams.width
-            val room = wide - dial - keyWidth - inset - this@RecordingControls.style.dp(KEY_GAP)
-            if (text.layoutParams.width != room) {
-                text.layoutParams = text.layoutParams.apply { width = room }
-            }
-            at(text, 0, 0, DIAL)
-            at(key, 0, (DIAL - STOP_HEIGHT) / 2, STOP_HEIGHT)
-            val keyInset = this@RecordingControls.style.dp((DIAL - STOP_HEIGHT) / 2f)
-            if (onRight) {
-                key.translationX = keyInset
-                text.translationX =
-                    keyInset + keyWidth + this@RecordingControls.style.dp(KEY_GAP.toFloat())
-                text.gravity = Gravity.CENTER_VERTICAL or Gravity.RIGHT
-            } else {
-                key.translationX = wide - keyWidth - keyInset
-                text.translationX = dial + this@RecordingControls.style.dp(2f)
-                text.gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
-            }
+        private fun resize(view: View, width: Int, height: Int) {
+            val params = view.layoutParams
+            if (params.width == width && params.height == height) return
+            params.width = width
+            params.height = height
+            view.layoutParams = params
         }
     }
 
@@ -979,23 +1124,28 @@ internal class RecordingControls(
         const val TITLE = "Cap recording controls"
         const val SHEET_TITLE = "Cap recording sheet"
         const val FINE = 0.002
-        const val DIAL = 56
-        const val TARGET = 48
-        const val CARD_WIDTH = 272
-        const val CELL_WIDTH = 64
-        const val CELL_HEIGHT = 68
-        const val CARD_HEIGHT = DIAL + CELL_HEIGHT + 4
-        const val DOCK_HEIGHT = DIAL + 3 * TARGET + 4
-        const val PALETTE_WIDTH = 284
-        const val TOOL_WIDTH = 54
-        const val PALETTE_HEIGHT = DIAL + CELL_HEIGHT + 2 * TARGET + 6
-        const val NOTICE_WIDTH = 284
-        const val NOTICE_KEY_WIDTH = 108
-        const val STOP_WIDTH = 100
-        const val STOP_HEIGHT = 44
-        const val KEY_GAP = 10
-        const val TEXT_INSET = 18
-        const val ROW_INSET = 8f
+        const val DIAL = 56f
+        const val TARGET = 48f
+        const val EDGE = 6f
+        const val STOP_WIDTH = 80f
+        const val KEY_HEIGHT = 44f
+        const val CELL_WIDTH = 49f
+        const val TALL_CELL = 66f
+        const val CELL_GAP = 2f
+        const val MOST_CELLS = 4
+        const val CARD_ROW = EDGE + STOP_WIDTH + 2 * CELL_GAP + DIAL
+        const val CARD_BLOCK = 272f
+        const val ROOMY_TEXT = 1.15f
+        const val PALETTE_WIDTH = 344f
+        const val DONE_WIDTH = 92f
+        const val NOTICE_WIDTH = 284f
+        const val NOTICE_KEY_WIDTH = 108f
+        const val TEXT_GAP = 10f
+        const val TEXT_INSET = 14f
+        const val NEARLY_WHOLE = 0.85f
+        const val SHRUNK = 0.4
+        const val LEAVES_SECONDS = 0.06f
+        const val ARRIVES_SECONDS = 0.09f
         const val SLIVER_WIDTH = 6f
         const val SLIVER_HEIGHT = 46f
         const val SLIVER_GAP = 3f
@@ -1010,6 +1160,7 @@ internal class RecordingControls(
         const val SLOW_BEAT = 100L
         const val SLIVER_BEATS = 5
         const val STOP_GUARD_MILLIS = 250L
+        const val FOLDS_BEFORE_MILLIS = 350L
     }
 }
 
@@ -1023,9 +1174,6 @@ private val InkTool.icon: Int
             InkTool.SPOTLIGHT -> R.drawable.ic_ink_spotlight
         }
 
-private val InkTool.short: Int
-    get() = if (this == InkTool.SPOTLIGHT) R.string.ink_spotlight else spoken
-
 private val InkTool.spoken: Int
     get() =
         when (this) {
@@ -1033,7 +1181,7 @@ private val InkTool.spoken: Int
             InkTool.ARROW -> R.string.ink_arrow
             InkTool.SHAPE -> R.string.ink_shape
             InkTool.MARKER -> R.string.ink_marker
-            InkTool.SPOTLIGHT -> R.string.ink_spotlight_long
+            InkTool.SPOTLIGHT -> R.string.ink_spotlight
         }
 
 private val InkColour.spoken: Int
