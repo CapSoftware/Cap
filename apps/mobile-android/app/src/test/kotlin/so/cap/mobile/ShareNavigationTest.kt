@@ -147,10 +147,10 @@ class ShareNavigationTest {
         val stack = (origin + Route.Cap("demo", 4.0)).toMutableList<NavKey>()
         val before = stack.toList()
         assertTrue(stack.canSplitLibrary())
-        assertTrue(stack.openRecorder(folder.id))
+        assertTrue(stack.openRecorder(folder))
         assertTrue(stack.openRecorder())
         assertFalse(stack.canSplitLibrary())
-        assertEquals(Route.Record(folder.id), stack.removeAt(stack.lastIndex))
+        assertEquals(Route.Record(folder.id, folder.name), stack.removeAt(stack.lastIndex))
         assertEquals(before, stack)
         assertTrue(stack.canSplitLibrary())
     }
@@ -158,7 +158,7 @@ class ShareNavigationTest {
     @Test
     fun choosingLibraryFromARecordingReturnsToItsRootWithoutAStaleFolder() {
         val stack = origin.toMutableList<NavKey>()
-        stack.openRecorder(folder.id)
+        stack.openRecorder(folder)
         stack.openLibrary()
         assertEquals(listOf(Route.Main, Route.Caps), stack)
         stack.removeAt(stack.lastIndex)

@@ -1,9 +1,7 @@
 package so.cap.mobile.features.home
 
-import android.content.res.Resources
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +39,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -64,7 +63,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -74,9 +72,6 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import java.time.ZoneId
@@ -96,13 +91,13 @@ import so.cap.mobile.app.LibraryLayout
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
-import so.cap.mobile.app.Toast
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadPhase
-import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.openInBrowser
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.designsystem.thumbnailBucket
 import so.cap.mobile.features.cap.RenameDialog
@@ -120,6 +115,8 @@ internal fun LibraryContent(
     modifier: Modifier = Modifier,
     folder: LibraryFolder? = null,
     onClose: (() -> Unit)? = null,
+    phone: LibraryPhone? = null,
+    onOpenUnsent: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -144,6 +141,7 @@ internal fun LibraryContent(
     LifecycleStartEffect(library) {
         visit += 1
         library.loadIfNeeded(resumingSearch = isSearchOpen)
+        phone?.here?.refresh()
         onStopOrDispose {
             library.pausePolling()
         }
@@ -158,14 +156,27 @@ internal fun LibraryContent(
         opensFolder = true
         onOpenFolder(it)
     }
-    (LocalActivity.current as? LifecycleOwner)?.let { activity ->
-        LifecycleEventEffect(Lifecycle.Event.ON_STOP, activity) { session.deletions.finish() }
-    }
-
     val untitled = stringResource(R.string.cap_untitled)
+    val reach =
+        remember(library, library.folders) {
+            SearchReach(
+                library,
+                if (folder != null) emptyList()
+                else
+                    library.folders.map {
+                        it to session.library(library.key.copy(folderId = it.id))
+                    },
+            )
+        }
+    LaunchedEffect(reach, searching) { if (searching) reach.readFolders() }
+    val inFolders by
+        remember(reach, searching) {
+            derivedStateOf { if (searching) reach.inFolders else emptyList() }
+        }
+    val onPhone = phone?.here?.recordings.orEmpty()
     val index =
-        remember(library, library.caps, library.folders, untitled) {
-            LibraryIndex(library, untitled)
+        remember(library, library.caps, library.folders, inFolders, onPhone, untitled) {
+            LibraryIndex(library, untitled, inFolders, onPhone)
         }
     val rows = remember(index, query) { index.rows(query) }
     val is24Hour = DateFormat.is24HourFormat(context)
@@ -208,29 +219,12 @@ internal fun LibraryContent(
     }
 
     val userId = session.credentials.userId
-    val resources = LocalResources.current
-    val deletedOne = stringResource(R.string.library_deleted_one)
-    val notYours = stringResource(R.string.library_delete_not_yours)
-    val undo = stringResource(R.string.library_undo)
     val delete: (List<CapSummary>) -> Unit = { caps ->
-        val owned = caps.filter { it.isOwned(userId) }
-        if (owned.isEmpty()) {
-            session.toasts.show(
-                notYours,
-                CapIcons.Info,
-                Toast.Style.Info,
-            )
-        } else if (session.deletions.delete(owned)) {
+        if (deleteCaps(context, session, caps)) {
             opened
                 ?.selected
-                ?.takeIf { id -> owned.any { it.id == id } }
+                ?.takeIf { id -> caps.any { it.id == id && it.isOwned(userId) } }
                 ?.let { opened.trackDeletion(it, CompletableDeferred(true)) }
-            session.toasts.show(
-                deletionMessage(resources, deletedOne, owned.size, caps.size - owned.size),
-                CapIcons.Delete,
-                Toast.Style.Info,
-                Toast.Action(undo, session.deletions::undo),
-            )
         }
     }
     val run: (CapAction, CapSummary) -> Unit = { action, cap ->
@@ -290,8 +284,13 @@ internal fun LibraryContent(
         session.spaces.firstOrNull { it.id == library.key.scope.spaceId }?.name
             ?: stringResource(R.string.home_title_personal)
     val title = folder?.name ?: scopeName
+    val environment = LocalCapEnvironment.current
+    val manageFolder: ((String) -> Unit)? =
+        if (!session.managesFolders(library.key.scope)) null
+        else ({ id -> openInBrowser(context, environment.folderUrl(library.key.scope, id)) })
     val showsAdd = folder == null || library.key.scope == LibraryScope.Personal
     val status = library.status
+    val searchCovers = searchCovers(session, library, folder)
 
     // The dock rides on the keyboard only for its own field, not for one in a dialog above it.
     val dockEdge =
@@ -327,6 +326,7 @@ internal fun LibraryContent(
                     pairs && !searching,
                     finished = !library.hasMore,
                     joinsRecent = columns >= 3,
+                    place = rows::place,
                 )
             }
         val entries = remember(groups) { groups.flatMap { it.entries } }
@@ -366,11 +366,13 @@ internal fun LibraryContent(
         val job = uploads.visibleJob
         val jobs = uploads.jobs
         val ownFrames = remember { mutableStateMapOf<String, ImageBitmap>() }
-        val sent = jobs.mapNotNull { it.capId }
+        val outgoing = uploads.outgoing
+        val unsent = outgoing.items.filter { it.userId == userId }
+        val sent = jobs.mapNotNull { it.capId } + unsent.map { it.capId ?: it.id }
         LaunchedEffect(sent) {
             sent
                 .filter { it !in ownFrames }
-                .forEach { id -> uploads.picture(id)?.let { ownFrames[id] = it.asImageBitmap() } }
+                .forEach { id -> outgoing.picture(id)?.let { ownFrames[id] = it.asImageBitmap() } }
         }
         val shownIds = remember(entries) { entries.mapTo(mutableSetOf()) { it.cap.id } }
         val waiting = job?.takeIf {
@@ -379,18 +381,32 @@ internal fun LibraryContent(
                 (it.capId == null || it.capId !in shownIds)
         }
 
+        val nameless = unsent.filter {
+            it.capId == null &&
+                it.folderId == library.key.folderId &&
+                library.key.scope == LibraryScope.Personal &&
+                !searching
+        }
+        val waitingForNetwork = stringResource(R.string.library_waiting_for_network)
         val state: (LibraryEntry) -> CapItemState = { entry ->
             val cap = entry.cap
+            val leaving = outgoing.of(cap.id)
             CapItemState(
                 owned = cap.isOwned(userId),
                 progress =
-                    CapProgress.of(cap, jobs.firstOrNull { it.capId == cap.id && it.isActive }),
+                    CapProgress.of(
+                        cap,
+                        jobs.firstOrNull { it.capId == cap.id && it.isActive },
+                        leaving,
+                    ),
                 isChoosing = selection.isActive,
                 isChosen = cap.id in selection.ids,
                 isOpen = opened?.selected == cap.id,
                 isLifted = peek.entry?.cap?.id == cap.id,
                 opensFromHere = !opensFolder,
                 ownFrame = ownFrames[cap.id],
+                status =
+                    leaving?.failure ?: waitingForNetwork.takeIf { leaving?.isWaiting == true },
             )
         }
 
@@ -420,8 +436,10 @@ internal fun LibraryContent(
                     if (entries.isEmpty() || selection.ids.size == entries.size) null
                     else ({ selection.selectAll(touch.order) }),
             ) {
-                if (!searching && library.caps.isNotEmpty()) {
+                val manage = folder?.let { inside -> manageFolder?.let { { it(inside.id) } } }
+                if (!searching && (library.caps.isNotEmpty() || manage != null)) {
                     LibraryViewMenu(
+                        hasCaps = library.caps.isNotEmpty(),
                         layout = browseMorph.layout,
                         sort = library.sort,
                         sorts = library.availableSorts,
@@ -433,6 +451,7 @@ internal fun LibraryContent(
                             }
                         },
                         onSelect = selection::begin,
+                        onManage = manage,
                     )
                 }
             }
@@ -468,7 +487,8 @@ internal fun LibraryContent(
                             query = query.orEmpty(),
                             rows = rows,
                             entries = entries,
-                            library = library,
+                            reach = reach,
+                            covers = searchCovers,
                             recent = preferences.searches,
                             scopeName = title,
                             onRecent = { search(it) },
@@ -482,6 +502,22 @@ internal fun LibraryContent(
                                 ShareLinkParser.targetFromUserInput(link)?.let { onOpenCap(it.id) }
                             },
                             onClear = { search("") },
+                            isFolder = folder != null,
+                            recording = { recording ->
+                                if (phone != null) {
+                                    PhoneListItem(
+                                        phone.here,
+                                        recording,
+                                        timeline.stamp(recording.createdAt),
+                                        rows.marks(recording),
+                                        onOpen = {
+                                            query?.let(preferences::remember)
+                                            keyboard?.hide()
+                                            phone.onOpen(recording.id)
+                                        },
+                                    )
+                                }
+                            },
                         ) { entry ->
                             CapListItem(
                                 entry,
@@ -512,6 +548,22 @@ internal fun LibraryContent(
                             onSwitchOrganization = { session.switchOrganization(it) },
                         )
                     }
+                    if (library.folders.isNotEmpty() || onPhone.isNotEmpty()) {
+                        wide("folders") {
+                            FolderStrip(
+                                folders = library.folders,
+                                contents = {
+                                    session.library(library.key.copy(folderId = it.id))
+                                },
+                                onOpen = openFolder,
+                                onManage = manageFolder?.let { manage -> { manage(it.id) } },
+                                phone = phone,
+                                margin = margin,
+                                modifier =
+                                    Modifier.bleeds(margin).padding(top = 8.dp, bottom = 8.dp),
+                            )
+                        }
+                    }
                     if (status is LibraryModel.Status.Failed) {
                         wide("failed") {
                             LibraryMessage(
@@ -534,25 +586,12 @@ internal fun LibraryContent(
                             RefreshNotice(library, if (isRefreshing) null else refresh)
                         }
                     }
-                    if (library.folders.isNotEmpty()) {
-                        wide("folders") {
-                            FolderStrip(
-                                folders = library.folders,
-                                contents = {
-                                    session.library(library.key.copy(folderId = it.id))
-                                },
-                                onOpen = openFolder,
-                                margin = margin,
-                                modifier =
-                                    Modifier.bleeds(margin).padding(top = 8.dp, bottom = 8.dp),
-                            )
-                        }
-                    }
                     if (waiting != null) {
                         wide("upload:${waiting.id}") {
                             UploadTile(
                                 waiting,
                                 ownFrame = waiting.capId?.let(ownFrames::get),
+                                isOffline = outgoing.isOffline,
                                 onChooseFile =
                                     if (showsAdd) ({ onAdd(AddAction.UploadFiles) }) else null,
                                 onDismiss = { uploads.dismiss(waiting) },
@@ -561,7 +600,19 @@ internal fun LibraryContent(
                             )
                         }
                     }
-                    if (library.isEmpty && !library.hasMore && waiting == null) {
+                    nameless.asReversed().forEach { cap ->
+                        wide("unsent:${cap.id}") {
+                            UnsentTile(
+                                cap,
+                                ownFrames[cap.id],
+                                onOpen = { onOpenUnsent(cap.id) },
+                                Modifier.animateItem().padding(top = 8.dp, bottom = 12.dp),
+                            )
+                        }
+                    }
+                    if (
+                        library.isEmpty && !library.hasMore && waiting == null && nameless.isEmpty()
+                    ) {
                         wide("empty") {
                             LibraryEmptyState(
                                 library.key,
@@ -650,7 +701,7 @@ internal fun LibraryContent(
                 .padding(start = 16.dp, top = 20.dp, end = 16.dp, bottom = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
-            val chosen = { library.caps.filter { it.id in selection.ids } }
+            val chosen = { entries.map { it.cap }.filter { it.id in selection.ids } }
             LibraryDock(
                 words = if (searching) words else null,
                 hint =
@@ -693,6 +744,13 @@ internal fun LibraryContent(
                 peek.close()
                 selection.toggle(it.id)
             },
+            onMove =
+                if (folder == null && library.folders.isEmpty()) null
+                else
+                    ({
+                        peek.close()
+                        openInBrowser(context, environment.capsUrl(library.key))
+                    }),
             video = { cap, fill -> PeekVideo(cap, session.api, media, fill) },
         )
     }
@@ -713,9 +771,9 @@ private class SearchResults(var query: String?)
 
 private class PicturePixels(val tile: Int, val wide: Int)
 
-private val GAP = 12.dp
+internal val GAP = 12.dp
 
-private fun pictureColumns(width: Dp): Int {
+internal fun pictureColumns(width: Dp): Int {
     val least = if (width >= 800.dp) 220.dp else 176.dp
     return ((width + GAP) / (least + GAP)).toInt().coerceAtLeast(2)
 }
@@ -803,6 +861,26 @@ private fun libraryDetail(
     }
 }
 
+// What a search does not reach is said before it fails.
+@Composable
+private fun searchCovers(
+    session: SessionModel,
+    library: LibraryModel,
+    folder: LibraryFolder?,
+): String? {
+    if (library.refreshError != null) return stringResource(R.string.library_search_covers_offline)
+    if (folder != null) return stringResource(R.string.library_search_covers_folder)
+    val folders = library.folders.size
+    return listOfNotNull(
+            if (folders == 0) null
+            else pluralStringResource(R.plurals.library_search_covers, folders, folders),
+            if (library.key.scope != LibraryScope.Personal || session.spaces.isEmpty()) null
+            else stringResource(R.string.library_search_covers_spaces),
+        )
+        .joinToString(" ")
+        .ifEmpty { null }
+}
+
 @Composable
 private fun RefreshNotice(library: LibraryModel, onRetry: (() -> Unit)?) {
     Row(
@@ -837,12 +915,4 @@ private fun MoreFooter(library: LibraryModel) {
             CapSpinner()
         }
     }
-}
-
-private fun deletionMessage(resources: Resources, one: String, deleted: Int, kept: Int): String {
-    val done =
-        if (deleted == 1) one
-        else resources.getQuantityString(R.plurals.library_deleted, deleted, deleted)
-    if (kept == 0) return done
-    return "$done ${resources.getQuantityString(R.plurals.library_not_yours, kept, kept)}"
 }

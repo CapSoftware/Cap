@@ -36,9 +36,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.app.LibraryKey
 import so.cap.mobile.app.LibraryScope
+import so.cap.mobile.app.OutgoingCap
 import so.cap.mobile.app.UploadJob
 import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.designsystem.CapButton
@@ -161,6 +163,7 @@ private fun UnrecordedPicture(modifier: Modifier) {
 internal fun UploadTile(
     job: UploadJob,
     ownFrame: ImageBitmap?,
+    isOffline: Boolean,
     onChooseFile: (() -> Unit)?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -180,7 +183,8 @@ internal fun UploadTile(
         when (phase) {
             UploadPhase.Preparing -> stringResource(R.string.library_preparing_upload)
             is UploadPhase.Uploading ->
-                stringResource(R.string.upload_uploading_detail, percent.toInt())
+                if (isOffline) stringResource(R.string.library_waiting_for_network)
+                else stringResource(R.string.upload_uploading_detail, percent.toInt())
             UploadPhase.Finishing -> stringResource(R.string.upload_finishing)
             is UploadPhase.Done -> stringResource(R.string.upload_done)
             is UploadPhase.Failed -> stringResource(R.string.library_upload_failed, phase.message)
@@ -189,6 +193,38 @@ internal fun UploadTile(
         FailedUpload(job.fileName, status, ownFrame, onChooseFile, onDismiss, modifier)
         return
     }
+    LeavingTile(job.fileName, status, ownFrame, progress.takeUnless { isOffline }, modifier)
+}
+
+/** A recording made with no network: Cap has no page for it yet, but it is all here. */
+@Composable
+internal fun UnsentTile(
+    cap: OutgoingCap,
+    ownFrame: ImageBitmap?,
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LeavingTile(
+        cap.title,
+        cap.failure
+            ?: if (cap.isWaiting) stringResource(R.string.library_waiting_for_network)
+            else stringResource(R.string.upload_uploading_detail, (cap.fraction * 100).toInt()),
+        ownFrame,
+        CapProgress(cap.fraction.toFloat()).takeUnless { cap.isWaiting || cap.failure != null },
+        modifier.clickable(role = Role.Button, onClick = onOpen),
+        cap.durationSeconds,
+    )
+}
+
+@Composable
+private fun LeavingTile(
+    title: String,
+    status: String,
+    ownFrame: ImageBitmap?,
+    progress: CapProgress?,
+    modifier: Modifier,
+    durationSeconds: Double? = null,
+) {
     Column(modifier.fillMaxWidth()) {
         Box(
             Modifier.fillMaxWidth()
@@ -197,9 +233,16 @@ internal fun UploadTile(
                 .pictureProgress(progress.takeIf { ownFrame != null })
         ) {
             UploadPicture(ownFrame, progress)
+            CapFormat.duration(durationSeconds)?.let {
+                PictureLabel(
+                    it,
+                    Modifier.align(Alignment.BottomEnd),
+                    spoken = stringResource(R.string.thumbnail_duration_label, it),
+                )
+            }
         }
         Text(
-            job.fileName,
+            title,
             Modifier.padding(top = 8.dp),
             color = CapTheme.colors.onCanvas,
             style = CapType.rowTitle,

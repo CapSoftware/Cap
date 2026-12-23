@@ -1,6 +1,8 @@
 package so.cap.mobile.features.home
 
+import androidx.compose.runtime.snapshotFlow
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,11 +35,12 @@ class LibrarySearchTest {
     private fun ApiServer.library(
         key: LibraryKey = personal,
         userId: String = Samples.richie.userId,
-    ): LibraryModel {
+    ): LibraryModel = session(userId).library(key)
+
+    private fun ApiServer.session(userId: String = Samples.richie.userId): SessionModel {
         val credentials = Samples.richie.copy(userId = userId)
         val api = CapApi(environment, "Cap-Android/test", credentials = { credentials })
         return SessionModel(api, cache, credentials, clock.scope, clock.scheduler.timeSource)
-            .library(key)
     }
 
     @Test
@@ -200,6 +203,53 @@ class LibrarySearchTest {
                 }
                 assertEquals(0, LibraryIndex(library, "Untitled").rows("old").count)
                 assertEquals(1, LibraryIndex(library, "Untitled").rows("new").count)
+            }
+    }
+
+    @Test
+    fun aSearchReachesTheCapsInFoldersAndSaysWhereTheyAre() = runBlocking {
+        val art = Samples.folder("f", "Art")
+        ApiServer { request ->
+            when {
+                "folderId=f" in request.path && "page=2" in request.path ->
+                    json(
+                        Samples.page(listOf(Samples.cap("late", title = "Launch notes")), page = 2)
+                    )
+                "folderId=f" in request.path ->
+                    json(
+                        Samples.page(
+                            listOf(Samples.cap("in", title = "Launch plan")),
+                            hasMore = true,
+                        )
+                    )
+                else ->
+                    json(
+                        Samples.page(listOf(Samples.cap("out", title = "Launch day")), listOf(art))
+                    )
+            }
+        }
+            .use { server ->
+                val session = server.session()
+                val library = session.library(personal)
+                library.loadIfNeeded().join()
+                val inside = session.library(personal.copy(folderId = "f"))
+                val reach = SearchReach(library, library.folders.map { it to inside })
+                assertEquals(1, LibraryIndex(library, "", reach.inFolders).rows("launch").count)
+
+                reach.readFolders()
+                val found = LibraryIndex(library, "", reach.inFolders).rows("launch")
+                assertEquals(setOf("in", "out"), found.caps.map { it.second.id }.toSet())
+                assertEquals(
+                    mapOf("in" to "Art", "out" to null),
+                    found.caps.associate { (_, cap) -> cap.id to found.place(cap) },
+                )
+                assertEquals(1, LibraryIndex(library, "").rows(null).caps.size)
+
+                assertTrue(reach.hasMore)
+                assertTrue(reach.loadMore())
+                snapshotFlow { reach.isLoadingMore }.first { !it }
+                assertFalse(reach.hasMore)
+                assertEquals(1, LibraryIndex(library, "", reach.inFolders).rows("notes").count)
             }
     }
 

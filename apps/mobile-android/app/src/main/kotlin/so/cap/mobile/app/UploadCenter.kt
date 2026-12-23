@@ -3,7 +3,6 @@ package so.cap.mobile.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.getValue
@@ -247,9 +246,8 @@ class UploadCenter(private val services: AppServices, context: Context) {
     val visibleJob: UploadJob?
         get() = jobs.lastOrNull { it.isActive } ?: jobs.lastOrNull()
 
-    // A frame of the file on this device, for the time before the server has made a thumbnail.
-    suspend fun picture(capId: String): Bitmap? =
-        withContext(Dispatchers.IO) { notifications.art.of(capId) }
+    val outgoing: OutgoingCaps
+        get() = services.outgoing
 
     fun attach(session: SessionModel) {
         own(session.credentials.userId)

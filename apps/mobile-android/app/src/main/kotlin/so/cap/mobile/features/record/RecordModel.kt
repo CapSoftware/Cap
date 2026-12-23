@@ -93,7 +93,7 @@ class RecordModel(
     private val session: SessionModel,
     private val recordings: RecordingUploads,
     private val coordinator: RecordingCoordinator,
-    private val folderId: String?,
+    var folderId: String?,
     private val scope: CoroutineScope,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val now: () -> LocalDateTime = LocalDateTime::now,

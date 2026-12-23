@@ -10,49 +10,71 @@ import so.cap.kit.SearchQuery
 import so.cap.kit.SearchText
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibrarySort
+import so.cap.mobile.app.PhoneRecording
 
 @Immutable
 internal class LibraryRows(
     val folders: List<Folder>,
     val caps: List<Pair<CapId, CapSummary>>,
+    val onPhone: List<PhoneRecording> = emptyList(),
+    private val places: Map<String, String> = emptyMap(),
     private val marks: Map<String, List<IntRange>> = emptyMap(),
 ) {
     val count: Int
-        get() = folders.size + caps.size
+        get() = folders.size + caps.size + onPhone.size
+
+    /** The folder a found Cap is in. */
+    fun place(cap: CapSummary): String? = places[cap.id]
 
     fun marks(folder: Folder): List<IntRange> = marks["folder:${folder.id}"].orEmpty()
 
     fun marks(cap: CapSummary): List<IntRange> = marks["cap:${cap.id}"].orEmpty()
+
+    fun marks(recording: PhoneRecording): List<IntRange> = marks["phone:${recording.id}"].orEmpty()
 }
 
-internal class LibraryIndex(library: LibraryModel, untitled: String) {
-    private val all =
-        LibraryRows(
-            folders = library.folders,
-            caps = library.caps.mapNotNull { cap -> CapId.parse(cap.id)?.let { it to cap } },
-        )
+internal class LibraryIndex(
+    library: LibraryModel,
+    private val untitled: String,
+    inFolders: List<Pair<Folder, CapSummary>> = emptyList(),
+    private val onPhone: List<PhoneRecording> = emptyList(),
+) {
+    private val all = LibraryRows(folders = library.folders, caps = library.caps.identified())
+    private val places = inFolders.associate { (folder, cap) -> cap.id to folder.name }
+    private val searched by lazy {
+        if (inFolders.isEmpty()) all.caps
+        else
+            library
+                .sortedCaps((library.caps + inFolders.map { it.second }).distinctBy { it.id })
+                .identified()
+    }
     private val names by lazy { all.folders.map { SearchText(it.name) } }
-    private val titles by lazy { all.caps.map { SearchText(it.second.title.ifEmpty { untitled }) } }
+    private val titles by lazy { searched.map { (_, cap) -> named(cap.title) } }
+    private val recordings by lazy { onPhone.map { named(it.title) } }
+
+    private fun named(title: String) = SearchText(title.ifEmpty { untitled })
 
     fun rows(text: String?): LibraryRows {
         val query = SearchQuery(text.orEmpty())
         if (query.isEmpty) return all
         val marks = mutableMapOf<String, List<IntRange>>()
+        fun <T> List<T>.matching(texts: List<SearchText>, key: (T) -> String): List<T> =
+            filterIndexed { index, item ->
+                val found = texts[index].find(query)
+                if (found != null) marks[key(item)] = found
+                found != null
+            }
         return LibraryRows(
-            folders =
-                all.folders.filterIndexed { index, folder ->
-                    val found = names[index].find(query)
-                    if (found != null) marks["folder:${folder.id}"] = found
-                    found != null
-                },
-            caps =
-                all.caps.filterIndexed { index, (_, cap) ->
-                    val found = titles[index].find(query)
-                    if (found != null) marks["cap:${cap.id}"] = found
-                    found != null
-                },
+            folders = all.folders.matching(names) { "folder:${it.id}" },
+            caps = searched.matching(titles) { (_, cap) -> "cap:${cap.id}" },
+            onPhone = onPhone.matching(recordings) { "phone:${it.id}" },
+            places = places,
             marks = marks,
         )
+    }
+
+    private fun List<CapSummary>.identified() = mapNotNull { cap ->
+        CapId.parse(cap.id)?.let { it to cap }
     }
 }
 
@@ -84,11 +106,18 @@ internal fun libraryGroups(
     pairs: Boolean,
     finished: Boolean,
     joinsRecent: Boolean = false,
+    place: (CapSummary) -> String? = { null },
 ): List<LibraryGroup> {
     if (caps.isEmpty()) return emptyList()
     if (!byTime) {
         val entries = caps.map { (id, cap) ->
-            LibraryEntry(id, cap, timeline.stamp(cap.createdAt), isWide = false)
+            val stamp = timeline.stamp(cap.createdAt)
+            LibraryEntry(
+                id,
+                cap,
+                place(cap)?.let { "$stamp · $it" } ?: stamp,
+                isWide = false,
+            )
         }
         return listOf(LibraryGroup(period = null, name = null, entries))
     }

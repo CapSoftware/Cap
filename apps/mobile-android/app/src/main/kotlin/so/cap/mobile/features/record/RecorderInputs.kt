@@ -219,6 +219,7 @@ internal class RecorderHint(
     @DrawableRes val icon: Int,
     val tag: String? = null,
     val urgent: Boolean = false,
+    @DrawableRes val trailing: Int? = null,
     val onClickLabel: String? = null,
     val onClick: () -> Unit,
 )
@@ -268,10 +269,14 @@ private fun Hint(hint: RecorderHint, modifier: Modifier) {
         Icon(painterResource(hint.icon), null, Modifier.size(20.dp), tint = ink)
         Text(
             hint.label,
+            Modifier.weight(1f, fill = false),
             style = CapType.control,
             color = ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (hint.trailing != null) {
+            Icon(painterResource(hint.trailing), null, Modifier.size(16.dp), tint = ink)
+        }
     }
 }

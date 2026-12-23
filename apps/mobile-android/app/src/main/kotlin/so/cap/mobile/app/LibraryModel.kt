@@ -168,7 +168,7 @@ class LibraryModel(
         return true
     }
 
-    private fun sortedCaps(list: List<CapSummary>): List<CapSummary> =
+    internal fun sortedCaps(list: List<CapSummary>): List<CapSummary> =
         when (sort) {
             LibrarySort.NEWEST -> list.sortedWith(compareByDescending<CapSummary> { it.createdAt })
             LibrarySort.OLDEST -> list.sortedWith(compareBy<CapSummary> { it.createdAt })
