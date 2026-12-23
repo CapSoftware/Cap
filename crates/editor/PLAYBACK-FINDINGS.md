@@ -134,9 +134,9 @@ cargo run -p cap-recording --example playback-test-runner -- full
 
 | File | Purpose |
 |------|---------|
-| `crates/rendering/src/decoder.rs` | Main decoder interface, spawn_decoder() |
+| `crates/rendering/src/decoder/mod.rs` | Main decoder interface, spawn_decoder() |
 | `crates/video-decode/src/` | Platform-specific decoders |
-| `crates/video-decode/src/macos.rs` | AVAssetReader hardware decoder |
+| `crates/video-decode/src/avassetreader.rs` | AVAssetReader hardware decoder |
 | `crates/video-decode/src/ffmpeg.rs` | FFmpeg software fallback |
 | `crates/audio/src/lib.rs` | AudioData loading and sync analysis |
 | `crates/recording/examples/playback-test-runner.rs` | Playback benchmark runner |
@@ -921,4 +921,4 @@ A later session ran main, the branch before the wait change and the branch with 
 - `PLAYBACK-BENCHMARKS.md` - Raw performance test data (auto-updated by test runner)
 - `../recording/FINDINGS.md` - Recording performance findings (source of test files)
 - `../recording/BENCHMARKS.md` - Recording benchmark data
-- `examples/playback-test-runner.rs` - Playback test implementation
+- `examples/playback-test-runner.rs` - Playback test implementation (in `crates/recording/examples/`)
