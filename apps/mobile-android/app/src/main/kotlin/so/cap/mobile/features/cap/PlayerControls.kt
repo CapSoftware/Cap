@@ -464,7 +464,7 @@ private fun ResumedChip(player: CapPlayer, modifier: Modifier) {
         shown = false
     }
     AnimatedVisibility(
-        shown && !player.isScrubbing && !player.hasEnded,
+        shown && !player.controls.visible && !player.isScrubbing && !player.hasEnded,
         modifier.padding(8.dp),
         enter = fadeIn(CapMotion.fade()),
         exit = fadeOut(CapMotion.fade()),

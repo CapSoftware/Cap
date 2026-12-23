@@ -119,7 +119,7 @@ private fun StageMessage(
 ) {
     Column(
         Modifier.fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f))
+            .background(Color.Black.copy(alpha = 0.76f))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 28.dp, vertical = 16.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
@@ -149,7 +149,7 @@ private fun StageMessage(
 @Composable
 internal fun StageNotice(@DrawableRes icon: Int, text: String) {
     Column(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).padding(24.dp).semantics(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.76f)).padding(24.dp).semantics(
             mergeDescendants = true
         ) {},
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -168,7 +168,7 @@ private fun UploadStatus(upload: UploadProgress) {
             CapMotion.gentle(),
             label = "upload",
         )
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f))) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.76f))) {
         Column(
             Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

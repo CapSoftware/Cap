@@ -79,7 +79,7 @@ internal fun CaptionOverlay(
                 Text(
                     last[0],
                     modifier =
-                        Modifier.widthIn(max = min(maxWidth * 0.9f, 620.dp))
+                        Modifier.widthIn(max = min(maxWidth * 0.9f, 580.dp))
                             .background(
                                 Color.Black.copy(alpha = 0.72f),
                                 RoundedCornerShape(fontSize * 0.45f),

@@ -68,7 +68,7 @@ internal fun Stage(
             val raised = player.controls.visible && !player.isScrubbing
             val lift =
                 when {
-                    viewer.isFull && (raised || player.isScrubbing) -> ViewerSizes.timeline + 72.dp
+                    viewer.isFull && (raised || player.isScrubbing) -> ViewerSizes.timeline + 16.dp
                     raised -> 56.dp
                     else -> 0.dp
                 }

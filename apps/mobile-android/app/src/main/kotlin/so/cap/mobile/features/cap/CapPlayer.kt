@@ -460,7 +460,7 @@ internal constructor(
 
     fun release() {
         if (released) return
-        if (isPlaying) savePosition()
+        if (duration != null) savePosition()
         released = true
         scope.cancel()
         player.removeListener(listener)
