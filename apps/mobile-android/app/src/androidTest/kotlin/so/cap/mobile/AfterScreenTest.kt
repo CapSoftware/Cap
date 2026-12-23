@@ -135,7 +135,7 @@ class AfterScreenTest {
         val other = failUpload(seconds = 7)
         compose.onNode(hasTestTag("afterClose")).performClick()
         compose.onNode(hasTestTag("failedRecordings")).performClick()
-        compose.onNode(hasText("· 0:02", substring = true)).performScrollTo().performClick()
+        compose.onNode(hasText("0:02")).performScrollTo().performClick()
         compose.onNode(hasTestTag("afterDiscard")).performScrollTo().performClick()
         compose.onNode(hasTestTag("keepRecording")).performScrollTo().performClick()
         assertEquals(RecordingJob.Phase.FAILED, app.services.recordingUploads.job(id)?.phase)
