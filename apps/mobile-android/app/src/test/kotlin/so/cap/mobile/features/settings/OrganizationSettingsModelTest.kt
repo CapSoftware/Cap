@@ -297,6 +297,47 @@ class OrganizationSettingsModelTest {
     }
 
     @Test
+    fun aRefusedSaveGoesBackToTheSavedSettingsEverywhere() = runBlocking {
+        val refusal = HeldReply(Reply(500))
+        val session = session { request ->
+            if (request.method == "PATCH" && request.path == "/api/mobile/organization/settings") {
+                refusal.answer()
+            } else null
+        }
+        val model = session.organizationModel()
+        model.name.setTextAndPlaceCursorAtEnd("Renamed")
+
+        val work = checkNotNull(model.save("Saved"))
+        refusal.arrived.await()
+        assertEquals("Renamed", model.settings?.name)
+        assertEquals("Renamed", session.bootstrap?.organizations?.first()?.name)
+        refusal.release.complete(Unit)
+        work.join()
+
+        assertEquals("Cap", model.settings?.name)
+        assertEquals("Cap", model.name.text.toString())
+        assertEquals("Cap", session.bootstrap?.organizations?.first()?.name)
+        assertFalse(model.isSaving)
+    }
+
+    @Test
+    fun theLastSettingsShowBeforeTheServerAnswersAndWhenItCannot() = runBlocking {
+        var reachable = true
+        val session = session { request ->
+            if (request.path == "/api/mobile/organization/settings" && !reachable) Reply(500)
+            else null
+        }
+        session.organizationModel()
+        reachable = false
+
+        val model = OrganizationSettingsModel(session)
+        model.load()
+
+        assertEquals("Cap", model.settings?.name)
+        assertNull(model.loadError)
+    }
+
+    @Test
     fun theEmailRestrictionTakesTheEntriesTheServerAccepts() = runBlocking {
         stored =
             mapOf("org_cap" to organization("org_cap", "Cap", domain = "richie@cap.so, cap.so"))

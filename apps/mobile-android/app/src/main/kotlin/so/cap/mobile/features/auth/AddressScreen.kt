@@ -125,10 +125,13 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
             ) {
                 if (!short) AddressTitle(sent, CapType.opening)
                 AddressDetail(model, sent)
-                EntryLine(model, sent != null, if (short) 60.dp else 72.dp)
+                EntryLine(model, sent != null, if (short) 56.dp else 72.dp)
                 SignInStatusLine(
                     addressStatus(model),
-                    Modifier.padding(vertical = if (short) 4.dp else 14.dp),
+                    Modifier.padding(
+                        top = if (short) 4.dp else 14.dp,
+                        bottom = if (short) 10.dp else 14.dp,
+                    ),
                     lines = 0,
                 )
             }

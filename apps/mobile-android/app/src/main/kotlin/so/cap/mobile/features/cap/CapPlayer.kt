@@ -1,92 +1,110 @@
 package so.cap.mobile.features.cap
 
-import android.content.Context
+import android.os.SystemClock
+import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.SeekParameters
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
+import kotlinx.coroutines.withContext
 import so.cap.kit.PlaybackKind
+import so.cap.kit.PlaybackSpeeds
+import so.cap.kit.ResumePoint
+import so.cap.kit.SeekQueue
 import so.cap.mobile.app.PlaybackPreferences
 
+internal data class CapVideo(
+    val id: String,
+    val url: String,
+    val kind: PlaybackKind,
+    val version: Long?,
+    val title: String,
+    val artist: String?,
+    val duration: Double?,
+    val artwork: String?,
+)
+
 @OptIn(UnstableApi::class)
-class CapPlayer(
-    context: Context,
-    client: OkHttpClient,
-    url: String,
-    kind: PlaybackKind,
+class CapPlayer
+internal constructor(
+    private val engine: PlayerEngine,
+    private val video: CapVideo,
     speed: Float,
     captions: Boolean,
     private val preferences: PlaybackPreferences,
-    title: String,
-    artist: String?,
-    knownDuration: Double?,
-    private var pendingStart: Double?,
+    start: Double?,
+    val resumedAt: Double?,
+    autoplay: Boolean,
+    aspect: Float?,
+    private val onPresented: (CapPlayer) -> Unit,
     private val onFailed: () -> Unit,
 ) {
-    private val failedDecoders = FailedDecoderTracker()
+    private val lease = engine.acquire()
 
-    private val mediaCodecSelector =
-        MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-            failedDecoders.filter(
-                MediaCodecSelector.DEFAULT.getDecoderInfos(
-                    mimeType,
-                    requiresSecureDecoder,
-                    requiresTunnelingDecoder,
-                )
-            )
-        }
-
-    val player: ExoPlayer =
-        ExoPlayer.Builder(
-                context,
-                DefaultRenderersFactory(context).setMediaCodecSelector(mediaCodecSelector),
-            )
-            .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(client)))
-            .setSeekBackIncrementMs(SKIP_MILLIS)
-            .setSeekForwardIncrementMs(SKIP_MILLIS)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
+    val player: ExoPlayer = lease.player
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
 
     private var presentations = 0
     private var released = false
+    private var playsWhenPresented = autoplay
 
     var isFullscreen by mutableStateOf(false)
 
     var isPictureInPicture by mutableStateOf(false)
 
-    val controls = ControlsState(scope)
+    internal var resumeSeen = false
 
-    var currentTime by mutableDoubleStateOf(0.0)
+    // The page stopped showing it, which nobody asked for: a video that failed plays on once fixed.
+    internal var leftPlaying = false
         private set
 
-    private val initialDuration = knownDuration?.takeIf { it > 0 }
+    val controls = ControlsState(scope, visible = !autoplay)
+
+    var currentTime by mutableDoubleStateOf(start ?: 0.0)
+        private set
+
+    var second by mutableIntStateOf((start ?: 0.0).toInt())
+        private set
+
+    // Read this only while drawing: it changes on every frame of playback.
+    var drawnMillis by mutableLongStateOf(((start ?: 0.0) * 1000).toLong())
+        private set
+
+    var bufferedMillis by mutableLongStateOf(0)
+        private set
+
+    private val initialDuration = video.duration?.takeIf { it > 0 }
 
     internal var mediaDuration: Double? by mutableStateOf(null)
         private set
@@ -97,19 +115,37 @@ class CapPlayer(
     var isPlaying by mutableStateOf(false)
         private set
 
+    var wantsToPlay by mutableStateOf(autoplay)
+        private set
+
     var isBuffering by mutableStateOf(false)
         private set
 
     var hasEnded by mutableStateOf(false)
         private set
 
-    var videoAspect by mutableFloatStateOf(16f / 9f)
+    var hasFrame by mutableStateOf(false)
+        private set
+
+    var videoAspect by mutableFloatStateOf(aspect ?: DEFAULT_ASPECT)
+        private set
+
+    var knowsAspect by mutableStateOf(aspect != null)
         private set
 
     var rate by mutableFloatStateOf(speed)
         private set
 
+    var heldRate: Float? by mutableStateOf(null)
+        private set
+
     var captionsEnabled by mutableStateOf(captions)
+        private set
+
+    var qualities by mutableStateOf(emptyList<Int>())
+        private set
+
+    var quality: Int? by mutableStateOf(null)
         private set
 
     var scrubTime: Double? by mutableStateOf(null)
@@ -119,105 +155,147 @@ class CapPlayer(
         private set
 
     private var wasPlayingBeforeScrub = false
+    private val seeks = SeekQueue()
+    private var seekStarted = 0L
+    private var shown = start ?: 0.0
+    private var inexact = false
 
-    init {
-        player.addListener(
-            object : Player.Listener {
-                private var waitingForSurface = true
+    private val listener =
+        object : Player.Listener {
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                updateDuration()
+            }
 
-                override fun onSurfaceSizeChanged(width: Int, height: Int) {
-                    if (!waitingForSurface || released || width <= 0 || height <= 0) return
-                    waitingForSurface = false
-                    player.prepare()
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING && player.playWhenReady
+                if (playbackState == Player.STATE_READY) updateDuration()
+                if (playbackState == Player.STATE_ENDED && !isScrubbing) {
+                    hasEnded = true
+                    controls.show(autoHide = false)
                 }
+                updateControls()
+            }
 
-                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                    updateDuration()
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                wantsToPlay = playWhenReady
+                isBuffering = playWhenReady && player.playbackState == Player.STATE_BUFFERING
+                updateControls()
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                updateTime()
+                ticker?.cancel()
+                if (!playing) {
+                    savePosition()
+                    return
                 }
-
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    isBuffering = playbackState == Player.STATE_BUFFERING && player.playWhenReady
-                    when (playbackState) {
-                        Player.STATE_READY -> ready()
-                        Player.STATE_ENDED -> {
-                            hasEnded = true
-                            controls.show(autoHide = false)
-                        }
-                        Player.STATE_IDLE,
-                        Player.STATE_BUFFERING -> {}
+                hasEnded = false
+                ticker = scope.launch {
+                    while (isActive) {
+                        delay(TICK_MILLIS)
+                        updateTime()
                     }
-                }
-
-                override fun onIsPlayingChanged(playing: Boolean) {
-                    isPlaying = playing
-                    updateTime()
-                    controls.playingChanged(playing)
-                    ticker?.cancel()
-                    if (!playing) return
-                    hasEnded = false
-                    ticker = scope.launch {
-                        while (isActive) {
-                            delay(TICK_MILLIS)
-                            updateTime()
-                        }
-                    }
-                }
-
-                override fun onPlayerError(error: PlaybackException) {
-                    if (
-                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED &&
-                            failedDecoders.excludeFailedDecoder(error)
-                    ) {
-                        val at = player.currentPosition
-                        player.prepare()
-                        player.seekTo(at)
-                        return
-                    }
-                    onFailed()
-                }
-
-                override fun onVideoSizeChanged(videoSize: VideoSize) {
-                    if (videoSize.width <= 0 || videoSize.height <= 0) return
-                    videoAspect =
-                        (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
-                            .coerceIn(MIN_ASPECT, MAX_ASPECT)
                 }
             }
-        )
+
+            override fun onRenderedFirstFrame() {
+                if (isScrubbing) frameLanded()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED &&
+                        lease.failedDecoders.excludeFailedDecoder(error)
+                ) {
+                    val at = player.currentPosition
+                    player.prepare()
+                    player.seekTo(at)
+                    return
+                }
+                onFailed()
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                qualities =
+                    videoTracks(tracks)
+                        .map { it.third }
+                        .distinct()
+                        .sortedDescending()
+                        .takeIf {
+                            it.size > 1
+                        } ?: emptyList()
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width <= 0 || videoSize.height <= 0) return
+                videoAspect =
+                    (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height).coerceIn(
+                        MIN_ASPECT,
+                        MAX_ASPECT,
+                    )
+                knowsAspect = true
+            }
+        }
+
+    init {
+        player.addListener(listener)
         player.setPlaybackSpeed(speed)
-        player.setMediaItem(
+        val item =
             MediaItem.Builder()
-                .setUri(url)
-                .setMimeType(kind.mimeType)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).build())
+                .setUri(video.url)
+                .setMimeType(video.kind.mimeType)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(video.title)
+                        .setArtist(video.artist)
+                        .setArtworkUri(video.artwork?.let(String::toUri))
+                        .build()
+                )
                 .build()
+        player.setMediaSource(
+            engine.source(video.id, video.version, video.url, video.kind, item),
+            ((start ?: 0.0) * 1000).toLong(),
         )
+        player.prepare()
     }
 
-    private fun ready() {
-        updateDuration()
-        val start = pendingStart ?: return
-        pendingStart = null
-        seek(start, play = presentations > 0)
+    private fun updateControls() {
+        controls.playingChanged(player.playWhenReady && player.playbackState != Player.STATE_ENDED)
     }
 
     private fun updateDuration() {
         val millis = player.duration
         if (millis <= 0) return
         val end = millis / 1000.0
+        val known = mediaDuration != null
         mediaDuration = end
         scrubTime = scrubTime?.coerceAtMost(end)
+        if (!known && player.currentPosition > millis) player.seekTo(millis)
         updateTime()
     }
 
     private fun updateTime() {
         val position = if (isScrubbing) currentTime else player.currentPosition / 1000.0
         currentTime = position.coerceIn(0.0, mediaDuration ?: Double.MAX_VALUE)
+        second = currentTime.toInt()
+        if (!isScrubbing) drawnMillis = (currentTime * 1000).toLong()
+        bufferedMillis = player.bufferedPosition
+    }
+
+    fun drawFrame(stepMillis: Long) {
+        if (isScrubbing) return
+        val now = player.currentPosition
+        if (abs(now - drawnMillis) >= stepMillis) drawnMillis = now
     }
 
     fun seek(seconds: Double, play: Boolean = true) {
+        if (released) return
         val target = seconds.coerceIn(0.0, duration ?: seconds.coerceAtLeast(0.0))
         currentTime = target
+        second = target.toInt()
+        drawnMillis = (target * 1000).toLong()
+        shown = target
         hasEnded = false
         player.seekTo((target * 1000).toLong())
         if (play) player.play()
@@ -225,18 +303,47 @@ class CapPlayer(
 
     fun presented() {
         presentations += 1
+        if (released) return
+        onPresented(this)
+        if (playsWhenPresented) {
+            playsWhenPresented = false
+            player.play()
+        }
+    }
+
+    private fun savePosition() {
+        if (isScrubbing) return
+        val position = if (hasEnded) null else ResumePoint.of(currentTime, duration)
+        engine.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) { preferences.setPosition(video.id, position) }
+        }
     }
 
     fun dismissed() {
         presentations -= 1
         scope.launch(Dispatchers.Main) {
-            if (presentations == 0 && !isFullscreen && !isPictureInPicture) player.pause()
+            if (presentations > 0 || isPictureInPicture) return@launch
+            leftPlaying = wantsToPlay
+            player.pause()
         }
+    }
+
+    fun showOn(surface: Surface) {
+        if (!released) player.setVideoSurface(surface)
+    }
+
+    fun leave(surface: Surface) {
+        hasFrame = false
+        player.clearVideoSurface(surface)
+    }
+
+    fun pictureShown() {
+        hasFrame = true
     }
 
     fun togglePlay() {
         if (released) return
-        if (isPlaying || (isBuffering && player.playWhenReady)) {
+        if (wantsToPlay && !hasEnded) {
             player.pause()
         } else {
             if (hasEnded) seek(0.0, play = false)
@@ -246,33 +353,72 @@ class CapPlayer(
     }
 
     fun skip(seconds: Double) {
-        seek(currentTime + seconds, play = isPlaying)
-        controls.show()
+        seek(currentTime + seconds, play = wantsToPlay)
     }
+
+    fun cycleRate() = changeRate(PlaybackSpeeds.next(rate))
 
     fun changeRate(value: Float) {
         rate = value
-        player.setPlaybackSpeed(value)
+        if (heldRate == null) player.setPlaybackSpeed(value)
         scope.launch { preferences.setSpeed(value) }
         controls.show()
+    }
+
+    fun hold(): Boolean {
+        if (!isPlaying || heldRate != null) return false
+        val faster = PlaybackSpeeds.whileHeld(rate)
+        heldRate = faster
+        player.setPlaybackSpeed(faster)
+        return true
+    }
+
+    fun letGo() {
+        if (heldRate == null) return
+        heldRate = null
+        player.setPlaybackSpeed(rate)
     }
 
     fun toggleCaptions() {
         val enabled = !captionsEnabled
         captionsEnabled = enabled
         scope.launch { preferences.setCaptionsEnabled(enabled) }
-        controls.show()
     }
 
+    fun chooseQuality(height: Int?) {
+        val selection = player.trackSelectionParameters.buildUpon().clearOverrides()
+        if (height != null) {
+            videoTracks(player.currentTracks)
+                .firstOrNull { it.third == height }
+                ?.let { (group, index) ->
+                    selection.addOverride(TrackSelectionOverride(group.mediaTrackGroup, index))
+                }
+        }
+        player.trackSelectionParameters = selection.build()
+        quality = height
+    }
+
+    private fun videoTracks(tracks: Tracks): List<Triple<Tracks.Group, Int, Int>> =
+        tracks.groups
+            .filter { it.type == C.TRACK_TYPE_VIDEO }
+            .flatMap { group ->
+                (0 until group.length)
+                    .filter { group.isTrackSupported(it) }
+                    .map { Triple(group, it, group.getTrackFormat(it).height) }
+            }
+            .filter { it.third > 0 }
+
     fun beginScrub(): Boolean {
-        if (isScrubbing) return false
-        wasPlayingBeforeScrub = isPlaying
+        if (isScrubbing || released) return false
+        wasPlayingBeforeScrub = wantsToPlay && !hasEnded
         isScrubbing = true
+        hasEnded = false
         controls.isScrubbing = true
         scrubTime = currentTime
+        shown = currentTime
+        seeks.clear()
         player.setScrubbingModeEnabled(true)
         player.pause()
-        controls.show(autoHide = false)
         return true
     }
 
@@ -280,34 +426,65 @@ class CapPlayer(
         if (!isScrubbing) return
         val target = seconds.coerceIn(0.0, duration ?: seconds.coerceAtLeast(0.0))
         scrubTime = target
+        drawnMillis = (target * 1000).toLong()
+        if (SystemClock.uptimeMillis() - seekStarted > STUCK_SEEK_MILLIS) seeks.clear()
+        seeks.request(target)?.let(::seekWhileScrubbing)
+    }
+
+    // A long jump lands on the nearest keyframe at once and is corrected when the finger rests.
+    // Close moves are exact from the start, or the picture would hop back to the same keyframe.
+    private fun seekWhileScrubbing(target: Double) {
+        inexact = abs(target - shown) > KEYFRAME_JUMP_SECONDS
+        player.setSeekParameters(if (inexact) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
+        shown = target
+        seekStarted = SystemClock.uptimeMillis()
         player.seekTo((target * 1000).toLong())
     }
 
-    fun endScrub() {
-        val target = scrubTime ?: return
+    private fun frameLanded() {
+        val next = seeks.landed()
+        val rest = scrubTime
+        when {
+            next != null -> seekWhileScrubbing(next)
+            inexact && rest != null -> seeks.request(rest)?.let(::seekWhileScrubbing)
+        }
+    }
+
+    fun endScrub(cancelled: Boolean = false) {
         if (!isScrubbing) return
+        val target = if (cancelled) currentTime else scrubTime ?: currentTime
         isScrubbing = false
         controls.isScrubbing = false
         scrubTime = null
+        seeks.clear()
+        inexact = false
+        player.setSeekParameters(SeekParameters.EXACT)
         player.setScrubbingModeEnabled(false)
         seek(target, play = wasPlayingBeforeScrub)
-        controls.scheduleHide()
+        if (!wasPlayingBeforeScrub) controls.show(autoHide = false)
     }
 
     fun release() {
         if (released) return
+        if (duration != null) savePosition()
         released = true
         scope.cancel()
-        player.release()
+        player.removeListener(listener)
+        engine.recycle(lease)
         isPlaying = false
         isBuffering = false
+        wantsToPlay = false
     }
 
-    private companion object {
-        const val SKIP_MILLIS = 10_000L
-        const val TICK_MILLIS = 250L
-        const val MIN_ASPECT = 0.3f
-        const val MAX_ASPECT = 3f
+    companion object {
+        internal const val SKIP_MILLIS = 10_000L
+        internal const val SKIP_SECONDS = SKIP_MILLIS / 1000.0
+        private const val TICK_MILLIS = 250L
+        private const val MIN_ASPECT = 0.3f
+        private const val MAX_ASPECT = 3f
+        private const val DEFAULT_ASPECT = 16f / 9f
+        private const val KEYFRAME_JUMP_SECONDS = 4.0
+        private const val STUCK_SEEK_MILLIS = 400L
     }
 }
 

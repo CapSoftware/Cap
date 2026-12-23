@@ -1,100 +1,78 @@
 package so.cap.mobile.features.cap
 
-import androidx.annotation.DrawableRes
-import androidx.compose.foundation.ExperimentalFoundationApi
+import android.app.Activity
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.provider.Settings
+import android.view.OrientationEventListener
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.windowInsetsTopHeight
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.launch
-import so.cap.kit.CapApiError
 import so.cap.kit.CapDetail
 import so.cap.kit.CapEditState
 import so.cap.kit.CapFormat
 import so.cap.kit.CapSummary
-import so.cap.kit.SafeUrl
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapMediaTheme
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapThumbnail
-import so.cap.mobile.designsystem.CapTopBar
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.LocalCapEnvironment
-import so.cap.mobile.designsystem.LocalImageLoader
 import so.cap.mobile.designsystem.monospacedDigit
-import so.cap.mobile.designsystem.openInBrowser
 import so.cap.mobile.features.cap.CapDetailModel.Content
-import so.cap.mobile.features.cap.CapDetailModel.Section
 import so.cap.mobile.features.home.LocalCapSelection
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CapDetailScreen(
     model: CapDetailModel,
@@ -106,34 +84,27 @@ fun CapDetailScreen(
 ) {
     LaunchedEffect(model) { model.load() }
     val isPaneRoot = LocalCapSelection.current?.selected == model.id.rawValue
-    var composerFocused by
-        remember(model, model.content is Content.Loaded) { mutableStateOf(false) }
-    val hideToolbar =
-        composerFocused &&
-            model.currentSection == Section.Comments &&
-            WindowInsets.isImeVisible &&
-            needsComposerSpace(safeWindowHeight())
-    Surface(modifier = Modifier.fillMaxSize(), color = CapTheme.colors.canvas) {
-        Column(
-            Modifier.fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .navigationBarsPadding()
-        ) {
-            if (hideToolbar)
-                Spacer(
-                    Modifier.fillMaxWidth()
-                        .background(
-                            if (isPaneRoot) CapTheme.colors.canvas else CapTheme.colors.viewer
-                        )
-                        .windowInsetsTopHeight(WindowInsets.safeDrawing)
+    val bar: @Composable (ViewerState?) -> Unit = { viewer ->
+        CapMediaTheme {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                CapIconButton(
+                    if (isPaneRoot) CapIcons.Close else CapIcons.Back,
+                    stringResource(
+                        if (isPaneRoot) R.string.viewer_close_detail else R.string.navigate_back
+                    ),
+                    onClick = onBack,
+                    tint = Color.White,
+                    modifier = Modifier.padding(start = 2.dp),
                 )
-            else
-                DetailTopBar(onBack, showBack = !isPaneRoot) {
-                    (model.content as? Content.Loaded)?.let {
+                Spacer(Modifier.weight(1f))
+                val detail = model.detail
+                if (detail != null) {
+                    // Hidden, not removed: the sheets and dialogs these open belong to them.
+                    Row(Modifier.placedWhile { viewer?.isStrip != true }) {
                         CapMoreActions(
                             model,
                             player,
-                            it.detail,
+                            detail,
                             session,
                             onClose = onBack,
                             onEdit = onEdit,
@@ -141,55 +112,20 @@ fun CapDetailScreen(
                         )
                     }
                 }
-            when (val content = model.content) {
-                Content.Loading ->
-                    ViewerMessage(
-                        CapIcons.Link,
-                        stringResource(R.string.cap_loading),
-                    ) {
-                        CircularProgressIndicator(color = CapTheme.colors.viewerFocus)
-                    }
-                is Content.Loaded ->
-                    LoadedContent(
-                        model,
-                        player,
-                        content.detail,
-                        session,
-                        composerFocused = composerFocused,
-                        onComposerFocusChange = { composerFocused = it },
-                        hideToolbar = hideToolbar,
-                        inLibraryPane = LocalCapSelection.current != null,
-                    )
-                Content.Locked -> PasswordGate(model)
-                Content.Restricted ->
-                    AccessContent(
-                        model,
-                        CapIcons.Lock,
-                        R.string.cap_restricted_title,
-                        R.string.cap_restricted_message,
-                    )
-                is Content.Unavailable ->
-                    if (content.error == CapApiError.NotFound) {
-                        AccessContent(
-                            model,
-                            CapIcons.CameraOff,
-                            R.string.cap_not_found_title,
-                            R.string.cap_not_found_message,
-                        )
-                    } else {
-                        ViewerMessage(
-                            icon = CapIcons.Offline,
-                            title = stringResource(R.string.cap_load_failed),
-                            description = content.error.description,
-                            actions = {
-                                CapPrimaryButton(onClick = { model.retry() }) {
-                                    Text(stringResource(R.string.home_try_again))
-                                }
-                            },
-                        )
-                    }
             }
         }
+    }
+    if (model.content == Content.Locked) {
+        Column(
+            Modifier.fillMaxSize()
+                .background(CapTheme.colors.viewer)
+                .windowInsetsPadding(WindowInsets.systemBars)
+        ) {
+            Box(Modifier.fillMaxWidth().height(ViewerSizes.bar)) { bar(null) }
+            PasswordGate(model)
+        }
+    } else {
+        Viewer(model, player, session, bar, onBack)
     }
     if (model.showsEditingProRequired) {
         AlertDialog(
@@ -205,678 +141,336 @@ fun CapDetailScreen(
     }
 }
 
-@Composable
-private fun DetailTopBar(
-    onBack: () -> Unit,
-    showBack: Boolean,
-    actions: @Composable () -> Unit = {},
-) {
-    CapTopBar(
-        modifier =
-            Modifier.fillMaxWidth()
-                .background(if (showBack) CapTheme.colors.viewer else CapTheme.colors.canvas)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                .background(CapTheme.colors.viewer),
-        navigation = {
-            if (showBack) {
-                CapIconButton(
-                    CapIcons.Back,
-                    stringResource(R.string.navigate_back),
-                    onClick = onBack,
-                    tint = Color.White,
-                )
-            } else {
-                CapIconButton(
-                    CapIcons.Close,
-                    stringResource(R.string.viewer_close_detail),
-                    onClick = onBack,
-                    tint = Color.White,
-                )
-            }
-        },
-        actions = { actions() },
-    )
-}
+private fun Modifier.placedWhile(shown: () -> Boolean): Modifier =
+    layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) { if (shown()) placeable.place(0, 0) }
+    }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AccessContent(
+private fun Viewer(
     model: CapDetailModel,
-    @DrawableRes icon: Int,
-    title: Int,
-    message: Int,
+    player: CapPlayer?,
+    session: SessionModel,
+    bar: @Composable (ViewerState?) -> Unit,
+    onBack: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val url = LocalCapEnvironment.current.shareUrl(model.id)
-    ViewerMessage(
-        icon = icon,
-        title = stringResource(title),
-        description = stringResource(message),
-        actions = {
-            CapPrimaryButton(onClick = { openInBrowser(context, url) }) {
-                Text(stringResource(R.string.cap_open_in_browser))
-            }
-        },
-    )
+    val viewer = rememberViewerState()
+    val poster = rememberPoster(model.knownCap)
+    val detail = model.detail
+    val problem = problemFor(model.content)
+    val inPane = LocalCapSelection.current != null
+    val playable = player?.takeUnless {
+        model.playbackFailed ||
+            problem != null ||
+            detail?.viewer?.isScreenshot == true ||
+            detail?.viewer?.overShareLimit == true
+    }
+    val shape =
+        when {
+            problem != null -> WIDE
+            playable?.knowsAspect == true -> playable.videoAspect
+            else -> poster.aspect ?: WIDE
+        }.coerceIn(TALLEST, WIDEST)
+    val aspect = animateFloatAsState(shape, CapMotion.smooth(0.001f), label = "aspect")
+    LaunchedEffect(player, playable) {
+        if (player != null && playable == null) {
+            player.isFullscreen = false
+        }
+    }
+    FullscreenEffect(viewer, playable)
+    var isWriting by remember { mutableStateOf(false) }
+    KeyboardEffect(viewer, isWriting)
+    Box(Modifier.fillMaxSize()) {
+        ViewerScaffold(
+            viewer = viewer,
+            aspect = { aspect.value },
+            inPane = inPane,
+            hasTimeline = playable?.let { (it.duration ?: 0.0) > 0 } ?: model.expectsVideo,
+            bar = { Box(Modifier.placedWhile { !viewer.isFull }) { bar(viewer) } },
+            stage = {
+                CapMediaTheme {
+                    if (problem != null) {
+                        ProblemFrame(problem.icon, problem.isMissing)
+                    } else {
+                        Stage(
+                            model,
+                            playable,
+                            detail,
+                            viewer,
+                            poster,
+                            aspect = { aspect.value },
+                            canPull = !inPane,
+                            onReply =
+                                if (model.commentsEnabled && detail != null) {
+                                    {
+                                        playable?.isFullscreen = false
+                                        model.requestComposer()
+                                    }
+                                } else null,
+                        )
+                    }
+                }
+            },
+            timeline = {
+                if (playable != null && detail != null && !playable.isPictureInPicture) {
+                    CapMediaTheme {
+                        PlayerTimeline(
+                            playable,
+                            detail.chaptersShown,
+                            detail.comments,
+                            onMarker = { model.markerSelected(it) },
+                            trackModifier = Modifier.reactionLanding(model),
+                        )
+                    }
+                }
+            },
+            strip = {
+                if (viewer.showsStrip) {
+                    CapMediaTheme {
+                        ViewerStrip(
+                            playable,
+                            model.knownCap?.title.orEmpty(),
+                            onOpen = viewer::expand,
+                        )
+                    }
+                }
+            },
+            feed = {
+                when {
+                    problem != null -> ProblemDetails(model, problem, onBack)
+                    detail == null -> LoadingDetails(model.knownCap?.title)
+                    else -> Talk(model, playable, detail, session, viewer)
+                }
+            },
+            composer = {
+                if (detail != null) ConversationComposer(model, playable)
+            },
+            // Only a field on this page: a dialog has the keyboard to itself.
+            modifier = Modifier.fillMaxSize().onFocusChanged { isWriting = it.hasFocus },
+        )
+        ReactionFlights(model, playable)
+    }
 }
 
-@OptIn(
-    ExperimentalMaterial3Api::class,
-    ExperimentalFoundationApi::class,
-    ExperimentalLayoutApi::class,
-)
+private val CapDetailModel.expectsVideo: Boolean
+    get() = content == Content.Loading && (knownCap == null || knownCap?.durationSeconds != null)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LoadedContent(
+private fun Talk(
     model: CapDetailModel,
     player: CapPlayer?,
     detail: CapDetail,
     session: SessionModel,
-    composerFocused: Boolean,
-    onComposerFocusChange: (Boolean) -> Unit,
-    hideToolbar: Boolean,
-    inLibraryPane: Boolean = false,
+    viewer: ViewerState,
 ) {
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
-    val refresh: () -> Unit = {
-        scope.launch {
-            isRefreshing = true
-            try {
-                model.refresh().join()
-            } finally {
-                isRefreshing = false
-            }
-        }
-    }
-    val current = model.currentSection
-    val reading = current == Section.Transcript || current == Section.Summary
     val conversation = rememberConversationState(model)
     ConversationEffects(model, player, detail)
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val fullHeight =
-            if (hideToolbar) (maxHeight - DETAIL_BAR_HEIGHT).coerceAtLeast(0.dp) else maxHeight
-        val widePane = inLibraryPane && maxWidth >= 600.dp
-        BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
-            val layout =
-                if (player?.isPictureInPicture == true) CapPageLayout.Stacked
-                else
-                    capPageLayout(
-                        maxWidth,
-                        fullHeight,
-                        maxHeight,
-                        WindowInsets.isImeVisible,
-                        inLibraryPane = inLibraryPane,
-                    )
-            val width = maxWidth
-            val height = maxHeight
-            val showsVideo = layout != CapPageLayout.VideoAside
-            val aside =
-                !showsVideo &&
-                    composerFocused &&
-                    current == Section.Comments &&
-                    model.replyingTo != null &&
-                    height >= 168.dp
-            val chapters =
-                if (detail.viewer.settings.disableChapters) emptyList() else detail.chapters
-            val playable = player?.takeUnless {
-                model.playbackFailed || detail.viewer.isScreenshot || detail.viewer.overShareLimit
-            }
-            LaunchedEffect(player, playable) {
-                if (player != null && playable == null) {
-                    player.isFullscreen = false
-                    player.player.pause()
+    ScrolledEffect(conversation.list(model.currentSection), viewer)
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            scope.launch {
+                isRefreshing = true
+                try {
+                    model.refresh().join()
+                } finally {
+                    isRefreshing = false
                 }
             }
-            if (playable != null && playable.isFullscreen && !playable.isPictureInPicture) {
-                FullscreenPlayer(playable, detail.cap.title, chapters, model.captions) {
-                    BurstLayer(model, playable.videoAspect)
-                }
-            }
-            val sideBySide = layout == CapPageLayout.SideBySide
-            val retainOutput =
-                !showsVideo && !aside && current == Section.Comments && playable != null
-            val stageSpace = if (retainOutput) fullHeight else height
-            val maxStage =
-                capStageLimit(
-                    width,
-                    stageSpace,
-                    LocalDensity.current.fontScale,
-                    current == Section.Comments,
-                    widePane,
-                )
-            val showsTimeline = (playable?.duration ?: 0.0) > 0
-            val limit =
-                capPlayerStageHeight(
-                    width,
-                    stageSpace,
-                    showsTimeline,
-                    reservesDetailHeight = !sideBySide,
-                    pinsTranscriptSearch =
-                        !sideBySide &&
-                            current == Section.Transcript &&
-                            model.transcript is CapDetailModel.Transcript.Loaded,
-                    minimumHeight = if (sideBySide) MINIMUM_SCROLLING_STAGE_HEIGHT else 0.dp,
-                )
-            val compactHeight =
-                if (sideBySide || playable == null) null else scrollingStageHeight(limit, maxStage)
-            val scrollPage = compactHeight != null && showsVideo
-            val stage: @Composable ColumnScope.() -> Unit = {
-                val stageHeight =
-                    when {
-                        compactHeight != null -> compactHeight
-                        sideBySide || playable == null -> limit
-                        reading ->
-                            minOf(
-                                limit,
-                                width * 0.48f,
-                                (maxStage - 112.dp).coerceAtLeast(MINIMUM_STACKED_STAGE_HEIGHT),
-                            )
-                        else ->
-                            minOf(
-                                limit,
-                                (maxStage - 160.dp).coerceAtLeast(MINIMUM_STACKED_STAGE_HEIGHT),
-                            )
-                    }
-                PlayerStage(
-                    model,
-                    playable,
-                    detail,
-                    Modifier.fillMaxWidth(),
-                    stageHeight,
-                    isPresented = showsVideo,
-                )
-                if (showsVideo && playable != null) {
-                    PlaybackChrome(playable, chapters, model.captions != null)
-                }
-                if (showsVideo && playable != null && showsTimeline && !reading) {
-                    MarkerLayer(
-                        comments = detail.comments,
-                        duration = playable.duration ?: 0.0,
-                        onSelect = { marker ->
-                            playable.seek(marker.time)
-                            model.markerSelected(marker)
-                        },
-                        modifier = Modifier.padding(horizontal = CapTheme.compactMargin),
-                    )
-                }
-            }
-            val feed: @Composable (Modifier) -> Unit = { modifier ->
-                Column(
-                    modifier
-                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                        .background(CapTheme.colors.canvas)
-                ) {
-                    if (aside) {
-                        ReplyContext(
-                            model,
-                            playable,
-                            detail,
-                            Modifier.fillMaxWidth().weight(1f),
-                        )
-                    } else if (!hideToolbar)
-                        PullToRefreshBox(
-                            isRefreshing = !scrollPage && isRefreshing,
-                            onRefresh = refresh,
-                            enabled = !scrollPage,
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                        ) {
-                            ConversationFeed(
-                                model = model,
-                                player = playable,
-                                detail = detail,
-                                session = session,
-                                state = conversation,
-                            )
-                        }
-                    if (current == Section.Comments && model.commentsEnabled) {
-                        CommentComposer(
-                            model,
-                            playable,
-                            onFocusChange = onComposerFocusChange,
-                            compactReply = aside,
-                            editorOnly = hideToolbar,
-                        )
-                    } else if (!model.commentsEnabled) {
-                        ConversationComposer(model, playable)
-                    }
-                }
-            }
-            if (layout == CapPageLayout.SideBySide) {
-                Row(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) {
-                    Column(
-                        Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                        content = stage,
-                    )
-                    feed(Modifier.weight(1f).fillMaxHeight())
-                }
-            } else {
-                val page =
-                    if (scrollPage) Modifier.verticalScroll(rememberScrollState()) else Modifier
-                val controls =
-                    if (scrollPage) Modifier
-                    else
-                        Modifier.heightIn(max = if (showsVideo) maxStage else 0.dp)
-                            .then(if (showsVideo) Modifier else Modifier.clearAndSetSemantics {})
-                            .verticalScroll(rememberScrollState(), enabled = showsVideo)
-                PullToRefreshBox(
-                    isRefreshing = scrollPage && isRefreshing,
-                    onRefresh = refresh,
-                    enabled = scrollPage,
-                ) {
-                    Column(Modifier.fillMaxSize().background(CapTheme.colors.viewer).then(page)) {
-                        if (showsVideo || retainOutput) {
-                            Column(Modifier.fillMaxWidth().then(controls), content = stage)
-                        }
-                        val details =
-                            if (scrollPage) Modifier.height(height.coerceAtLeast(COMMENTS_ROOM))
-                            else Modifier.weight(1f)
-                        feed(Modifier.fillMaxWidth().then(details))
-                    }
-                }
-            }
-        }
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        ConversationFeed(
+            model = model,
+            player = player,
+            detail = detail,
+            session = session,
+            state = conversation,
+            modifier = Modifier.nestedScroll(viewer.scrolling),
+        )
     }
 }
 
+/**
+ * A finger shrinks the video before the list moves, but a screen reader, a key or a jump to a
+ * comment can move the list alone.
+ */
 @Composable
-private fun ReplyContext(
-    model: CapDetailModel,
-    player: CapPlayer?,
-    detail: CapDetail,
-    modifier: Modifier,
-) {
-    val reply = model.replyingTo ?: return
-    val author =
-        reply.author.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.comment_anonymous)
-    val parentTime =
-        model.threads
-            .firstOrNull { thread ->
-                thread.id == reply.id || thread.replies.any { it.id == reply.id }
+private fun ScrolledEffect(list: LazyListState, viewer: ViewerState) {
+    LaunchedEffect(list, viewer) {
+        var before = Long.MAX_VALUE
+        snapshotFlow { list.place }
+            .collect { now ->
+                if (now > before && viewer.isOpen) viewer.shrink()
+                before = now
             }
-            ?.root
-            ?.timestamp
-    Row(
-        modifier.background(CapTheme.colors.viewer).padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (player != null || model.isScreenshot) {
-            PlayerStage(model, player, detail, Modifier.weight(1f).fillMaxHeight())
+    }
+    LaunchedEffect(list, viewer) {
+        snapshotFlow { list.isScrollInProgress }
+            .collect { scrolling -> if (!scrolling) viewer.rest(moved = list.place > 0) }
+    }
+}
+
+private val LazyListState.place: Long
+    get() = (firstVisibleItemIndex.toLong() shl Int.SIZE_BITS) + firstVisibleItemScrollOffset
+
+@Composable
+private fun ViewerStrip(player: CapPlayer?, title: String, onOpen: () -> Unit) {
+    val label = stringResource(R.string.viewer_open_video)
+    Box(
+        Modifier.fillMaxSize().drawBehind {
+            if (player == null) return@drawBehind
+            val line = 2.dp.toPx()
+            val end = player.progress(player.duration ?: 0.0) * size.width
+            drawRect(
+                Color.White.copy(alpha = 0.2f),
+                topLeft = Offset(0f, size.height - line),
+                size = Size(size.width, line),
+            )
+            drawRect(
+                Color.White,
+                topLeft = Offset(0f, size.height - line),
+                size = Size(end, line),
+            )
         }
-        Column(Modifier.weight(1.8f).verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    ) {
+        Row(
+            Modifier.fillMaxSize()
+                .clickable(onClickLabel = label, onClick = onOpen)
+                .padding(
+                    start = ViewerSizes.stripInset + ViewerSizes.stripPictureWidth + 12.dp,
+                    end = 6.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
                 Text(
-                    stringResource(R.string.composer_replying_to, author),
-                    style = CapType.control,
+                    title,
                     color = Color.White,
-                    modifier = Modifier.weight(1f),
+                    style = CapType.secondary.copy(fontWeight = CapType.control.fontWeight),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                if (player != null) {
+                    Text(
+                        stringResource(
+                            R.string.viewer_strip_time,
+                            CapFormat.timestamp(player.second.toDouble()),
+                            CapFormat.timestamp(player.duration ?: 0.0),
+                        ),
+                        modifier = Modifier.clearAndSetSemantics {},
+                        color = CapTheme.colors.onCanvasSecondary,
+                        style = CapType.caption.monospacedDigit(),
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (player != null) {
                 CapIconButton(
-                    CapIcons.Close,
-                    stringResource(R.string.composer_cancel_reply),
-                    onClick = model::cancelReply,
+                    when {
+                        player.hasEnded -> CapIcons.Replay
+                        player.wantsToPlay -> CapIcons.Pause
+                        else -> CapIcons.Play
+                    },
+                    stringResource(
+                        when {
+                            player.hasEnded -> R.string.player_replay
+                            player.wantsToPlay -> R.string.player_pause
+                            else -> R.string.player_play
+                        }
+                    ),
+                    onClick = player::togglePlay,
                     tint = Color.White,
                 )
             }
-            if (player != null) {
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CapIconButton(
-                        if (player.isPlaying) CapIcons.Pause else CapIcons.Play,
-                        stringResource(
-                            if (player.isPlaying) R.string.player_pause else R.string.player_play
-                        ),
-                        onClick = player::togglePlay,
-                        tint = Color.White,
-                    )
-                    Text(
-                        CapFormat.timestamp(player.currentTime),
-                        color = Color.White,
-                        style = CapType.control.monospacedDigit(),
-                    )
-                    if (parentTime != null) {
-                        val label =
-                            stringResource(R.string.comment_play_from, spokenTime(parentTime))
-                        TextButton(
-                            modifier = Modifier.semantics { contentDescription = label },
-                            onClick = { player.seek(parentTime) },
-                        ) {
-                            Text(
-                                CapFormat.timestamp(parentTime),
-                                color = CapTheme.colors.viewerFocus,
-                                style = CapType.timeLink,
-                                modifier = Modifier.clearAndSetSemantics {},
-                            )
-                        }
-                    }
-                }
-            }
-            Text(reply.content, color = Color.White, style = CapType.bodyText)
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PlaybackChrome(
-    player: CapPlayer,
-    chapters: List<so.cap.kit.Chapter>,
-    captionsAvailable: Boolean,
-) {
-    Column(
-        Modifier.fillMaxWidth()
-            .background(CapTheme.colors.viewer)
-            .padding(horizontal = CapTheme.compactMargin, vertical = PLAYBACK_PADDING)
-    ) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val playing = player.isPlaying || player.isBuffering
-                IconButton(
-                    onClick = player::togglePlay,
-                    modifier =
-                        Modifier.size(CapTheme.touchTarget).background(Color.White, CircleShape),
-                    colors =
-                        IconButtonDefaults.iconButtonColors(contentColor = CapTheme.colors.viewer),
-                ) {
-                    Icon(
-                        painterResource(
-                            when {
-                                player.hasEnded -> CapIcons.Replay
-                                playing -> CapIcons.Pause
-                                else -> CapIcons.Play
-                            }
-                        ),
-                        contentDescription =
-                            stringResource(
-                                when {
-                                    player.hasEnded -> R.string.player_replay
-                                    playing -> R.string.player_pause
-                                    else -> R.string.player_play
-                                }
-                            ),
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-                FlowRow(
-                    modifier = Modifier.padding(start = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        CapFormat.timestamp(player.scrubTime ?: player.currentTime),
-                        color = Color.White,
-                        style =
-                            if (LocalDensity.current.fontScale >= 1.5f) {
-                                CapType.control.monospacedDigit()
-                            } else CapType.mediaTime,
-                        modifier = Modifier.align(Alignment.CenterVertically),
-                    )
-                    player.duration?.let {
-                        Text(
-                            stringResource(R.string.player_duration_of, CapFormat.timestamp(it)),
-                            color = Color.White.copy(alpha = 0.76f),
-                            style = CapType.bodyText.monospacedDigit(),
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                        )
-                    }
-                }
-            }
-            FlowRow {
-                SpeedMenu(player, enabled = true, textStyle = CapType.control.monospacedDigit())
-                if (captionsAvailable) CaptionButton(player, enabled = true)
-                ScreenModeButtons(player, enabled = true)
-            }
-        }
-        if ((player.duration ?: 0.0) > 0) {
-            PlayerTimeline(player, chapters)
+private fun KeyboardEffect(viewer: ViewerState, isWriting: Boolean) {
+    val typing = isWriting && WindowInsets.isImeVisible
+    var made by remember { mutableStateOf(false) }
+    LaunchedEffect(typing) {
+        if (typing && viewer.isOpen) {
+            made = true
+            viewer.shrink()
+        } else if (!typing && made) {
+            made = false
+            viewer.expand()
         }
     }
 }
 
-private val DETAIL_BAR_HEIGHT = 64.dp
-
 @Composable
-private fun safeWindowHeight(): Dp {
+private fun FullscreenEffect(viewer: ViewerState, player: CapPlayer?) {
+    val activity = LocalActivity.current
     val window = LocalWindowInfo.current.containerSize
-    val safe = WindowInsets.safeDrawing
-    return with(LocalDensity.current) {
-        (window.height - safe.getTop(this) - safe.getBottom(this)).toDp()
+    val full = player?.isFullscreen == true
+    val floating = player?.isPictureInPicture == true
+    val wide = (player?.videoAspect ?: 1f) > LANDSCAPE
+    val turns = full && wide && window.width < window.height && activity.isPhoneSized()
+    LaunchedEffect(viewer, full, floating) {
+        viewer.fill(full || floating, animated = !floating && !turns)
+        if (full) player.controls.show()
     }
-}
-
-internal fun needsComposerSpace(safeHeight: Dp): Boolean =
-    safeHeight < DETAIL_BAR_HEIGHT + COMMENT_FIELD_HEIGHT + COMMENT_PADDING * 2
-
-internal enum class CapPageLayout {
-    Stacked,
-    VideoAside,
-    SideBySide,
-}
-
-internal fun capStageLimit(
-    width: Dp,
-    height: Dp,
-    fontScale: Float,
-    comments: Boolean,
-    widePane: Boolean,
-): Dp {
-    if (widePane && comments) {
-        val discussion = 280.dp + 56.dp * (fontScale - 1f).coerceIn(0f, 1f)
-        return (height - discussion).coerceAtLeast(height * 0.45f)
-    }
-    val readingRoom = if (comments) COMMENTS_ROOM else 180.dp
-    val stageShare =
-        when {
-            width >= 600.dp -> 0.60f
-            fontScale >= 1.5f -> 0.52f
-            else -> 0.38f
+    if (player != null) TurnToFill(player, activity)
+    BackHandler(enabled = full) { player?.isFullscreen = false }
+    if (!full || activity == null) return
+    DisposableEffect(activity, wide) {
+        val before = activity.requestedOrientation
+        if (wide) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            activity.requestedOrientation = before
+            bars.show(WindowInsetsCompat.Type.systemBars())
         }
-    return (height - readingRoom * fontScale).coerceAtLeast(height * stageShare)
+    }
 }
 
-internal fun capPageLayout(
-    width: Dp,
-    fullHeight: Dp,
-    height: Dp,
-    keyboardOpen: Boolean,
-    inLibraryPane: Boolean = false,
-): CapPageLayout {
-    if (!inLibraryPane && width >= 640.dp && fullHeight < 480.dp) return CapPageLayout.SideBySide
-    if (!keyboardOpen) return CapPageLayout.Stacked
-    val video = (width * STAGE_HEIGHT_RATIO).coerceAtMost(360.dp)
-    val room = if (width < SMALL_PHONE_WIDTH) 260.dp else 220.dp
-    return if (height >= video + room) CapPageLayout.Stacked else CapPageLayout.VideoAside
-}
+private fun Activity?.isPhoneSized(): Boolean =
+    this != null && resources.configuration.smallestScreenWidthDp < 600
 
-private val SMALL_PHONE_WIDTH = 390.dp
-
-private const val STAGE_ASPECT = 16f / 9f
-
+/** Phones keep the app upright, so turning one on its side opens the video full screen instead. */
 @Composable
-private fun PlayerStage(
-    model: CapDetailModel,
-    player: CapPlayer?,
-    detail: CapDetail,
-    modifier: Modifier = Modifier,
-    heightLimit: Dp = 360.dp,
-    isPresented: Boolean = true,
-) {
-    BoxWithConstraints(modifier.fillMaxWidth().background(CapTheme.colors.viewer)) {
-        val stageHeight =
-            if (constraints.hasFixedHeight) maxHeight
-            else (maxWidth * 0.76f).coerceAtMost(heightLimit)
-        Box(
-            modifier = Modifier.fillMaxWidth().height(stageHeight),
-            contentAlignment = Alignment.Center,
-        ) {
-            val playing = !detail.viewer.isScreenshot && !detail.viewer.overShareLimit
-            if (playing && player != null && !model.playbackFailed) {
-                if (!player.isFullscreen && !player.isPictureInPicture)
-                    CapPlayerSurface(
-                        player,
-                        captions = model.captions,
-                        surfaceColor = Color.Transparent,
-                        compactInlineControls = true,
-                        isPresented = isPresented,
-                    ) {
-                        BurstLayer(model, player.videoAspect)
-                    }
-                return@Box
-            }
-            when {
-                detail.viewer.overShareLimit ->
-                    StageNotice(
-                        CapIcons.Link,
-                        stringResource(
-                            if (model.isOwner) R.string.cap_over_share_limit_owner
-                            else R.string.cap_over_share_limit
-                        ),
-                    )
-                detail.viewer.isScreenshot -> ScreenshotPreview(detail)
-                model.playbackFailed -> {
-                    val scope = rememberCoroutineScope()
-                    var retrying by remember { mutableStateOf(false) }
-                    Column(
-                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        StageNotice(
-                            CapIcons.PlayOff,
-                            stringResource(R.string.cap_playback_failed),
-                        )
-                        TextButton(
-                            onClick = {
-                                scope.launch {
-                                    retrying = true
-                                    try {
-                                        model.refresh().join()
-                                    } finally {
-                                        retrying = false
-                                    }
-                                }
-                            },
-                            enabled = !retrying,
-                        ) {
-                            Text(
-                                stringResource(R.string.home_try_again),
-                                style = CapType.control,
-                                color = CapTheme.colors.viewerFocus,
-                            )
-                        }
+private fun TurnToFill(player: CapPlayer, activity: Activity?) {
+    val context = LocalContext.current
+    if (!activity.isPhoneSized() || player.videoAspect <= LANDSCAPE) return
+    DisposableEffect(player, context) {
+        var turned = false
+        val listener =
+            object : OrientationEventListener(context) {
+                override fun onOrientationChanged(orientation: Int) {
+                    if (orientation == ORIENTATION_UNKNOWN) return
+                    val sideways = orientation in 65..115 || orientation in 245..295
+                    val upright = orientation < 25 || orientation > 335
+                    if (sideways && !turned && player.isPlaying && !player.isPictureInPicture) {
+                        if (!context.turnsByItself()) return
+                        turned = true
+                        player.isFullscreen = true
+                    } else if (upright && turned) {
+                        turned = false
+                        player.isFullscreen = false
                     }
                 }
-                detail.cap.upload != null ->
-                    CapThumbnail(
-                        cap = detail.cap,
-                        modifier = Modifier.fillMaxSize(),
-                        cornerRadius = 0.dp,
-                        showsBadges = false,
-                    )
-                detail.cap.isProcessing ->
-                    StageNotice(CapIcons.Link, stringResource(R.string.viewer_processing))
-                else -> CircularProgressIndicator(color = CapTheme.colors.viewerFocus)
             }
-            BurstLayer(model, STAGE_ASPECT)
-        }
+        listener.enable()
+        onDispose { listener.disable() }
     }
 }
 
-@Composable
-private fun ScreenshotPreview(detail: CapDetail) {
-    val cap = detail.cap
-    val context = LocalContext.current
-    val loader = LocalImageLoader.current
-    val url = SafeUrl.media(cap.thumbnailUrl, LocalCapEnvironment.current)
-    var failed by remember(url, cap.updatedAt) { mutableStateOf(false) }
-    if (loader == null || url == null || failed) {
-        val webUrl = SafeUrl.web(cap.shareUrl)
-        if (webUrl != null) {
-            TextButton(onClick = { openInBrowser(context, webUrl) }) {
-                Text(
-                    stringResource(R.string.cap_open_in_browser),
-                    color = CapTheme.colors.viewerFocus,
-                )
-            }
-        } else StageNotice(CapIcons.Link, stringResource(R.string.cap_load_failed))
-        return
-    }
-    val key = cap.thumbnailCacheKey ?: "cap-thumbnail:${cap.id}:${cap.updatedAt.toEpochMilli()}"
-    AsyncImage(
-        model =
-            remember(url, key, context) {
-                ImageRequest.Builder(context)
-                    .data(url)
-                    .memoryCacheKey(key)
-                    .diskCacheKey(key)
-                    .build()
-            },
-        contentDescription = cap.title.ifBlank { stringResource(R.string.cap_kind_screenshot) },
-        imageLoader = loader,
-        modifier = Modifier.fillMaxSize(),
-        contentScale = ContentScale.Fit,
-        onError = { failed = true },
-    )
-}
+private fun Context.turnsByItself(): Boolean =
+    Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
 
-private val STAGE_HEIGHT_RATIO = 360f / 412f
-
-internal fun capPlayerStageHeight(
-    width: Dp,
-    availableHeight: Dp,
-    showsPlaybackChrome: Boolean,
-    reservesDetailHeight: Boolean = true,
-    pinsTranscriptSearch: Boolean = false,
-    minimumHeight: Dp = 0.dp,
-): Dp {
-    val designed = (width * STAGE_HEIGHT_RATIO).coerceAtMost(360.dp)
-    val reserved =
-        (if (reservesDetailHeight) MINIMUM_DETAIL_HEIGHT else 0.dp) +
-            (if (pinsTranscriptSearch) TRANSCRIPT_SEARCH_HEIGHT else 0.dp) +
-            if (showsPlaybackChrome) MARKER_LAYER_HEIGHT + PLAYBACK_CHROME_HEIGHT else 0.dp
-    return minOf(designed, (availableHeight - reserved).coerceAtLeast(minimumHeight))
-}
-
-internal fun scrollingStageHeight(stageHeight: Dp, viewportHeight: Dp): Dp? {
-    val minimumViewport = MINIMUM_STACKED_STAGE_HEIGHT + PLAYBACK_PADDING + CapTheme.touchTarget
-    if (stageHeight >= MINIMUM_STACKED_STAGE_HEIGHT && viewportHeight >= minimumViewport)
-        return null
-    return MINIMUM_STACKED_STAGE_HEIGHT
-}
-
-private val COMMENTS_ROOM = 228.dp
-private val MINIMUM_STACKED_STAGE_HEIGHT = 96.dp
-private val PLAYBACK_PADDING = 8.dp
-private val MINIMUM_DETAIL_HEIGHT = 96.dp
-private val MINIMUM_SCROLLING_STAGE_HEIGHT = 120.dp
-private val PLAYBACK_CHROME_HEIGHT = 92.dp
-private val MARKER_LAYER_HEIGHT = 36.dp
-private val TRANSCRIPT_SEARCH_HEIGHT = 56.dp
-
-@Composable
-internal fun StageNotice(@DrawableRes icon: Int, text: String) {
-    Column(
-        modifier =
-            Modifier.padding(16.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(CapTheme.colors.tray)
-                .padding(16.dp)
-                .semantics(mergeDescendants = true) {},
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(
-            painterResource(icon),
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(28.dp),
-        )
-        Text(
-            text = text,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-            style = CapType.control,
-        )
-    }
-}
+private const val WIDE = 16f / 9f
+private const val LANDSCAPE = 1.05f
+private const val TALLEST = 0.4f
+private const val WIDEST = 3f

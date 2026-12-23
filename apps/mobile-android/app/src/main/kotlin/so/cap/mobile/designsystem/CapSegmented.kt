@@ -133,7 +133,7 @@ fun <T> CapSegmented(
                                     }
                                 },
                             )
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     BasicText(

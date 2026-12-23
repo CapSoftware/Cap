@@ -47,7 +47,9 @@ internal fun StudioTransport(
     full: Boolean,
     onFull: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
+    val ready = enabled && !model.previewUnavailable
     val steps = animateFloatAsState(if (model.isPlaying) 0f else 1f, label = "studio frame steps")
     Row(modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Clock(model, Modifier.weight(1f).padding(start = 12.dp))
@@ -56,7 +58,7 @@ internal fun StudioTransport(
             stringResource(R.string.studio_step_back),
             { model.step(-1) },
             Modifier.graphicsLayer { alpha = steps.value },
-            enabled = !model.isPlaying && !model.previewUnavailable,
+            enabled = !model.isPlaying && ready,
             size = 20.dp,
             tint = CapTheme.colors.onCanvasSecondary,
         )
@@ -66,7 +68,7 @@ internal fun StudioTransport(
             stringResource(if (play) R.string.player_play else R.string.player_pause),
             model::togglePlay,
             Modifier.testTag("studio-play"),
-            enabled = !model.previewUnavailable,
+            enabled = ready,
             size = 28.dp,
         )
         TransportButton(
@@ -74,7 +76,7 @@ internal fun StudioTransport(
             stringResource(R.string.studio_step_forward),
             { model.step(1) },
             Modifier.graphicsLayer { alpha = steps.value },
-            enabled = !model.isPlaying && !model.previewUnavailable,
+            enabled = !model.isPlaying && ready,
             size = 20.dp,
             tint = CapTheme.colors.onCanvasSecondary,
         )
@@ -85,6 +87,7 @@ internal fun StudioTransport(
                     if (full) R.string.player_close_fullscreen else R.string.player_fullscreen
                 ),
                 onFull,
+                enabled = enabled,
             )
         }
     }
