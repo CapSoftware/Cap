@@ -41,10 +41,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -96,16 +98,19 @@ fun CapDetailScreen(
                 )
                 Spacer(Modifier.weight(1f))
                 val detail = model.detail
-                if (detail != null && viewer?.isStrip != true) {
-                    CapMoreActions(
-                        model,
-                        player,
-                        detail,
-                        session,
-                        onClose = onBack,
-                        onEdit = onEdit,
-                        onAnalytics = onAnalytics,
-                    )
+                if (detail != null) {
+                    // Hidden, not removed: the sheets and dialogs these open belong to them.
+                    Row(Modifier.placedWhile { viewer?.isStrip != true }) {
+                        CapMoreActions(
+                            model,
+                            player,
+                            detail,
+                            session,
+                            onClose = onBack,
+                            onEdit = onEdit,
+                            onAnalytics = onAnalytics,
+                        )
+                    }
                 }
             }
         }
@@ -135,6 +140,12 @@ fun CapDetailScreen(
         )
     }
 }
+
+private fun Modifier.placedWhile(shown: () -> Boolean): Modifier =
+    layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) { if (shown()) placeable.place(0, 0) }
+    }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -166,17 +177,17 @@ private fun Viewer(
     LaunchedEffect(player, playable) {
         if (player != null && playable == null) {
             player.isFullscreen = false
-            player.player.pause()
         }
     }
     FullscreenEffect(viewer, playable)
-    KeyboardEffect(viewer)
+    var isWriting by remember { mutableStateOf(false) }
+    KeyboardEffect(viewer, isWriting)
     ViewerScaffold(
         viewer = viewer,
         aspect = { aspect.value },
         inPane = inPane,
         hasTimeline = playable?.let { (it.duration ?: 0.0) > 0 } ?: model.expectsVideo,
-        bar = { if (!viewer.isFull) bar(viewer) },
+        bar = { Box(Modifier.placedWhile { !viewer.isFull }) { bar(viewer) } },
         stage = {
             CapMediaTheme {
                 if (problem != null) {
@@ -236,7 +247,8 @@ private fun Viewer(
                 CommentComposer(model, playable, onFocusChange = {})
             }
         },
-        modifier = Modifier.fillMaxSize(),
+        // Only a field on this page: a dialog has the keyboard to itself.
+        modifier = Modifier.fillMaxSize().onFocusChanged { isWriting = it.hasFocus },
     )
 }
 
@@ -376,8 +388,8 @@ private fun ViewerStrip(player: CapPlayer?, title: String, onOpen: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeyboardEffect(viewer: ViewerState) {
-    val typing = WindowInsets.isImeVisible
+private fun KeyboardEffect(viewer: ViewerState, isWriting: Boolean) {
+    val typing = isWriting && WindowInsets.isImeVisible
     var made by remember { mutableStateOf(false) }
     LaunchedEffect(typing) {
         if (typing && viewer.isOpen) {
