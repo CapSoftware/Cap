@@ -1,6 +1,7 @@
 package so.cap.mobile.features.home
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +16,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,8 +27,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -73,6 +78,7 @@ internal fun CapPicture(
     progress: CapProgress? = null,
     showsLabels: Boolean = true,
     labels: Modifier = Modifier,
+    ownFrame: ImageBitmap? = null,
 ) {
     val environment = LocalCapEnvironment.current
     val request =
@@ -87,9 +93,18 @@ internal fun CapPicture(
                 )
             }
         }
+    var isMissing by remember(request) { mutableStateOf(request == null) }
     Box(modifier.clip(PictureShape)) {
-        RemoteImage(request, Modifier.fillMaxSize().pictureProgress(progress)) {
-            BlankPicture(showsDial = request == null)
+        RemoteImage(
+            request,
+            Modifier.fillMaxSize().pictureProgress(progress),
+            onError = { isMissing = true },
+        ) {
+            if (ownFrame == null) {
+                BlankPicture(showsDial = isMissing)
+            } else {
+                Image(ownFrame, contentDescription = null, contentScale = ContentScale.Crop)
+            }
         }
         Box(Modifier.matchParentSize().border(1.dp, pictureEdge(), PictureShape))
         if (showsLabels) PictureLabels(cap, progress, labels.align(Alignment.BottomEnd))
