@@ -45,6 +45,7 @@ internal class PutAwayTarget(
 
     init {
         root.clipChildren = false
+        root.clipToPadding = false
         root.addView(pill, FrameLayout.LayoutParams(MATCH, MATCH))
         pill.addView(
             undo,
@@ -75,7 +76,7 @@ internal class PutAwayTarget(
         text = context.getString(label)
         undo.visibility = View.GONE
         armed.snapTo(0.0)
-        appear(touchable = false)
+        appear()
     }
 
     fun say(message: Int, onUndo: () -> Unit) {
@@ -88,14 +89,14 @@ internal class PutAwayTarget(
             onUndo()
         }
         armed.moveTo(0.0)
-        appear(touchable = true)
+        appear()
         main.removeCallbacks(leave)
         main.postDelayed(leave, MESSAGE_MILLIS)
     }
 
     fun pull(x: Float, y: Float): PointF? {
         val centreX = (area.left + area.right) / 2f
-        val centreY = area.keyboardTop - style.dp(BOTTOM + HEIGHT / 2f)
+        val centreY = area.floor - style.dp(BOTTOM + HEIGHT / 2f)
         val near = hypot(x - centreX, y - centreY) < style.dp(NEAR)
         armed.moveTo(if (near) 1.0 else 0.0)
         loop.start()
@@ -109,10 +110,11 @@ internal class PutAwayTarget(
         loop.start()
     }
 
-    private fun appear(touchable: Boolean) {
+    private fun appear() {
         root.visibility = View.VISIBLE
         frame()
-        window.touchable(touchable)
+        // Android fades a window that can't be touched, and the page would show through the words.
+        window.touchable(true)
         shown.moveTo(1.0)
         loop.start()
     }
@@ -124,7 +126,7 @@ internal class PutAwayTarget(
         val tall = style.dp(HEIGHT.toInt())
         window.frame(
             (area.left + area.right - wide) / 2 - pad,
-            area.keyboardTop - style.dp(BOTTOM.toInt()) - tall - pad,
+            area.floor - style.dp(BOTTOM.toInt()) - tall - pad,
             wide + 2 * pad,
             tall + 2 * pad,
         )

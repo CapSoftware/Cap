@@ -4,17 +4,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -22,20 +20,19 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
-import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
@@ -170,29 +167,30 @@ class LibraryTest {
 
     private fun heading(title: String) = compose.onNode(hasText(title) and isHeading())
 
-    private fun chip(title: String) = compose.onNode(hasText(title) and isSelectable())
+    private val placeSwitch = isHeading() and hasClickAction()
 
-    private fun assertWholeLabel(title: String) {
-        val node =
-            compose
-                .onNode(hasText(title), useUnmergedTree = true)
-                .assertIsDisplayed()
-                .fetchSemanticsNode()
-        val layouts = mutableListOf<TextLayoutResult>()
-        node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
-        val layout = layouts.single()
-        assertEquals("$title split across lines", 1, layout.lineCount)
-        assertFalse("$title was truncated", layout.isLineEllipsized(0))
+    private fun assertPlace(title: String) =
+        compose.onNode(hasText(title) and placeSwitch).assertIsDisplayed()
+
+    private fun choosePlace(title: String) {
+        compose.onNode(placeSwitch).performClick()
+        choice(title).performClick()
     }
 
-    private fun scopeChoice(title: String): SemanticsNodeInteraction {
-        val picker = hasContentDescription("Choose space")
-        if (compose.onAllNodes(picker).fetchSemanticsNodes().isNotEmpty()) {
-            compose.onNode(picker).performClick()
-            return chip(title).performScrollTo()
-        }
-        return chip(title)
+    private fun openSort() {
+        button("View options").performClick()
+        choice("Sort by").performClick()
     }
+
+    private fun choice(title: String) =
+        compose.onNode(hasText(title) and hasClickAction() and !isHeading())
+
+    private fun openSearch(hint: String = "Search your library") {
+        compose.onNode(hasText(hint)).performClick()
+        field().assertIsFocused()
+    }
+
+    private fun deletions() = relay.requests.count { it.startsWith("DELETE /api/mobile/caps/") }
 
     private fun sent(part: String) = relay.requests.any { part in it }
 
@@ -207,7 +205,9 @@ class LibraryTest {
     private fun field() = compose.onNode(hasSetTextAction())
 
     private fun button(label: String) =
-        compose.onNode(hasContentDescription(label) and hasClickAction())
+        compose.onNode(
+            (hasContentDescription(label) or hasText(label)) and hasClickAction() and !isHeading()
+        )
 
     private fun openFromTheAddMenu(entry: String) {
         compose.onNode(hasContentDescription("Add")).performClick()
@@ -223,49 +223,63 @@ class LibraryTest {
     fun theListShowsTheFoldersAndTheCaps() {
         launch()
 
-        chip("My Caps").assertIsDisplayed()
+        assertPlace("My Caps")
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertIsDisplayed()
-        heading("Caps").assertIsDisplayed()
-        compose.onNode(hasText(relay.capTitles.size.toString())).assertIsDisplayed()
+        compose
+            .onNode(hasText("${relay.capTitles.size} Caps", substring = true))
+            .assertIsDisplayed()
+        compose.onNode(list).performScrollToNode(card(relay.capTitles.first()))
         compose.onNode(card(relay.capTitles.first())).assertIsDisplayed()
         assertTrue(sent("GET /api/mobile/caps?"))
     }
 
     @Test
-    fun aSearchStaysInTheListUntilAnotherPageIsRequested() {
+    fun aSearchReachesCapsThatHaveNotLoadedYet() {
         relay.pageSize = 14
         relay.refusesLaterPages = true
         launch()
         val title = relay.capTitles.last()
-        compose.onNode(hasContentDescription("Search this list")).performClick()
-        field().assertIsFocused().performTextInput(title.take(6))
+        openSearch()
+        field().performTextInput(title.take(6))
         field().performImeAction()
-        compose.onNode(hasText("No matches yet")).assertIsDisplayed()
-        compose.onNode(hasText("My Caps · Titles and folders loaded so far")).assertIsDisplayed()
-        assertFalse(sent("page=2"))
-
-        compose.onNode(hasText("Load more")).performClick()
         val retry = compose.onNode(hasText("Couldn't load more. Tap to retry.")).assertIsDisplayed()
         relay.refusesLaterPages = false
         retry.performClick()
         compose.onNode(card(title)).assertIsDisplayed()
-        assertEquals(2, relay.requests.count { "page=2&" in it })
         assertFalse(sent("page=3"))
 
-        compose.onNode(hasContentDescription("Clear search")).performClick()
-        field().assertIsFocused().performTextInput("does not exist")
-        compose.onNode(hasText("No matches")).assertIsDisplayed()
+        button("Clear search").performClick()
+        field().performTextInput("does not exist")
+        compose.onNode(hasText("Nothing called \u201Cdoes not exist\u201D")).assertIsDisplayed()
         field().performImeAction()
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        chip("My Caps").assertIsDisplayed()
+        assertPlace("My Caps")
         field().assertDoesNotExist()
+    }
+
+    @Test
+    fun anOpenedResultIsOfferedAsARecentSearch() {
+        launch()
+        openSearch()
+        field().performTextInput("Walkthrough")
+        field().performImeAction()
+        compose.onNode(card("Walkthrough: the new Cap 0.6.2 editor")).performClick()
+        compose.onNode(hasContentDescription("Back")).performClick()
+        button("Clear search").performClick()
+        compose.onNode(hasText("Recent searches")).assertIsDisplayed()
+        choice("Walkthrough").performClick()
+        compose.onNode(hasText("Walkthrough") and hasSetTextAction()).assertIsDisplayed()
+
+        button("Clear search").performClick()
+        button("Clear").performClick()
+        compose.onNode(hasText("Recent searches")).assertDoesNotExist()
     }
 
     @Test
     fun theSelectedResultStaysInViewAfterOpeningACap() {
         launch()
         val title = relay.capTitles.last { it.contains("e", ignoreCase = true) }
-        compose.onNode(hasContentDescription("Search this list")).performClick()
+        openSearch()
         field().performTextInput("e")
         field().performImeAction()
         compose.onNode(list).performScrollToNode(card(title))
@@ -278,16 +292,15 @@ class LibraryTest {
     @Test
     fun openingAFolderKeepsTheParentSearchAndTheFolderGetsItsOwnSearch() {
         launch()
-        compose.onNode(hasContentDescription("Search this list")).performClick()
+        openSearch()
         field().performTextInput("LaUnCh")
         field().performImeAction()
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).performClick()
         folder = LibraryKey("org_cap", LibraryScope.Personal, "folder_launch")
         heading("Launch").assertIsDisplayed()
-        compose.onNode(hasContentDescription("Search this folder")).performClick()
+        openSearch("Search this folder")
         field().performTextInput("no such title")
-        compose.onNode(hasText("No matches")).assertIsDisplayed()
-        compose.onNode(hasText("Launch · Titles in this folder")).assertIsDisplayed()
+        compose.onNode(hasText("Nothing called \u201Cno such title\u201D")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Close search")).performClick()
         heading("Launch").assertIsDisplayed()
 
@@ -296,22 +309,19 @@ class LibraryTest {
         compose.onNode(hasText("LaUnCh") and hasSetTextAction()).assertIsDisplayed()
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Close search")).performClick()
-        scopeChoice("Design").performClick()
-        compose.onNode(hasContentDescription("Search this list")).performClick()
-        compose.onNode(hasText("LaUnCh")).assertDoesNotExist()
+        choosePlace("Design")
+        openSearch()
+        compose.onNode(hasText("LaUnCh") and hasSetTextAction()).assertDoesNotExist()
     }
 
     @Test
-    fun scrollingTowardsTheEndLoadsTheNextPage() {
+    fun theNextPageLoadsBeforeTheEndIsReached() {
         relay.pageSize = 14
         launch()
         val titles = relay.capTitles
         assertTrue(titles.size > 14)
-        assertFalse(sent("page=2"))
-
-        compose.onNode(list).performScrollToIndex(3 + 13)
-        compose.waitForIdle()
-        assertTrue(sent("page=2"))
+        compose.onNode(card(titles[13])).assertDoesNotExist()
+        await { sent("page=2") }
 
         compose.onNode(list).performScrollToNode(card(titles[10]))
         compose.onNode(card(titles[10])).assertIsDisplayed()
@@ -345,41 +355,52 @@ class LibraryTest {
     fun choosingASpaceShowsItsCapsAndChoosingMyCapsComesBack() {
         launch()
 
-        scopeChoice("Design").performClick()
-        chip("Design").assertIsDisplayed()
-        chip("Design").assertIsSelected()
+        choosePlace("Design")
+        assertPlace("Design")
         assertTrue(sent("spaceId=space_design"))
 
-        scopeChoice("My Caps").performClick()
-        chip("My Caps").assertIsDisplayed()
-        chip("My Caps").assertIsSelected()
+        choosePlace("My Caps")
+        assertPlace("My Caps")
     }
 
     @Test
-    fun choosingTheLastSpaceKeepsSortAndSelectionIndependent() {
+    fun aSpaceKeepsItsOwnSort() {
         launch()
-        scopeChoice("Engineering").assertIsDisplayed().performClick()
-        chip("Engineering").assertIsDisplayed().assertIsSelected()
-        assertWholeLabel("Engineering")
+        choosePlace("Engineering")
+        assertPlace("Engineering")
         assertTrue(sent("spaceId=space_eng"))
-        compose.onNode(hasContentDescription("Sort Caps")).performClick()
-        chip("Most viewed").performClick()
-        compose.onNode(hasText("Most viewed") and hasClickAction()).assertIsDisplayed()
-        chip("Engineering").assertIsDisplayed().assertIsSelected()
-        assertWholeLabel("Engineering")
-        assertWholeLabel("Most viewed")
-        scopeChoice("My Caps").performClick()
-        chip("My Caps").assertIsDisplayed().assertIsSelected()
+        openSort()
+        choice("Most viewed").performClick()
+        openSort()
+        choice("Most viewed").assertIsSelected().performClick()
+
+        choosePlace("My Caps")
+        assertPlace("My Caps")
+        openSort()
+        choice("Newest").assertIsSelected()
     }
 
     @Test
-    fun anEmptySpaceStillShowsTheScopeBar() {
+    fun theChosenViewIsKept() {
+        launch()
+        button("View options").performClick()
+        choice("Grid").assertIsSelected()
+        choice("List").performClick()
+
+        scenario.recreate()
+        button("View options").performClick()
+        choice("List").assertIsSelected()
+    }
+
+    @Test
+    fun anEmptySpaceStillOffersTheOtherLibraries() {
         relay.emptySpaceId = "space_design"
         launch()
 
-        scopeChoice("Design").performClick()
-        chip("Design").assertIsDisplayed().assertIsSelected()
-        scopeChoice("My Caps").assertIsDisplayed().performClick()
+        choosePlace("Design")
+        assertPlace("Design")
+        choosePlace("My Caps")
+        compose.onNode(list).performScrollToNode(card(relay.capTitles.first()))
         compose.onNode(card(relay.capTitles.first())).assertIsDisplayed()
     }
 
@@ -390,17 +411,16 @@ class LibraryTest {
 
         val spaceRequests = { relay.requests.count { "spaceId=space_design" in it } }
         val before = spaceRequests()
-        scopeChoice("Design").performClick()
+        choosePlace("Design")
         await { spaceRequests() > before }
 
         compose.onNode(list).performScrollToNode(hasText("No Caps yet."))
         compose.onNode(hasText("Caps shared to this space will appear here.")).assertIsDisplayed()
-        chip("Design").assertIsSelected()
         button("Add").assertIsDisplayed()
     }
 
     @Test
-    fun aFailedFirstUploadStillShowsItsBanner() {
+    fun aFailedFirstUploadIsShownInTheEmptyLibrary() {
         launch(nobody)
         val empty = File(app.cacheDir, "empty-upload.mp4").apply { writeBytes(ByteArray(0)) }
         val uploads = app.services.uploadCenter
@@ -408,8 +428,8 @@ class LibraryTest {
         scenario.onActivity { uploads.enqueue(Uri.fromFile(empty), UploadSource.Files, null) }
 
         await { uploads.visibleJob?.phase is UploadPhase.Failed }
-        compose.onNode(hasText("Upload failed")).assertIsDisplayed()
-        compose.onNode(hasText("No Caps yet.")).assertIsDisplayed()
+        compose.onNode(hasText("Upload failed", substring = true)).assertIsDisplayed()
+        compose.onNode(hasText("Choose file again")).assertIsDisplayed()
         app.services.pendingUploads.removeAll()
         empty.delete()
     }
@@ -425,7 +445,7 @@ class LibraryTest {
 
         folder = null
         compose.onNode(hasContentDescription("Back")).performClick()
-        chip("My Caps").assertIsDisplayed()
+        assertPlace("My Caps")
     }
 
     @Test
@@ -469,29 +489,51 @@ class LibraryTest {
     }
 
     @Test
-    fun deleteAsksFirstAndRemovesTheCapOnceTheServerHasDeletedIt() {
+    fun aDeletedCapComesBackWithUndoAndIsOnlyDeletedOnceTheOfferHasGone() {
         launch()
         val title = relay.capTitles.first()
-        val question =
-            "\u201C$title\u201D will be permanently deleted for everyone, " +
-                "including its link, comments and analytics."
 
         pressAndHold(title)
         compose.onNode(hasText("Delete")).performClick()
-        compose.onNode(hasText("Delete this Cap?")).assertIsDisplayed()
-        compose.onNode(hasText(question)).assertIsDisplayed()
-        compose.onNode(hasText("Delete Cap")).assertIsDisplayed()
-        compose.onNode(hasText("Cancel")).performClick()
-        compose.onNode(hasText("Delete this Cap?")).assertDoesNotExist()
-        compose.onNode(card(title)).assertIsDisplayed()
-        assertFalse(sent("DELETE "))
-
-        pressAndHold(title)
-        compose.onNode(hasText("Delete")).performClick()
-        compose.onNode(hasText("Delete Cap")).performClick()
         awaitToast("Cap deleted")
         compose.onNode(card(title)).assertDoesNotExist()
-        assertEquals(1, relay.requests.count { it.startsWith("DELETE /api/mobile/caps/") })
+        compose.onNode(hasText("Undo")).performClick()
+        compose.onNode(card(title)).assertIsDisplayed()
+        assertEquals(0, deletions())
+
+        pressAndHold(title)
+        compose.onNode(hasText("Delete")).performClick()
+        awaitToast("Cap deleted")
+        assertEquals(0, deletions())
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        await { deletions() == 1 }
+        compose.onNode(card(title)).assertDoesNotExist()
+    }
+
+    @Test
+    fun severalCapsAreSelectedByDraggingAndTheirLinksAreCopied() {
+        launch()
+        val titles =
+            listOf("Walkthrough: the new Cap 0.6.2 editor", "Instant mode, recorded on iPhone")
+        val from = compose.onNode(card(titles.first())).fetchSemanticsNode().boundsInRoot.center
+        val to = compose.onNode(card(titles.last())).fetchSemanticsNode().boundsInRoot.center
+        val origin = compose.onNode(list).fetchSemanticsNode().boundsInRoot.topLeft
+        compose.onNode(list).performTouchInput {
+            down(from - origin)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 20)
+            moveTo(from - origin + Offset(24.dp.toPx(), 0f))
+            moveTo(to - origin)
+            up()
+        }
+        compose.onNode(hasText("2 selected")).assertIsDisplayed()
+        compose.onNode(card(titles.first())).assertIsSelected()
+        compose.onNode(card(titles.last())).assertIsSelected()
+
+        compose.onNode(hasText("Copy links")).performClick()
+        awaitToast("2 links copied")
+        compose.onNode(hasText("2 selected")).assertDoesNotExist()
+        assertPlace("My Caps")
     }
 
     @Test
@@ -502,21 +544,19 @@ class LibraryTest {
         for (entry in
             listOf(
                 "Record",
-                "Upload from Photos",
-                "Upload from Files",
+                "Import a video",
+                "Import from Files",
                 "Import from Loom",
                 "New folder",
-                "Open a Cap link",
+                "Open a link",
             )) {
-            compose
-                .onNode(hasText(entry) and hasClickAction() and !isSelectable())
-                .assertIsDisplayed()
+            compose.onNode(hasText(entry) and hasClickAction() and !isHeading()).assertIsDisplayed()
         }
 
         compose.onNode(hasText("Import from Loom")).performClick()
         heading("Import from Loom").assertIsDisplayed()
         button("Cancel").performClick()
-        chip("My Caps").assertIsDisplayed()
+        assertPlace("My Caps")
         heading("Import from Loom").assertDoesNotExist()
     }
 
@@ -527,7 +567,7 @@ class LibraryTest {
 
         openFromTheAddMenu("New folder")
         compose.onNode(hasText("New folder") and isHeading()).assertIsDisplayed()
-        button("Create").assertIsDisplayed().assertIsNotEnabled()
+        button("Create folder").assertIsDisplayed().assertIsNotEnabled()
         field().performTextInput("Launch plans")
         compose
             .onNode(hasContentDescription("Red"))
@@ -535,7 +575,7 @@ class LibraryTest {
             .assertIsDisplayed()
             .performClick()
             .assertIsSelected()
-        button("Create").assertIsDisplayed().performClick()
+        button("Create folder").assertIsDisplayed().performClick()
 
         awaitToast("Folder created")
         compose.onNode(hasContentDescription("Launch plans folder, 0 Caps")).assertIsDisplayed()
@@ -554,7 +594,7 @@ class LibraryTest {
 
         openFromTheAddMenu("New folder")
         field().performTextInput("Launch plans")
-        button("Create").assertIsDisplayed().performClick()
+        button("Create folder").assertIsDisplayed().performClick()
 
         awaitToast("Folder created")
         compose.onNode(hasContentDescription("Launch plans folder, 0 Caps")).assertIsDisplayed()
@@ -570,7 +610,7 @@ class LibraryTest {
         try {
             openFromTheAddMenu("New folder")
             field().performTextInput("Launch plans")
-            button("Create").assertIsDisplayed().performClick()
+            button("Create folder").assertIsDisplayed().performClick()
             await { hold.arrived }
             button("Cancel").assertIsDisplayed().assertIsEnabled().performClick()
             heading("New folder").assertDoesNotExist()
@@ -596,18 +636,15 @@ class LibraryTest {
 
         openFromTheAddMenu("New folder")
         field().performTextInput("Launch plans")
-        button("Create").assertIsDisplayed().performClick()
+        button("Create folder").assertIsDisplayed().performClick()
         await { hold.arrived }
-        val saving =
-            SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo) and
-                hasAnySibling(hasContentDescription("Cancel"))
+        val saving = hasContentDescription("Create folder, loading") and isNotEnabled()
         val heldName =
             compose.onNode(
                 hasContentDescription("Folder name") and
                     hasText("Launch plans") and
                     !hasSetTextAction()
             )
-        button("Create").assertDoesNotExist()
         compose.onNode(saving).assertIsDisplayed()
         heldName.assertIsDisplayed().assertIsFocused()
         heading("New folder").performTouchInput {
@@ -617,14 +654,12 @@ class LibraryTest {
         compose.onNode(saving).assertIsDisplayed()
 
         hold.release()
-        compose
-            .onNode(hasContentDescription("Error: " + CapApiError.NotFound.description))
-            .assertIsDisplayed()
+        compose.onNode(hasText(CapApiError.NotFound.description)).assertIsDisplayed()
         assertTrue(sent("POST /api/mobile/folders"))
-        button("Create").assertIsDisplayed()
+        button("Create folder").assertIsDisplayed()
         field().assertIsFocused()
         button("Cancel").assertIsDisplayed().performClick()
-        chip("My Caps").assertIsDisplayed()
+        assertPlace("My Caps")
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
     }
 
@@ -633,26 +668,22 @@ class LibraryTest {
         launch()
         val alphabetic = relay.capTitles.first { it.startsWith("An extremely long") }
 
-        compose.onNode(hasText("Newest")).performClick()
-        heading("Sort by").assertIsDisplayed()
-        chip("Name, A to Z").performClick()
+        openSort()
+        choice("Name, A to Z").performClick()
 
-        compose.onNode(hasText("Sort by")).assertDoesNotExist()
-        compose.onNode(hasText("Name, A to Z")).assertIsDisplayed()
         compose.onNode(card(alphabetic)).assertIsDisplayed()
+        compose.onNode(hasText("Today")).assertDoesNotExist()
     }
 
     @Test
     fun aCapLinkOpensTheCapAndAnythingElseIsRefused() {
         launch()
 
-        openFromTheAddMenu("Open a Cap link")
+        openFromTheAddMenu("Open a link")
         button("Open").assertIsDisplayed().assertIsNotEnabled()
         field().performTextInput("not a link")
         button("Open").assertIsDisplayed().performClick()
-        compose
-            .onNode(hasContentDescription("Error: That doesn't look like a Cap link."))
-            .assertIsDisplayed()
+        compose.onNode(hasText("That doesn't look like a Cap link.")).assertIsDisplayed()
 
         field().performTextReplacement("https://cap.so/s/cap_london")
         button("Open").assertIsDisplayed().performClick()
@@ -667,7 +698,7 @@ class LibraryTest {
         await { cap.content is CapDetailModel.Content.Loaded }
         compose.onNode(hasText("Walkthrough: the new Cap 0.6.2 editor")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Back")).performClick()
-        chip("My Caps").assertIsDisplayed()
+        assertPlace("My Caps")
     }
 
     @Test
@@ -675,7 +706,7 @@ class LibraryTest {
         launch()
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).performClick()
         heading("Launch").assertIsDisplayed()
-        openFromTheAddMenu("Open a Cap link")
+        openFromTheAddMenu("Open a link")
         lateinit var models: CapDetailModels
         scenario.onActivity {
             models = ViewModelProvider(it)[CapDetailModels::class.java]
@@ -694,7 +725,7 @@ class LibraryTest {
     @Test
     fun aTimedIntentReplacesTheOpenLinkSheetWithoutSubmittingItsDraft() {
         launch()
-        openFromTheAddMenu("Open a Cap link")
+        openFromTheAddMenu("Open a link")
         field().performTextReplacement("cap_stress")
         lateinit var models: CapDetailModels
         scenario.onActivity {
@@ -713,19 +744,17 @@ class LibraryTest {
         compose.onNode(hasText("Paste")).assertDoesNotExist()
         assertTrue(models.player(Route.Cap("cap_stress")) == null)
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        chip("My Caps").assertIsDisplayed()
+        assertPlace("My Caps")
     }
 
     @Test
-    fun anAccountWithNoCapsSaysSoAndOffersToAddAVideo() {
+    fun anAccountWithNoCapsOffersToRecordOrToAddAVideo() {
         launch(nobody)
 
-        compose.onNode(hasText("No Caps yet.")).assertIsDisplayed()
-        compose.onNode(hasText("Use Add to record or upload your first Cap.")).assertIsDisplayed()
+        heading("Record your first Cap").assertIsDisplayed()
+        button("Record").assertIsDisplayed()
         button("Add").assertIsDisplayed().performClick()
-        compose
-            .onNode(hasText("Record") and hasClickAction() and !isSelectable())
-            .assertIsDisplayed()
-        compose.onNode(hasText("Upload from Files")).assertIsDisplayed()
+        compose.onNode(hasText("Import a video")).assertIsDisplayed()
+        compose.onNode(hasText("Import from Files")).assertIsDisplayed()
     }
 }
