@@ -21,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.compose.ui.util.lerp
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -74,7 +75,8 @@ internal class LongScreenshot(
         )
     }
     private val state = ScrollControlState(strip)
-    private var colour = Argb.WHITE
+    private var surface = Argb.WHITE
+    private var action = Argb.WHITE
     private val control =
         overlayContext(context)?.let { overlay ->
             ComposeOverlay(overlay, TITLE) {
@@ -86,8 +88,12 @@ internal class LongScreenshot(
                             Appearance.Dark -> true
                         }
                     CapTheme(dark) {
-                        val surface = controlColour().toArgb()
-                        SideEffect { colour = surface }
+                        val card = controlColour().toArgb()
+                        val button = CapTheme.colors.action.toArgb()
+                        SideEffect {
+                            surface = card
+                            action = button
+                        }
                         ScrollControl(state, { end(mayOpen = true) }, ::cancel)
                     }
                 }
@@ -246,11 +252,17 @@ internal class LongScreenshot(
         val at = IntArray(2)
         root.getLocationOnScreen(at)
         val inset = ((CONTROL_MARGIN.value + 6) * density).roundToInt()
-        val points =
-            listOf(0.4f, 0.5f, 0.6f).map { part ->
-                at[0] + inset to at[1] + (root.height * part).roundToInt()
-            }
-        return ControlPlace(at[1], colour, points)
+        val card = CARD_PARTS.map { part ->
+            val y = at[1] + (root.height * part).roundToInt()
+            ControlMark(at[0] + inset, y, surface, near = 3)
+        }
+        // Plenty of pages are as plain as the card. The button may still be lit by the tap on it.
+        val button = CARD_PARTS.map { part ->
+            val x = at[0] + (state.done.right - 5 * density).roundToInt()
+            val y = at[1] + lerp(state.done.top, state.done.bottom, part).roundToInt()
+            ControlMark(x, y, action, near = 60)
+        }
+        return ControlPlace(at[1], card + button)
     }
 
     private class Screen(val size: Size, val area: Rect, val sides: Int)
@@ -284,6 +296,7 @@ internal class LongScreenshot(
     private companion object {
         const val TITLE = "Cap whole page"
         const val WIDEST = 480
+        val CARD_PARTS = listOf(0.4f, 0.5f, 0.6f)
         const val DRAWN_MILLIS = 500L
         const val WARNING_MILLIS = 1_200L
     }

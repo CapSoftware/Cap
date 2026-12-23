@@ -145,6 +145,24 @@ class LongScreenshotTest {
         compose.onNode(hasTestTag("screenshot-editor")).assertExists()
     }
 
+    /** The library is as white as the control, so only its button tells them apart. */
+    @Test
+    fun aPageTheColourOfTheControlIsTakenToItsVeryEnd() {
+        overlay(allowed = true)
+        start()
+        app.startActivity(app.packageManager.getLaunchIntentForPackage(app.packageName))
+        awaiting { device.hasObject(By.desc("Open the library")) }
+        compose.onNode(hasContentDescription("Open the library")).performClick()
+        awaiting { ScreenshotService.current.value == ScreenshotState.Scrolling }
+
+        val done = By.clickable(true).enabled(true).hasDescendant(By.text("Done"))
+        awaiting { device.hasObject(done) }
+        device.findObject(done).click()
+
+        val project = captured()
+        assertTrue("${project.height}", project.height > device.displayHeight * 9 / 10)
+    }
+
     private fun startOverSettings() {
         overlay(allowed = false)
         start()
