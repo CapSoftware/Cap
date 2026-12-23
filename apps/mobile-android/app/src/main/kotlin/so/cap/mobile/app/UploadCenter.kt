@@ -262,8 +262,14 @@ class UploadCenter(private val services: AppServices, context: Context) {
         if (!job.isActive) jobs.remove(job)
     }
 
-    fun enqueue(uri: Uri, source: UploadSource, folderId: String?, copyShareLink: Boolean = false) {
-        val session = session ?: return
+    /** Null when nobody is signed in. */
+    fun enqueue(
+        uri: Uri,
+        source: UploadSource,
+        folderId: String?,
+        copyShareLink: Boolean = false,
+    ): UploadJob? {
+        val session = session ?: return null
         val name =
             try {
                 readPicked {
@@ -300,6 +306,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 run(job, session, uri, title, folderId, kind, copyShareLink)
             }
         }
+        return job
     }
 
     private suspend fun run(

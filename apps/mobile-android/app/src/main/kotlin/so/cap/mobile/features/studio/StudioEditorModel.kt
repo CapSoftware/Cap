@@ -116,9 +116,6 @@ class StudioEditorModel(
     var reframe: SocialAspect? by mutableStateOf(null)
         private set
 
-    var exportAll by mutableStateOf(false)
-        private set
-
     val shown: StudioProject
         get() = project.reframed(reframe)
 
@@ -238,10 +235,6 @@ class StudioEditorModel(
 
     fun showReframe(aspect: SocialAspect?) {
         reframe = aspect
-    }
-
-    fun exportAll(next: Boolean) {
-        exportAll = next
     }
 
     fun changeShown(next: StudioProject) = change(project.editingReframe(reframe, next))

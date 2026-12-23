@@ -75,11 +75,12 @@ import so.cap.mobile.features.studio.CaptionsActions
 import so.cap.mobile.features.studio.CaptionsRow
 import so.cap.mobile.features.studio.CaptionsState
 import so.cap.mobile.features.studio.CleanupPanel
+import so.cap.mobile.features.studio.ExportActions
 import so.cap.mobile.features.studio.StageCaptions
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioEditorScreen
-import so.cap.mobile.features.studio.StudioExportContent
 import so.cap.mobile.features.studio.StudioExportModel
+import so.cap.mobile.features.studio.StudioExportSheet
 import so.cap.mobile.features.studio.StudioPicture
 import so.cap.mobile.features.studio.StudioSlots
 import so.cap.mobile.features.studio.StudioSpeech
@@ -121,6 +122,7 @@ fun StudioEditorSample(
     captions: StageCaptions? = null,
     captionsTray: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
     words: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
+    exportFailure: String? = null,
     prepareExport: (StudioExportModel) -> Unit = {},
     prepare: (StudioEditorModel) -> Unit = {},
 ) {
@@ -138,7 +140,7 @@ fun StudioEditorSample(
                     prepare(it)
                 }
         }
-    val exports = remember(model) { StudioExportModel(model).also(prepareExport) }
+    val exports = remember(model) { StudioExportModel(model, SAMPLE_BYTES).also(prepareExport) }
     var stills by remember { mutableStateOf(StudioStills.NONE) }
     val screen = rememberGraphicsLayer()
     val camera = rememberGraphicsLayer()
@@ -169,14 +171,13 @@ fun StudioEditorSample(
                 words = { words(model, it.padding(horizontal = 20.dp)) },
                 captions = { captionsTray(model, it) },
                 export = { modifier ->
-                    StudioExportContent(
-                        exports = exports,
-                        duration = "0:42",
-                        onExport = {},
-                        onUpload = {},
-                        onShare = {},
-                        onSave = {},
-                        modifier = modifier,
+                    StudioExportSheet(
+                        model,
+                        exports,
+                        stills,
+                        ExportActions({}, {}, {}, {}, {}),
+                        modifier,
+                        exportFailure,
                     )
                 },
             ),
@@ -257,6 +258,7 @@ private fun CapturedStatusBar() {
     }
 }
 
+private const val SAMPLE_BYTES = 21_000_000L
 private val SAMPLE_WIDTH = 360.dp
 
 @Composable

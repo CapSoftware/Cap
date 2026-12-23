@@ -189,6 +189,21 @@ enum class GallerySection(
         },
     ),
     StudioDone("Studio done", true, { StudioDoneSample() }),
+    StudioExportFailed(
+        "Studio export failed",
+        true,
+        { StudioExportFailedSample() },
+    ),
+    StudioLink(
+        "Studio link",
+        true,
+        { StudioLinkSample() },
+    ),
+    StudioLinkStopped(
+        "Studio link stopped",
+        true,
+        { StudioLinkStoppedSample() },
+    ),
     ScreenshotEditor(
         "Screenshot editor",
         true,

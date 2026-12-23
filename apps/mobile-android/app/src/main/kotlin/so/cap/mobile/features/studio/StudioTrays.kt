@@ -49,9 +49,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import so.cap.kit.AspectRatio
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
@@ -155,29 +157,29 @@ internal fun BackgroundTray(
                     StudioLook.entries.map { look ->
                         MiniatureChoice(
                             stringResource(look.label),
-                            project.copy(background = look.on(background)),
+                            listOf(project.copy(background = look.on(background))),
                             StudioLook.of(background) == look,
                             "studio-look-${look.name.lowercase(Locale.ROOT)}",
-                        )
+                        ) {
+                            change(look.on(background))
+                        }
                     },
                     stills,
-                ) {
-                    change(it.background)
-                }
+                )
             BackgroundTab.Colour ->
                 MiniatureStrip(
                     sources().map { (source, label) ->
                         MiniatureChoice(
                             label,
-                            project.copy(background = background.copy(source = source)),
+                            listOf(project.copy(background = background.copy(source = source))),
                             background.source == source,
                             "studio-background-source",
-                        )
+                        ) {
+                            change(background.copy(source = source))
+                        }
                     },
                     stills,
-                ) {
-                    change(it.background)
-                }
+                )
             BackgroundTab.Spacing ->
                 Column(
                     Modifier.fillMaxSize()
@@ -293,16 +295,16 @@ private fun FrameTab(
             choices.map { (label, tag, next) ->
                 MiniatureChoice(
                     stringResource(label),
-                    next,
+                    listOf(next),
                     next.background.device.sameFrame(device),
                     "studio-frame-$tag",
-                )
+                ) {
+                    change(next.background)
+                }
             },
             stills,
             Modifier.weight(1f),
-        ) {
-            change(it.background)
-        }
+        )
         Column(
             Modifier.width(168.dp)
                 .fillMaxHeight()
@@ -364,23 +366,25 @@ internal fun ShapeTray(
             Shapes.map { shape ->
                 MiniatureChoice(
                     stringResource(shape.label),
-                    project.copy(aspectRatio = shape),
+                    listOf(project.copy(aspectRatio = shape)),
                     project.aspectRatio == shape,
                     "studio-shape-${shape.name.lowercase(Locale.ROOT)}",
-                )
+                ) {
+                    model.change(project.copy(aspectRatio = shape))
+                }
             },
             stills,
-        ) {
-            model.change(project.copy(aspectRatio = it.aspectRatio))
-        }
+        )
     }
 }
 
 internal class MiniatureChoice(
     val label: String,
-    val project: StudioProject,
+    /** One picture, or every picture this choice makes. */
+    val projects: List<StudioProject>,
     val selected: Boolean,
     val tag: String,
+    val onChoose: () -> Unit,
 )
 
 private val MiniatureGap = 14.dp
@@ -392,7 +396,6 @@ internal fun MiniatureStrip(
     choices: List<MiniatureChoice>,
     stills: StudioStills,
     modifier: Modifier = Modifier,
-    onChoose: (StudioProject) -> Unit,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         val picture = (maxHeight - 40.dp).coerceIn(56.dp, 160.dp)
@@ -406,12 +409,13 @@ internal fun MiniatureStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             itemsIndexed(choices) { _, choice ->
-                val base = StudioLayout.baseSize(choice.project)
                 Column(
                     Modifier.clip(RoundedCornerShape(10.dp))
-                        .selectable(choice.selected, role = Role.RadioButton) {
-                            onChoose(choice.project)
-                        }
+                        .selectable(
+                            choice.selected,
+                            role = Role.RadioButton,
+                            onClick = choice.onChoose,
+                        )
                         .testTag(choice.tag),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -427,13 +431,7 @@ internal fun MiniatureStrip(
                             )
                             .padding(MiniatureRing)
                     ) {
-                        StudioMiniature(
-                            choice.project,
-                            stills,
-                            Modifier.height(picture)
-                                .aspectRatio((base.width / base.height).toFloat())
-                                .clip(RoundedCornerShape(6.dp)),
-                        )
+                        Miniatures(choice.projects, stills, picture)
                     }
                     Text(
                         choice.label,
@@ -445,6 +443,29 @@ internal fun MiniatureStrip(
                     )
                 }
             }
+        }
+    }
+}
+
+/** Several pictures share the height of one, each with the same area as the first. */
+@Composable
+private fun Miniatures(projects: List<StudioProject>, stills: StudioStills, height: Dp) {
+    val ratios = projects.map { project ->
+        StudioLayout.baseSize(project).let { (it.width / it.height).toFloat() }
+    }
+    Row(
+        Modifier.height(height),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        projects.zip(ratios) { project, ratio ->
+            StudioMiniature(
+                project,
+                stills,
+                Modifier.height(height * sqrt(ratios.first() / ratio).coerceAtMost(1f))
+                    .aspectRatio(ratio)
+                    .clip(RoundedCornerShape(6.dp)),
+            )
         }
     }
 }

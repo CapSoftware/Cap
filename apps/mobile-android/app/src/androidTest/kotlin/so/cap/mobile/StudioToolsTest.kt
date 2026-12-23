@@ -117,7 +117,7 @@ class StudioToolsTest {
             compose.runOnIdle { assertNull(model.tool) }
         }
         compose.onNodeWithTag("studio-export").performClick()
-        compose.onNodeWithTag("export-start").assertExists()
+        compose.onNodeWithTag("export-link").assertExists()
         compose.waitForIdle()
         assertTrue(bounds("studio-preview").height >= half)
     }

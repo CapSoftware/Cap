@@ -87,6 +87,7 @@ import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.drawCapHand
 import so.cap.mobile.designsystem.rememberCapHaptics
 
 internal fun fitStudioPreview(base: StudioSize, bounds: Size): StudioSize {
@@ -156,6 +157,7 @@ fun StudioStage(
     captions: StageCaptions? = null,
     insets: InsetSpan? = null,
     layer: (@Composable (StudioFrame, () -> StudioZoom) -> Unit)? = null,
+    sweep: ExportSweep? = null,
     screen: @Composable (Modifier) -> Unit,
 ) {
     val base = StudioLayout.baseSize(project)
@@ -257,6 +259,7 @@ fun StudioStage(
             }
             val place = guide
             if (place != null && rect != null) CameraGuides(place, rect)
+            if (sweep != null) SweepHand(sweep)
         }
         if (touch != null) {
             val aims = aim?.let { aimActions(it, touch) }.orEmpty()
@@ -426,6 +429,24 @@ private const val AIM_STEP = 0.1
 private fun geometryLift(geometry: StageGeometry) = geometry.project.captions.lift
 
 private fun resting(value: Double): Double? = value.takeIf(StudioTouch::isResting)
+
+/** What is still to be exported stays dim until the hand has passed it. */
+@Composable
+private fun SweepHand(sweep: ExportSweep) {
+    val colour = CapTheme.colors.playhead
+    Canvas(Modifier.fillMaxSize()) {
+        val shown = sweep.shown.value.coerceIn(0f, 1f)
+        if (shown == 0f) return@Canvas
+        val margin = 7.dp.toPx()
+        val x = margin + (size.width - margin * 2) * sweep.made.value.coerceIn(0f, 1f)
+        drawRect(
+            Color.Black.copy(alpha = 0.62f * shown),
+            Offset(x, 0f),
+            Size(size.width - x, size.height),
+        )
+        drawCapHand(Offset(x, size.height), size.height, colour.copy(alpha = shown))
+    }
+}
 
 @Composable
 private fun CameraGuides(place: CameraPlace, camera: StudioRect) {

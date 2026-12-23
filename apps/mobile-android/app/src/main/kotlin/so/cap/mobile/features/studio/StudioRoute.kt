@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import so.cap.kit.CaptionTrack
+import so.cap.kit.SafeUrl
 import so.cap.kit.StudioProject
 import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
@@ -64,12 +65,7 @@ import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.edit.EditorPreview
-
-enum class ExportAction {
-    UPLOAD,
-    SHARE,
-    SAVE,
-}
+import so.cap.mobile.features.home.copyLink
 
 @Composable
 fun StudioRoute(
@@ -192,13 +188,15 @@ private fun StudioSession(
     }
     val suggest = { model.suggestZooms(find) }
     LaunchedEffect(Unit) { model.suggestZoomsOnOpen(find) }
-    val exports = remember { StudioExportModel(model) { saveToMovies(context, it) } }
+    val exports = remember {
+        StudioExportModel(model, screenFile.length()) { saveToMovies(context, it) }
+    }
     DisposableEffect(exports) {
         onDispose { exports.cancel() }
     }
-    val beginExport = {
+    val beginExport: (ExportDestination) -> Unit = { destination ->
         exportFailure = null
-        exports.start { aspects ->
+        exports.start(destination) { aspects ->
             val project = model.project
             startStudioBatch(
                 context,
@@ -216,11 +214,6 @@ private fun StudioSession(
                         is StudioBatchResult.Failed -> {
                             exportFailure = resources.getString(result.message)
                             exports.failed()
-                            toasts.show(
-                                resources.getString(result.message),
-                                CapIcons.Warning,
-                                Toast.Style.Error,
-                            )
                         }
                         is StudioBatchResult.Done -> exports.finished(result.files)
                     }
@@ -232,42 +225,30 @@ private fun StudioSession(
             )
         }
     }
-    val saveExports: (List<File>) -> Unit = { toSave ->
-        scope.launch {
-            val saved = exports.save(toSave) ?: return@launch
-            when {
-                saved.count == saved.total ->
-                    toasts.show(resources.getString(R.string.export_saved))
-                saved.total == 1 ->
-                    toasts.show(
-                        resources.getString(R.string.export_save_failed),
-                        CapIcons.Warning,
-                        Toast.Style.Error,
-                    )
-                else ->
-                    toasts.show(
-                        resources.getQuantityString(
-                            R.plurals.export_saved_some,
-                            saved.total,
-                            saved.count,
-                            saved.total,
-                        ),
-                        CapIcons.Warning,
-                        Toast.Style.Error,
-                    )
-            }
+    val sendLink = {
+        exports.files.singleOrNull()?.let { file ->
+            exports.uploading(
+                uploads.enqueue(Uri.fromFile(file), UploadSource.Files, null, copyShareLink = true)
+            )
+            if (exports.upload == null)
+                toasts.show(
+                    resources.getString(R.string.export_link_unavailable),
+                    CapIcons.Warning,
+                    Toast.Style.Error,
+                )
         }
+        Unit
     }
-    val deliverExport: (ExportAction) -> Unit = { action ->
-        val files = exports.files
-        when (action) {
-            ExportAction.UPLOAD ->
-                files.singleOrNull()?.let {
-                    deliver(context, action, it, uploads, toasts, scope)
-                }
-            ExportAction.SHARE -> if (files.isNotEmpty()) share(context, files)
-            ExportAction.SAVE ->
-                saveExports(if (exports.unsaved.isEmpty()) files else exports.unsaved)
+    val saveExports = {
+        scope.launch { exports.save(exports.unsaved.ifEmpty { exports.files }) }
+        Unit
+    }
+    LaunchedEffect(exports.stage) {
+        if (exports.stage != StudioExportModel.Stage.DONE) return@LaunchedEffect
+        when (exports.destination) {
+            ExportDestination.LINK -> sendLink()
+            ExportDestination.PHONE -> saveExports()
+            null -> Unit
         }
     }
     val stills by
@@ -356,15 +337,25 @@ private fun StudioSession(
                     )
                 },
                 export = { modifier ->
-                    StudioExportContent(
-                        exports = exports,
-                        duration = formatDuration(model.timeline.outputDuration),
-                        onExport = beginExport,
-                        failure = exportFailure,
-                        onUpload = { deliverExport(ExportAction.UPLOAD) },
-                        onShare = { deliverExport(ExportAction.SHARE) },
-                        onSave = { deliverExport(ExportAction.SAVE) },
-                        modifier = modifier,
+                    StudioExportSheet(
+                        model,
+                        exports,
+                        stills,
+                        ExportActions(
+                            onExport = beginExport,
+                            onLink = sendLink,
+                            onSave = saveExports,
+                            onCopyLink = {
+                                exports.upload?.shareUrl?.let { copyLink(context, it, toasts) }
+                            },
+                            onShare = {
+                                val link = exports.upload?.shareUrl
+                                if (link != null) shareText(context, link)
+                                else shareFiles(context, exports.files)
+                            },
+                        ),
+                        modifier,
+                        exportFailure,
                     )
                 },
                 hide = { modifier -> HideRow(model, hide, modifier) },
@@ -445,47 +436,14 @@ private fun WordsTray(
 
 private const val STILL_LONG_EDGE = 1280
 
-private fun deliver(
-    context: Context,
-    action: ExportAction,
-    file: File,
-    uploads: UploadCenter,
-    toasts: ToastCenter,
-    scope: CoroutineScope,
-) {
-    when (action) {
-        ExportAction.UPLOAD -> {
-            uploads.enqueue(Uri.fromFile(file), UploadSource.Files, null, copyShareLink = true)
-            toasts.show(context.getString(R.string.export_uploading), CapIcons.ArrowUp)
-        }
-        ExportAction.SHARE -> {
-            val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
-            context.startActivity(
-                Intent.createChooser(
-                        Intent(Intent.ACTION_SEND)
-                            .setType("video/mp4")
-                            .putExtra(Intent.EXTRA_STREAM, uri)
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                        null,
-                    )
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }
-        ExportAction.SAVE ->
-            scope.launch {
-                val saved = withContext(Dispatchers.IO) { saveToMovies(context, file) }
-                if (saved) toasts.show(context.getString(R.string.export_saved))
-                else
-                    toasts.show(
-                        context.getString(R.string.export_save_failed),
-                        CapIcons.Warning,
-                        Toast.Style.Error,
-                    )
-            }
-    }
+private fun shareText(context: Context, link: String) {
+    val url = SafeUrl.web(link) ?: return
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
+    context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
-private fun share(context: Context, files: List<File>) {
+private fun shareFiles(context: Context, files: List<File>) {
+    if (files.isEmpty()) return
     val uris = files.map { FileProvider.getUriForFile(context, context.packageName + ".files", it) }
     context.startActivity(
         Intent.createChooser(shareIntent(uris), null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

@@ -126,7 +126,9 @@ fun StudioEditorScreen(
     val statusBarPreview = remember { mutableStateOf(false) }
     val tray =
         when {
-            export.isOpen -> StudioTraySize.TALL
+            export.isOpen ->
+                if (export.stage == StudioExportModel.Stage.CHOOSING) StudioTraySize.TALL
+                else StudioTraySize.COVER
             else -> model.tool?.tray ?: StudioTraySize.ROW
         }
     CapMediaTheme {
@@ -193,6 +195,7 @@ fun StudioEditorScreen(
                             full,
                             { full = !full },
                             Modifier.fillMaxWidth().height(plan.transport),
+                            enabled = !exporting,
                         )
                         when {
                             !plan.beside -> bench(Modifier.fillMaxWidth().height(bottom))
@@ -274,6 +277,9 @@ private fun Stage(
 ) {
     val project = model.shown
     val touch = remember(model) { StudioTouchActions(model) }
+    val framing = remember(touch) { FramingTouch(touch) }
+    val choosing = export.isOpen && export.stage == StudioExportModel.Stage.CHOOSING
+    val sweep = rememberExportSweep(export)
     val hiding =
         model.tool == StudioEditorModel.Tool.HIDE ||
             (model.selection is TimelineSelection.Hidden && !model.isPlaying)
@@ -291,12 +297,19 @@ private fun Stage(
         zoom = if (previewBar || hiding) Unzoomed else zoom,
         modifier = modifier,
         aim = aim,
-        touch = touch.takeUnless { export.isOpen || full || hiding || previewBar },
+        touch =
+            when {
+                full || hiding || previewBar -> null
+                choosing -> framing
+                export.isOpen -> null
+                else -> touch
+            },
         cameraSelected = model.selection == TimelineSelection.Camera && !full,
         camera = picture.camera.takeUnless { hiding },
         captions = picture.captions.takeUnless { hiding },
         insets = insets,
         layer = slots.stage.takeIf { hiding && !full && !export.isOpen },
+        sweep = sweep,
         screen = picture.screen,
     )
 }
@@ -380,8 +393,7 @@ private fun Bench(
             val fill =
                 Modifier.fillMaxSize().background(CapTheme.colors.canvas).testTag("studio-panel")
             when {
-                exports ->
-                    slots.export(fill.padding(horizontal = 20.dp).testTag("studio-export-panel"))
+                exports -> slots.export(fill.testTag("studio-export-panel"))
                 shown == StudioEditorModel.Tool.BACKGROUND ->
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
