@@ -41,8 +41,8 @@ class HideModel(
 ) {
     private class Following(val asked: HiddenArea, val job: Job)
 
-    var selected: String? by mutableStateOf(null)
-        private set
+    val selected: String?
+        get() = current?.id
 
     /** Text in the paused picture, for snapping to and for hiding with one tap. */
     var lines: List<HideBox> by mutableStateOf(emptyList())
@@ -63,7 +63,7 @@ class HideModel(
         get() = editor.project.hidden
 
     val current: HiddenArea?
-        get() = areas.firstOrNull { it.id == selected }
+        get() = (editor.selection as? TimelineSelection.Hidden)?.let { areas.getOrNull(it.index) }
 
     /** The recorded moment the paused picture shows, which is what the person is pointing at. */
     val time: Double
@@ -72,7 +72,8 @@ class HideModel(
     fun shown(area: HiddenArea): HideBox? = area.coverOver(time, time)?.takeIf { it.visible }
 
     fun select(id: String?) {
-        selected = id?.takeIf { wanted -> areas.any { it.id == wanted } }
+        val index = areas.indexOfFirst { it.id == id }
+        editor.select(if (index < 0) TimelineSelection.Nothing else TimelineSelection.Hidden(index))
     }
 
     /** The first moment in the edit where [area] should be looked at because it got lost there. */
@@ -113,7 +114,7 @@ class HideModel(
                     )
                     .also { drawing = it }
         adjust(editor.history.current.hiding(area.placing(moment, box).coloured(box)))
-        selected = area.id
+        select(area.id)
     }
 
     fun move(id: String, box: HideBox) = place(id) { it.placing(time, box).coloured(box) }
@@ -140,7 +141,7 @@ class HideModel(
     }
 
     fun remove(id: String) {
-        if (selected == id) selected = null
+        select(null)
         change(editor.project.unhiding(id))
     }
 

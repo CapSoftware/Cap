@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -21,11 +19,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.kit.HiddenArea
@@ -34,7 +34,6 @@ import so.cap.kit.Rgb
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapSegmented
@@ -55,30 +54,27 @@ internal fun hideStyleLabel(style: HideStyle): String =
 /** One row under the video: what to do first, then how the picked area looks and when it is on. */
 @Composable
 internal fun HideRow(editor: StudioEditorModel, hide: HideModel, modifier: Modifier = Modifier) {
-    CapMediaTheme {
-        val area = hide.current
-        Box(modifier.heightIn(min = 72.dp), contentAlignment = Alignment.CenterStart) {
-            if (area == null) HideHint(hide.areas.isEmpty())
-            else
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CapSegmented(
-                        HideStyle.entries,
-                        area.style,
-                        { hide.restyle(area.id, it) },
-                        Modifier.weight(1f).testTag("hide-style"),
-                        role = Role.RadioButton,
-                    ) {
-                        hideStyleLabel(it)
-                    }
-                    if (area.style == HideStyle.SOLID)
-                        ColourButton(area) { hide.recolour(area.id, it) }
-                    WhenButton(editor, hide, area)
-                }
+    val area = hide.current
+    Row(
+        modifier.padding(end = 8.dp).testTag("studio-hide-row"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BackButton(editor::closePanel)
+        if (area == null) {
+            HideHint(hide.areas.isEmpty())
+            return@Row
         }
+        CapSegmented(
+            HideStyle.entries,
+            area.style,
+            { hide.restyle(area.id, it) },
+            Modifier.weight(1f).testTag("hide-style"),
+            role = Role.RadioButton,
+        ) {
+            hideStyleLabel(it)
+        }
+        if (area.style == HideStyle.SOLID) ColourButton(area) { hide.recolour(area.id, it) }
+        WhenButton(editor, hide, area)
     }
 }
 
@@ -89,12 +85,16 @@ private fun HideHint(first: Boolean) {
             stringResource(if (first) R.string.hide_hint else R.string.hide_hint_more),
             style = CapType.control,
             color = CapTheme.colors.onCanvas,
+            maxLines = 2,
         )
-        Text(
-            stringResource(R.string.hide_for_good),
-            style = CapType.secondary,
-            color = CapTheme.colors.onCanvasSecondary,
-        )
+        if (LocalDensity.current.fontScale <= 1.2f)
+            Text(
+                stringResource(R.string.hide_for_good),
+                style = CapType.secondary,
+                color = CapTheme.colors.onCanvasSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
     }
 }
 
