@@ -60,7 +60,8 @@ internal sealed interface ScrollSays {
 }
 
 @Stable
-internal class ScrollControlState(val strip: PageStrip) {
+internal class ScrollControlState(strip: PageStrip) {
+    var strip by mutableStateOf(strip)
     var says by mutableStateOf<ScrollSays>(ScrollSays.Scroll)
 
     /** Where the button is on the control. */

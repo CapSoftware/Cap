@@ -98,6 +98,7 @@ class ScreenshotService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (state.value is ScreenshotState.Counting) long?.refit()
         // The page is a different width now, so what there is of it is all there will be.
         if (state.value == ScreenshotState.Scrolling && screenSize() != scrolledOn)
             long?.end(mayOpen = true, atLast = false)

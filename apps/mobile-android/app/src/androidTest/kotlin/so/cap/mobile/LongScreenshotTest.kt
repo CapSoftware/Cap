@@ -130,6 +130,25 @@ class LongScreenshotTest {
     }
 
     @Test
+    fun turningThePhoneBeforeItStartsTakesThePageThatWay() {
+        overlay(allowed = false)
+        start()
+        openSettings()
+        try {
+            device.setOrientationLeft()
+            awaiting { ScreenshotService.current.value == ScreenshotState.Scrolling }
+            awaiting { notice().channelId == "captures" }
+
+            notice().actions.first().actionIntent.send()
+
+            assertEquals(device.displayWidth, captured().width)
+        } finally {
+            device.setOrientationNatural()
+            device.unfreezeRotation()
+        }
+    }
+
+    @Test
     fun theControlOverTheAppFinishesInTheEditor() {
         overlay(allowed = true)
         start()
@@ -166,12 +185,16 @@ class LongScreenshotTest {
     private fun startOverSettings() {
         overlay(allowed = false)
         start()
+        openSettings()
+        awaiting { ScreenshotService.current.value == ScreenshotState.Scrolling }
+        awaiting { notice().channelId == "captures" }
+    }
+
+    private fun openSettings() {
         app.startActivity(
             Intent(Settings.ACTION_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         )
-        awaiting { ScreenshotService.current.value == ScreenshotState.Scrolling }
-        awaiting { notice().channelId == "captures" }
     }
 
     private fun start() {
