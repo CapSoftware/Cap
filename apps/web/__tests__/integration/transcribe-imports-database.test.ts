@@ -210,6 +210,31 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(complete).toHaveLength(imports.length);
 		});
 
+		it("keeps its place when the database is briefly unavailable", async () => {
+			const workspaceId = createWorkspace();
+			const [imported] = await createImports(workspaceId, 1);
+			if (!imported) throw new Error("Missing import.");
+			await open(workspaceId, [imported]);
+			const connected = fixture.database;
+			fixture.sleep
+				.mockImplementationOnce(async () => {
+					fixture.database = undefined;
+				})
+				.mockImplementationOnce(async () => {
+					fixture.database = connected;
+				});
+
+			await runStartedWorkflows();
+
+			expect(fixture.sleep).toHaveBeenCalledTimes(2);
+			expect(
+				await database()
+					.select({ status: Db.videos.transcriptionStatus })
+					.from(Db.videos)
+					.where(eq(Db.videos.id, imported)),
+			).toEqual([{ status: "COMPLETE" }]);
+		});
+
 		it("never makes a recording wait", async () => {
 			const workspaceId = createWorkspace();
 			await createVideos(workspaceId, IMPORT_TRANSCRIPTION_LIMIT * 2, {

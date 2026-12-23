@@ -274,8 +274,10 @@ async function waitForImportTurn(videoId: string): Promise<void> {
 	while (waitedMs < IMPORT_TRANSCRIPTION_MAX_WAIT_MS) {
 		await sleep(`${waitSeconds}s`);
 		waitedMs += waitSeconds * 1000;
-		const ahead = await countTranscriptionsAhead(videoId);
-		if (ahead < IMPORT_TRANSCRIPTION_LIMIT) return;
+		// A failed check only means asking again: an error here would fail the
+		// import for good.
+		const ahead = await countTranscriptionsAhead(videoId).catch(() => null);
+		if (ahead !== null && ahead < IMPORT_TRANSCRIPTION_LIMIT) return;
 		waitSeconds = importTranscriptionWaitSeconds(ahead);
 	}
 }
@@ -291,7 +293,7 @@ async function countTranscriptionsAhead(videoId: string): Promise<number> {
 		})
 		.from(videos)
 		.where(eq(videos.id, videoId as Video.VideoId));
-	if (!video) throw new FatalError("Video does not exist");
+	if (!video) return 0;
 
 	const [row] = await db()
 		.select({ ahead: count() })
