@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.ParentDataModifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 @Composable
 fun CapListGroup(
@@ -316,12 +318,22 @@ private fun TitleAndValue(modifier: Modifier, content: @Composable () -> Unit) {
     }
 }
 
+// The arrow fills the middle third of its square, so the square would hold it short of the edge
+// that switches and values reach.
+private fun Modifier.trimmedToInk() = layout { measurable, constraints ->
+    val icon = measurable.measure(constraints)
+    val ink = (icon.width * CHEVRON_INK).roundToInt()
+    layout(ink, icon.height) { icon.place((ink - icon.width) / 2, 0) }
+}
+
+private const val CHEVRON_INK = 9f / 24f
+
 @Composable
 fun CapChevron(modifier: Modifier = Modifier) {
     Icon(
         painterResource(CapIcons.ChevronRight),
         contentDescription = null,
-        modifier = modifier.size(capIconSize(20.dp)),
+        modifier = modifier.trimmedToInk().size(capIconSize(20.dp)),
         tint = CapTheme.colors.mutedControl,
     )
 }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
@@ -175,13 +176,17 @@ fun LibraryDisplay(
                 .background(MaterialTheme.colorScheme.background)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
         ) {
+            val sides = WindowInsets.safeDrawing
             val whole = maxWidth
             val sidebar = (whole * SIDEBAR_FRACTION).coerceIn(300.dp, 412.dp)
             NavDisplay(
                 backStack = path.library.filterNot { it is Route.Main },
                 modifier =
-                    Modifier.width(if (cap == null || !isBeside) whole else sidebar)
-                        .fillMaxHeight(),
+                    if (cap == null || !isBeside) Modifier.width(whole).fillMaxHeight()
+                    else
+                        Modifier.width(sidebar)
+                            .fillMaxHeight()
+                            .consumeWindowInsets(sides.only(WindowInsetsSides.End)),
                 entryDecorators = entryDecorators,
                 onBack = { backStack.removeAt(path.library.lastIndex) },
                 transitionSpec = CapNavMotion.push,
@@ -200,7 +205,10 @@ fun LibraryDisplay(
                     VerticalDivider(color = CapTheme.colors.hairline)
                     NavDisplay(
                         backStack = (listOf(cap) + path.trailing).filterNot { it is Route.Main },
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        modifier =
+                            Modifier.weight(1f)
+                                .fillMaxHeight()
+                                .consumeWindowInsets(sides.only(WindowInsetsSides.Start)),
                         entryDecorators = entryDecorators,
                         onBack = { backStack.removeLastOrNull() },
                         transitionSpec =
