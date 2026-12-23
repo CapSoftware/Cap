@@ -37,8 +37,7 @@ internal class FrameWorkMetric : TraceMetric() {
         val work =
             slices("DrawFrames *").mapNotNull { draw ->
                 val frame = frames[draw.name.substringAfter(' ')] ?: return@mapNotNull null
-                val waited =
-                    waits.filter { it.ts in draw.ts..draw.ts + draw.dur }.sumOf { it.dur }
+                val waited = waits.filter { it.ts in draw.ts..draw.ts + draw.dur }.sumOf { it.dur }
                 (frame.dur + draw.dur - waited) / 1_000_000.0
             }
         return if (work.isEmpty()) emptyList() else listOf(Measurement("frameWorkMs", work))
