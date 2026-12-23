@@ -114,13 +114,8 @@ export async function processVideoWorkflow(
 
 		await queueProcessedVideoTranscription(videoId);
 
-		if (prefetchToken) {
-			for (let check = 0; check < PREFETCH_SETTLE_CHECKS; check++) {
-				if (await prefetchSettled(videoId, rawFileKey, prefetchToken)) break;
-				await sleep("30s");
-			}
-			await deletePrefetchFiles(videoId, rawFileKey, prefetchToken);
-		}
+		if (prefetchToken)
+			await deletePrefetchFilesOnceSettled(videoId, rawFileKey, prefetchToken);
 
 		return {
 			success: true,
@@ -130,6 +125,8 @@ export async function processVideoWorkflow(
 	} catch (error) {
 		const errorMessage = error instanceof Error ? error.message : String(error);
 		await setProcessingError(videoId, errorMessage);
+		if (prefetchToken)
+			await deletePrefetchFilesOnceSettled(videoId, rawFileKey, prefetchToken);
 		throw new FatalError(errorMessage);
 	}
 }
@@ -539,6 +536,19 @@ async function prefetchSettled(
 		console.error("[process-video] Failed to read prefetch manifest", error);
 		return true;
 	}
+}
+
+// The media server may still be writing the prefetch, so wait for it to settle before deleting.
+async function deletePrefetchFilesOnceSettled(
+	videoId: string,
+	rawFileKey: string,
+	prefetchToken: string,
+): Promise<void> {
+	for (let check = 0; check < PREFETCH_SETTLE_CHECKS; check++) {
+		if (await prefetchSettled(videoId, rawFileKey, prefetchToken)) break;
+		await sleep("30s");
+	}
+	await deletePrefetchFiles(videoId, rawFileKey, prefetchToken);
 }
 
 async function deletePrefetchFiles(
