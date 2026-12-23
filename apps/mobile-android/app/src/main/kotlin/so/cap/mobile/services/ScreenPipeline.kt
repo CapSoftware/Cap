@@ -43,7 +43,6 @@ private constructor(
             projection: MediaProjection,
             size: ScreenSize,
             fps: Int,
-            repeatsStillFrames: Boolean,
             writer: SegmentWriter,
             onFailure: () -> Unit,
         ): ScreenPipeline {
@@ -55,7 +54,6 @@ private constructor(
                         context.resources.configuration.densityDpi,
                         fps,
                         writer,
-                        repeatsStillFrames,
                         onFailure,
                     )
                 } catch (_: IllegalStateException) {

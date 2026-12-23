@@ -125,7 +125,7 @@ class RecordingBenchmark {
             val relay = relay()
             relay.createsRecordings = true
             val scenario = launch(relay)
-            compose.onNode(hasText("Source")).performClick()
+            compose.onNode(hasTestTag("recording-source")).performClick()
             compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
             val result = JSONObject()
             val watch = watch(result)

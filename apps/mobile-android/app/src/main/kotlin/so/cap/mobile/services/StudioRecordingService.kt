@@ -59,6 +59,7 @@ import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.StudioProjects
+import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.features.record.RecordingVideoFormats
 
 sealed interface StudioRecordingState {
@@ -381,7 +382,6 @@ class StudioRecordingService : Service() {
                     projection,
                     size,
                     format.fps,
-                    repeatsStillFrames = true,
                     writer,
                 ) {
                     main.post { stop(ScreenRecordingStop.FAILED) }
@@ -683,17 +683,22 @@ class StudioRecordingService : Service() {
             is StudioAssembled.Saved -> {
                 val unfinished = screen.isFailure || camera?.isFailure == true
                 val kept = outcome.project.recording.duration.toInt()
-                services.notifications.post(
-                    SAVED_NOTIFICATION_ID,
-                    if (unfinished) {
+                // With Cap on screen its editor opens by itself, so only a loss is worth saying,
+                // and that stays until it has been read.
+                if (unfinished) {
+                    services.notifications.post(
+                        CUT_SHORT_NOTIFICATION_ID,
                         services.notifications.studioSaved(
                             outcome.project.id,
                             getString(R.string.studio_recording_kept, kept),
-                        )
-                    } else {
-                        services.notifications.studioSaved(outcome.project.id)
-                    },
-                )
+                        ),
+                    )
+                } else if (!capOnScreen()) {
+                    services.notifications.post(
+                        SAVED_NOTIFICATION_ID,
+                        services.notifications.studioSaved(outcome.project.id),
+                    )
+                }
                 // Opening it takes the notice away, so the notice has to be there first.
                 state.value = StudioRecordingState.Saved(outcome.project.id)
                 services.captureCards.recording(
@@ -816,6 +821,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_COUNTDOWN_SEEN = "countdown-seen"
         private const val NOTIFICATION_ID = 5
         private const val SAVED_NOTIFICATION_ID = 6
+        private const val CUT_SHORT_NOTIFICATION_ID = 11
         private const val MICROS = 1_000_000.0
 
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)

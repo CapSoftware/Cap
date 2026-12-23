@@ -168,6 +168,22 @@ internal class ScrollMatcher(private val page: PageRows) {
         else same.toFloat() / maxOf(total, edges(frame, from, to) / LEAST_OVERLAP)
     }
 
+    /**
+     * The same share, where there may be next to nothing to go by. Nothing against nothing is 1.
+     */
+    fun likeness(frame: ScrollFrame, from: Int, to: Int, offset: Int): Float {
+        var same = 0
+        var total = 0
+        for (y in from until to) {
+            for (zone in 0 until ScrollFrame.ZONES) {
+                if (!frame.edge(y, zone) && !page.edge(offset + y, zone)) continue
+                total++
+                if (frame.cells[y * ScrollFrame.ZONES + zone] == page.cell(offset + y, zone)) same++
+            }
+        }
+        return if (total == 0) 1f else same.toFloat() / total
+    }
+
     private fun nearest(frame: ScrollFrame, from: Int, to: Int, low: Int, high: Int): Int? {
         var best = Float.MAX_VALUE
         var at = low

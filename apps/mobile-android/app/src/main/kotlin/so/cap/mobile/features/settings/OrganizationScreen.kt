@@ -1,6 +1,5 @@
 package so.cap.mobile.features.settings
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -18,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import so.cap.kit.OrganizationSettings
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.Toast
 import so.cap.mobile.designsystem.LocalCapEnvironment
@@ -50,31 +50,34 @@ fun OrganizationScreen(session: SessionModel, onBack: (() -> Unit)?) {
             SettingsGroup(
                 title = stringResource(R.string.organisation_yours),
                 note = stringResource(R.string.organisation_footer),
+                modifier = Modifier.selectableGroup(),
             ) {
-                Column(Modifier.selectableGroup()) {
-                    organizations.forEach { organization ->
-                        key(organization.id) {
-                            SettingsOption(
-                                title = organization.name,
-                                detail = organization.role.displayName,
-                                selected = organization.id == chosen,
-                                leading = {
-                                    OrganizationIcon(
-                                        organization.name,
-                                        organization.iconUrl,
-                                        size = 36.dp,
-                                    )
-                                },
-                            ) {
-                                session.switchOrganization(organization)
-                            }
+                organizations.forEach { organization ->
+                    key(organization.id) {
+                        SettingsOption(
+                            title = organization.name,
+                            detail = organization.role.displayName,
+                            selected = organization.id == chosen,
+                            leading = {
+                                OrganizationIcon(
+                                    organization.name,
+                                    organization.iconUrl,
+                                    size = OrganizationIconSize,
+                                )
+                            },
+                            leadingWidth = OrganizationIconSize,
+                        ) {
+                            session.switchOrganization(organization)
                         }
                     }
                 }
             }
         }
         when {
-            current != null -> key(current.id) { OrganizationForm(session, model, current) }
+            current != null -> {
+                ContentMark("settings-organisation")
+                key(current.id) { OrganizationForm(session, model, current) }
+            }
             failure != null ->
                 SettingsGroup {
                     SettingsFailure(
@@ -84,7 +87,7 @@ fun OrganizationScreen(session: SessionModel, onBack: (() -> Unit)?) {
                         scope.launch { model.load() }
                     }
                 }
-            else -> SettingsLoading(rows = 3)
+            else -> SettingsLoading()
         }
     }
 }
@@ -111,12 +114,18 @@ private fun OrganizationForm(
         }
     if (!model.canManage) {
         SettingsGroup(note = stringResource(R.string.organisation_member_note)) {
-            SettingsFact(stringResource(R.string.organisation_name), current.name)
-            SettingsFact(
+            SettingsRow(stringResource(R.string.organisation_name), value = current.name)
+            SettingsRow(
                 stringResource(R.string.organisation_email),
-                current.allowedEmailDomain ?: stringResource(R.string.organisation_unrestricted),
+                value =
+                    current.allowedEmailDomain
+                        ?: stringResource(R.string.organisation_unrestricted),
             )
-            SettingsFact(stringResource(R.string.organisation_domain), domain, domainState)
+            SettingsRow(
+                stringResource(R.string.organisation_domain),
+                detail = domainState,
+                value = domain,
+            )
         }
         return
     }
@@ -144,9 +153,9 @@ private fun OrganizationForm(
     ) {
         OrganizationIcon(current.name, current.iconUrl, size = 96.dp)
     }
-    SettingsGroup(note = stringResource(R.string.organisation_email_note)) {
-        SettingsText(
-            title = stringResource(R.string.organisation_name),
+    SettingsFields {
+        SettingsField(
+            label = stringResource(R.string.organisation_name),
             state = model.name,
             keyboardOptions =
                 KeyboardOptions(
@@ -161,10 +170,11 @@ private fun OrganizationForm(
                 session.toasts.show(nameInvalid, style = Toast.Style.Info)
             }
         }
-        SettingsText(
-            title = stringResource(R.string.organisation_email),
+        SettingsField(
+            label = stringResource(R.string.organisation_email),
             state = model.domain,
-            hint = stringResource(R.string.organisation_unrestricted),
+            placeholder = stringResource(R.string.organisation_unrestricted),
+            note = stringResource(R.string.organisation_email_note),
             keyboardOptions =
                 KeyboardOptions(
                     autoCorrectEnabled = false,
@@ -181,9 +191,15 @@ private fun OrganizationForm(
         }
     }
     SettingsGroup(note = stringResource(R.string.organisation_owner_note)) {
-        SettingsFact(stringResource(R.string.organisation_domain), domain, domainState)
+        SettingsRow(
+            stringResource(R.string.organisation_domain),
+            detail = domainState,
+            value = domain,
+        )
         SettingsRow(stringResource(R.string.organisation_members_web), leavesApp = true) {
             openInAppBrowser(context, environment.dashboardUrl)
         }
     }
 }
+
+private val OrganizationIconSize = 36.dp

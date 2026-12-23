@@ -31,10 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -75,18 +73,17 @@ internal fun RecordingPreview(
     camera: CameraLook?,
     person: PreviewPerson,
     screen: ScreenSize,
+    picture: PreviewPicture?,
     onCamera: (CameraLook) -> Unit,
 ) {
     val context = LocalContext.current
     val size = RecordingSize(screen, defaults.quality, framesPerSecond)
     Row(
-        Modifier.fillMaxWidth()
-            .background(CapTheme.colors.panel, RoundedCornerShape(CapTheme.groupRadius))
-            .padding(start = 24.dp, end = 20.dp, top = 24.dp, bottom = 24.dp),
+        Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(24.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PreviewPhone(camera, defaults.cameraOn, person, screen, onCamera)
+        PreviewPhone(camera, defaults.cameraOn, person, screen, picture, onCamera)
         Column(Modifier.weight(1f)) {
             Text(
                 Formatter.formatShortFileSize(context, size.instantBytesPerMinute),
@@ -99,13 +96,7 @@ internal fun RecordingPreview(
                 color = CapTheme.colors.onCanvas,
             )
             Text(
-                stringResource(
-                    R.string.recording_size_studio,
-                    Formatter.formatShortFileSize(
-                        context,
-                        size.studioBytesPerMinute(defaults.cameraOn),
-                    ),
-                ),
+                stringResource(R.string.recording_size_studio),
                 Modifier.padding(top = 12.dp),
                 style = CapType.secondary,
                 color = CapTheme.colors.onCanvasSecondary,
@@ -120,43 +111,27 @@ private fun PreviewPhone(
     cameraOn: Boolean,
     person: PreviewPerson,
     screen: ScreenSize,
+    picture: PreviewPicture?,
     onCamera: (CameraLook) -> Unit,
 ) {
     val colors = CapTheme.colors
-    val shape = RoundedCornerShape(16.dp)
+    val body = RoundedCornerShape(26.dp)
     val portrait = minOf(screen.width, screen.height).toFloat() / maxOf(screen.width, screen.height)
     val density = LocalDensity.current.density
     val phoneWidth = minOf(screen.width, screen.height) / density
     var size by remember { mutableStateOf(IntSize.Zero) }
     val described = stringResource(R.string.recording_preview_description)
     Box(
-        Modifier.height(208.dp)
+        Modifier.height(320.dp)
             .aspectRatio(portrait)
-            .clip(shape)
-            .background(colors.canvas)
-            .border(CapTheme.hairline, colors.hairline, shape)
+            .background(PhoneBody, body)
+            .border(CapTheme.hairline, colors.onCanvas.copy(alpha = 0.14f), body)
+            .padding(BEZEL)
+            .clip(RoundedCornerShape(26.dp - BEZEL))
             .clearAndSetSemantics { contentDescription = described }
             .onSizeChanged { size = it }
-            .drawBehind {
-                val left = this.size.width * 0.1f
-                val line = 5.dp.toPx()
-                val round = CornerRadius(line / 2)
-                listOf(0.13f to 0.46f, 0.18f to 0.68f, 0.23f to 0.58f).forEach { (y, width) ->
-                    drawRoundRect(
-                        colors.hairline,
-                        Offset(left, this.size.height * y),
-                        Size(this.size.width * width, line),
-                        round,
-                    )
-                }
-                drawRoundRect(
-                    colors.panel,
-                    Offset(left, this.size.height * 0.32f),
-                    Size(this.size.width * 0.8f, this.size.height * 0.3f),
-                    CornerRadius(8.dp.toPx()),
-                )
-            }
     ) {
+        PreviewScreen(picture, Modifier.fillMaxSize())
         if (camera != null && size != IntSize.Zero) {
             PreviewBubble(
                 spot = camera.spot,
@@ -204,9 +179,14 @@ private fun PreviewBubble(
         if (!dragging) position.animateTo(IntOffset(placed.x, placed.y), CapMotion.smooth())
     }
     val inPixels = LocalDensity.current
+    val across = with(inPixels) { diameter.toDp() }
+    val reach = maxOf(across, CapTheme.touchTarget)
     Box(
-        Modifier.offset { position.value }
-            .size(with(inPixels) { diameter.toDp() })
+        Modifier.offset {
+                val spare = ((reach.toPx() - diameter) / 2).roundToInt()
+                position.value - IntOffset(spare, spare)
+            }
+            .size(reach)
             .graphicsLayer {
                 alpha = shown
                 val scale = 0.6f + 0.4f * shown
@@ -264,16 +244,14 @@ private fun PreviewBubble(
                             scope.launch { position.snapTo(next) }
                         }
                     }
-            )
-            .clip(shape)
-            .border(1.5.dp, CapTheme.colors.canvas, shape),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Avatar(
             person.name,
             person.imageUrl,
-            Modifier.fillMaxSize(),
-            size = with(inPixels) { diameter.toDp() },
+            Modifier.border(1.5.dp, Color.White, shape),
+            size = across,
             shape = shape,
         )
     }
@@ -281,3 +259,5 @@ private fun PreviewBubble(
 
 private const val CIRCLE = 0.5f
 private const val ROUNDED = 0.26f
+private val PhoneBody = Color(0xFF10141D)
+private val BEZEL = 5.dp

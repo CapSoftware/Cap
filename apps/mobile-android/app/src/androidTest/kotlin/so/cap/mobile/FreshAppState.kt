@@ -39,6 +39,8 @@ class FreshAppState : ExternalResource() {
             app.services.playback.setCaptionsEnabled(true)
         }
         resetSettings()
+        // The editor opens with the tool last used, which decides the controls a test finds.
+        app.deleteSharedPreferences("screenshot-editor")
         runBlocking { app.services.capture.reset() }
         shell("appops set ${app.packageName} SYSTEM_ALERT_WINDOW default")
         stopWork()

@@ -26,6 +26,7 @@ fun OrganizationIcon(
 ) {
     val environment = LocalCapEnvironment.current
     val density = LocalDensity.current
+    val shape = RoundedCornerShape(size * 0.28f)
     val request =
         SafeUrl.media(iconUrl, environment)?.let { url ->
             RemoteImageRequest(
@@ -35,8 +36,7 @@ fun OrganizationIcon(
         }
     RemoteImage(
         request = request,
-        modifier =
-            modifier.size(size).clip(RoundedCornerShape(size * 0.28f)).clearAndSetSemantics {},
+        modifier = modifier.size(size).clip(shape).pictureEdge(shape).clearAndSetSemantics {},
     ) {
         Box(
             modifier = Modifier.background(CapTheme.colors.quietFill),

@@ -35,7 +35,7 @@ internal fun RecordFromAnywhere() {
         onPauseOrDispose {}
     }
     val added = stringResource(R.string.anywhere_added)
-    SettingsGroup(stringResource(R.string.anywhere_title)) {
+    SettingsGroup(title = stringResource(R.string.anywhere_title)) {
         val asks = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         SettingsRow(
             title = stringResource(R.string.anywhere_tile),
