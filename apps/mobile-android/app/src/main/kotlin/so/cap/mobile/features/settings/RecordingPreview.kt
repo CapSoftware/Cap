@@ -47,6 +47,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.round
+import androidx.compose.ui.unit.toOffset
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import so.cap.kit.BubbleLayout
@@ -215,25 +217,30 @@ private fun PreviewBubble(
                             save(next)
                             dragging = false
                         }
+                        var held = Offset.Zero
                         detectDragGestures(
-                            onDragStart = { dragging = true },
+                            onDragStart = {
+                                held = position.value.toOffset()
+                                dragging = true
+                            },
                             onDragEnd = drop,
                             onDragCancel = drop,
                         ) { change, amount ->
                             change.consume()
-                            val held = currentArea
-                            val edge = BubbleLayout.place(currentSpot, held).size
-                            val next =
-                                IntOffset(
-                                    (position.value.x + amount.x.roundToInt()).coerceIn(
-                                        held.left,
-                                        maxOf(held.left, held.right - edge),
+                            val room = currentArea
+                            val edge = BubbleLayout.place(currentSpot, room).size
+                            held =
+                                Offset(
+                                    (held.x + amount.x).coerceIn(
+                                        room.left.toFloat(),
+                                        maxOf(room.left, room.right - edge).toFloat(),
                                     ),
-                                    (position.value.y + amount.y.roundToInt()).coerceIn(
-                                        held.top,
-                                        maxOf(held.top, held.bottom - edge),
+                                    (held.y + amount.y).coerceIn(
+                                        room.top.toFloat(),
+                                        maxOf(room.top, room.bottom - edge).toFloat(),
                                     ),
                                 )
+                            val next = held.round()
                             scope.launch { position.snapTo(next) }
                         }
                     }
