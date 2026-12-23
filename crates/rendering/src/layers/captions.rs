@@ -285,10 +285,6 @@ fn calculate_caption_pop_scale(current_time: f64, start: f64, end: f64, fade_dur
 }
 
 fn find_active_word_index(current_time: f32, words: &[CaptionWord]) -> Option<usize> {
-    if words.is_empty() {
-        return None;
-    }
-
     if let Some(idx) = words
         .iter()
         .position(|w| current_time >= w.start && current_time < w.end)
@@ -296,21 +292,19 @@ fn find_active_word_index(current_time: f32, words: &[CaptionWord]) -> Option<us
         return Some(idx);
     }
 
-    words
+    let timed = words
         .iter()
         .enumerate()
+        .filter(|(_, word)| word.start < word.end);
+    timed
+        .clone()
         .filter(|(_, word)| word.end <= current_time)
         .max_by(|(_, a), (_, b)| {
             a.end
                 .total_cmp(&b.end)
                 .then_with(|| a.start.total_cmp(&b.start))
         })
-        .or_else(|| {
-            words
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| a.start.total_cmp(&b.start))
-        })
+        .or_else(|| timed.min_by(|(_, a), (_, b)| a.start.total_cmp(&b.start)))
         .map(|(index, _)| index)
 }
 
@@ -345,6 +339,9 @@ fn calculate_word_highlight(
     all_words: &[CaptionWord],
     transition_duration: f32,
 ) -> f32 {
+    if word.start >= word.end {
+        return 0.0;
+    }
     if transition_duration <= 0.0 {
         if current_time >= word.start && current_time < word.end {
             return 1.0;
@@ -366,7 +363,8 @@ fn calculate_word_highlight(
         .iter()
         .enumerate()
         .filter(|(index, other)| {
-            (other.end, other.start, *index) > (word.end, word.start, word_idx)
+            other.start < other.end
+                && (other.end, other.start, *index) > (word.end, word.start, word_idx)
         })
         .map(|(_, other)| other.start)
         .min_by(f32::total_cmp);
@@ -374,7 +372,8 @@ fn calculate_word_highlight(
         transition_duration.min(next - word.end)
     });
     if elapsed < duration {
-        1.0 - ease_in_cubic(elapsed / duration)
+        let peak = ease_out_cubic((word.end - word.start) / transition_duration);
+        peak * (1.0 - ease_in_cubic(elapsed / duration))
     } else {
         0.0
     }
@@ -1792,6 +1791,43 @@ mod tests {
             assert_eq!(intensity(1 - last), 0.);
             assert_eq!(find_active_word_index(3.125, &words), Some(last));
         }
+    }
+
+    #[test]
+    fn a_short_tied_highlight_fades_from_the_brightness_it_reached() {
+        let short = word(2.96, 3.);
+        let long = word(1., 3.);
+        for (words, last) in [([short.clone(), long.clone()], 0), ([long, short], 1)] {
+            let intensity =
+                |time| super::calculate_word_highlight(time, &words[last], last, &words, 0.25);
+            let peak = super::ease_out_cubic((3. - 2.96) / 0.25);
+            assert!((intensity(3.) - peak).abs() < 1e-5);
+            assert!((intensity(3.125) - peak * 0.875).abs() < 1e-5);
+            assert_eq!(intensity(3.25), 0.);
+        }
+    }
+
+    #[test]
+    fn collapsed_words_never_take_the_highlight() {
+        let empty = word(3., 3.);
+        let long = word(1., 3.);
+        for (words, last) in [([empty.clone(), long.clone()], 1), ([long, empty], 0)] {
+            assert_eq!(find_active_word_index(3.125, &words), Some(last));
+            assert_eq!(
+                super::calculate_word_highlight(3.125, &words[last], last, &words, 0.25),
+                0.875
+            );
+            assert_eq!(
+                super::calculate_word_highlight(3.125, &words[1 - last], 1 - last, &words, 0.25),
+                0.
+            );
+        }
+        assert_eq!(find_active_word_index(1., &[word(3., 3.)]), None);
+        assert_eq!(find_active_word_index(4., &[word(3., 3.)]), None);
+        assert_eq!(
+            find_active_word_index(0., &[word(1., 1.), word(2., 3.)]),
+            Some(1)
+        );
     }
 
     #[test]
