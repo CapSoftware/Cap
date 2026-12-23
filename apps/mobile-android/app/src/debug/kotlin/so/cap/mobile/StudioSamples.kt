@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import so.cap.kit.AspectRatio
@@ -138,6 +140,7 @@ fun StudioEditorSample(
     val screen = rememberGraphicsLayer()
     val camera = rememberGraphicsLayer()
     LaunchedEffect(Unit) {
+        while (screen.size == IntSize.Zero || camera.size == IntSize.Zero) withFrameNanos {}
         stills = StudioStills.of(screen.toImageBitmap(), camera.toImageBitmap())
     }
     StudioEditorScreen(

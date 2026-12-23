@@ -140,7 +140,7 @@ class StudioToolsTest {
 
     @Test
     fun theCameraIsDraggedOnThePictureAndPinchedInOneUndoStepEach() = editing {
-        val before = model.project
+        val before = compose.runOnIdle { model.project }
         val camera = bounds("studio-camera")
         val touch = bounds("studio-touch")
         val grab = camera.center - touch.topLeft
