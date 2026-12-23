@@ -38,6 +38,7 @@ class PhoneStorageTest {
             projects = projects,
             unsentCount = { 2 },
             clearImages = { images.deleteRecursively() },
+            freeBytes = { 5_000 },
             now = { today },
         )
     }

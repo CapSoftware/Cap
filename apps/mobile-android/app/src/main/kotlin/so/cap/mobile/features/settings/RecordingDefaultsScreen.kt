@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlin.math.abs
@@ -84,7 +85,12 @@ fun RecordingDefaultsScreen(
                 selected = defaults.countdownSeconds,
                 label = { seconds ->
                     if (seconds == 0) stringResource(R.string.recording_countdown_off)
-                    else stringResource(R.string.recording_countdown_seconds, seconds)
+                    else
+                        pluralStringResource(
+                            R.plurals.recording_countdown_seconds,
+                            seconds,
+                            seconds,
+                        )
                 },
                 onSelect = settings::setRecordingCountdownSeconds,
             )

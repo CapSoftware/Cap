@@ -44,7 +44,10 @@
     <string name="recording_frame_rate_value">%1$d fps</string>
     <string name="recording_countdown">Countdown</string>
     <string name="recording_countdown_off">Off</string>
-    <string name="recording_countdown_seconds">%1$d seconds</string>
+    <plurals name="recording_countdown_seconds">
+        <item quantity="one">%1$d second</item>
+        <item quantity="other">%1$d seconds</item>
+    </plurals>
     <string name="recording_resolution">%1$dp</string>
     <string name="recording_size">About %1$s a minute</string>
     <string name="recording_size_a_minute">a minute</string>

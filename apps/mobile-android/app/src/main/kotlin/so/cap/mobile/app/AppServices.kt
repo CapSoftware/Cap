@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.StatFs
 import androidx.work.WorkManager
 import androidx.work.await
 import coil3.ImageLoader
@@ -186,6 +187,7 @@ class AppServices(
                 images.memoryCache?.clear()
                 imageCache.clear()
             },
+            freeBytes = { StatFs(files.path).availableBytes },
         )
     }
 

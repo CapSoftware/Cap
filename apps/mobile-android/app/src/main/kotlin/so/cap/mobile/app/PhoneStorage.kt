@@ -37,6 +37,7 @@ class PhoneStorage(
     private val projects: StudioProjects,
     private val unsentCount: () -> Int,
     private val clearImages: () -> Unit,
+    private val freeBytes: () -> Long,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     class Folders(
@@ -77,7 +78,7 @@ class PhoneStorage(
                     screenshotBytes = folders.screenshots.size(),
                     speechBytes = folders.speech.size(),
                     temporaryBytes = folders.images.size() + stale().sumOf { it.length() },
-                    freeBytes = folders.studio.nearest().usableSpace,
+                    freeBytes = freeBytes(),
                 )
                 .also { measured.value = it }
         }
@@ -106,9 +107,6 @@ class PhoneStorage(
     }
 
     private fun File.size(): Long = walkTopDown().filter { it.isFile }.sumOf { it.length() }
-
-    private fun File.nearest(): File =
-        generateSequence(this) { it.parentFile }.first { it.exists() }
 
     private companion object {
         const val IN_USE_MILLIS = 60 * 60 * 1000L
