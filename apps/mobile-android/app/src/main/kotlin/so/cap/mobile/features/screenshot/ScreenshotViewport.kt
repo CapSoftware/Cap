@@ -94,7 +94,8 @@ class ScreenshotViewport {
     private fun rest(): ShotView {
         val whole = whole()
         val wide = (stage.width - 2 * margin) / content.width
-        val scale = if (whole < wide * RIBBON) wide else whole
+        val long = content.height > content.width * LONG
+        val scale = if (long && whole < wide * RIBBON) wide else whole
         return clamped(
                 ShotView(
                     (stage.width - content.width * scale) / 2 - content.left * scale,
@@ -199,6 +200,7 @@ class ScreenshotViewport {
     suspend fun stop() = view.stop()
 
     private companion object {
+        const val LONG = 3f
         const val RIBBON = 0.42f
         const val AT_END = 0.002f
         const val CLOSEST = 4f
