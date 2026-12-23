@@ -1,27 +1,79 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="widget_open_recorder">Open recorder</string>
-    <string name="widget_start_mode">Start %1$s</string>
-    <string name="widget_select_mode">Choose %1$s</string>
-    <string name="widget_chosen_mode">%1$s, selected</string>
-    <string name="widget_instant_shortcut">Start Instant</string>
-    <string name="widget_screenshot_shortcut">Take screenshot</string>
+    <dimen name="widget_radius">24dp</dimen>
+    <dimen name="widget_inner_radius">16dp</dimen>
 
-    <style name="RecorderWidgetButton">
+    <string name="widget_name">Record</string>
+    <string name="widget_description">Start a recording or a screenshot in one tap, and reach your latest Caps.</string>
+    <string name="widget_start_mode">Start %1$s</string>
+    <string name="widget_take_screenshot">Take a screenshot</string>
+    <string name="widget_instant_detail">Get a link</string>
+    <string name="widget_studio_detail">Edit first</string>
+    <string name="widget_screenshot_detail">One frame</string>
+    <string name="widget_recording">Recording</string>
+    <string name="widget_paused">Paused</string>
+    <string name="widget_choose_mode">Choose a mode</string>
+    <string name="widget_starting">Starting soon</string>
+    <string name="widget_stop_recording">Stop recording</string>
+    <string name="widget_no_caps">Your latest Caps show up here.</string>
+    <string name="widget_signed_out">Sign in to see your Caps here.</string>
+    <string name="widget_copy_link">Copy the link to %1$s</string>
+    <string name="widget_meta" translatable="false">%1$s · %2$s</string>
+
+    <style name="Widget.Cap.Start" parent="">
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_weight">1</item>
         <item name="android:layout_height">match_parent</item>
-        <item name="android:background">@drawable/widget_mode</item>
-        <item name="android:gravity">center</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:background">@drawable/widget_quiet</item>
+    </style>
+
+    <style name="Widget.Cap.Start.Stacked" parent="Widget.Cap.Start">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">0dp</item>
+    </style>
+
+    <style name="Widget.Cap.Label" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:textColor">@color/widget_text</item>
-        <item name="android:drawableTint">@color/widget_accent</item>
-        <item name="android:drawablePadding">4dp</item>
-        <item name="android:autoSizeTextType">uniform</item>
-        <item name="android:autoSizeMinTextSize">11sp</item>
-        <item name="android:autoSizeMaxTextSize">14sp</item>
-        <item name="android:autoSizeStepGranularity">1sp</item>
-        <item name="android:ellipsize">end</item>
+        <item name="android:textSize">14sp</item>
         <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+    </style>
+
+    <style name="Widget.Cap.Label.Start" parent="Widget.Cap.Label">
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">10sp</item>
+        <item name="android:autoSizeMaxTextSize">14sp</item>
+        <item name="android:autoSizeStepGranularity">0.5sp</item>
+    </style>
+
+    <style name="Widget.Cap.Detail" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textColor">@color/widget_text_secondary</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+    </style>
+
+    <style name="Widget.Cap.Action" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textColor">@color/widget_text</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:background">@drawable/widget_quiet</item>
     </style>
 </resources>

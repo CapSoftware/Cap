@@ -251,6 +251,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        services.leftCap()
+    }
+
     private fun signInWith(provider: String) {
         val signIn = signIn ?: return
         val url = signIn.startProvider(provider)?.toUri() ?: return

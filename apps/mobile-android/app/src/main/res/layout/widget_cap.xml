@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_cap"
+    android:layout_width="match_parent"
+    android:layout_height="0dp"
+    android:layout_weight="1"
+    android:background="@drawable/widget_row_touch"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="4dp"
+    android:paddingEnd="0dp">
+
+    <ImageView
+        android:id="@+id/widget_cap_picture"
+        android:layout_width="72dp"
+        android:layout_height="42dp"
+        android:background="@drawable/widget_picture"
+        android:contentDescription="@null" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/widget_cap_title"
+            style="@style/Widget.Cap.Label" />
+
+        <TextView
+            android:id="@+id/widget_cap_meta"
+            style="@style/Widget.Cap.Detail"
+            android:layout_marginTop="1dp" />
+    </LinearLayout>
+
+    <ImageView
+        android:id="@+id/widget_cap_copy"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:background="@drawable/widget_row_touch"
+        android:contentDescription="@string/notice_copy_link"
+        android:padding="13dp"
+        android:src="@drawable/ic_widget_link" />
+</LinearLayout>

@@ -1,28 +1,120 @@
 package so.cap.media
 
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.AudioTimestamp
 import android.media.MediaRecorder
 import android.os.Process
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 import kotlin.math.max
+
+object AudioSource {
+    const val SAMPLE_RATE = AudioEncoder.SAMPLE_RATE
+}
+
+enum class MicrophoneSignal {
+    LIVE,
+    SILENCED,
+    LOST,
+}
 
 class MicrophoneCapture
 internal constructor(
     private val onAudio: (pcm: ByteArray, timeUs: Long) -> Unit,
+    private val onSignal: (MicrophoneSignal) -> Unit,
     private val source: (rate: Int, mask: Int, bufferBytes: Int) -> AudioRecord?,
 ) {
-    constructor(onAudio: (pcm: ByteArray, timeUs: Long) -> Unit) : this(onAudio, ::microphone)
+    constructor(onAudio: (pcm: ByteArray, timeUs: Long) -> Unit) : this(onAudio, {}, ::microphone)
 
+    constructor(
+        onAudio: (pcm: ByteArray, timeUs: Long) -> Unit,
+        onSignal: (MicrophoneSignal) -> Unit,
+    ) : this(onAudio, onSignal, ::microphone)
+
+    private val lock = ReentrantLock()
+    private val changed = lock.newCondition()
     private var record: AudioRecord? = null
     private var reader: Thread? = null
     @Volatile private var running = false
 
+    private val interruptions =
+        object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                val session = lock.withLock { record?.audioSessionId } ?: return
+                val own = configs.firstOrNull { it.clientAudioSessionId == session } ?: return
+                onSignal(
+                    if (own.isClientSilenced) MicrophoneSignal.SILENCED else MicrophoneSignal.LIVE
+                )
+            }
+        }
+
     @Synchronized
     fun start(): Boolean {
-        if (record != null) return true
-        val opened = open() ?: return false
+        if (reader != null) return true
+        val opened = openRunning() ?: return false
+        running = true
+        lock.withLock { record = opened }
+        reader = thread(name = "so.cap.media.MicrophoneCapture") { capture(opened) }
+        return true
+    }
+
+    @Synchronized
+    fun stop() {
+        val thread = reader ?: return
+        lock.withLock {
+            running = false
+            try {
+                record?.stop()
+            } catch (_: IllegalStateException) {}
+            changed.signalAll()
+        }
+        thread.join()
+        reader = null
+    }
+
+    // Another app or a call can kill the input for good. The recording outlives that: the timeline
+    // fills the gap with silence and sound carries on as soon as the input can be opened again.
+    private fun capture(first: AudioRecord) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        var current: AudioRecord? = first
+        while (current != null) {
+            current.registerAudioRecordingCallback(Runnable::run, interruptions)
+            read(current)
+            current.unregisterAudioRecordingCallback(interruptions)
+            lock.withLock { record = null }
+            current.release()
+            if (!running) return
+            onSignal(MicrophoneSignal.LOST)
+            current = reopen()
+            if (current != null) onSignal(MicrophoneSignal.LIVE)
+        }
+    }
+
+    private fun reopen(): AudioRecord? {
+        while (true) {
+            lock.withLock {
+                if (running) changed.await(REOPEN_MILLIS, TimeUnit.MILLISECONDS)
+                if (!running) return null
+            }
+            val opened = openRunning() ?: continue
+            lock.withLock {
+                if (running) {
+                    record = opened
+                    return opened
+                }
+            }
+            opened.release()
+            return null
+        }
+    }
+
+    private fun openRunning(): AudioRecord? {
+        val opened = open() ?: return null
         val started =
             try {
                 opened.startRecording()
@@ -32,27 +124,9 @@ internal constructor(
             } catch (_: SecurityException) {
                 false
             }
-        if (!started) {
-            opened.release()
-            return false
-        }
-        record = opened
-        running = true
-        reader = thread(name = "so.cap.media.MicrophoneCapture") { read(opened) }
-        return true
-    }
-
-    @Synchronized
-    fun stop() {
-        val opened = record ?: return
-        running = false
-        try {
-            opened.stop()
-        } catch (_: IllegalStateException) {}
-        reader?.join()
+        if (started) return opened
         opened.release()
-        record = null
-        reader = null
+        return null
     }
 
     private fun open(): AudioRecord? {
@@ -74,7 +148,6 @@ internal constructor(
     }
 
     private fun read(record: AudioRecord) {
-        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val rate = record.sampleRate
         val channels = record.channelCount
         val converter = PcmConverter(rate, channels)
@@ -99,6 +172,7 @@ internal constructor(
 
     private companion object {
         const val BUFFERS_PER_SECOND = 50
+        const val REOPEN_MILLIS = 1_000L
         val FORMATS =
             listOf(
                 48_000 to AudioFormat.CHANNEL_IN_MONO,
