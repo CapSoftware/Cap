@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.flow.catch
@@ -40,7 +41,37 @@ class PlaybackPreferences(file: File) {
         } catch (_: IOException) {}
     }
 
+    suspend fun position(id: String): Double? = positions(current())[id]
+
+    suspend fun setPosition(id: String, seconds: Double?) {
+        try {
+            store.edit { saved ->
+                val others = positions(saved) - id
+                val all = if (seconds == null) others else others + (id to seconds)
+                saved[POSITIONS] =
+                    all.entries.toList().takeLast(MAX_POSITIONS).joinToString("\n") {
+                        "${it.key} ${it.value}"
+                    }
+            }
+        } catch (_: IOException) {}
+    }
+
+    suspend fun forgetPositions() {
+        try {
+            store.edit { it.remove(POSITIONS) }
+        } catch (_: IOException) {}
+    }
+
+    private fun positions(saved: Preferences): Map<String, Double> = buildMap {
+        for (line in saved[POSITIONS].orEmpty().lineSequence()) {
+            val seconds = line.substringAfterLast(' ').toDoubleOrNull() ?: continue
+            put(line.substringBeforeLast(' '), seconds)
+        }
+    }
+
     private companion object {
+        const val MAX_POSITIONS = 200
+        val POSITIONS = stringPreferencesKey("playback.positions")
         val SPEED = doublePreferencesKey("playback.speed")
         val CAPTIONS = booleanPreferencesKey("captions.enabled")
     }

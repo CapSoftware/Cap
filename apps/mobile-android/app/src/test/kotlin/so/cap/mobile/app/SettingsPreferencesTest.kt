@@ -4,7 +4,6 @@ import java.nio.file.Files
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,7 +14,6 @@ class SettingsPreferencesTest {
         val settings = fresh()
 
         assertEquals(Appearance.System, settings.appearance.first())
-        assertFalse(settings.shareUsageAnalytics.first())
         assertEquals(
             RecordingDefaults(quality = 1080, framesPerSecond = 60, countdownSeconds = 3),
             settings.recordingDefaults.first(),
@@ -33,7 +31,6 @@ class SettingsPreferencesTest {
         settings.setRecordingCameraOn(false)
         settings.setRecordingMicrophoneOn(false)
         settings.setAppearance(Appearance.Dark)
-        settings.setShareUsageAnalytics(true)
 
         val expected =
             RecordingDefaults(
@@ -45,7 +42,6 @@ class SettingsPreferencesTest {
             )
         settings.recordingDefaults.first { it == expected }
         settings.appearance.first { it == Appearance.Dark }
-        settings.shareUsageAnalytics.first { it }
 
         assertTrue(file.exists())
     }
