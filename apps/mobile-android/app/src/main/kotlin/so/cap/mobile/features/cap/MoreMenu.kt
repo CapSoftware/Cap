@@ -119,7 +119,10 @@ internal fun CapMoreActions(
             player,
             detail,
             session,
-            onEdit,
+            onEdit = { state ->
+                sheetOpen = false
+                onEdit(state)
+            },
             onAnalytics,
             onDismiss = { sheetOpen = false },
         )
