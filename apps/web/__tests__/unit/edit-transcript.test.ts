@@ -529,6 +529,32 @@ describe("remapEditTranscriptThroughSpec", () => {
 			remapped,
 		);
 	});
+
+	it("keeps a shorter overlapping word when a trim drops the longer word", () => {
+		const transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "Tomorrow", start: 1_000, end: 1_900, speaker: "A" },
+					{ text: "Yes", start: 1_100, end: 1_300, speaker: "B" },
+				],
+			},
+			3_000,
+		);
+		const spec = editSpec(3, [{ start: 0, end: 1.35 }]);
+		const deleted = getDeletedTranscriptWordIds(
+			transcript.words,
+			spec.keepRanges,
+		);
+		const remapped = remapEditTranscriptThroughSpec(transcript, spec);
+
+		expect(Array.from(deleted)).toEqual([transcript.words[0]?.id]);
+		expect(remapped.words).toMatchObject([
+			{ text: "Yes", startMs: 1_100, endMs: 1_300, speaker: "B" },
+		]);
+		expect(editTranscriptWordsToCaptionVtt(remapped.words)).toBe(
+			"WEBVTT\n\n1\n00:00:01.100 --> 00:00:01.300\nYes\n\n",
+		);
+	});
 });
 
 describe("editTranscriptWordsToCaptionVtt", () => {
