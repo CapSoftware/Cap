@@ -9,19 +9,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.espresso.Espresso
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -29,6 +33,7 @@ import org.junit.Test
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.settings.RecordingChoices
+import so.cap.mobile.features.settings.SettingsGroup
 import so.cap.mobile.features.settings.SettingsPage
 
 class RecordingChoicesTest {
@@ -46,36 +51,45 @@ class RecordingChoicesTest {
             ) {
                 CapTheme(darkTheme = true) {
                     Box(Modifier.width(320.dp)) {
-                        SettingsPage("Recording defaults", {}) {
-                            RecordingChoices(
-                                selected,
-                                rates,
-                                { selected = selected.copy(quality = it) },
-                                { selected = selected.copy(framesPerSecond = it) },
-                            )
+                        SettingsPage("Recording", {}) {
+                            SettingsGroup {
+                                RecordingChoices(
+                                    selected,
+                                    rates,
+                                    { it * 50_000L },
+                                    { selected = selected.copy(quality = it) },
+                                    { selected = selected.copy(framesPerSecond = it) },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
-        val high = compose.onNode(hasText("1440p") and isSelectable())
-        val fast = compose.onNode(hasText("60") and isSelectable())
-        high.performScrollTo().assertIsNotEnabled().performClick()
-        fast.performScrollTo().assertIsNotEnabled().performClick()
+        row("Quality").performScrollTo().performClick()
+        option("1440p").assertIsNotEnabled().assert(hasText("This phone can't record this"))
+        option("720p").assertIsEnabled()
+        closeMenu()
+        compose.onNode(hasText("Frame rate") and hasText("30 fps")).assertExists()
+        row("Frame rate").performScrollTo().performClick()
+        option("60 fps").assertIsNotEnabled().assert(hasText("Not at 1080p on this phone"))
+        option("30 fps").assertIsSelected()
+        closeMenu()
         compose.runOnIdle { assertEquals(RecordingDefaults(), selected) }
-        compose.onNode(hasText("30") and isSelectable()).assertIsSelected()
-        compose.onNode(hasText("720p") and isSelectable()).performScrollTo().performClick()
-        fast.performScrollTo().assertIsEnabled().assertIsSelected()
+
+        row("Quality").performScrollTo().performClick()
+        option("720p").performClick()
+        compose.onNode(hasText("Frame rate") and hasText("60 fps")).assertExists()
         compose.runOnIdle { rates = rates + (1440 to 30) }
-        high.performScrollTo().assertIsEnabled().performClick()
-        high.assertIsSelected()
-        fast.assertIsNotEnabled()
-        compose.onNode(hasText("30") and isSelectable()).performScrollTo().performClick()
-        compose.runOnIdle {
-            assertEquals(RecordingDefaults(quality = 1440, framesPerSecond = 30), selected)
-        }
+        row("Quality").performScrollTo().performClick()
+        option("1440p").assertIsEnabled().performClick()
+        row("Frame rate").performScrollTo().performClick()
+        option("60 fps").assertIsNotEnabled()
+        closeMenu()
+        compose.runOnIdle { assertEquals(RecordingDefaults(quality = 1440), selected) }
+
         compose.onNode(hasContentDescription("Back")).assertIsDisplayed()
-        for (label in listOf("Video quality", "1440p", "Frames per second", "30")) {
+        for (label in listOf("Quality", "1440p", "Frame rate", "30 fps")) {
             val node =
                 compose
                     .onNode(hasText(label), useUnmergedTree = true)
@@ -88,5 +102,15 @@ class RecordingChoicesTest {
             assertFalse(layout.didOverflowHeight)
             assertFalse((0 until layout.lineCount).any(layout::isLineEllipsized))
         }
+    }
+
+    private fun row(title: String) = compose.onNode(hasText(title) and hasClickAction())
+
+    private fun option(label: String) =
+        compose.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isPopup()))
+
+    private fun closeMenu() {
+        Espresso.pressBack()
+        compose.waitForIdle()
     }
 }

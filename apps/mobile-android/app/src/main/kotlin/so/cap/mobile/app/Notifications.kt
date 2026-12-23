@@ -462,9 +462,9 @@ class Notifications(
         // a tap would open the bundle instead of stopping the recording.
         private const val LIVE = "live"
 
-        private const val UPLOADS = "uploads"
-        private const val RECORDING = "recording"
-        private const val TRANSCRIPTION = "transcription"
+        const val UPLOADS = "uploads"
+        const val RECORDING = "recording"
+        const val TRANSCRIPTION = "transcription"
         private const val PROBLEMS = "problems"
         private const val ID = 1
         private val READY_TIMEOUT = 60.minutes

@@ -61,6 +61,7 @@ import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.Phase
+import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.ScreenshotProjects
@@ -209,6 +210,7 @@ class MainActivity : ComponentActivity() {
                             services.screenshotProjects,
                             services.media,
                             services.speechModels,
+                            services.storage,
                             services.settings,
                             services.firstRun,
                             ::signInWith,
@@ -371,6 +373,7 @@ private fun Root(
     screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     speechModels: SpeechModels,
+    storage: PhoneStorage,
     settings: so.cap.mobile.app.SettingsPreferences,
     firstRun: so.cap.mobile.app.FirstRunPreferences,
     onProvider: (String) -> Unit,
@@ -414,6 +417,7 @@ private fun Root(
                                 screenshotProjects = screenshotProjects,
                                 mediaClient = mediaClient,
                                 speechModels = speechModels,
+                                storage = storage,
                             )
                         }
                     }

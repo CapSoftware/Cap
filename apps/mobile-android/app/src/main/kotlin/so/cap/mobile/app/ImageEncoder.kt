@@ -2,12 +2,14 @@ package so.cap.mobile.app
 
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.roundToInt
 import so.cap.kit.EncodedImage
+import so.cap.kit.PhotoCrop
 
 class ImageEncodingException(val description: String) : Exception(description)
 
@@ -25,9 +27,8 @@ object ImageEncoder {
     ): EncodedImage {
         val image = downsample(data, maxPixelSize) ?: throw ImageEncodingException(UNREADABLE)
         try {
-            for (quality in QUALITIES) {
-                val jpeg = jpeg(image, quality)
-                if (jpeg.size <= byteLimit) return EncodedImage(jpeg, "image/jpeg", fileName)
+            encoded(image, byteLimit, fileName)?.let {
+                return it
             }
         } finally {
             image.recycle()
@@ -37,6 +38,23 @@ object ImageEncoder {
         }
         throw ImageEncodingException(TOO_LARGE)
     }
+
+    fun cropForUpload(image: Bitmap, crop: PhotoCrop, maxPixelSize: Int = 1024): Bitmap {
+        val square = crop.square
+        val cut = Bitmap.createBitmap(image, square.left, square.top, square.side, square.side)
+        if (square.side <= maxPixelSize) return cut
+        return cut.scale(maxPixelSize, maxPixelSize)
+    }
+
+    fun encodeForUpload(image: Bitmap): EncodedImage =
+        encoded(image, UPLOAD_BYTE_LIMIT, "image.jpg") ?: throw ImageEncodingException(TOO_LARGE)
+
+    private fun encoded(image: Bitmap, byteLimit: Int, fileName: String): EncodedImage? =
+        QUALITIES.firstNotNullOfOrNull { quality ->
+            jpeg(image, quality)
+                .takeIf { it.size <= byteLimit }
+                ?.let { EncodedImage(it, "image/jpeg", fileName) }
+        }
 
     fun downsample(data: ByteArray, maxPixelSize: Int): Bitmap? =
         try {

@@ -1,26 +1,45 @@
 package so.cap.mobile.features.settings
 
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.BubbleSpot
+import so.cap.kit.OverlaySide
+import so.cap.media.ScreenSize
 import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.R
+import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.RecordingDefaults
+import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
-import so.cap.mobile.designsystem.CapIcons
 
 @Composable
-fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
-    val defaults by settings.recordingDefaults.collectAsState(initial = RecordingDefaults())
+fun RecordingDefaultsScreen(
+    settings: SettingsPreferences,
+    capture: CapturePreferences,
+    session: SessionModel,
+    onBack: (() -> Unit)?,
+) {
+    val scope = rememberCoroutineScope()
+    val stored: RecordingDefaults? by settings.recordingDefaults.collectAsState(initial = null)
+    var bubble by remember { mutableStateOf<CameraLook?>(null) }
+    LifecycleStartEffect(capture) {
+        scope.launch { bubble = CameraLook(capture.bubble(), capture.bubbleRound()) }
+        onStopOrDispose {}
+    }
     val rates by
         produceState<Map<Int, Int?>?>(null) {
             value =
@@ -34,42 +53,90 @@ fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
                     }
                 }
         }
-    SettingsPage(title = stringResource(R.string.recording_defaults_title), onBack = onBack) {
-        RecordingChoices(
-            defaults,
-            rates,
-            settings::setRecordingQuality,
-            settings::setRecordingFramesPerSecond,
+    val window = LocalWindowInfo.current.containerSize
+    val screen = ScreenSize(window.width.coerceAtLeast(2), window.height.coerceAtLeast(2))
+    val place = { next: CameraLook ->
+        bubble = next
+        scope.launch { capture.setBubble(next.spot, next.round) }
+        Unit
+    }
+    SettingsPage(stringResource(R.string.settings_recording), onBack) {
+        val defaults = stored ?: return@SettingsPage
+        val user = session.bootstrap?.user
+        RecordingPreview(
+            defaults = defaults,
+            framesPerSecond = shownFrameRate(defaults, rates),
+            camera = bubble,
+            person = PreviewPerson(user?.displayName.orEmpty(), user?.imageUrl),
+            screen = screen,
+            onCamera = place,
         )
-        SettingsLabel(stringResource(R.string.recording_defaults_countdown_label))
-        SettingsChoices(
-            options = RecordingDefaults.COUNTDOWNS,
-            selected = defaults.countdownSeconds,
-            label = { seconds ->
-                if (seconds == 0) stringResource(R.string.settings_countdown_off)
-                else stringResource(R.string.settings_countdown_seconds, seconds)
-            },
-            onSelect = settings::setRecordingCountdownSeconds,
-        )
-        Spacer(Modifier.height(12.dp))
-        SettingsLabel(stringResource(R.string.recording_defaults_start))
-        SettingsToggle(
-            label = stringResource(R.string.settings_camera_on),
-            detail = stringResource(R.string.recording_defaults_camera),
-            icon = CapIcons.Camera,
-            checked = defaults.cameraOn,
-            onChange = settings::setRecordingCameraOn,
-        )
-        SettingsToggle(
-            label = stringResource(R.string.settings_microphone_on),
-            icon = CapIcons.Mic,
-            checked = defaults.microphoneOn,
-            onChange = settings::setRecordingMicrophoneOn,
-        )
-        QuietRecordingToggle(settings)
-        Spacer(Modifier.height(12.dp))
-        SettingsLabel(stringResource(R.string.show_taps_heading))
-        ShowTapsGuide()
+        SettingsGroup(stringResource(R.string.recording_group_picture)) {
+            RecordingChoices(
+                defaults,
+                rates,
+                { RecordingSize(screen, it, defaults.framesPerSecond).instantBytesPerMinute },
+                settings::setRecordingQuality,
+                settings::setRecordingFramesPerSecond,
+            )
+            SettingsChoice(
+                title = stringResource(R.string.recording_countdown),
+                options = RecordingDefaults.COUNTDOWNS,
+                selected = defaults.countdownSeconds,
+                label = { seconds ->
+                    if (seconds == 0) stringResource(R.string.recording_countdown_off)
+                    else
+                        pluralStringResource(
+                            R.plurals.recording_countdown_seconds,
+                            seconds,
+                            seconds,
+                        )
+                },
+                onSelect = settings::setRecordingCountdownSeconds,
+            )
+        }
+        SettingsGroup(
+            stringResource(R.string.recording_group_camera),
+            note = stringResource(R.string.recording_camera_drag),
+        ) {
+            SettingsSwitch(
+                title = stringResource(R.string.recording_microphone),
+                checked = defaults.microphoneOn,
+                onChange = settings::setRecordingMicrophoneOn,
+            )
+            SettingsSwitch(
+                title = stringResource(R.string.recording_camera),
+                detail = stringResource(R.string.recording_camera_detail),
+                checked = defaults.cameraOn,
+                onChange = settings::setRecordingCameraOn,
+            )
+            CameraChoices(
+                bubble ?: CameraLook(BubbleSpot.DEFAULT, round = true),
+                defaults.cameraOn && bubble != null,
+                place,
+            )
+        }
+        SettingsGroup(
+            stringResource(R.string.recording_group_during),
+            note = stringResource(R.string.recording_screen_off),
+        ) {
+            QuietWhileRecording(settings)
+            ShowTaps()
+        }
+        SettingsGroup(stringResource(R.string.recording_group_saved)) {
+            SettingsRow(
+                stringResource(R.string.recording_goes_instant),
+                value = stringResource(R.string.recording_goes_instant_value),
+            )
+            SettingsRow(
+                stringResource(R.string.recording_goes_studio),
+                value = stringResource(R.string.recording_goes_studio_value),
+            )
+            SettingsRow(
+                stringResource(R.string.recording_goes_copies),
+                value = stringResource(R.string.recording_goes_copies_value),
+            )
+        }
     }
 }
 
@@ -77,40 +144,92 @@ fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
 internal fun RecordingChoices(
     defaults: RecordingDefaults,
     rates: Map<Int, Int?>?,
+    bytesPerMinute: (Int) -> Long,
     onQuality: (Int) -> Unit,
     onFrameRate: (Int) -> Unit,
 ) {
     val limit = rates?.get(defaults.quality)
-    SettingsLabel(stringResource(R.string.settings_quality))
-    SettingsChoices(
+    val slowest = RecordingDefaults.FRAME_RATES.min()
+    SettingsChoice(
+        title = stringResource(R.string.recording_quality),
         options = RecordingDefaults.QUALITIES,
         selected = defaults.quality,
-        label = { stringResource(R.string.recording_defaults_resolution, it) },
-        enabled = { (rates?.get(it) ?: 0) >= RecordingDefaults.FRAME_RATES.min() },
+        label = { stringResource(R.string.recording_resolution, it) },
+        detail = {
+            if (rates == null || (rates[it] ?: 0) >= slowest)
+                stringResource(R.string.recording_size, fileSize(bytesPerMinute(it)))
+            else stringResource(R.string.recording_not_on_phone)
+        },
+        enabled = { (rates?.get(it) ?: 0) >= slowest },
         onSelect = onQuality,
     )
-    if (rates != null && rates.values.any { (it ?: 0) < RecordingDefaults.FRAME_RATES.min() }) {
-        Spacer(Modifier.height(10.dp))
-        SettingsNote(stringResource(R.string.recording_defaults_unavailable))
-    }
-    Spacer(Modifier.height(12.dp))
-    SettingsLabel(stringResource(R.string.settings_frames_a_second))
-    SettingsChoices(
+    SettingsChoice(
+        title = stringResource(R.string.recording_frame_rate),
         options = RecordingDefaults.FRAME_RATES,
-        selected =
-            RecordingDefaults.FRAME_RATES.lastOrNull {
-                it <= defaults.framesPerSecond && limit != null && it <= limit
-            } ?: defaults.framesPerSecond,
-        label = { it.toString() },
+        selected = shownFrameRate(defaults, rates),
+        label = { stringResource(R.string.recording_frame_rate_value, it) },
+        detail = {
+            if (limit != null && it > limit)
+                stringResource(R.string.recording_not_at_quality, defaults.quality)
+            else null
+        },
         enabled = { limit != null && it <= limit },
         onSelect = onFrameRate,
     )
-    if (limit != null && limit < RecordingDefaults.FRAME_RATES.max()) {
-        Spacer(Modifier.height(10.dp))
-        SettingsNote(
-            pluralStringResource(R.plurals.recording_defaults_frame_rate_limit, limit, limit)
-        )
-    }
-    if (rates == null) SettingsLoading()
-    Spacer(Modifier.height(12.dp))
+}
+
+private fun shownFrameRate(defaults: RecordingDefaults, rates: Map<Int, Int?>?): Int {
+    val limit = rates?.get(defaults.quality) ?: return defaults.framesPerSecond
+    return RecordingDefaults.FRAME_RATES.lastOrNull {
+        it <= defaults.framesPerSecond && it <= limit
+    } ?: defaults.framesPerSecond
+}
+
+private enum class CameraSize(val points: Double, val label: Int) {
+    Small(84.0, R.string.recording_camera_small),
+    Medium(BubbleSpot.DEFAULT.size, R.string.recording_camera_medium),
+    Large(BubbleSpot.LARGE, R.string.recording_camera_large),
+}
+
+private enum class CameraCorner(val side: OverlaySide, val along: Double, val label: Int) {
+    TopLeft(OverlaySide.LEFT, 0.0, R.string.recording_camera_top_left),
+    TopRight(OverlaySide.RIGHT, 0.0, R.string.recording_camera_top_right),
+    BottomLeft(OverlaySide.LEFT, 1.0, R.string.recording_camera_bottom_left),
+    BottomRight(OverlaySide.RIGHT, 1.0, R.string.recording_camera_bottom_right),
+}
+
+@Composable
+private fun CameraChoices(camera: CameraLook, enabled: Boolean, onCamera: (CameraLook) -> Unit) {
+    val spot = camera.spot
+    SettingsChoice(
+        title = stringResource(R.string.recording_camera_corner),
+        options = CameraCorner.entries,
+        selected =
+            CameraCorner.entries.first {
+                it.side == spot.side && (it.along == 0.0) == (spot.along < 0.5)
+            },
+        label = { stringResource(it.label) },
+        rowEnabled = enabled,
+        onSelect = { onCamera(camera.copy(spot = spot.copy(side = it.side, along = it.along))) },
+    )
+    SettingsChoice(
+        title = stringResource(R.string.recording_camera_shape),
+        options = listOf(true, false),
+        selected = camera.round,
+        label = {
+            stringResource(
+                if (it) R.string.recording_camera_round else R.string.recording_camera_square
+            )
+        },
+        rowEnabled = enabled,
+        onSelect = { onCamera(camera.copy(round = it)) },
+    )
+    SettingsChoice(
+        title = stringResource(R.string.recording_camera_size),
+        options = CameraSize.entries,
+        selected = CameraSize.entries.minBy { abs(it.points - spot.size) },
+        label = { stringResource(it.label) },
+        rowEnabled = enabled,
+        onSelect = { onCamera(camera.copy(spot = spot.copy(size = it.points))) },
+    )
 }

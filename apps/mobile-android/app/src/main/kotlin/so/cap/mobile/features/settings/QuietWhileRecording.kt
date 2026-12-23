@@ -15,10 +15,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.SettingsPreferences
-import so.cap.mobile.designsystem.CapIcons
 
 @Composable
-fun QuietRecordingToggle(settings: SettingsPreferences) {
+internal fun QuietWhileRecording(settings: SettingsPreferences) {
     val context = LocalContext.current
     val quiet = remember { (context.applicationContext as CapApplication).quietRecording }
     val wanted by settings.quietWhileRecording.collectAsState(initial = false)
@@ -27,10 +26,13 @@ fun QuietRecordingToggle(settings: SettingsPreferences) {
         allowed = quiet.allowed
         onPauseOrDispose {}
     }
-    SettingsToggle(
-        label = stringResource(R.string.recording_quiet_label),
-        detail = stringResource(R.string.recording_quiet_detail),
-        icon = CapIcons.Bell,
+    SettingsSwitch(
+        title = stringResource(R.string.recording_quiet_label),
+        detail =
+            stringResource(
+                if (wanted && !allowed) R.string.recording_quiet_blocked
+                else R.string.recording_quiet_detail
+            ),
         checked = wanted && allowed,
         onChange = { on ->
             settings.setQuietWhileRecording(on)
