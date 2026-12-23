@@ -23,7 +23,6 @@
     <string name="captions_model_use_mobile_data">Use mobile data</string>
     <string name="captions_model_downloading">Downloading %1$d%%</string>
     <string name="captions_model_failed">The model couldn’t be downloaded.</string>
-    <string name="captions_too_long">This recording is too long to transcribe on this phone.</string>
     <string name="captions_model_damaged">The speech model was damaged, so it was deleted. Download it again to transcribe.</string>
     <string name="captions_model_failed_check">The download didn’t match the expected file and was deleted.</string>
     <string name="captions_fillers_unavailable">Filler words aren’t suggested on this phone: it doesn’t have enough memory for the larger speech model, and the smaller one misses them.</string>

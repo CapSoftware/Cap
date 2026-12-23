@@ -35,6 +35,16 @@ object Silence {
         return detect(levels, sound.duration, settings)
     }
 
+    fun threshold(sound: SoundLevels, settings: SilenceSettings = SilenceSettings()): Double =
+        if (sound.count == 0) settings.quietest
+        else threshold(DoubleArray(sound.count) { sound.decibels(it) }, settings)
+
+    private fun threshold(levels: DoubleArray, settings: SilenceSettings): Double =
+        (levels.sortedArray()[levels.size / 10] + settings.margin).coerceIn(
+            settings.quietest,
+            settings.loudest,
+        )
+
     private fun detect(
         levels: DoubleArray,
         duration: Double,
@@ -42,8 +52,7 @@ object Silence {
     ): List<EditRange> {
         val count = levels.size
         if (count == 0) return emptyList()
-        val floor = levels.sortedArray()[count / 10]
-        val threshold = (floor + settings.margin).coerceIn(settings.quietest, settings.loudest)
+        val threshold = threshold(levels, settings)
         val silent = BooleanArray(count) { levels[it] < threshold }
         val blip = (settings.blip / settings.frame).roundToInt()
         var index = 0

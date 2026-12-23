@@ -82,7 +82,7 @@ The instrumented tests need a running emulator or device. They render every gall
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-`SpeechEngineTest` and `TranscriptionTest` run the real speech model, so on their first run they download the model the device would use (`base.en`, 60 MB, or `tiny.en`, 32 MB, on phones under 3 GB) and need network access.
+`SpeechEngineTest` and `TranscriptionTest` run the real speech model, so on their first run they download the model the device would use (`base.en`, 82 MB, or `tiny.en`, 32 MB, on phones under 3 GB or without the Arm dot product instructions) and need network access.
 
 If the fixture listens somewhere else, say where:
 
@@ -121,9 +121,9 @@ Read from each artefact's published POM on 30 November 2026, and AndroidX Browse
 | Shipped in the app | The Cap logo and wordmark on the sign-in screen, converted without loss to WebP from the iOS app's `CapLogoLarge` and `CapWordmark` images | Cap's own artwork, from this repository |
 | Shipped in the app | The Google mark on "Continue with Google", the iOS app's `GoogleLogo` image as a vector drawable | From this repository; the mark is a trademark of Google |
 | Shipped in the app | Material Symbols icons (Rounded), copied from [google/material-design-icons](https://github.com/google/material-design-icons) as vector drawables in `app/src/main/res/drawable` | Apache 2.0, from that repository's LICENSE file |
-| Shipped in the app | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 with the ggml it includes, built from the release tarball pinned by SHA-256 in `speech/src/main/cpp/CMakeLists.txt` and linked into `libcapspeech.so` and, for arm64 CPUs without dot product, `libcapspeech_armv8.so` | MIT, from that repository's LICENSE file |
+| Shipped in the app | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 with the ggml it includes, built from the release tarball pinned by SHA-256 in `speech/src/main/cpp/CMakeLists.txt` and patched by `flash-dtw.cmake` beside it and linked into `libcapspeech.so` and, for arm64 CPUs without dot product, `libcapspeech_armv8.so` | MIT, from that repository's LICENSE file |
 | Shipped in the app | LLVM libc++ from NDK 30.0.16248370, linked statically into `libcapspeech.so` and `libcapspeech_armv8.so` | Apache 2.0 with LLVM exceptions |
-| Downloaded on demand | OpenAI's Whisper `base.en` model, or `tiny.en` on phones under 3 GB, in ggml format quantised to q5_1 (`ggml-base.en-q5_1.bin`, `ggml-tiny.en-q5_1.bin`), from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) on Hugging Face at a pinned revision and checked against a pinned SHA-256; not part of the APK | MIT, from that model card on 2 December 2026 and OpenAI's whisper repository |
+| Downloaded on demand | OpenAI's Whisper `base.en` model, or `tiny.en` on phones under 3 GB or without the Arm dot product instructions, in quantised ggml format (`ggml-base.en-q8_0.bin`, `ggml-tiny.en-q5_1.bin`), from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) on Hugging Face at a pinned revision and checked against a pinned SHA-256; not part of the APK | MIT, from that model card on 2 December 2026 and OpenAI's whisper repository |
 | Shipped in the app | Inter 4.1 Regular, Medium and SemiBold, copied unmodified from [rsms/inter](https://github.com/rsms/inter) into `app/src/main/res/font`; its licence is bundled in `app/src/main/assets/fonts/INTER_LICENSE.txt` | SIL Open Font License 1.1, from the release's LICENSE.txt |
 | Shipped in the app | [Instrument Sans](https://github.com/Instrument/instrument-sans) Medium, [Instrument Serif](https://github.com/Instrument/instrument-serif) Regular and [Geist](https://github.com/vercel/geist-font) Regular and Medium. Static TrueType instances of the Latin fonts in the *Right here.* kit, with Android fallback for other scripts. | SIL Open Font License 1.1, including all three notices in `app/src/main/assets/fonts/RIGHT_HERE_OFL.txt` |
 | `capkit` | kotlinx.serialization JSON 1.13.0 and the kotlinx-serialization-core it brings in | Apache 2.0 |

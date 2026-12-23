@@ -239,11 +239,7 @@ internal fun SpeechSetup(
         }
         is StudioSpeech.State.Failed -> {
             EditorMessage(stringResource(R.string.captions_stopped), stringResource(state.message))
-            if (
-                state.message == R.string.captions_no_audio ||
-                    state.message == R.string.captions_too_long
-            )
-                return
+            if (state.message == R.string.captions_no_audio) return
         }
         StudioSpeech.State.Idle -> Unit
     }

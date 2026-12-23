@@ -34,7 +34,7 @@ class SpokenPage(
     val hasWords: Boolean = tokens.any { it.kind == PageToken.Kind.WORD }
 
     fun gone(timeline: EditTimeline): BooleanArray {
-        val clips = timeline.clips
+        val clips = timeline.clips.sortedBy { it.start }
         var clip = 0
         return BooleanArray(tokens.size) { index ->
             val token = tokens[index]

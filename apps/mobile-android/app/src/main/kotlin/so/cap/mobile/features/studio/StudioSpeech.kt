@@ -7,7 +7,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
-import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -16,7 +15,6 @@ import so.cap.kit.Cut
 import so.cap.kit.CutList
 import so.cap.kit.EditTimeline
 import so.cap.kit.SpeechAnalysis
-import so.cap.kit.SpeechCatalogue
 import so.cap.mobile.R
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.services.TranscriptionFailure
@@ -63,11 +61,16 @@ class StudioSpeech(
 
     suspend fun follow() {
         analysis = withContext(io) { projects.speech(projectId) }
-        var loaded: UUID? = null
+        var loaded: Any? = null
         work.collect { infos ->
             val info = infos.firstOrNull { !it.state.isFinished } ?: infos.lastOrNull()
-            if (info != null && info.state.isFinished && loaded != info.id) {
-                loaded = info.id
+            val saved =
+                info?.let {
+                    if (it.state.isFinished) it.id
+                    else it.progress.getDouble(TranscriptionWorker.HEARD, 0.0).takeIf { it > 0 }
+                }
+            if (saved != null && loaded != saved) {
+                loaded = saved
                 analysis = withContext(io) { projects.speech(projectId) }
             }
             state =
@@ -115,7 +118,6 @@ class StudioSpeech(
             TranscriptionFailure.NO_AUDIO.name -> R.string.captions_no_audio
             TranscriptionFailure.UNSUPPORTED.name -> R.string.captions_unsupported
             TranscriptionFailure.MODEL.name -> R.string.captions_model_damaged
-            TranscriptionFailure.TOO_LONG.name -> R.string.captions_too_long
             else -> R.string.captions_failed
         }
 }
@@ -124,7 +126,7 @@ fun cleanupCuts(analysis: SpeechAnalysis, timeline: EditTimeline): List<Cut> =
     CutList.build(
         timeline,
         analysis.silences,
-        analysis.transcript?.takeIf { SpeechCatalogue.findsFillers(it.model) }?.words.orEmpty(),
+        analysis.transcript?.words.orEmpty(),
         removeFillers = false,
     )
 

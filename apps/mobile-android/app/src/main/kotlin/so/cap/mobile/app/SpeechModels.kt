@@ -24,7 +24,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -109,10 +111,13 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val activities = context.getSystemService(ActivityManager::class.java)
 
-    val model = SpeechModelChoice.forDownload(memory().totalMem, activities.isLowRamDevice)
-
-    val findsFillers: Boolean
-        get() = SpeechCatalogue.findsFillers(model.id.removePrefix("ggml-"))
+    val model by lazy {
+        SpeechModelChoice.forDownload(
+            memory().totalMem,
+            activities.isLowRamDevice,
+            WhisperEngine.fastCpu,
+        )
+    }
 
     val store =
         ModelStore(
@@ -120,23 +125,28 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
             OkHttpClient.Builder().followSslRedirects(false).build(),
         )
 
-    private val installed = MutableStateFlow(store.installed(model) != null)
+    private val installed by lazy { MutableStateFlow(store.installed(model) != null) }
 
     val status: Flow<SpeechModelStatus> =
-        combine(workManager.getWorkInfosForUniqueWorkFlow(WORK), installed) { infos, ready ->
-                status(infos, ready, WhisperEngine.supported, model.bytes)
+        flow {
+                emitAll(
+                    combine(workManager.getWorkInfosForUniqueWorkFlow(WORK), installed) {
+                        infos,
+                        ready ->
+                        status(infos, ready, WhisperEngine.supported, model.bytes)
+                    }
+                )
             }
             .flowOn(Dispatchers.Default)
 
-    suspend fun forRun(seconds: Double): Pair<SpeechModel, File>? {
+    suspend fun forRun(): Pair<SpeechModel, File>? {
         val installed =
             withContext(Dispatchers.IO) {
                 SpeechCatalogue.ALL.filter { store.installed(it) != null }
             }
         val memory = memory()
         val chosen =
-            SpeechModelChoice.forRun(installed, memory.availMem - memory.threshold, seconds)
-                ?: return null
+            SpeechModelChoice.forRun(installed, memory.availMem - memory.threshold) ?: return null
         store.verified(chosen)?.let {
             return chosen to it
         }
@@ -146,7 +156,11 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
 
     private fun memory() = ActivityManager.MemoryInfo().also(activities::getMemoryInfo)
 
-    suspend fun download() = enqueue(ExistingWorkPolicy.KEEP)
+    suspend fun download(onMobileData: Boolean = false) =
+        enqueue(
+            if (onMobileData) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+            onMobileData,
+        )
 
     fun allowMobileData(allowed: Boolean) {
         preferences.setMobileData(allowed) {
@@ -175,8 +189,8 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
         installed.value = store.installed(model) != null
     }
 
-    private suspend fun enqueue(policy: ExistingWorkPolicy) {
-        val mobileData = preferences.mobileData.first()
+    private suspend fun enqueue(policy: ExistingWorkPolicy, onMobileData: Boolean = false) {
+        val mobileData = onMobileData || preferences.mobileData.first()
         val request =
             OneTimeWorkRequestBuilder<SpeechModelWorker>()
                 .setConstraints(
