@@ -671,6 +671,40 @@ class StudioTest {
     }
 
     @Test
+    fun clipsInAnotherOrderExportInThatOrderWithTheirSoundAndCamera() {
+        val project = interiorHoldsProject()
+        val camera = app.services.studioProjects.camera(project.id)
+        val seconds = listOf(Color.RED, Color.GREEN, Color.BLUE)
+        solidVideo(app, "order-camera", 192, 192, seconds.zip(listOf(900L, 1_000L, 1_100L)))
+            .copyTo(camera)
+        val moved =
+            project.copy(
+                recording =
+                    project.recording.copy(camera = StudioTrack(192, 192), cameraDuration = 3.0),
+                clips = listOf(EditRange(1.0, 2.0), EditRange(0.0, 1.0), EditRange(2.0, 3.0)),
+            )
+
+        val file = export(moved, "order.mp4")
+
+        assertEquals(3.0, trackDuration(file, "video"), 0.0001)
+        assertEquals(3.0, trackDuration(file, "audio"), AUDIO_SLACK)
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(file.path)
+        val pictures = listOf(0.25, 1.25, 2.5).map { frame(retriever, it) }
+        retriever.release()
+        val size = StudioSize(pictures[0].width.toDouble(), pictures[0].height.toDouble())
+        val inset = checkNotNull(StudioLayout.frame(moved, size).camera)
+        val x = (inset.x + inset.width / 2).toInt()
+        val y = (inset.y + inset.height / 2).toInt()
+        pictures.zip(listOf(Color.GREEN, Color.RED, Color.BLUE)).forEach { (picture, colour) ->
+            assertColour(
+                Rgb(Color.red(colour), Color.green(colour), Color.blue(colour)),
+                picture.getPixel(x, y),
+            )
+        }
+    }
+
+    @Test
     fun anExportWithAPhoneFrameDrawsTheBezelTheCameraHoleAndEachStretchsOwnCleanBar() {
         val recorded = record()
         scenario.close()
@@ -1132,8 +1166,14 @@ class StudioTest {
     }
 
     @Test
-    fun aStudioProjectThatIsGoneClosesInsteadOfLoadingForever() {
+    fun aStudioProjectThatIsGoneSaysSoAndClosesInsteadOfLoadingForever() {
         StudioRecordingService.finished("missing")
+
+        val missing = hasText("Project unavailable on this device")
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(missing).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Close")).performClick()
 
         compose.waitUntil(WAIT_MILLIS) {
             compose
