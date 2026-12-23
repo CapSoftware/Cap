@@ -7,6 +7,8 @@ enum class StudioChange {
     MOVE_CLIP,
     DELETE_CLIP,
     CUT,
+    BRING_BACK,
+    FIX_WORD,
     SPEED,
     ADD_ZOOM,
     FIND_ZOOMS,
@@ -34,6 +36,7 @@ enum class StudioChange {
                     if (after.hidden.size > before.hidden.size) HIDE else UNHIDE
                 before.hidden != after.hidden -> CHANGE_HIDDEN
                 before.camera != after.camera -> CAMERA
+                before.wordFixes != after.wordFixes -> FIX_WORD
                 before.captions != after.captions -> CAPTIONS
                 before.background.device != after.background.device -> FRAME
                 before.background != after.background -> BACKGROUND
@@ -53,6 +56,7 @@ enum class StudioChange {
                 after.size == before.size + 1 && kotlin.math.abs(kept - had) < 1e-6 -> SPLIT
                 after.size == before.size - 1 && before.containsAll(after) -> DELETE_CLIP
                 kept < had -> CUT
+                kept > had -> BRING_BACK
                 else -> OTHER
             }
         }

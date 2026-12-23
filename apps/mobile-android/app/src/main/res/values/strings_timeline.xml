@@ -23,6 +23,8 @@
     <string name="timeline_change_move_clip">clip move</string>
     <string name="timeline_change_delete_clip">clip deletion</string>
     <string name="timeline_change_cut">cuts</string>
+    <string name="timeline_change_bring_back">restored part</string>
+    <string name="timeline_change_fix_word">word fix</string>
     <string name="timeline_change_speed">speed change</string>
     <string name="timeline_change_add_zoom">new zoom</string>
     <string name="timeline_change_find_zooms">found zooms</string>

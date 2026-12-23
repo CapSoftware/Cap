@@ -391,6 +391,18 @@ class TimelineTest {
     }
 
     @Test
+    fun editingByWordsHasItsOwnNamesForUndo() {
+        val plain = StudioProject("a", "", 0, StudioRecording(10.0, StudioTrack(100, 200)))
+        val cut = plain.cutting(listOf(EditRange(4.0, 5.0)))
+        assertEquals(
+            StudioChange.BRING_BACK,
+            StudioChange.between(cut, cut.restoring(EditRange(4.0, 5.0))),
+        )
+        val fixed = plain.copy(wordFixes = listOf(WordFix(1.0, "cat", "Cap")))
+        assertEquals(StudioChange.FIX_WORD, StudioChange.between(plain, fixed))
+    }
+
+    @Test
     fun hidingSomethingHasItsOwnNamesForUndo() {
         val plain = StudioProject("a", "", 0, StudioRecording(10.0, StudioTrack(100, 200)))
         val area = HiddenArea("one", 1.0, 5.0, listOf(HideKey(1.0, HideBox(0.1, 0.1, 0.2, 0.1))))

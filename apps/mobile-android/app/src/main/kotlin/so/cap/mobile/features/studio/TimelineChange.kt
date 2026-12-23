@@ -14,6 +14,8 @@ internal val StudioChange.label: Int
             StudioChange.MOVE_CLIP -> R.string.timeline_change_move_clip
             StudioChange.DELETE_CLIP -> R.string.timeline_change_delete_clip
             StudioChange.CUT -> R.string.timeline_change_cut
+            StudioChange.BRING_BACK -> R.string.timeline_change_bring_back
+            StudioChange.FIX_WORD -> R.string.timeline_change_fix_word
             StudioChange.SPEED -> R.string.timeline_change_speed
             StudioChange.ADD_ZOOM -> R.string.timeline_change_add_zoom
             StudioChange.FIND_ZOOMS -> R.string.timeline_change_find_zooms
