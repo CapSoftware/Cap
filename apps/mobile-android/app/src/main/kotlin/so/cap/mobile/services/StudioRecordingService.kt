@@ -216,7 +216,10 @@ class StudioRecordingService : Service() {
         val recordingAt = System.currentTimeMillis() + countdownMillis
         startForeground(
             NOTIFICATION_ID,
-            services.notifications.recordingCountdown(recordingAt),
+            services.notifications.recordingCountdown(
+                recordingAt,
+                stopFromNotification(this),
+            ),
             types,
         )
         RecordingReadiness.obstacle(this, RecordingKind.STUDIO)?.let {
@@ -507,6 +510,7 @@ class StudioRecordingService : Service() {
                 stopping = false,
                 studio = true,
                 paused = clock.isPaused,
+                pausedAtMillis = clock.pausedAt,
             ),
         )
         overlay?.update()
