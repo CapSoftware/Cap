@@ -38,10 +38,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,7 +116,6 @@ internal fun CommentComposer(
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     var resumes by remember { mutableStateOf(false) }
-    var autoPin by rememberSaveable(model.id.rawValue) { mutableStateOf(true) }
     val reply = model.replyingTo
     val editing = model.editing
     val answers = reply != null || editing != null
@@ -135,13 +132,11 @@ internal fun CommentComposer(
     }
     LaunchedEffect(model) { model.keepDraft() }
     LaunchedEffect(model, player?.mediaDuration, model.composerTimestamp) { reconcilePin() }
-    var answered by rememberSaveable(model.id.rawValue) { mutableIntStateOf(0) }
-    LaunchedEffect(model.composerRequests) {
-        if (model.composerRequests > answered) {
-            focus.requestFocus()
-            keyboard?.show()
-        }
-        answered = model.composerRequests
+    LaunchedEffect(model.wantsComposer) {
+        if (!model.wantsComposer) return@LaunchedEffect
+        focus.requestFocus()
+        keyboard?.show()
+        model.wantsComposer = false
     }
     val typing = WindowInsets.isImeVisible
     var typed by remember { mutableStateOf(false) }
@@ -155,12 +150,12 @@ internal fun CommentComposer(
         }
     val canPin = reply == null && player != null
     val now = if (canPin) model.feedbackTimestamp(second) else null
-    val live = now.takeIf { autoPin && !focused && model.draft.isEmpty() }
+    val live = now.takeIf { model.pinsComments && !focused && model.draft.isEmpty() }
     val pinned = if (reply == null) model.composerTimestamp ?: live else null
     val showsPin = editing == null && (pinned != null || now != null)
     val pin: @Composable () -> Unit = {
         PinToggle(pinned, now ?: pinned) { keeps ->
-            autoPin = keeps
+            model.pinsComments = keeps
             haptics.detent()
             model.composerTimestamp =
                 if (keeps) model.feedbackTimestamp(player?.currentTime ?: 0.0) else null
@@ -203,7 +198,7 @@ internal fun CommentComposer(
                     modifier =
                         Modifier.weight(1f).focusRequester(focus).onFocusChanged { state ->
                             if (state.isFocused && !focused) {
-                                if (canPin && autoPin && model.draft.isEmpty()) {
+                                if (canPin && model.pinsComments && model.draft.isEmpty()) {
                                     model.beginComposing(player.currentTime)
                                 }
                                 resumes = player?.isPlaying == true
@@ -263,7 +258,7 @@ internal fun CommentComposer(
                             haptics.confirm()
                             reconcilePin()
                             model.sendComment()
-                            autoPin = true
+                            model.pinsComments = true
                             focusManager.clearFocus()
                             resume()
                         }
