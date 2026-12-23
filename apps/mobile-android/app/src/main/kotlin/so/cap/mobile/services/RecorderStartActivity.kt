@@ -1,24 +1,145 @@
 package so.cap.mobile.services
 
-import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
+import android.view.Surface
+import androidx.activity.ComponentActivity
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import so.cap.kit.DeepLink
+import so.cap.kit.RecorderLaunchMode
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 import so.cap.mobile.app.RecorderSurfaceCenter
+import so.cap.mobile.features.permissions.RuntimeAppPermission
+import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.record.RecordMode
+import so.cap.mobile.features.record.RecorderSurfaceStatus
+import so.cap.mobile.features.record.SHORTEST_SCREENSHOT_DELAY
+import so.cap.mobile.features.record.recorderLaunchMode
 
-class RecorderStartActivity : Activity() {
+class RecorderStartActivity : ComponentActivity() {
+    private val services
+        get() = (application as CapApplication).services
+
+    private val consent =
+        registerForActivityResult(ScreenCaptureConsent()) { granted ->
+            if (granted == null) {
+                finish()
+            } else {
+                lifecycleScope.launch {
+                    record(granted)
+                    finish()
+                }
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) return
+        lifecycleScope.launch {
+            val mode = mode()
+            when (quickStartStep(facts(mode))) {
+                QuickStartStep.AskConsent -> consent.launch(Unit)
+                QuickStartStep.StartInCap -> openCap(mode, start = true)
+                QuickStartStep.OpenCap -> openCap(mode, start = false)
+            }
+        }
+    }
+
+    private suspend fun mode(): RecorderLaunchMode {
         val requested = (intent.dataString?.let(DeepLink::parse) as? DeepLink.OpenRecorder)?.mode
-        val mode = requested?.let(RecorderSurfaceAvailability::supported)
-        val token = (application as CapApplication).services.recorderSurfaces.prepareStart(mode)
+        return RecorderSurfaceAvailability.supported(
+            requested ?: recorderLaunchMode(services.capture.mode())
+        )
+    }
+
+    private suspend fun facts(mode: RecorderLaunchMode): QuickStartFacts {
+        val defaults = services.settings.recordingDefaults()
+        val firstRun = services.firstRun
+        return QuickStartFacts(
+            mode = mode,
+            ready = services.vault.credentials != null && firstRun.completed(),
+            busy = services.recorderSurfaces.state.value.status != RecorderSurfaceStatus.Idle,
+            cameraSource = services.capture.instantMode() == RecordMode.CAMERA.name,
+            wantsMicrophone = defaults.microphoneOn,
+            wantsCamera = defaults.cameraOn,
+            microphone = RuntimeAppPermission.Microphone.granted(this),
+            camera = RuntimeAppPermission.Camera.granted(this),
+            notificationsSettled =
+                RuntimeAppPermission.Notifications.granted(this) ||
+                    firstRun.permissionAsked(RuntimeAppPermission.Notifications.manifestPermission),
+            overlaySettled =
+                Settings.canDrawOverlays(this) || services.capture.overlayDeclined.first(),
+        )
+    }
+
+    private suspend fun record(consent: Intent) {
+        val mode = mode()
+        val defaults = services.settings.recordingDefaults()
+        val overlay = Settings.canDrawOverlays(this)
+        val microphone = defaults.microphoneOn && RuntimeAppPermission.Microphone.granted(this)
+        val camera = defaults.cameraOn && RuntimeAppPermission.Camera.granted(this)
+        services.capture.setMode(mode.name)
+        services.recordingCoordinator.start()
+        when (mode) {
+            RecorderLaunchMode.INSTANT ->
+                ScreenRecordingService.start(
+                    this,
+                    consent,
+                    microphone,
+                    camera = camera,
+                    overlay = overlay,
+                    folderId = null,
+                    quality = defaults.quality,
+                    framesPerSecond = defaults.framesPerSecond,
+                    countdownSeconds = defaults.countdownSeconds,
+                )
+            RecorderLaunchMode.STUDIO ->
+                StudioRecordingService.start(
+                    this,
+                    consent,
+                    camera,
+                    microphone,
+                    statusBar(),
+                    overlay = overlay,
+                    quality = defaults.quality,
+                    framesPerSecond = defaults.framesPerSecond,
+                    countdownSeconds = defaults.countdownSeconds,
+                )
+            RecorderLaunchMode.SCREENSHOT ->
+                ScreenshotService.start(
+                    this,
+                    consent,
+                    maxOf(defaults.countdownSeconds, SHORTEST_SCREENSHOT_DELAY),
+                    statusBar(),
+                )
+        }
+    }
+
+    private fun statusBar() =
+        AppStatusBar(
+            ViewCompat.getRootWindowInsets(window.decorView)
+                ?.getInsets(WindowInsetsCompat.Type.statusBars())
+                ?.top ?: 0,
+            ScreenInsetsProbe.isTurned(
+                ContextCompat.getDisplayOrDefault(this).rotation.takeIf { it >= 0 }
+                    ?: Surface.ROTATION_0
+            ),
+        )
+
+    private fun openCap(mode: RecorderLaunchMode, start: Boolean) {
+        val token = if (start) services.recorderSurfaces.prepareStart(mode) else null
         startActivity(
             Intent(
                     Intent.ACTION_VIEW,
-                    DeepLink.recorderUrl(mode, start = true).toUri(),
+                    DeepLink.recorderUrl(mode, start).toUri(),
                     this,
                     MainActivity::class.java,
                 )

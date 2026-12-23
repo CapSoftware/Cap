@@ -464,6 +464,7 @@ internal fun RecorderControls(
                         "resume",
                         stringResource(R.string.studio_panel_resume),
                         CapIcons.Studio,
+                        tag = "studio-resume",
                     ) {
                         studio.onResume(id)
                     }
