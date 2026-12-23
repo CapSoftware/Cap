@@ -312,12 +312,12 @@ class SettingsTest {
         compose
             .onNode(
                 hasText(
-                    "This asks Cap to permanently delete richie@cap.so. You'll be signed out on this phone."
+                    "Cap will permanently delete richie@cap.so, and you'll be signed out on this phone."
                 )
             )
             .assertIsDisplayed()
         row("Request deletion").assertIsEnabled()
-        row("Keep account").performClick()
+        row("Cancel").performClick()
         compose.onNode(hasText("Delete your Cap account?")).assertDoesNotExist()
         field.assertIsNotFocused()
         request.scrollToAndClick()
