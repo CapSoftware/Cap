@@ -11,7 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -288,7 +287,7 @@ private fun StudioSession(
                 screen = { modifier ->
                     Box(modifier) {
                         PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
-                        PausedStill(covered.shown.takeUnless { model.isPlaying })
+                        PausedStill(covered.shown)
                     }
                 },
                 camera =
@@ -303,7 +302,7 @@ private fun StudioSession(
                                     modifier = Modifier.requiredSize(width.dp, (width / aspect).dp),
                                     surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
                                 )
-                                PausedStill(frames.cameraFrame.takeUnless { model.isPlaying })
+                                PausedStill(frames.cameraFrame)
                             }
                         }
                     },

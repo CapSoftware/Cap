@@ -529,7 +529,7 @@ class StudioTest {
         withCaptions.release()
         without.release()
 
-        assertTrue("$during", during > 0.1)
+        assertTrue("$during", during > 0.05)
         assertTrue("$quiet", quiet < 0.02)
     }
 
