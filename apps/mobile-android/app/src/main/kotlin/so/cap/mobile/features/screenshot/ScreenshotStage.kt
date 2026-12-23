@@ -1,7 +1,10 @@
 package so.cap.mobile.features.screenshot
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -189,8 +192,14 @@ fun ScreenshotStage(
         ) {
             drawShot(viewport, around) { with(around) { drawAbove(model.active) } }
         }
-        if (cropping) CropOverlay(model, viewport)
-        else {
+        AnimatedVisibility(
+            cropping,
+            enter = fadeIn(CapMotion.fade()),
+            exit = fadeOut(CapMotion.fade()),
+        ) {
+            CropOverlay(model, viewport)
+        }
+        if (!cropping) {
             PictureEdge(viewport) { around.content }
             SelectionOverlay(model, viewport)
         }

@@ -1,10 +1,12 @@
 package so.cap.mobile.features.screenshot
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -304,11 +306,18 @@ private fun Dock(model: ScreenshotEditorModel, images: ScreenshotImages) {
         Arrangement.spacedBy(2.dp),
         Alignment.CenterHorizontally,
     ) {
-        Box(
-            Modifier.widthIn(max = 640.dp)
-                .animateContentSize(CapMotion.smooth(), Alignment.BottomCenter)
-        ) {
-            when (model.tool) {
+        AnimatedContent(
+            model.tool.takeIf { it.kinds.isEmpty() },
+            Modifier.widthIn(max = 640.dp),
+            transitionSpec = {
+                fadeIn(CapMotion.fade()) togetherWith
+                    fadeOut(CapMotion.fade()) using
+                    SizeTransform(clip = true) { _, _ -> CapMotion.smooth() }
+            },
+            contentAlignment = Alignment.BottomCenter,
+            label = "panel",
+        ) { tool ->
+            when (tool) {
                 Tool.CROP -> CropPanel(model)
                 Tool.FRAME -> FramePanel(model, images)
                 else -> OptionLine(model)
