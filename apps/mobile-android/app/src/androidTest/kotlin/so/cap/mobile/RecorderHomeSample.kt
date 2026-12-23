@@ -140,7 +140,8 @@ internal class RecorderHomeSample {
                         tag = "recorder-pause",
                     ) {},
             choices =
-                if (mode == CaptureMode.SCREENSHOT) screenshotChoices {}
+                if (mode == CaptureMode.SCREENSHOT)
+                    screenshotChoices(wholePage = true, onWholePage = {}, onImport = {})
                 else if (phase == RecorderVisualPhase.After) afterChoices
                 else if (!idle && !live) RecorderChoices("starting", emptyList())
                 else

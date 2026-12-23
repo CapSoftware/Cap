@@ -2,6 +2,7 @@ package so.cap.mobile.features.sharein
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -34,7 +35,10 @@ class ShareInActivity : ComponentActivity() {
                     val message =
                         if (count == 1) getString(R.string.share_in_done)
                         else resources.getQuantityString(R.plurals.share_in_done_many, count, count)
-                    Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+                    // Android 13 and later show what was copied, in the same place.
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+                    }
                 },
             )
         }

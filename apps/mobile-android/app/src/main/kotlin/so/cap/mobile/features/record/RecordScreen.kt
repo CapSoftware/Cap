@@ -470,6 +470,7 @@ internal fun RecordScreen(
         model.setDisplayRotation(ContextCompat.getDisplayOrDefault(context).rotation * 90)
     }
     val activity = LocalActivity.current
+    var wholePage by rememberSaveable { mutableStateOf(false) }
     val screenshot by ScreenshotService.current.collectAsState()
     val screenshotConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
@@ -479,6 +480,7 @@ internal fun RecordScreen(
                     granted,
                     maxOf(delaySeconds, SHORTEST_SCREENSHOT_DELAY),
                     statusBar(),
+                    wholePage,
                 )
                 activity?.moveTaskToBack(true)
             }
@@ -767,6 +769,8 @@ internal fun RecordScreen(
                 screenshot =
                     ScreenshotControls(
                         busy = importing || screenshot != ScreenshotState.Idle,
+                        wholePage = wholePage,
+                        onWholePage = { wholePage = it },
                         onCapture = { screenshotConsent.launch(Unit) },
                         onImport = {
                             screenshotPicker.launch(
@@ -779,11 +783,12 @@ internal fun RecordScreen(
                 overlay =
                     OverlayControls(
                         screenCamera = screenCamera && cameraGranted,
-                        overlayOff = !overlayGranted,
+                        overlayOff = !overlayGranted && firstRun.hasRecorded(),
                         onToggleScreenCamera = toggleScreenCamera,
                         onTurnOnOverlay = { askForOverlay(null) },
                     ),
                 capture = capture,
+                firstRun = firstRun,
                 permissions = permissions,
                 askForCamera = askForCamera,
                 refreshPermissions = refreshPermissions,

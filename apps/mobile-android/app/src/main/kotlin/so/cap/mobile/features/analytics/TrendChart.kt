@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -19,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
@@ -28,6 +30,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -49,12 +52,15 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import so.cap.kit.AnalyticsRange
 import so.cap.kit.CapFormat
+import so.cap.kit.TrendAxis
 import so.cap.kit.TrendLabels
 import so.cap.kit.nearestIndex
 import so.cap.mobile.designsystem.CapColors
@@ -66,14 +72,16 @@ import so.cap.mobile.designsystem.monospacedDigit
 
 internal class TrendFrame(
     val scene: TrendScene,
-    val top: TextLayoutResult?,
-    val middle: TextLayoutResult?,
     val dates: List<TextLayoutResult>,
-    val dateStarts: List<Float>,
-    val labelled: Set<Int>,
+    val labelled: List<Int>,
     val gutter: Float,
     val footer: Float,
-)
+) {
+    val scale: Int? = scene.axis.top.takeIf { scene.trend.largest > 0 }
+
+    fun hasTimesOf(other: TrendFrame): Boolean =
+        scene.range == other.scene.range && scene.times.contentEquals(other.scene.times)
+}
 
 internal enum class HandCue {
     Step,
@@ -97,6 +105,9 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     var zoom by mutableFloatStateOf(1f)
         private set
 
+    var breath by mutableFloatStateOf(1f)
+        private set
+
     var frame: TrendFrame? = null
         private set
 
@@ -106,19 +117,38 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     private var isPinned = false
     private var morph: Job? = null
     private var settling: Job? = null
-    private var travel: Job? = null
+    private var scaleBefore = 0
+    private var finishedBefore = 0.0
+
+    val settled: Float
+        get() = progress.coerceIn(0f, 1f)
+
+    // Moves on the line's own clock, always as a whole number.
+    val scale: Int?
+        get() = frame?.scale?.let { (scaleBefore + (it - scaleBefore) * settled).roundToInt() }
+
+    val finished: Double
+        get() =
+            frame?.scene?.let { finishedBefore + (it.finished - finishedBefore) * settled } ?: 0.0
 
     fun show(next: TrendFrame) {
-        if (next === frame) return
-        val isSameScene = next.scene === frame?.scene
-        previous = frame.takeUnless { isSameScene }
-        frame = next
-        if (isSameScene) return
+        val last = frame
+        if (next === last) return
+        if (next.scene === last?.scene) {
+            frame = next
+            previous = null
+            return
+        }
         release()
+        scaleBefore = scale ?: next.scale ?: 0
+        finishedBefore = if (last == null) next.scene.finished else finished
+        previous = last
+        frame = next
         shape.retarget(next.scene)
-        progress = 0f
         morph?.cancel()
         settling?.cancel()
+        if (last == null) return
+        progress = 0f
         morph = scope.launch {
             val pinched = zoom
             animate(0f, 1f, animationSpec = CapMotion.smooth()) { value, _ ->
@@ -130,31 +160,30 @@ internal class TrendChartState(private val scope: CoroutineScope) {
         }
     }
 
-    // The hand stays under the finger, so it never points at one day while the number says
-    // another. Each point draws it in, which is what makes a step feel like one.
+    suspend fun breathe(isWaiting: Boolean) {
+        if (!isWaiting) {
+            if (breath < 1f)
+                animate(breath, 1f, 0f, CapMotion.fade()) { value, _ -> breath = value }
+            return
+        }
+        delay(QUICK_MILLIS)
+        if (currentCoroutineContext()[MotionDurationScale]?.scaleFactor == 0f) return
+        animate(1f, CapMotion.SHIMMER_DIM_ALPHA, 0f, CapMotion.shimmer) { value, _ ->
+            breath = value
+        }
+    }
+
+    // The hand stands on a day, never between two, so it, the dot and the number always say
+    // the same thing. Each day keeps its grip until the finger is clearly past it.
     fun follow(position: Float): Boolean {
         val positions = frame?.scene?.positions ?: return false
-        val index = nearestIndex(positions, position)
-        if (index < 0) return false
-        travel?.cancel()
-        hand = drawnIn(position, index, positions)
-        return arrive(index)
+        return hold(gripped(position, held, positions))
     }
 
     fun hold(index: Int): Boolean {
-        val target = frame?.scene?.positions?.getOrNull(index) ?: return false
-        if (index == held) return false
-        travel?.cancel()
-        if (held < 0) hand = target
-        else
-            travel = scope.launch {
-                animate(hand, target, 0f, CapMotion.snappy()) { value, _ -> hand = value }
-            }
-        return arrive(index)
-    }
-
-    private fun arrive(index: Int): Boolean {
-        if (index == held) return false
+        val scene = frame?.scene ?: return false
+        if (scene.isAwaited || index == held || index !in scene.positions.indices) return false
+        hand = scene.positions[index]
         if (held < 0) scope.launch { presence.animateTo(1f, CapMotion.snappy()) }
         held = index
         return true
@@ -191,16 +220,17 @@ internal class TrendChartState(private val scope: CoroutineScope) {
 
     private companion object {
         const val PINCH_GIVE = 0.45f
+        const val QUICK_MILLIS = 300L
     }
 }
 
-internal fun drawnIn(position: Float, index: Int, positions: FloatArray): Float {
-    val point = positions[index]
-    val neighbour =
-        positions.getOrNull(if (position < point) index - 1 else index + 1) ?: return point
-    val step = abs(neighbour - point)
-    val away = (position - point) / step
-    return point + step * away * (2 * away).pow(4)
+private const val GRIP = 0.58f
+
+internal fun gripped(position: Float, held: Int, positions: FloatArray): Int {
+    val nearest = nearestIndex(positions, position)
+    if (held !in positions.indices || abs(nearest - held) != 1) return nearest
+    val step = abs(positions[nearest] - positions[held])
+    return if (abs(position - positions[held]) < step * GRIP) held else nearest
 }
 
 @Composable
@@ -219,6 +249,8 @@ internal fun TrendChart(
     onCue: (HandCue) -> Unit,
     onZoom: (Int) -> Boolean,
     modifier: Modifier = Modifier,
+    scales: List<TrendAxis> = listOf(scene.axis),
+    isWaiting: Boolean = false,
 ) {
     val colors = CapTheme.colors
     val cue by rememberUpdatedState(onCue)
@@ -227,6 +259,7 @@ internal fun TrendChart(
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val style = CapType.label.monospacedDigit().copy(color = colors.onCanvasSecondary)
     val points = scene.trend.points
+    LaunchedEffect(state, isWaiting) { state.breathe(isWaiting) }
     BoxWithConstraints(
         modifier
             .semantics {
@@ -247,7 +280,7 @@ internal fun TrendChart(
                             )
                             .filter { it.isNotEmpty() }
                             .joinToString(". ")
-                if (points.size > 1) {
+                if (points.size > 1 && !scene.isAwaited) {
                     progressBarRangeInfo =
                         ProgressBarRangeInfo(
                             (if (state.held < 0) points.lastIndex else state.held).toFloat(),
@@ -277,14 +310,13 @@ internal fun TrendChart(
     ) {
         val width = constraints.maxWidth.toFloat()
         val frame =
-            remember(scene, width, density, style, format) {
+            remember(scene, scales, width, density, style, format) {
                 fun measure(text: String) = measurer.measure(text, style, maxLines = 1)
                 with(density) {
-                    val hasScale = scene.trend.largest > 0
-                    val top = if (hasScale) measure(CapFormat.count(scene.axis.top)) else null
-                    val middle = if (hasScale) measure(CapFormat.count(scene.axis.middle)) else null
                     val gutter =
-                        maxOf(top?.size?.width ?: 0, middle?.size?.width ?: 0) + 10.dp.toPx()
+                        scales
+                            .flatMap { listOf(it.top, it.middle) }
+                            .maxOf { measure(CapFormat.count(it)).size.width } + 10.dp.toPx()
                     val left = Inset.toPx()
                     val plot = width - left * 2 - gutter
                     val texts = points.map { format.axis(scene.trend, scene.range, it) }
@@ -293,33 +325,28 @@ internal fun TrendChart(
                         sizes[index] ?: measure(texts[index]).also { sizes[index] = it }
                     val shown =
                         TrendLabels.fitting(
-                            TrendLabels.candidates(scene.trend, scene.range, format.zone),
+                            if (scene.isAwaited && scene.range == AnalyticsRange.LIFETIME) {
+                                emptyList()
+                            } else TrendLabels.candidates(scene.trend, scene.range, format.zone),
                             positions = { left + plot * scene.positions[it] },
                             widths = { date(it).size.width.toFloat() },
-                            gap = 12.dp.toPx(),
+                            gap = DateGap.toPx(),
                             available = width,
                         )
                     TrendFrame(
                         scene = scene,
-                        top = top,
-                        middle = middle,
                         dates = shown.map(::date),
-                        dateStarts =
-                            shown.map {
-                                TrendLabels.place(
-                                    left + plot * scene.positions[it],
-                                    date(it).size.width.toFloat(),
-                                    width,
-                                )
-                            },
-                        labelled = shown.toSet(),
+                        labelled = shown,
                         gutter = gutter,
                         footer = Scale.toPx() + measure("0").size.height,
                     )
                 }
             }
         SideEffect { state.show(frame) }
-        val brushes = remember(density) { TrendInk(density) }
+        val brushes =
+            remember(density, style) {
+                TrendInk(density) { measurer.measure(CapFormat.count(it), style, maxLines = 1) }
+            }
         Canvas(
             Modifier.fillMaxSize().pointerInput(state) {
                 fun position(x: Float): Float {
@@ -351,6 +378,7 @@ internal fun TrendChart(
 private val Inset = 7.dp
 private val Scale = 20.dp
 private val HandHead = 26.dp
+private val DateGap = 12.dp
 private const val PINCH_IN = 1.4f
 private const val PINCH_OUT = 0.7f
 private const val HOLD_MILLIS = 160L
@@ -423,7 +451,8 @@ private suspend fun AwaitPointerEventScope.trackTouch(
     }
 }
 
-private class TrendInk(density: Density) {
+private class TrendInk(density: Density, private val measure: (Int) -> TextLayoutResult) {
+    private val counts = mutableMapOf<Int, TextLayoutResult>()
     val line = Path()
     val rest = Path()
     val stroke: Stroke
@@ -432,6 +461,11 @@ private class TrendInk(density: Density) {
     var drawnZoom = Float.NaN
     var drawnFrame: TrendFrame? = null
     var drawnSize = Size.Unspecified
+
+    fun count(value: Int): TextLayoutResult {
+        if (counts.size > 64) counts.clear()
+        return counts.getOrPut(value) { measure(value) }
+    }
 
     init {
         with(density) {
@@ -454,7 +488,7 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
     val zoom = state.zoom
     val frame = state.frame ?: return
     val previous = state.previous
-    val settled = progress.coerceIn(0f, 1f)
+    val settled = state.settled
     val oldGutter = previous?.gutter ?: frame.gutter
     val gutter = oldGutter + (frame.gutter - oldGutter) * settled
     val left = Inset.toPx()
@@ -479,10 +513,7 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
         ink.drawnSize = size
         ink.line.rewind()
         ink.rest.rewind()
-        val finished =
-            if (points.size > 1 && points.last().isUnfinished) {
-                shape.position(scene.times[points.lastIndex - 1])
-            } else 2f
+        val finished = shape.position(state.finished)
         var isDown = false
         var isResting = false
         for (index in 0 until TrendShape.SAMPLES) {
@@ -494,7 +525,7 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
             }
             val x = left + plot * position
             val y = bottom - height * value
-            if (!isResting && position > finished) {
+            if (!isResting && position > finished + 1e-3f) {
                 isResting = true
                 if (isDown) {
                     ink.line.lineTo(x, y)
@@ -507,51 +538,109 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
         }
     }
 
-    val fresh = if (previous == null) 1f else ((settled - 0.4f) / 0.6f).coerceIn(0f, 1f)
-    val stale = (1f - settled / 0.4f).coerceIn(0f, 1f)
+    val keepsTime = previous != null && frame.hasTimesOf(previous)
+    val fresh = if (previous == null || keepsTime) 1f else ((settled - HANDOVER) / HANDOVER).part()
+    val stale = if (previous == null || keepsTime) 0f else (1f - settled / HANDOVER).part()
     val right = size.width - gutter
     val hairline = 1.dp.toPx()
-    if (frame.top != null || previous?.top != null) {
-        val shown = if (frame.top != null) 1f else 1f - settled
-        drawLine(colors.hairline, Offset(0f, top), Offset(right, top), hairline, alpha = shown)
+    val scale = state.scale ?: previous?.scale
+    if (scale != null || scene.isAwaited || previous?.scene?.isAwaited == true) {
+        fun part(of: TrendFrame) = if (of.scale != null || of.scene.isAwaited) 1f else 0f
+        val shown = part(frame) + (part(previous ?: frame) - part(frame)) * (1f - settled)
         val centre = top + height / 2
-        drawLine(
-            colors.hairline,
-            Offset(0f, centre),
-            Offset(right, centre),
-            hairline,
-            alpha = shown,
-        )
-        drawScale(frame, top, centre, fresh)
-        if (previous != null) drawScale(previous, top, centre, stale)
+        for (y in listOf(top, centre)) {
+            drawLine(colors.hairline, Offset(0f, y), Offset(right, y), hairline, alpha = shown)
+        }
+        if (scale != null) {
+            val before = if (previous == null || previous.scale != null) 1f else 0f
+            val after = if (frame.scale != null) 1f else 0f
+            val alpha = before + (after - before) * settled
+            drawScale(ink.count(scale), top, alpha)
+            drawScale(ink.count(scale / 2), centre, alpha)
+        }
     }
 
     val ruler = bottom + 4.dp.toPx()
     drawLine(colors.hairline, Offset(0f, bottom), Offset(right, bottom), hairline)
-    if (previous != null) drawTicks(previous, shape, left, plot, ruler, 1f - settled, colors)
-    drawTicks(frame, shape, left, plot, ruler, if (previous == null) 1f else settled, colors)
-    drawDates(frame, fresh)
-    if (previous != null) drawDates(previous, stale)
+    if (previous != null && !keepsTime) {
+        drawTicks(previous, shape, left, plot, ruler, 1f - settled, colors)
+        drawDates(previous, shape, left, plot, stale)
+    }
+    drawTicks(
+        frame,
+        shape,
+        left,
+        plot,
+        ruler,
+        if (previous == null || keepsTime) 1f else settled,
+        colors,
+    )
+    drawDates(frame, shape, left, plot, fresh)
 
+    val awaited = if (scene.isAwaited) 1f else 0f
+    val wasAwaited = if ((previous ?: frame).scene.isAwaited) 1f else 0f
+    val waiting = wasAwaited + (awaited - wasAwaited) * settled
+    val tint = lerp(colors.action, colors.mutedControl, waiting)
+    val breath = state.breath
     val presence = state.presence.value
     val handX = left + plot * state.hand
     clipRect(left = left - 4.dp.toPx(), right = left + plot + 4.dp.toPx()) {
         if (presence > 0f) {
             clipRect(right = handX) {
-                drawPath(ink.line, colors.action, style = ink.stroke)
-                drawPath(ink.rest, colors.action, style = ink.dashed)
+                drawPath(ink.line, tint, style = ink.stroke)
+                drawPath(ink.rest, tint, style = ink.dashed)
             }
             clipRect(left = handX) {
-                val dim = 1f - 0.68f * presence.coerceIn(0f, 1f)
-                drawPath(ink.line, colors.action, alpha = dim, style = ink.stroke)
-                drawPath(ink.rest, colors.action, alpha = dim, style = ink.dashed)
+                val dim = dimmed(presence)
+                drawPath(ink.line, tint, alpha = dim, style = ink.stroke)
+                drawPath(ink.rest, tint, alpha = dim, style = ink.dashed)
             }
         } else {
-            drawPath(ink.line, colors.action, style = ink.stroke)
-            drawPath(ink.rest, colors.action, style = ink.dashed)
+            drawPath(ink.line, tint, alpha = breath, style = ink.stroke)
+            drawPath(ink.rest, tint, alpha = breath, style = ink.dashed)
         }
     }
 
+    if (previous != null && !keepsTime) {
+        drawPoints(previous, shape, left, plot, bottom, height, stale, handX, 0f, colors)
+    }
+    drawPoints(frame, shape, left, plot, bottom, height, fresh, handX, presence, colors)
+
+    if (presence > 0f) {
+        val value = scene.heights.getOrNull(state.held) ?: shape.heightAt(state.hand)
+        val y = bottom - height * if (value.isNaN()) 0f else value
+        val tip = ruler + 9.dp.toPx()
+        drawCapHand(
+            tip = Offset(handX, tip),
+            length = tip * (0.92f + 0.08f * presence),
+            color = colors.playhead.copy(alpha = presence.part()),
+        )
+        drawCircle(colors.canvas, 8.dp.toPx() * presence, Offset(handX, y))
+        drawCircle(colors.action, 5.5.dp.toPx() * presence, Offset(handX, y))
+    }
+}
+
+private const val HANDOVER = 0.3f
+
+private fun Float.part(): Float = coerceIn(0f, 1f)
+
+private fun dimmed(presence: Float): Float = 1f - 0.68f * presence.part()
+
+private fun DrawScope.drawPoints(
+    frame: TrendFrame,
+    shape: TrendShape,
+    left: Float,
+    plot: Float,
+    bottom: Float,
+    height: Float,
+    size: Float,
+    handX: Float,
+    presence: Float,
+    colors: CapColors,
+) {
+    val scene = frame.scene
+    val points = scene.trend.points
+    if (size <= 0f || scene.isAwaited) return
     val showsEvery = points.size <= 8 && scene.trend.largest > 0
     for (index in points.indices) {
         val isAlone = scene.isAlone(index)
@@ -561,47 +650,20 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
         if (x < left - 1f || x > left + plot + 1f) continue
         val drawn = if (isAlone) Float.NaN else shape.heightAt(position)
         val y = bottom - height * if (drawn.isNaN()) scene.heights[index] else drawn
-        val dim = if (presence > 0f && x > handX) 1f - 0.68f * presence.coerceIn(0f, 1f) else 1f
-        val radius = (if (isAlone) 5.dp else 3.5.dp).toPx() * fresh
-        if (isAlone) {
-            drawCircle(colors.action, radius, Offset(x, y), alpha = dim)
-        } else {
-            drawCircle(colors.canvas, radius + 1.5.dp.toPx() * fresh, Offset(x, y))
-            drawCircle(colors.action, radius, Offset(x, y), alpha = dim)
-        }
-    }
-
-    if (presence > 0f) {
-        val value = shape.heightAt(state.hand)
-        val held = if (value.isNaN()) 0f else value
-        val y = bottom - height * held
-        val tip = ruler + 9.dp.toPx()
-        drawCapHand(
-            tip = Offset(handX, tip),
-            length = tip * (0.92f + 0.08f * presence),
-            color = colors.playhead.copy(alpha = presence.coerceIn(0f, 1f)),
-        )
-        drawCircle(colors.canvas, 8.dp.toPx() * presence, Offset(handX, y))
-        drawCircle(colors.action, 5.5.dp.toPx() * presence, Offset(handX, y))
+        val dim = if (presence > 0f && x > handX) dimmed(presence) else 1f
+        val radius = (if (isAlone) 5.dp else 3.5.dp).toPx() * size
+        if (!isAlone) drawCircle(colors.canvas, radius + 1.5.dp.toPx() * size, Offset(x, y))
+        drawCircle(colors.action, radius, Offset(x, y), alpha = dim)
     }
 }
 
-private fun DrawScope.drawScale(frame: TrendFrame, top: Float, centre: Float, alpha: Float) {
+private fun DrawScope.drawScale(text: TextLayoutResult, y: Float, alpha: Float) {
     if (alpha <= 0f) return
-    frame.top?.let {
-        drawText(
-            it,
-            topLeft = Offset(size.width - it.size.width, top - it.size.height / 2f),
-            alpha = alpha,
-        )
-    }
-    frame.middle?.let {
-        drawText(
-            it,
-            topLeft = Offset(size.width - it.size.width, centre - it.size.height / 2f),
-            alpha = alpha,
-        )
-    }
+    drawText(
+        text,
+        topLeft = Offset(size.width - text.size.width, y - text.size.height / 2f),
+        alpha = alpha,
+    )
 }
 
 private fun DrawScope.drawTicks(
@@ -617,6 +679,7 @@ private fun DrawScope.drawTicks(
     val long = 9.dp.toPx()
     val width = 1.dp.toPx()
     val times = frame.scene.times
+    if (frame.scene.isAwaited && frame.scene.range == AnalyticsRange.LIFETIME) return
     val isCrowded = plot / times.size < 6.dp.toPx()
     for (index in times.indices) {
         val position = shape.position(times[index])
@@ -634,14 +697,39 @@ private fun DrawScope.drawTicks(
     }
 }
 
-private fun DrawScope.drawDates(frame: TrendFrame, alpha: Float) {
+// A date travels with its day. It shows once it has room and goes when its day leaves the chart.
+private fun DrawScope.drawDates(
+    frame: TrendFrame,
+    shape: TrendShape,
+    left: Float,
+    plot: Float,
+    alpha: Float,
+) {
     if (alpha <= 0f) return
-    for (index in frame.dates.indices) {
-        val text = frame.dates[index]
+    fun position(place: Int) = shape.position(frame.scene.times[frame.labelled[place]])
+    fun start(place: Int) =
+        TrendLabels.place(
+            left + plot * position(place),
+            frame.dates[place].size.width.toFloat(),
+            size.width,
+        )
+    var room = Float.POSITIVE_INFINITY
+    var end = Float.NEGATIVE_INFINITY
+    for (place in frame.dates.indices) {
+        if (position(place) !in -0.001f..1.001f) continue
+        room = minOf(room, start(place) - end)
+        end = start(place) + frame.dates[place].size.width
+    }
+    val clear = (room / DateGap.toPx() * 1.01f).part()
+    for (place in frame.dates.indices) {
+        val outside = maxOf(-position(place), position(place) - 1f, 0f)
+        val shown = alpha * clear * clear * (1f - outside * 12f).part()
+        if (shown <= 0f) continue
+        val text = frame.dates[place]
         drawText(
             text,
-            topLeft = Offset(frame.dateStarts[index], size.height - text.size.height),
-            alpha = alpha,
+            topLeft = Offset(start(place), size.height - text.size.height),
+            alpha = shown,
         )
     }
 }
