@@ -29,8 +29,8 @@ internal fun BoxScope.MarkerFaces(
     grow: State<Float>,
 ) {
     for (marker in markers) {
+        val author = marker.authors.firstOrNull() ?: continue
         key(marker.id) {
-            val author = marker.authors.firstOrNull() ?: return@key
             Box(
                 Modifier.align(Alignment.TopStart)
                     .offset {

@@ -100,7 +100,11 @@ internal fun spokenTime(time: Double): String {
 }
 
 /** Where people reacted, from 0 to 1 along the video, as heights from 0 to 1. */
-internal fun reactionLevels(comments: List<CapComment>, duration: Double, buckets: Int): FloatArray {
+internal fun reactionLevels(
+    comments: List<CapComment>,
+    duration: Double,
+    buckets: Int,
+): FloatArray {
     val levels = FloatArray(buckets)
     if (duration <= 0 || buckets == 0) return levels
     for (comment in comments) {
@@ -137,14 +141,22 @@ internal fun PlayerTimeline(
                 }
             Text(
                 CapFormat.timestamp(elapsed.toDouble()),
-                modifier = Modifier.padding(start = 16.dp).widthIn(min = 32.dp).clearAndSetSemantics {},
+                modifier =
+                    Modifier.padding(start = 16.dp).widthIn(min = 32.dp).clearAndSetSemantics {},
                 color = Color.White,
                 style = style,
             )
-            Track(player, chapters, comments, onMarker, Modifier.weight(1f).padding(horizontal = 12.dp))
+            Track(
+                player,
+                chapters,
+                comments,
+                onMarker,
+                Modifier.weight(1f).padding(horizontal = 12.dp),
+            )
             Text(
                 CapFormat.timestamp(player.duration ?: 0.0),
-                modifier = Modifier.padding(end = 16.dp).widthIn(min = 32.dp).clearAndSetSemantics {},
+                modifier =
+                    Modifier.padding(end = 16.dp).widthIn(min = 32.dp).clearAndSetSemantics {},
                 color = Color.White.copy(alpha = 0.72f),
                 style = style,
                 textAlign = TextAlign.End,
@@ -226,8 +238,7 @@ private fun Track(
                         val down = awaitFirstDown()
                         val total = player.duration ?: return@awaitEachGesture
                         if (total <= 0 || size.width <= 0) return@awaitEachGesture
-                        fun time(x: Float) =
-                            (x.toDouble() / size.width).coerceIn(0.0, 1.0) * total
+                        fun time(x: Float) = (x.toDouble() / size.width).coerceIn(0.0, 1.0) * total
                         if (!player.beginScrub()) return@awaitEachGesture
                         haptics.tick()
                         var moved = false
@@ -271,7 +282,15 @@ private fun Track(
                     }
                 }
                 .drawBehind {
-                    drawTrack(player, duration, stops, levels, markers, grow.value, colors.viewerFocus)
+                    drawTrack(
+                        player,
+                        duration,
+                        stops,
+                        levels,
+                        markers,
+                        grow.value,
+                        colors.viewerFocus,
+                    )
                     drawCapHand(
                         tip =
                             Offset(
@@ -279,7 +298,7 @@ private fun Track(
                                 trackY() + (9 + 2 * grow.value).dp.toPx(),
                             ),
                         length = (31 + 5 * grow.value).dp.toPx(),
-                        color = colors.time,
+                        color = colors.playhead,
                         headWidth = (11 + 2 * grow.value).dp,
                     )
                 }
@@ -431,4 +450,3 @@ private fun Modifier.timelineSemantics(
         }
     }
 }
-

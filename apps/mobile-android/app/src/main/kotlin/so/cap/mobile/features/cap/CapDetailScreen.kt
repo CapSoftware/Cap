@@ -8,6 +8,7 @@ import android.view.OrientationEventListener
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.background
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
@@ -378,7 +378,7 @@ private fun FullscreenEffect(viewer: ViewerState, player: CapPlayer?) {
     val turns = full && wide && window.width < window.height && activity.isPhoneSized()
     LaunchedEffect(viewer, full, floating) {
         viewer.fill(full || floating, animated = !floating && !turns)
-        if (full) player?.controls?.show()
+        if (full) player.controls.show()
     }
     if (player != null) TurnToFill(player, activity)
     BackHandler(enabled = full) { player?.isFullscreen = false }

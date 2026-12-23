@@ -53,8 +53,7 @@ internal data class ViewerGeometry(
 
     fun headerHeight(shrunk: Float): Float = openHeight - range * shrunk
 
-    fun openPicture(): Rect =
-        fitted(aspect, stageWidth, stageHeight).translate(0f, stageTop)
+    fun openPicture(): Rect = fitted(aspect, stageWidth, stageHeight).translate(0f, stageTop)
 
     fun stripPicture(rightToLeft: Boolean): Rect {
         val box = fitted(aspect, stripPictureWidth, stripPictureHeight)

@@ -73,8 +73,7 @@ internal fun Stage(
             val raised = player.controls.visible && !player.isScrubbing
             val lift =
                 when {
-                    viewer.isFull && (raised || player.isScrubbing) ->
-                        ViewerSizes.timeline + 72.dp
+                    viewer.isFull && (raised || player.isScrubbing) -> ViewerSizes.timeline + 72.dp
                     raised -> 52.dp
                     else -> 0.dp
                 }
@@ -82,16 +81,18 @@ internal fun Stage(
         }
         if (!viewer.isStrip) BurstLayer(model, ratio)
         Box(
-            Modifier.fillMaxSize().clearAndSetSemantics {}.stageGestures(
-                player,
-                viewer,
-                touch,
-                pull,
-                aspect,
-                canPull,
-            ) {
-                player?.controls?.toggle()
-            }
+            Modifier.fillMaxSize()
+                .clearAndSetSemantics {}
+                .stageGestures(
+                    player,
+                    viewer,
+                    touch,
+                    pull,
+                    aspect,
+                    canPull,
+                ) {
+                    player?.controls?.toggle()
+                }
         )
         if (player == null) {
             StageStatus(model, detail, poster.failed)

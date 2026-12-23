@@ -60,7 +60,8 @@ internal fun CaptionOverlay(
         caption?.let { last[0] = it }
         AnimatedVisibility(
             visible = caption != null,
-            modifier = Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -gap.roundToPx()) },
+            modifier =
+                Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -gap.roundToPx()) },
             enter = fadeIn(CapMotion.fade()),
             exit = fadeOut(CapMotion.fade()),
         ) {

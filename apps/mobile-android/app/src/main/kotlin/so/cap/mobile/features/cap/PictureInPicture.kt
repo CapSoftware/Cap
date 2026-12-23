@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 
 class PictureInPicture(private val activity: ComponentActivity) {
     val isSupported: Boolean =
@@ -136,13 +137,13 @@ class PictureInPicture(private val activity: ComponentActivity) {
 
     private fun actions(player: CapPlayer): List<RemoteAction> =
         listOf(
-            button(BACK, R.drawable.ic_replay_10, R.string.player_back),
+            button(BACK, CapIcons.Back10, R.string.player_back),
             when {
-                player.hasEnded -> button(TOGGLE, R.drawable.ic_replay, R.string.player_replay)
-                player.wantsToPlay -> button(TOGGLE, R.drawable.ic_pause, R.string.player_pause)
-                else -> button(TOGGLE, R.drawable.ic_play_arrow, R.string.player_play)
+                player.hasEnded -> button(TOGGLE, CapIcons.Replay, R.string.player_replay)
+                player.wantsToPlay -> button(TOGGLE, CapIcons.Pause, R.string.player_pause)
+                else -> button(TOGGLE, CapIcons.Play, R.string.player_play)
             },
-            button(FORWARD, R.drawable.ic_forward_10, R.string.player_forward),
+            button(FORWARD, CapIcons.Forward10, R.string.player_forward),
         )
 
     private fun button(

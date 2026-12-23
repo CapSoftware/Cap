@@ -79,7 +79,7 @@ class CapManagementTest {
     private val toast
         get() = session.toasts.current.value?.message
 
-    private val CapDetailModel.cap
+    private val CapDetailModel.shown
         get() = checkNotNull(detail).cap
 
     private fun withLink(cap: String, access: String, restricted: Boolean) =
@@ -93,7 +93,7 @@ class CapManagementTest {
 
         val change = checkNotNull(model.management.setPublic(false))
         held.arrived.await()
-        assertFalse(model.cap.isPublic)
+        assertFalse(model.shown.isPublic)
         assertTrue(model.management.updatingSharing)
 
         held.release.complete(Unit)
@@ -102,7 +102,7 @@ class CapManagementTest {
             """{"public":false}""",
             sent("PATCH", "/api/mobile/caps/cap_a/sharing").single().body,
         )
-        assertEquals("Cap cap_a", model.cap.title)
+        assertEquals("Cap cap_a", model.shown.title)
         assertFalse(model.management.updatingSharing)
         assertEquals("Only you and your team can view", toast)
     }
@@ -116,7 +116,7 @@ class CapManagementTest {
 
         model.management.setPublic(true)?.join()
 
-        assertTrue(model.cap.isPublic)
+        assertTrue(model.shown.isPublic)
         assertEquals("Anyone with the link can view", toast)
     }
 
@@ -135,12 +135,12 @@ class CapManagementTest {
         val change = checkNotNull(model.management.setPublic(false))
         held.arrived.await()
         checkNotNull(model.management.rename("Renamed")).join()
-        assertEquals("Renamed", model.cap.title)
+        assertEquals("Renamed", model.shown.title)
 
         held.release.complete(Unit)
         change.join()
-        assertEquals("Renamed", model.cap.title)
-        assertTrue(model.cap.isPublic)
+        assertEquals("Renamed", model.shown.title)
+        assertTrue(model.shown.isPublic)
     }
 
     @Test
@@ -250,7 +250,7 @@ class CapManagementTest {
         detailChange.join()
         libraryChange.join()
 
-        assertTrue(model.cap.isPublic)
+        assertTrue(model.shown.isPublic)
         assertTrue(library.caps.single().isPublic)
     }
 
@@ -277,7 +277,7 @@ class CapManagementTest {
         held.release.complete(Unit)
         refresh.join()
 
-        assertEquals("Roadmap", model.cap.title)
+        assertEquals("Roadmap", model.shown.title)
         assertEquals("Roadmap", library.caps.single().title)
     }
 
@@ -310,8 +310,8 @@ class CapManagementTest {
         held.release.complete(Unit)
         refresh.join()
 
-        assertEquals("Roadmap", model.cap.title)
-        assertFalse(model.cap.isProcessing)
+        assertEquals("Roadmap", model.shown.title)
+        assertFalse(model.shown.isProcessing)
         assertEquals("Roadmap", library.caps.single().title)
         assertFalse(library.caps.single().isProcessing)
     }
@@ -342,7 +342,7 @@ class CapManagementTest {
         held.release.complete(Unit)
         refresh.join()
 
-        assertEquals("Roadmap", model.cap.title)
+        assertEquals("Roadmap", model.shown.title)
         assertEquals("Roadmap", library.caps.single().title)
         assertFalse(library.caps.single().isPublic)
     }
@@ -367,8 +367,8 @@ class CapManagementTest {
         held.release.complete(Unit)
         sharing.join()
 
-        assertEquals("Roadmap", model.cap.title)
-        assertFalse(model.cap.isPublic)
+        assertEquals("Roadmap", model.shown.title)
+        assertFalse(model.shown.isPublic)
         assertEquals(listOf("Roadmap"), library.caps.map { it.title })
         assertFalse(library.caps.single().isPublic)
     }
@@ -393,8 +393,8 @@ class CapManagementTest {
         held.release.complete(Unit)
         renaming.join()
 
-        assertEquals("Roadmap", model.cap.title)
-        assertFalse(model.cap.isPublic)
+        assertEquals("Roadmap", model.shown.title)
+        assertFalse(model.shown.isPublic)
         assertEquals(listOf("Roadmap"), library.caps.map { it.title })
         assertFalse(library.caps.single().isPublic)
     }
@@ -405,7 +405,7 @@ class CapManagementTest {
 
         model.management.setPublic(false)?.join()
 
-        assertTrue(model.cap.isPublic)
+        assertTrue(model.shown.isPublic)
         assertEquals(CapApiError.Server(500).description, toast)
     }
 
@@ -506,7 +506,7 @@ class CapManagementTest {
             """{"public":true,"linkAccess":"restricted"}""",
             sent("PATCH", "/api/mobile/caps/cap_a/sharing").single().body,
         )
-        assertEquals(LinkAccess.RESTRICTED, model.cap.linkAccess)
+        assertEquals(LinkAccess.RESTRICTED, model.shown.linkAccess)
         assertEquals("Only your organization's emails can view", toast)
     }
 
@@ -535,7 +535,7 @@ class CapManagementTest {
             listOf("""{"public":true}""", """{"public":true,"linkAccess":"restricted"}"""),
             sent("PATCH", "/api/mobile/caps/cap_a/sharing").map { it.body },
         )
-        assertEquals(LinkAccess.RESTRICTED, model.cap.linkAccess)
+        assertEquals(LinkAccess.RESTRICTED, model.shown.linkAccess)
         assertEquals("Only your organization's emails can view", toast)
     }
 
@@ -565,7 +565,7 @@ class CapManagementTest {
             ),
             sent("PATCH", "/api/mobile/caps/cap_a/sharing").map { it.body },
         )
-        assertFalse(model.cap.isPublic)
+        assertFalse(model.shown.isPublic)
     }
 
     @Test
@@ -590,7 +590,7 @@ class CapManagementTest {
 
         model.management.setAudience(isPublic = true, LinkAccess.ANYONE)?.join()
 
-        assertTrue(model.cap.isPublic)
+        assertTrue(model.shown.isPublic)
     }
 
     @Test
@@ -606,7 +606,7 @@ class CapManagementTest {
 
         model.management.setLinkAccess(LinkAccess.ANYONE)?.join()
 
-        assertEquals(LinkAccess.ANYONE, model.cap.linkAccess)
+        assertEquals(LinkAccess.ANYONE, model.shown.linkAccess)
         assertEquals("Anyone with the link can view", toast)
     }
 
@@ -619,7 +619,7 @@ class CapManagementTest {
 
         model.management.setLinkAccess(LinkAccess.RESTRICTED)?.join()
 
-        assertEquals(LinkAccess.ANYONE, model.cap.linkAccess)
+        assertEquals(LinkAccess.ANYONE, model.shown.linkAccess)
         assertEquals(CapApiError.Conflict.description, toast)
     }
 
@@ -648,7 +648,7 @@ class CapManagementTest {
             """{"title":"${long.take(255)}"}""",
             sent("PATCH", "/api/mobile/caps/cap_a/title").single().body,
         )
-        assertEquals(long.take(255), model.cap.title)
+        assertEquals(long.take(255), model.shown.title)
         assertEquals("Title updated", toast)
     }
 
@@ -670,7 +670,7 @@ class CapManagementTest {
 
         model.management.rename("Roadmap")?.join()
 
-        assertEquals("Walkthrough", model.cap.title)
+        assertEquals("Walkthrough", model.shown.title)
         assertEquals(CapApiError.Server(500).description, toast)
     }
 
@@ -690,7 +690,7 @@ class CapManagementTest {
             """{"password":"letmein"}""",
             sent("PATCH", "/api/mobile/caps/cap_a/password").single().body,
         )
-        assertTrue(model.cap.isProtected)
+        assertTrue(model.shown.isProtected)
         assertEquals("Password set", toast)
         assertTrue(model.management.passwordSaved)
     }
@@ -709,7 +709,7 @@ class CapManagementTest {
             """{"password":null}""",
             sent("PATCH", "/api/mobile/caps/cap_a/password").single().body,
         )
-        assertFalse(model.cap.isProtected)
+        assertFalse(model.shown.isProtected)
         assertEquals("Password removed", toast)
     }
 
@@ -753,7 +753,7 @@ class CapManagementTest {
         val saved = checkNotNull(model.management.setPassword("letmein")).await()
 
         assertFalse(saved)
-        assertFalse(model.cap.isProtected)
+        assertFalse(model.shown.isProtected)
         assertEquals(CapApiError.BadRequest.description, toast)
         assertFalse(model.management.passwordSaved)
     }

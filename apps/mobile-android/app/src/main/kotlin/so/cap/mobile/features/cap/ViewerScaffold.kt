@@ -113,13 +113,9 @@ internal fun ViewerScaffold(
         val talk = slots[0].one().measure(Constraints.fixed(width - feedLeft, feedHeight))
         val headerWidth = geometry.stageWidth.roundToInt()
         val header =
-            slots[2].one().measure(
-                Constraints.fixed(headerWidth, geometry.openHeight.roundToInt())
-            )
+            slots[2].one().measure(Constraints.fixed(headerWidth, geometry.openHeight.roundToInt()))
         val barRow =
-            slots[3].one().measure(
-                Constraints.fixed(headerWidth, ViewerSizes.bar.roundToPx())
-            )
+            slots[3].one().measure(Constraints.fixed(headerWidth, ViewerSizes.bar.roundToPx()))
         val stripRow =
             slots[4].one().measure(Constraints.fixed(headerWidth, ViewerSizes.strip.roundToPx()))
         val full = viewer.isFull
@@ -135,26 +131,22 @@ internal fun ViewerScaffold(
                         bars.getRight(this, LayoutDirection.Ltr),
                     )
             } else 0
-        val fullBottom =
-            max(bars.getBottom(this), ViewerSizes.fullTimelineInset.roundToPx() / 2)
+        val fullBottom = max(bars.getBottom(this), ViewerSizes.fullTimelineInset.roundToPx() / 2)
         val track =
-            slots[7].one().measure(
-                Constraints.fixedWidth((stageWidth - inset * 2).coerceAtLeast(0))
-            )
-        val own =
-            ViewerGeometry.fitted(ratio, stageWidth.toFloat(), stageHeight.toFloat())
+            slots[7]
+                .one()
+                .measure(Constraints.fixedWidth((stageWidth - inset * 2).coerceAtLeast(0)))
+        val own = ViewerGeometry.fitted(ratio, stageWidth.toFloat(), stageHeight.toFloat())
         val open = geometry.openPicture()
         val small = geometry.stripPicture(layoutDirection == LayoutDirection.Rtl)
-        val whole =
-            ViewerGeometry.fitted(ratio, window.width.toFloat(), window.height.toFloat())
+        val whole = ViewerGeometry.fitted(ratio, window.width.toFloat(), window.height.toFloat())
         layout(width, height) {
             val headerBottom = geometry.headerHeight(viewer.shrunk).roundToInt()
             talk.placeRelative(feedLeft, if (geometry.isBeside) feedTop else headerBottom)
             field.placeRelative(feedLeft, height - covered - field.height)
             header.placeRelative(0, headerBottom - header.height)
             barRow.placeRelativeWithLayer(0, top) {
-                translationY =
-                    (ViewerSizes.strip - ViewerSizes.bar).toPx() / 2f * viewer.shrunk
+                translationY = (ViewerSizes.strip - ViewerSizes.bar).toPx() / 2f * viewer.shrunk
                 alpha = (1f - viewer.fullness * 4f).coerceIn(0f, 1f)
             }
             if (viewer.showsStrip) {
@@ -175,9 +167,7 @@ internal fun ViewerScaffold(
             }
             val timelineTop =
                 if (full) {
-                    window.height -
-                        track.height -
-                        fullBottom
+                    window.height - track.height - fullBottom
                 } else if (geometry.isBeside) {
                     (geometry.stageTop + geometry.stageHeight).roundToInt()
                 } else {
@@ -187,7 +177,8 @@ internal fun ViewerScaffold(
                 if (full) {
                     translationX = shift.x
                     translationY = shift.y
-                    alpha = viewer.controlsAlpha * ((viewer.fullness - 0.7f) / 0.3f).coerceIn(0f, 1f)
+                    alpha =
+                        viewer.controlsAlpha * ((viewer.fullness - 0.7f) / 0.3f).coerceIn(0f, 1f)
                 } else {
                     alpha =
                         (1f - viewer.shrunk * 4f).coerceIn(0f, 1f) *

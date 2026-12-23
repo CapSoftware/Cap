@@ -28,7 +28,12 @@ import so.cap.kit.SkipTaps
 import so.cap.mobile.designsystem.CapHaptics
 import so.cap.mobile.designsystem.rememberCapHaptics
 
-internal data class SkipFeedback(val forward: Boolean, val seconds: Int, val at: Offset, val id: Long)
+internal data class SkipFeedback(
+    val forward: Boolean,
+    val seconds: Int,
+    val at: Offset,
+    val id: Long,
+)
 
 internal class StageTouch {
     var skip: SkipFeedback? by mutableStateOf(null)

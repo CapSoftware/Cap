@@ -146,9 +146,27 @@ private fun StageMessage(
 }
 
 @Composable
+internal fun StageNotice(@DrawableRes icon: Int, text: String) {
+    Column(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).padding(24.dp).semantics(
+            mergeDescendants = true
+        ) {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = Color.White)
+        Text(text, color = Color.White, style = CapType.control, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
 private fun UploadStatus(upload: UploadProgress) {
     val done by
-        animateFloatAsState(upload.fractionCompleted.toFloat(), CapMotion.gentle(), label = "upload")
+        animateFloatAsState(
+            upload.fractionCompleted.toFloat(),
+            CapMotion.gentle(),
+            label = "upload",
+        )
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f))) {
         Column(
             Modifier.align(Alignment.Center).padding(horizontal = 28.dp),

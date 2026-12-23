@@ -13,8 +13,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -162,8 +162,8 @@ internal fun PlayerOverlay(
         )
     LaunchedEffect(viewer, player) {
         snapshotFlow {
-                if (player.isScrubbing || player.hasEnded) 1f else alpha
-            }
+            if (player.isScrubbing || player.hasEnded) 1f else alpha
+        }
             .collect { viewer.controlsAlpha = it }
     }
     var options by remember { mutableStateOf(false) }
@@ -339,6 +339,7 @@ private fun SpeedChip(player: CapPlayer, enabled: Boolean, onMore: () -> Unit) {
 private fun PlaybackOptions(player: CapPlayer, hasCaptions: Boolean, onDismiss: () -> Unit) {
     val pictureInPicture = LocalPictureInPicture.current
     CapSheet(onDismiss = onDismiss, title = stringResource(R.string.player_options)) {
+        val sheet = this
         Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OptionTitle(stringResource(R.string.player_speed))
@@ -375,7 +376,7 @@ private fun PlaybackOptions(player: CapPlayer, hasCaptions: Boolean, onDismiss: 
                         CapListRow(
                             title = stringResource(R.string.player_picture_in_picture),
                             icon = CapIcons.PictureInPicture,
-                            onClick = { close { pictureInPicture.enter() } },
+                            onClick = { sheet.close { pictureInPicture.enter() } },
                             chevron = false,
                         )
                     }
@@ -568,7 +569,8 @@ internal fun SkipRipple(touch: StageTouch) {
                     .fillMaxWidth(0.34f)
                     .graphicsLayer {
                         alpha = strength.value
-                        translationX = (1f - spread.value) * 12.dp.toPx() * if (skip.forward) -1 else 1
+                        translationX =
+                            (1f - spread.value) * 12.dp.toPx() * if (skip.forward) -1 else 1
                     },
             color = Color.White,
             style = CapType.clock,
