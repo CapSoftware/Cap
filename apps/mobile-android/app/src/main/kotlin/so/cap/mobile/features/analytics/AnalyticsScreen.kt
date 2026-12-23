@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,7 +40,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -236,7 +234,7 @@ private fun Lead(
 ) {
     val shown = model.shown
     val failure = model.state as? State.Failed
-    val numbers = 24.dp + with(LocalDensity.current) { (size * 1.08f + 48.sp).toDp() }
+    val numbers = 24.dp + with(LocalDensity.current) { (size * 1.08f).toDp() + 48.sp.toDp() }
     when {
         failure != null ->
             Box(chart.heightIn(min = numbers + 200.dp)) {

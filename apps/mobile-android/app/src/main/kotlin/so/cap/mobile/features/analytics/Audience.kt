@@ -145,7 +145,11 @@ private fun AudienceRow(
                 val thin = 1.dp.toPx()
                 val thick = 2.5.dp.toPx()
                 val y = size.height - thick
-                drawRect(colors.hairline, Offset(0f, y + (thick - thin) / 2), Size(size.width, thin))
+                drawRect(
+                    colors.hairline,
+                    Offset(0f, y + (thick - thin) / 2),
+                    Size(size.width, thin),
+                )
                 drawRoundRect(
                     colors.action,
                     Offset(0f, y),

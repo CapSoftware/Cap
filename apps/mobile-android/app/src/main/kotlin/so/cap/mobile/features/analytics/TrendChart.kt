@@ -113,16 +113,15 @@ internal class TrendChartState(private val scope: CoroutineScope) {
         shape.retarget(next.scene)
         progress = 0f
         morph?.cancel()
-        morph =
-            scope.launch {
-                val pinched = zoom
-                animate(0f, 1f, animationSpec = CapMotion.smooth()) { value, _ ->
-                    progress = value
-                    zoom = pinched + (1f - pinched) * value.coerceIn(0f, 1f)
-                }
-                previous = null
-                zoom = 1f
+        morph = scope.launch {
+            val pinched = zoom
+            animate(0f, 1f, animationSpec = CapMotion.smooth()) { value, _ ->
+                progress = value
+                zoom = pinched + (1f - pinched) * value.coerceIn(0f, 1f)
             }
+            previous = null
+            zoom = 1f
+        }
     }
 
     fun hold(index: Int): Boolean {
@@ -560,7 +559,11 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
 private fun DrawScope.drawScale(frame: TrendFrame, top: Float, centre: Float, alpha: Float) {
     if (alpha <= 0f) return
     frame.top?.let {
-        drawText(it, topLeft = Offset(size.width - it.size.width, top - it.size.height / 2f), alpha = alpha)
+        drawText(
+            it,
+            topLeft = Offset(size.width - it.size.width, top - it.size.height / 2f),
+            alpha = alpha,
+        )
     }
     frame.middle?.let {
         drawText(

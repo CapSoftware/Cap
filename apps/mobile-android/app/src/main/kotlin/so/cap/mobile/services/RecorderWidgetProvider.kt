@@ -17,6 +17,7 @@ import so.cap.kit.RecorderLaunchMode
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.RecorderSurfaceStatus
 import so.cap.mobile.features.record.recorderLaunchMode
@@ -132,7 +133,7 @@ class RecorderWidgetProvider : AppWidgetProvider() {
                     R.id.widget_clock,
                     recordingClock(state.elapsedMillis(System.currentTimeMillis()) / 1000),
                 )
-                views.setImageViewResource(R.id.widget_record, R.drawable.ic_open_in_new)
+                views.setImageViewResource(R.id.widget_record, CapIcons.External)
                 views.setContentDescription(
                     R.id.widget_record,
                     context.getString(R.string.widget_open_recorder),
@@ -146,7 +147,7 @@ class RecorderWidgetProvider : AppWidgetProvider() {
                 R.id.widget_title,
                 if (height < MODE_HEIGHT) name else context.getString(R.string.app_name),
             )
-            views.setImageViewResource(R.id.widget_record, R.drawable.ic_cap_play)
+            views.setImageViewResource(R.id.widget_record, CapIcons.Play)
             views.setContentDescription(
                 R.id.widget_record,
                 context.getString(R.string.widget_start_mode, name),

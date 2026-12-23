@@ -186,7 +186,12 @@ private fun RollingNumber(text: String, value: Int, style: TextStyle) {
                     contentKey = { it.second },
                     label = "digit",
                 ) { (_, digit) ->
-                    Text(digit.toString(), style = style, color = CapTheme.colors.onCanvas, maxLines = 1)
+                    Text(
+                        digit.toString(),
+                        style = style,
+                        color = CapTheme.colors.onCanvas,
+                        maxLines = 1,
+                    )
                 }
             }
         }

@@ -37,6 +37,7 @@ import so.cap.kit.PendingUpload
 import so.cap.kit.UploadPhase as ServerPhase
 import so.cap.kit.UploadRequest
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.services.UploadWorker
 
 sealed interface UploadPhase {
@@ -407,7 +408,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             session.toasts.show(
                 applicationContext.getString(R.string.cap_link_copied),
-                R.drawable.ic_link,
+                CapIcons.Link,
             )
         }
     }
@@ -429,7 +430,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         val result = services.api.importLoom(url)
         val session = session
         session?.refreshLibraries()
-        session?.toasts?.show("Importing from Loom", icon = R.drawable.ic_download)
+        session?.toasts?.show("Importing from Loom", icon = CapIcons.Download)
         trackImport(result.id)
         return CapId.parse(result.id)
     }
@@ -549,7 +550,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
     private fun done(job: UploadJob, capId: String) {
         job.phase = UploadPhase.Done(job.shareUrl.orEmpty(), capId)
         val session = session ?: return
-        session.toasts.show("Upload complete", icon = R.drawable.ic_upload_file)
+        session.toasts.show("Upload complete", icon = CapIcons.Upload)
         session.refreshLibraries()
     }
 

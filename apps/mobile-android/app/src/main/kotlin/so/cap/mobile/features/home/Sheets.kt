@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.ErrorText
 
@@ -99,7 +100,7 @@ fun SheetHeader(
     Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onCancel) {
             Icon(
-                painterResource(R.drawable.ic_close),
+                painterResource(CapIcons.Close),
                 contentDescription = stringResource(R.string.action_cancel),
             )
         }
@@ -109,7 +110,7 @@ fun SheetHeader(
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            style = CapType.headline,
+            style = CapType.control,
         )
         if (isWorking) {
             Box(Modifier.size(48.dp), Alignment.Center) {
@@ -140,7 +141,7 @@ fun SheetField(
         state = state,
         modifier = modifier.fillMaxWidth().semantics { contentDescription = label },
         inputTransformation = inputTransformation,
-        textStyle = CapType.body.copy(color = ink),
+        textStyle = CapType.bodyText.copy(color = ink),
         keyboardOptions = keyboardOptions,
         onKeyboardAction = { onSubmit() },
         lineLimits = TextFieldLineLimits.SingleLine,
@@ -159,7 +160,7 @@ fun SheetField(
                     Text(
                         text = label,
                         color = MaterialTheme.colorScheme.outline,
-                        style = CapType.body,
+                        style = CapType.bodyText,
                     )
                 }
                 field()

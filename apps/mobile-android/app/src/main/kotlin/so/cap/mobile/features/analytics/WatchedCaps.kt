@@ -54,7 +54,12 @@ internal data class WatchedCap(
 )
 
 @Composable
-internal fun CapPicture(id: String, summary: CapSummary?, size: DpSize, modifier: Modifier = Modifier) {
+internal fun CapPicture(
+    id: String,
+    summary: CapSummary?,
+    size: DpSize,
+    modifier: Modifier = Modifier,
+) {
     val environment = LocalCapEnvironment.current
     val shape = RoundedCornerShape(10.dp)
     val width = with(LocalDensity.current) { size.width.toPx() }

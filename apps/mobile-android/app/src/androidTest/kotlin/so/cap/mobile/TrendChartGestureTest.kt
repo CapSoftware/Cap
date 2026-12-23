@@ -121,7 +121,8 @@ class TrendChartGestureTest {
         assertEquals(29, compose.runOnIdle { trend.state.held })
         val spoken = reading()
         assertTrue(spoken, spoken.startsWith("${days[29]} views on Monday"))
-        val range = trend.chart.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo]
+        val range =
+            trend.chart.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo]
         assertEquals(29f, range.current, 0f)
         assertEquals(29, range.steps)
     }

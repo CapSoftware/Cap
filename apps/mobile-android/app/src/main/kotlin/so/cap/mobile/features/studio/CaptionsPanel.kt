@@ -47,6 +47,7 @@ import so.cap.kit.ModelFailure
 import so.cap.kit.Transcript
 import so.cap.mobile.R
 import so.cap.mobile.app.SpeechModelStatus
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -102,7 +103,7 @@ fun CaptionsPanel(
             if (state == StudioSpeech.State.Idle && modelStatus == SpeechModelStatus.Ready) {
                 Text(
                     stringResource(R.string.captions_no_transcript),
-                    color = CapTheme.colors.textSecondary,
+                    color = CapTheme.colors.onCanvasSecondary,
                     style = CapType.bodyText,
                     modifier = Modifier.padding(vertical = 12.dp),
                 )
@@ -122,13 +123,13 @@ fun CaptionsPanel(
                 stringResource(R.string.captions_cleanup),
                 { model.choose(StudioEditorModel.Tool.CLEANUP) },
                 Modifier.fillMaxWidth(),
-                icon = R.drawable.ic_content_cut,
+                icon = CapIcons.Cut,
                 foreground = CapTheme.colors.link,
             )
             TranscriptLines(model, transcript)
             Text(
                 stringResource(R.string.captions_transcript_hint),
-                color = CapTheme.colors.textSecondary,
+                color = CapTheme.colors.onCanvasSecondary,
                 style = CapType.secondary,
                 modifier = Modifier.padding(top = 10.dp),
             )

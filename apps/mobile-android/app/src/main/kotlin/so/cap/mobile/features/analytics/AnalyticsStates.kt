@@ -163,8 +163,7 @@ internal fun NeedsPro(
         stringResource(R.string.analytics_pro_message),
         Modifier.padding(top = 12.dp),
     )
-    val counted =
-        session.recentCaps.filter { it.viewCount > 0 }.sortedByDescending { it.viewCount }
+    val counted = session.recentCaps.filter { it.viewCount > 0 }.sortedByDescending { it.viewCount }
     if (counted.isNotEmpty()) {
         Spacer(Modifier.height(36.dp))
         WatchedCaps(

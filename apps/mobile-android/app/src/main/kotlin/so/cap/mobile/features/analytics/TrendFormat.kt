@@ -82,7 +82,10 @@ internal class TrendFormat(
     fun moment(range: AnalyticsRange, point: TrendPoint): String =
         when {
             range == AnalyticsRange.DAY ->
-                text(R.string.analytics_between, interval(point, if (is24Hour) "Hm" else "hm", zone))
+                text(
+                    R.string.analytics_between,
+                    interval(point, if (is24Hour) "Hm" else "hm", zone),
+                )
             Duration.between(point.start, point.end) > Duration.ofDays(1) ->
                 text(R.string.analytics_between, interval(point, "yMMMd", ZoneOffset.UTC))
             else -> text(R.string.analytics_on, fullDay.format(point.at))
@@ -115,7 +118,8 @@ internal class TrendFormat(
                 )
             is TrendComparison.Count ->
                 text(
-                    if (comparison.change > 0) R.string.analytics_more else R.string.analytics_fewer,
+                    if (comparison.change > 0) R.string.analytics_more
+                    else R.string.analytics_fewer,
                     number(abs(comparison.change)),
                     text(comparison.baseline.title),
                 )
@@ -136,8 +140,7 @@ internal class TrendFormat(
         val point = trend.busiest?.let(trend.points::get) ?: return null
         val moment =
             when {
-                range == AnalyticsRange.DAY ->
-                    interval(point, if (is24Hour) "Hm" else "h", zone)
+                range == AnalyticsRange.DAY -> interval(point, if (is24Hour) "Hm" else "h", zone)
                 Duration.between(point.start, point.end) > Duration.ofDays(1) ->
                     interval(point, "MMMd", ZoneOffset.UTC)
                 else -> day.format(point.at)
@@ -162,7 +165,7 @@ internal class TrendFormat(
 
     fun day(point: TrendPoint): String = longDay.format(point.at)
 
-    fun age(fetchedAt: Instant, now: Instant): String = 
+    fun age(fetchedAt: Instant, now: Instant): String =
         CapFormat.relative(fetchedAt, now, zone).replaceFirstChar { it.lowercase(locale) }
 
     fun dayStart(now: Instant): String? {

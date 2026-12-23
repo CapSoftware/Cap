@@ -47,9 +47,10 @@ class AnalyticsModelTest {
         val started = ApiServer(handler)
         server = started
         val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
-        return AnalyticsModel(scope, api, cache, Samples.richie.userId, clock.scope) { now }.also {
-            it.organizationChanged("org_cap")
-        }
+        return AnalyticsModel(scope, api, cache, Samples.richie.userId, clock.scope) { now }
+            .also {
+                it.organizationChanged("org_cap")
+            }
     }
 
     private fun data(views: Int) =

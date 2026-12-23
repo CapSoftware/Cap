@@ -36,10 +36,9 @@ import so.cap.mobile.features.analytics.rememberTrendFormat
 
 internal fun dailyViews(vararg views: Int): TrendScene {
     val start = Instant.parse("2026-11-01T00:00:00Z")
-    val points =
-        views.mapIndexed { day, count ->
-            AnalyticsPoint(start.plus(day.toLong(), ChronoUnit.DAYS).toString(), views = count)
-        }
+    val points = views.mapIndexed { day, count ->
+        AnalyticsPoint(start.plus(day.toLong(), ChronoUnit.DAYS).toString(), views = count)
+    }
     val data =
         AnalyticsData(
             capName = null,

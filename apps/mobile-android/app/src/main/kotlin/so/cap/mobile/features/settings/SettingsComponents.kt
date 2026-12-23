@@ -75,6 +75,7 @@ import kotlinx.coroutines.launch
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapHairline
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapSwitchTrack
@@ -105,7 +106,7 @@ internal fun SettingsPage(
                 CapTopBar(
                     title = title,
                     navigation = {
-                        CapIconButton(R.drawable.ic_cap_back, backLabel, onBack)
+                        CapIconButton(CapIcons.Back, backLabel, onBack)
                     },
                 )
             }
@@ -258,9 +259,7 @@ internal fun SettingsLink(
         ),
     ) {
         Icon(
-            painterResource(
-                if (external) R.drawable.ic_open_in_new else R.drawable.ic_cap_chevron_right
-            ),
+            painterResource(if (external) CapIcons.External else CapIcons.ChevronRight),
             null,
             Modifier.size(if (external) 18.dp else 20.dp),
             tint = CapTheme.colors.onCanvasSecondary,
@@ -448,7 +447,7 @@ internal fun SettingsError(message: String) {
             .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(painterResource(R.drawable.ic_error), null, Modifier.size(20.dp), tint = error)
+        Icon(painterResource(CapIcons.Error), null, Modifier.size(20.dp), tint = error)
         Text(message, style = CapType.bodyText, color = error)
     }
 }
@@ -488,7 +487,7 @@ internal fun SettingsFailure(title: String, detail: String, onRetry: () -> Unit)
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
-            painterResource(R.drawable.ic_error),
+            painterResource(CapIcons.Error),
             null,
             Modifier.size(40.dp),
             tint = CapTheme.colors.link,

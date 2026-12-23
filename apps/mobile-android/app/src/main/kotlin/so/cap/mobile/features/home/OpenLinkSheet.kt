@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.kit.ShareLinkParser
 import so.cap.kit.ShareTarget
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.TonalButton
@@ -64,7 +65,7 @@ fun OpenLinkSheet(onOpen: (ShareTarget) -> Unit, onCancel: () -> Unit) {
             SheetHeader(
                 title = stringResource(R.string.add_open_link),
                 confirmLabel = stringResource(R.string.link_open),
-                confirmIcon = R.drawable.ic_arrow_forward,
+                confirmIcon = CapIcons.Forward,
                 confirmEnabled = link.text.isNotBlank(),
                 isWorking = false,
                 onCancel = onCancel,
@@ -103,14 +104,14 @@ fun OpenLinkSheet(onOpen: (ShareTarget) -> Unit, onCancel: () -> Unit) {
                         }
                     }
                 ) {
-                    Icon(painterResource(R.drawable.ic_content_paste), contentDescription = null)
+                    Icon(painterResource(CapIcons.Paste), contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.link_paste))
                 }
                 Text(
                     text = stringResource(R.string.link_footer),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = CapType.footnote,
+                    style = CapType.caption,
                 )
                 if (notALink) SheetError(stringResource(R.string.link_error))
             }

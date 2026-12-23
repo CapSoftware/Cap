@@ -34,13 +34,17 @@ class TrendFormatTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val configuration = Configuration(context.resources.configuration)
         configuration.setLocale(locale)
-        return TrendFormat(context.createConfigurationContext(configuration), zone, locale, is24Hour)
+        return TrendFormat(
+            context.createConfigurationContext(configuration),
+            zone,
+            locale,
+            is24Hour,
+        )
     }
 
     private fun trend(range: AnalyticsRange, vararg views: Pair<String, Int>): Trend {
         val points = views.map { (at, count) -> AnalyticsPoint(at, views = count) }
-        val data =
-            AnalyticsData(null, AnalyticsCounts(), points, AnalyticsBreakdowns())
+        val data = AnalyticsData(null, AnalyticsCounts(), points, AnalyticsBreakdowns())
         return Trend.of(AnalyticsSnapshot(data, now), range, AnalyticsMetric.VIEWS)
     }
 
@@ -61,7 +65,10 @@ class TrendFormatTest {
             val format = format(zone = ZoneId.of(zone))
             val point = trend.points[0]
             assertEquals("Mon", format.axis(trend, AnalyticsRange.WEEK, point))
-            assertEquals("on Monday 21 December", format.moment(AnalyticsRange.WEEK, point).replace(",", ""))
+            assertEquals(
+                "on Monday 21 December",
+                format.moment(AnalyticsRange.WEEK, point).replace(",", ""),
+            )
             assertEquals("Busiest 22 Dec, with 9", format.busiest(AnalyticsRange.WEEK, trend))
         }
     }
@@ -74,7 +81,10 @@ class TrendFormatTest {
         val india = ZoneId.of("Asia/Kolkata")
 
         val clock = format(zone = india)
-        assertEquals("from 16:30–17:30", clock.moment(AnalyticsRange.DAY, point).replace(" – ", "–"))
+        assertEquals(
+            "from 16:30–17:30",
+            clock.moment(AnalyticsRange.DAY, point).replace(" – ", "–"),
+        )
         val american = format(Locale.US, ZoneId.of("America/New_York"), is24Hour = false)
         assertEquals("6 AM", american.axis(trend, AnalyticsRange.DAY, point).plain())
     }

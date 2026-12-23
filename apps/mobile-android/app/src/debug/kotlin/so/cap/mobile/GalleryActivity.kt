@@ -51,9 +51,9 @@ import so.cap.kit.AnalyticsBreakdowns
 import so.cap.kit.AnalyticsCounts
 import so.cap.kit.AnalyticsData
 import so.cap.kit.AnalyticsMetric
-import so.cap.kit.AnalyticsSnapshot
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
+import so.cap.kit.AnalyticsSnapshot
 import so.cap.kit.CapApiError
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CapSummary
@@ -69,6 +69,7 @@ import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.imageHttpClient
 import so.cap.mobile.app.imageLoader
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapThumbnail
@@ -432,7 +433,7 @@ private fun Gallery(sections: List<GallerySection>) {
                     modifier = Modifier.testTag(section.name),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(text = section.title, style = CapType.caption)
+                    Text(text = section.title, style = CapType.label)
                     section.content(toasts)
                 }
             }
@@ -444,7 +445,7 @@ private fun Gallery(sections: List<GallerySection>) {
 @Composable
 private fun ButtonSamples() {
     InkButton(onClick = {}) {
-        Icon(painterResource(R.drawable.ic_mail), contentDescription = null)
+        Icon(painterResource(CapIcons.Mail), contentDescription = null)
         Text("Continue with email")
     }
     InkButton(onClick = {}, enabled = false) { Text("Verify and sign in") }
@@ -464,10 +465,10 @@ private fun TextSamples() {
     ErrorText("That code didn't work. Check it and try again.")
     SectionHeader(title = "Caps", trailing = "128")
     CompositionLocalProvider(
-        LocalTextStyle provides CapType.footnote.copy(fontWeight = FontWeight.Medium),
+        LocalTextStyle provides CapType.caption.copy(fontWeight = FontWeight.Medium),
         LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
-        StatLabel(value = 1200, icon = R.drawable.ic_gallery_visibility, noun = "views")
+        StatLabel(value = 1200, icon = CapIcons.Eye, noun = "views")
     }
 }
 
@@ -481,7 +482,7 @@ private fun BadgeSamples() {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ScrimBadge(text = "12:34")
-        ScrimBadge(text = "Protected", icon = R.drawable.ic_lock)
+        ScrimBadge(text = "Protected", icon = CapIcons.Lock)
     }
 }
 
@@ -497,7 +498,7 @@ private fun ToastSamples(center: ToastCenter) {
             onClick = {
                 center.show(
                     "Recording was too short",
-                    icon = R.drawable.ic_gallery_visibility,
+                    icon = CapIcons.Eye,
                     style = Toast.Style.Info,
                 )
             }
@@ -563,15 +564,15 @@ private fun ThumbnailSamples() {
 @Composable
 private fun EmptyStateSamples() {
     EmptyState(
-        icon = R.drawable.ic_warning,
+        icon = CapIcons.Warning,
         title = "Couldn't load Caps",
         description = "You're offline. Check your connection and try again.",
     ) {
         CapPrimaryButton("Try again", onClick = {})
     }
-    EmptyState(icon = R.drawable.ic_smart_display, title = "No Caps yet")
+    EmptyState(icon = CapIcons.Play, title = "No Caps yet")
     EmptyState(
-        icon = R.drawable.ic_warning,
+        icon = CapIcons.Warning,
         title = "Couldn't open this link",
         description =
             "https://cap.so/s/0123456789abcdefghjkmnpqrstvwxyz0123456789abcdefghjkmnpqrstvwxyz",
@@ -585,8 +586,8 @@ private fun SkeletonSamples() {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         SkeletonBlock(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
-        SkeletonText("A placeholder Cap title", CapType.headline)
-        SkeletonText("2 hours ago · 120 views", CapType.subheadline)
+        SkeletonText("A placeholder Cap title", CapType.control)
+        SkeletonText("2 hours ago · 120 views", CapType.secondary)
     }
 }
 
@@ -596,11 +597,10 @@ private fun ChartSamples() {
     @Composable
     fun sample(tag: String, range: AnalyticsRange, views: List<Int>) {
         val shown = remember {
-            val points =
-                views.mapIndexed { day, count ->
-                    val at = start.plus(day.toLong(), ChronoUnit.DAYS)
-                    AnalyticsPoint(at.toString(), views = count)
-                }
+            val points = views.mapIndexed { day, count ->
+                val at = start.plus(day.toLong(), ChronoUnit.DAYS)
+                AnalyticsPoint(at.toString(), views = count)
+            }
             AnalyticsModel.Shown(
                 range,
                 AnalyticsSnapshot(
