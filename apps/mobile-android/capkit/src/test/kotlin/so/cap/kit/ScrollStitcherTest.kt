@@ -127,8 +127,10 @@ private class Phone(
         show(at)
     }
 
-    fun done(offset: Int): Picture {
-        accept(screen(offset, control = false), stitcher::finish)
+    fun done(offset: Int): Picture = done(screen(offset, control = false))
+
+    fun done(last: Picture): Picture {
+        accept(last, stitcher::finish)
         val out = Picture(WIDTH, stitcher.rows)
         for (row in 0 until out.height) {
             val pixels = checkNotNull(result[stitcher.top + row]) { "row $row is missing" }
@@ -429,6 +431,36 @@ class ScrollStitcherTest {
         phone.scroll(0, 6_000 - HEIGHT, 25)
 
         assertSame(page, phone.done(6_000 - HEIGHT), allowed = 24)
+    }
+
+    @Test
+    fun aPictureThatLoadsLateIsReplacedPlainPartsAndAll() {
+        val drawn = article(4_000, seed = 13)
+        drawn.box(40, 1_500, 120, 40, Picture.INK)
+        drawn.line(40, 1_540, 120, 60, seed = 4)
+        drawn.box(40, 1_600, 120, 40, Picture.INK)
+        val early =
+            Picture(WIDTH, 4_000).apply {
+                copy(drawn, 0, 0, 4_000)
+                box(40, 1_500, 120, 140, Picture.WHITE)
+            }
+        val phone = Phone(early)
+        phone.show(0)
+        phone.scroll(0, 1_000, 40)
+        val loaded = Phone(drawn)
+        for (offset in 1_000..1_400 step 40) phone.show(loaded.screen(offset, control = true))
+
+        assertSame(drawn.part(0, 1_400 + HEIGHT), phone.done(loaded.screen(1_400, false)))
+    }
+
+    @Test
+    fun theVeryEndIsKeptWhenThePageSettlesARowBack() {
+        val page = article(4_000, seed = 14)
+        val phone = Phone(page)
+        phone.show(0)
+        phone.scroll(0, 2_000, 40)
+
+        assertSame(page.part(0, 1_999 + HEIGHT), phone.done(1_999))
     }
 
     @Test

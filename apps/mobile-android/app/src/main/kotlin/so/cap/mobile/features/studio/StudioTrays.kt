@@ -449,8 +449,10 @@ internal fun MiniatureStrip(
             return@BoxWithConstraints
         }
         val rows = if (wide > 1.2f && maxHeight / LocalDensity.current.fontScale >= 184.dp) 2 else 1
-        val room = maxHeight / rows - if (rows > 1) 36.dp else 40.dp
-        val picture = min(room.coerceIn(56.dp, 160.dp), max(56.dp, MiniatureWidth / wide))
+        val name = with(LocalDensity.current) { CapType.caption.lineHeight.toDp() } + 2.dp
+        val room = maxHeight / rows - name - MiniatureRing * 2
+        val air = min(12.dp, (room - 40.dp).coerceAtLeast(0.dp))
+        val picture = min((room - air).coerceIn(40.dp, 160.dp), max(56.dp, MiniatureWidth / wide))
         LazyHorizontalGrid(
             GridCells.Fixed(rows),
             Modifier.fillMaxSize().selectableGroup(),

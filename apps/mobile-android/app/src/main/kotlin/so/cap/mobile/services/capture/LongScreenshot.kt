@@ -21,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.compose.ui.util.lerp
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -64,17 +65,11 @@ internal class LongScreenshot(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main)
-    private val screen = measure()
+    private var screen = measure()
     private val density = context.resources.displayMetrics.density
-    private val strip = run {
-        val rows = (STRIP_HEIGHT.value * density).roundToInt()
-        PageStrip(
-            maxOf(1, rows * screen.size.width / screen.area.height()),
-            rows,
-        )
-    }
-    private val state = ScrollControlState(strip)
-    private var colour = Argb.WHITE
+    private val state = ScrollControlState(strip())
+    private var surface = Argb.WHITE
+    private var action = Argb.WHITE
     private val control =
         overlayContext(context)?.let { overlay ->
             ComposeOverlay(overlay, TITLE) {
@@ -86,16 +81,18 @@ internal class LongScreenshot(
                             Appearance.Dark -> true
                         }
                     CapTheme(dark) {
-                        val surface = controlColour().toArgb()
-                        SideEffect { colour = surface }
+                        val card = controlColour().toArgb()
+                        val button = CapTheme.colors.action.toArgb()
+                        SideEffect {
+                            surface = card
+                            action = button
+                        }
                         ScrollControl(state, { end(mayOpen = true) }, ::cancel)
                     }
                 }
                 .apply {
-                    val widest = (WIDEST * density).roundToInt()
-                    params.width = minOf(screen.size.width - screen.sides, widest)
                     params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                    params.y = systemEdges(overlay).bottom
+                    fit(params)
                 }
         }
     private val haptics = control?.let { CapHaptics(it.root) }
@@ -117,11 +114,36 @@ internal class LongScreenshot(
                 delay(left - (seconds - 1) * 1000L)
             }
             state.says = ScrollSays.Scroll
+            refit()
             if (shown) drawn()
             haptics?.detent()
             onStart()
             watch(shown)
         }
+    }
+
+    /** The phone may be turned, or folded, right up to when the page starts. */
+    fun refit() {
+        if (recorder != null) return
+        val now = measure()
+        if (now == screen) return
+        screen = now
+        state.strip = strip()
+        control?.run {
+            fit(params)
+            update()
+        }
+    }
+
+    private fun fit(params: WindowManager.LayoutParams) {
+        val widest = (WIDEST * density).roundToInt()
+        params.width = minOf(screen.size.width - screen.sides, widest)
+        params.y = screen.size.height - screen.area.bottom
+    }
+
+    private fun strip(): PageStrip {
+        val rows = (STRIP_HEIGHT.value * density).roundToInt()
+        return PageStrip(maxOf(1, rows * screen.size.width / screen.area.height()), rows)
     }
 
     private suspend fun watch(shown: Boolean) {
@@ -139,7 +161,7 @@ internal class LongScreenshot(
                         screen.size,
                         context.resources.configuration.densityDpi,
                         area,
-                        strip.width to strip.tileRows,
+                        state.strip.run { width to tileRows },
                         folder,
                         Handler(Looper.getMainLooper()),
                         ::heard,
@@ -156,8 +178,8 @@ internal class LongScreenshot(
         if (ending) return
         when (step) {
             is PageStep.Placed -> {
-                if (step.restarted) strip.clear()
-                step.added.forEach(strip::put)
+                if (step.restarted) state.strip.clear()
+                step.added.forEach(state.strip::put)
                 val more = ceil(step.screens) > ceil(length) && step.moved
                 length = step.screens
                 moved = step.moved
@@ -246,14 +268,20 @@ internal class LongScreenshot(
         val at = IntArray(2)
         root.getLocationOnScreen(at)
         val inset = ((CONTROL_MARGIN.value + 6) * density).roundToInt()
-        val points =
-            listOf(0.4f, 0.5f, 0.6f).map { part ->
-                at[0] + inset to at[1] + (root.height * part).roundToInt()
-            }
-        return ControlPlace(at[1], colour, points)
+        val card = CARD_PARTS.map { part ->
+            val y = at[1] + (root.height * part).roundToInt()
+            ControlMark(at[0] + inset, y, surface, near = 3)
+        }
+        // Plenty of pages are as plain as the card. The button may still be lit by the tap on it.
+        val button = CARD_PARTS.map { part ->
+            val x = at[0] + (state.done.right - 5 * density).roundToInt()
+            val y = at[1] + lerp(state.done.top, state.done.bottom, part).roundToInt()
+            ControlMark(x, y, action, near = 60)
+        }
+        return ControlPlace(at[1], card + button)
     }
 
-    private class Screen(val size: Size, val area: Rect, val sides: Int)
+    private data class Screen(val size: Size, val area: Rect, val sides: Int)
 
     private fun measure(): Screen {
         val display =
@@ -284,6 +312,7 @@ internal class LongScreenshot(
     private companion object {
         const val TITLE = "Cap whole page"
         const val WIDEST = 480
+        val CARD_PARTS = listOf(0.4f, 0.5f, 0.6f)
         const val DRAWN_MILLIS = 500L
         const val WARNING_MILLIS = 1_200L
     }
