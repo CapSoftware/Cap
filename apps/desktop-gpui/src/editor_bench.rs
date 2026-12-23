@@ -69,7 +69,11 @@ impl Scenario {
         match self {
             Self::Zoom => {
                 view.stop_for_measurement(cx);
-                view.seek_to_time(view.total_duration() * 0.49, cx);
+                if std::env::var_os("CAP_GPUI_AUTO_SEEK").is_none()
+                    && std::env::var_os("CAP_GPUI_AUTO_SEEK_TIME").is_none()
+                {
+                    view.seek_to_time(view.total_duration() * 0.49, cx);
+                }
                 view.bench_zoom_to(
                     crate::editor_timeline::zoom_out_limit(view.total_duration()),
                     cx,
