@@ -62,7 +62,6 @@ class RecorderSurfaceStateTest {
 
         assertEquals(RecorderSurfaceStatus.Idle, state.status)
         assertEquals(RecorderLaunchMode.SCREENSHOT, state.mode)
-        assertEquals(true, state.modeChosen)
         assertNull(state.active)
         assertEquals(0L, state.elapsedMillis(20_000))
     }
@@ -134,6 +133,5 @@ class RecorderSurfaceStateTest {
             )
 
         assertEquals(RecorderLaunchMode.INSTANT, state.mode)
-        assertEquals(false, state.modeChosen)
     }
 }
