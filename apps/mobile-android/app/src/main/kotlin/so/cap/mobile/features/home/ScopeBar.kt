@@ -45,6 +45,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapRadioRow
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -191,7 +192,7 @@ private fun ScopePicker(
             overflow = TextOverflow.Ellipsis,
         )
         Icon(
-            painterResource(R.drawable.ic_cap_chevron_down),
+            painterResource(CapIcons.ChevronDown),
             contentDescription = label,
             modifier = Modifier.padding(start = 6.dp).size(16.dp),
             tint = CapTheme.colors.link,
@@ -283,7 +284,7 @@ private fun OrganizationScopeItem(
                     style = CapType.control,
                 )
                 Icon(
-                    painter = painterResource(R.drawable.ic_cap_chevron_down),
+                    painter = painterResource(CapIcons.ChevronDown),
                     contentDescription = null,
                     modifier = Modifier.padding(start = 6.dp).size(16.dp),
                     tint = CapTheme.colors.link,

@@ -30,6 +30,7 @@ import so.cap.kit.ModelFailure
 import so.cap.mobile.R
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapSecondaryButton
 import so.cap.mobile.designsystem.CapTheme
@@ -40,7 +41,7 @@ fun CaptionSettingsSummary(models: SpeechModels, onOpen: () -> Unit) {
     val status by models.status.collectAsState(initial = null)
     SettingsLink(
         label = stringResource(R.string.settings_captions),
-        icon = R.drawable.ic_closed_caption,
+        icon = CapIcons.Captions,
         detail =
             when (val current = status) {
                 is SpeechModelStatus.Downloading -> downloadLabel(current)
@@ -145,7 +146,7 @@ fun CaptionSettingsContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        painterResource(R.drawable.ic_cap_check),
+                        painterResource(CapIcons.Check),
                         null,
                         Modifier.size(22.dp),
                         tint = CapTheme.colors.link,
@@ -206,7 +207,7 @@ fun CaptionSettingsContent(
             SettingsToggle(
                 label = stringResource(R.string.settings_captions_mobile_data),
                 detail = stringResource(R.string.settings_captions_mobile_data_detail),
-                icon = R.drawable.ic_settings_mobile,
+                icon = CapIcons.Phone,
                 checked = mobileData,
                 modifier = Modifier.testTag("speech-mobile-data"),
                 onChange = onMobileData,

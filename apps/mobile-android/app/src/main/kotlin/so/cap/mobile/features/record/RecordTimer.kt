@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +38,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlinx.coroutines.delay
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapType
 
 private val Warning = Color(0xFFFF9500)
 
@@ -77,14 +77,14 @@ fun RecordTimer(startedAt: TimeMark, limit: Duration?, paused: Boolean = false) 
         Box(Modifier.size(8.dp).graphicsLayer { alpha = dot }.background(Color.Red, CircleShape))
         Text(
             recordingClock(elapsed.inWholeSeconds),
-            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-            fontWeight = FontWeight.SemiBold,
+            style = CapType.control.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Medium,
             color = if (warning) Warning else Color.White,
         )
         if (limit != null) {
             Text(
                 "/ " + recordingClock(limit.inWholeSeconds),
-                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                style = CapType.control.copy(fontFeatureSettings = "tnum"),
                 color = Color.White.copy(alpha = 0.6f),
             )
         }

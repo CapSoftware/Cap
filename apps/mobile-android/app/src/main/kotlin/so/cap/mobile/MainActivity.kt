@@ -34,8 +34,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.DEFAULT_ARGS_KEY
@@ -297,10 +299,13 @@ internal fun SystemBarIcons(
     darkNavigationBar: Boolean = CapTheme.isDark,
 ) {
     val window = LocalActivity.current?.window ?: return
+    val canvas = CapTheme.colors.canvas.toArgb()
     SideEffect {
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         insets.isAppearanceLightStatusBars = !darkStatusBar
         insets.isAppearanceLightNavigationBars = !darkNavigationBar
+        window.setBackgroundDrawable(canvas.toDrawable())
+        window.isNavigationBarContrastEnforced = false
     }
 }
 

@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapRadioRow
 import so.cap.mobile.designsystem.CapTheme
@@ -71,7 +72,7 @@ internal fun EditorOpening(title: String, message: String, missing: Boolean, onC
                     title = title,
                     navigation = {
                         EditorIcon(
-                            R.drawable.ic_cap_close,
+                            CapIcons.Close,
                             stringResource(R.string.studio_close),
                             true,
                             onClose,
@@ -163,7 +164,7 @@ internal fun <T> EditorPicker(
             style = CapType.bodyText,
             color = CapTheme.colors.onCanvasSecondary,
         )
-        Icon(painterResource(R.drawable.ic_expand_more), null, tint = CapTheme.colors.link)
+        Icon(painterResource(CapIcons.ChevronDown), null, tint = CapTheme.colors.link)
     }
     if (open) {
         ModalBottomSheet(

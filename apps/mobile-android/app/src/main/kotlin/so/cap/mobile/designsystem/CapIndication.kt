@@ -1,6 +1,7 @@
 package so.cap.mobile.designsystem
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.InteractionSource
@@ -14,14 +15,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 // A ripple fills the whole touch target, so a switch drawn inside a larger square showed a grey
-// box while pressed. Fading the control's own pixels keeps the press within what is drawn.
+// box while pressed. Moving the control's own pixels keeps the press within what is drawn.
 class CapPressIndication(private val focusColor: Color) : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode =
         CapPressNode(interactionSource, focusColor)
@@ -36,9 +39,10 @@ private class CapPressNode(
     private val interactionSource: InteractionSource,
     private val focusColor: Color,
 ) : Modifier.Node(), DrawModifierNode {
-    private val alpha = Animatable(1f)
+    private val depth = Animatable(0f)
     private val layerPaint = Paint()
     private var focused = false
+    private var pressing: Job? = null
 
     override fun onAttach() {
         coroutineScope.launch {
@@ -46,9 +50,18 @@ private class CapPressNode(
             val focuses = mutableListOf<FocusInteraction.Focus>()
             interactionSource.interactions.collect { interaction ->
                 when (interaction) {
-                    is PressInteraction.Press -> presses += interaction
-                    is PressInteraction.Release -> presses -= interaction.press
-                    is PressInteraction.Cancel -> presses -= interaction.press
+                    is PressInteraction.Press -> {
+                        presses += interaction
+                        press()
+                    }
+                    is PressInteraction.Release -> {
+                        presses -= interaction.press
+                        if (presses.isEmpty()) release()
+                    }
+                    is PressInteraction.Cancel -> {
+                        presses -= interaction.press
+                        if (presses.isEmpty()) release()
+                    }
                     is FocusInteraction.Focus -> focuses += interaction
                     is FocusInteraction.Unfocus -> focuses -= interaction.focus
                 }
@@ -56,24 +69,34 @@ private class CapPressNode(
                     focused = focuses.isNotEmpty()
                     invalidateDraw()
                 }
-                launch {
-                    if (presses.isEmpty()) alpha.animateTo(1f, CapMotion.colour())
-                    else alpha.snapTo(CapMotion.PRESSED_ALPHA)
-                }
             }
         }
     }
 
+    private fun press() {
+        pressing = coroutineScope.launch { depth.animateTo(1f, PressIn) }
+    }
+
+    // A quick tap is released before the press has been drawn, so the press always finishes first.
+    private fun release() {
+        val pressed = pressing
+        coroutineScope.launch {
+            pressed?.join()
+            if (pressing === pressed) depth.animateTo(0f, CapMotion.bouncy())
+        }
+    }
+
     override fun ContentDrawScope.draw() {
-        val value = alpha.value
-        if (value < 1f) {
-            layerPaint.alpha = value
+        val value = depth.value
+        if (value == 0f || size.minDimension <= 0f) {
+            drawContent()
+        } else {
+            val inset = (PRESS_TRAVEL.toPx() / size.width).coerceIn(MIN_SHRINK, MAX_SHRINK)
+            layerPaint.alpha = (1f - (1f - CapMotion.PRESSED_ALPHA) * value).coerceIn(0f, 1f)
             val canvas = drawContext.canvas
             canvas.saveLayer(size.toRect().inflate(LAYER_OVERFLOW.toPx()), layerPaint)
-            drawContent()
+            scale(1f - inset * value) { this@draw.drawContent() }
             canvas.restore()
-        } else {
-            drawContent()
         }
         if (focused) {
             val stroke = CapTheme.focusStroke.toPx()
@@ -90,5 +113,10 @@ private class CapPressNode(
 
     private companion object {
         val LAYER_OVERFLOW = 16.dp
+        val PRESS_TRAVEL = 5.dp
+        const val MIN_SHRINK = 0.01f
+        const val MAX_SHRINK = 0.09f
+        val PressIn =
+            spring<Float>(dampingRatio = 1f, stiffness = 3200f, visibilityThreshold = 0.02f)
     }
 }

@@ -75,6 +75,7 @@ import so.cap.kit.TrimEdge
 import so.cap.kit.TrimTouch
 import so.cap.kit.TrimTrack
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -432,8 +433,8 @@ private fun TrimFrame(clip: EditRange, track: TrimTrack) {
         drawPath(path, Color.White)
     }
     val tint = CapTheme.colors.viewer
-    Chevron(R.drawable.ic_chevron_left, start - HANDLE, tint)
-    Chevron(R.drawable.ic_chevron_right, end, tint)
+    Chevron(CapIcons.ChevronLeft, start - HANDLE, tint)
+    Chevron(CapIcons.ChevronRight, end, tint)
 }
 
 @Composable

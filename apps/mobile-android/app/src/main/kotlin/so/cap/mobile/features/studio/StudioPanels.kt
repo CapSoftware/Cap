@@ -81,6 +81,7 @@ import so.cap.kit.ZoomCause
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapColorSwatch
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapSwitchTrack
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -152,8 +153,8 @@ fun BackgroundPanel(
         if (aspectRatio != null) {
             Text(
                 text = stringResource(R.string.background_aspect),
-                color = CapTheme.colors.textSecondary,
-                style = CapType.body,
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.bodyText,
                 modifier = Modifier.padding(top = 4.dp),
             )
             PanelTextChoices(
@@ -231,7 +232,7 @@ private fun WallpaperSwatch(
             }
             .then(
                 if (selected) {
-                    Modifier.border(2.dp, CapTheme.colors.editorText, RoundedCornerShape(16.dp))
+                    Modifier.border(2.dp, CapTheme.colors.onCanvas, RoundedCornerShape(16.dp))
                 } else Modifier
             ),
         contentAlignment = Alignment.Center,
@@ -676,8 +677,8 @@ fun FramePanel(
         if (!statusBarKnown) {
             Text(
                 text = stringResource(R.string.device_status_bar_unknown),
-                color = CapTheme.colors.textSecondary,
-                style = CapType.metadata,
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.secondary,
             )
         }
     }
@@ -844,7 +845,7 @@ fun ZoomPanel(model: StudioEditorModel, onSuggest: () -> Unit, modifier: Modifie
                     !model.isPlaying &&
                         !model.isScrubbing &&
                         project.addingZoom(model.outputTime) != null,
-                icon = R.drawable.ic_studio_zoom,
+                icon = CapIcons.Zoom,
                 foreground = CapTheme.colors.link,
                 modifier = Modifier.testTag("studio-zoom-add"),
             )
@@ -994,7 +995,7 @@ private fun ZoomRow(
                 )
             }
             EditorIcon(
-                R.drawable.ic_delete,
+                CapIcons.Delete,
                 stringResource(R.string.zoom_use_switch, time),
                 true,
                 onRemove,

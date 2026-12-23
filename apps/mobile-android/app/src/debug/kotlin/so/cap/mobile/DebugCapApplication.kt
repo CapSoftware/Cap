@@ -42,6 +42,7 @@ class DebugCapApplication :
         onFailure: (SegmentWriterException) -> Unit,
         videoEndOfInput: VideoEndOfInput,
         onSegment: (Segment) -> Unit,
+        onStart: (Long) -> Unit,
     ): SegmentWriter =
         StudioWriterFactory.Default.writer(
             track,
@@ -60,6 +61,7 @@ class DebugCapApplication :
                     videoEndOfInput
                 },
             onSegment = onSegment,
+            onStart = onStart,
         )
 
     private val remembered by lazy { getSharedPreferences("debug-launch", MODE_PRIVATE) }

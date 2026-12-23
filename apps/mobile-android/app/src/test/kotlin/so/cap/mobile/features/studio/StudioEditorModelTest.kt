@@ -430,4 +430,28 @@ class StudioEditorModelTest {
         const val TYPING_FROM = 5
         const val CHARACTERS = 10
     }
+
+    @Test
+    fun changingTheSpeedKeepsThePlayheadOnItsMoment() {
+        val model = model()
+        model.seek(10.0)
+        model.changeSpeed(2.0)
+        assertEquals(listOf(EditRange(0.0, 20.0, 2.0)), model.project.clips)
+        assertEquals(2.0, model.clipSpeed, 0.0)
+        assertEquals(5.0, model.outputTime, 1e-9)
+        assertEquals(10.0, model.playheadSource, 1e-9)
+        model.undo()
+        assertEquals(10.0, model.outputTime, 1e-9)
+        assertEquals(1.0, model.clipSpeed, 0.0)
+    }
+
+    @Test
+    fun speedingUpTheQuietPartsIsOneUndoableStep() {
+        val model = model()
+        model.speedUpQuietParts(listOf(EditRange(4.0, 8.0)))
+        assertEquals(17.0, model.timeline.outputDuration, 1e-9)
+        model.undo()
+        assertEquals(listOf(EditRange(0.0, 20.0)), model.project.clips)
+        assertFalse(model.canUndo)
+    }
 }

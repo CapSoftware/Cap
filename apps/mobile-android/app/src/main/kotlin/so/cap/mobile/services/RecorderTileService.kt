@@ -20,6 +20,7 @@ import so.cap.kit.DeepLink
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.RecorderSurfaceStatus
 import so.cap.mobile.features.record.recordingClock
@@ -113,7 +114,7 @@ class RecorderTileService : TileService() {
             Icon.createWithResource(
                 this,
                 if (state.status == RecorderSurfaceStatus.Idle) R.drawable.ic_cap_tile
-                else R.drawable.ic_cap_stop,
+                else CapIcons.Stop,
             )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             tile.stateDescription = tile.subtitle

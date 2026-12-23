@@ -11,7 +11,7 @@
         android:layout_width="28dp"
         android:layout_height="28dp"
         android:contentDescription="@null"
-        android:src="@drawable/ic_cap_stop" />
+        android:src="@drawable/ic_stop" />
 
     <Chronometer
         android:id="@+id/widget_chronometer"

@@ -18,7 +18,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.Pcm
+import so.cap.kit.SoundMeter
 import so.cap.kit.SpeechCpu
+import so.cap.kit.WordTiming
 import so.cap.speech.AudioDecoder
 import so.cap.speech.WhisperEngine
 
@@ -43,7 +45,7 @@ class SpeechEngineTest {
         if (baseline) WhisperEngine.useBaselineLibraryOnly()
         val audio = AudioDecoder.decode(clip.path)
         val engine = WhisperEngine.load(model, models.model.id.removePrefix("ggml-"))
-        val transcript =
+        val heard =
             try {
                 engine.transcribe(audio)
             } finally {
@@ -61,17 +63,13 @@ class SpeechEngineTest {
         }
         val seconds = audio.size.toDouble() / Pcm.SPEECH_RATE
         assertEquals(2.57, seconds, 0.05)
-        val words = transcript.words.map { it.text.lowercase().trim { !it.isLetter() } }
-        assertTrue(transcript.text, words.containsAll(listOf("hello", "from", "quick", "test")))
-        assertTrue(
-            transcript.text,
-            transcript.words.all { it.start >= 0 && it.end <= seconds + 0.1 },
-        )
-        assertTrue(
-            transcript.text,
-            transcript.words.zipWithNext().all { (a, b) -> a.start <= b.start },
-        )
-        assertTrue(transcript.text, transcript.words.all { it.end >= it.start })
+        val said = heard.map { it.text.lowercase().trim { !it.isLetter() } }
+        assertTrue(said.toString(), said.containsAll(listOf("hello", "from", "quick", "test")))
+        val sound = SoundMeter(Pcm.SPEECH_RATE).apply { add(audio) }.levels()
+        val words = WordTiming.align(heard, sound)
+        assertTrue(words.toString(), words.all { it.start >= 0 && it.end <= seconds + 0.01 })
+        assertTrue(words.toString(), words.zipWithNext().all { (a, b) -> a.end <= b.start })
+        assertTrue(words.toString(), words.all { it.end > it.start })
     }
 
     @Test
@@ -85,7 +83,7 @@ class SpeechEngineTest {
         }
         val audio = AudioDecoder.decode(clip.path)
         clip.delete()
-        val long = FloatArray(audio.size * 40) { audio[it % audio.size] }
+        val long = FloatArray(audio.size * 20) { audio[it % audio.size] }
         val held = LinkedBlockingQueue<Runnable>()
         val holding = AtomicBoolean(true)
         val engine =
@@ -95,16 +93,14 @@ class SpeechEngineTest {
                 runner = { work -> if (holding.get()) held.put(work) else thread { work.run() } },
             )
         try {
-            var progress = -1
-            val run = async(Dispatchers.Default) { engine.transcribe(long) { progress = it } }
+            val run = async(Dispatchers.Default) { engine.transcribe(long) }
             val native = held.take()
             holding.set(false)
             run.cancel()
             thread { native.run() }
 
             assertTrue(runCatching { run.await() }.exceptionOrNull() is CancellationException)
-            assertEquals(0, progress)
-            assertTrue(engine.transcribe(audio).words.isNotEmpty())
+            assertTrue(engine.transcribe(audio).isNotEmpty())
         } finally {
             engine.release()
         }

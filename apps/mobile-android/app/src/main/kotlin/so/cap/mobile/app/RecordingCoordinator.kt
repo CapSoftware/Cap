@@ -15,7 +15,7 @@ import so.cap.kit.CapId
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploadEvent
 import so.cap.kit.RecordingUploads
-import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.record.CaptureMode
 import so.cap.mobile.features.record.RecordModel
 
@@ -99,9 +99,7 @@ class RecordingCoordinator(
     fun screenRecordingStopped(jobId: String) = recordingStopped(jobId, screen = true)
 
     fun screenRecordingTooShort() {
-        session
-            ?.toasts
-            ?.show("Recording was too short", R.drawable.ic_radio_button_checked, Toast.Style.Info)
+        session?.toasts?.show("Recording was too short", CapIcons.Record, Toast.Style.Info)
     }
 
     private fun recordingStopped(jobId: String, screen: Boolean) {
@@ -174,7 +172,7 @@ class RecordingCoordinator(
         val item = afterItem() ?: return
         if (item.status !is RecentStatus.Failed) return
         if (item.durationSeconds == null) {
-            session?.toasts?.show(item.status.message, R.drawable.ic_warning, Toast.Style.Error)
+            session?.toasts?.show(item.status.message, CapIcons.Warning, Toast.Style.Error)
             return
         }
         if (!recordings.retry(item.jobId)) return
@@ -194,7 +192,7 @@ class RecordingCoordinator(
                     ?.toasts
                     ?.show(
                         "Couldn't rename the recording",
-                        R.drawable.ic_warning,
+                        CapIcons.Warning,
                         Toast.Style.Error,
                     )
             }
@@ -283,7 +281,7 @@ class RecordingCoordinator(
                 val capturing = RecordingUploads.isActive(event.job.id)
                 if (capturing) stopScreenRecording(event.job.id, event.message)
                 if (!isRecorderVisible) {
-                    session?.toasts?.show(event.message, R.drawable.ic_warning, Toast.Style.Error)
+                    session?.toasts?.show(event.message, CapIcons.Warning, Toast.Style.Error)
                 }
             }
             is RecordingUploadEvent.Discarded -> {
@@ -334,7 +332,7 @@ class RecordingCoordinator(
         val item = recent.firstOrNull() ?: return
         if (item.jobId != jobId || item.linkCopied || item.shareUrl == null) return
         copyLink(item)
-        if (!isRecorderVisible) session?.toasts?.show("Link copied", R.drawable.ic_link)
+        if (!isRecorderVisible) session?.toasts?.show("Link copied", CapIcons.Link)
     }
 
     companion object {
