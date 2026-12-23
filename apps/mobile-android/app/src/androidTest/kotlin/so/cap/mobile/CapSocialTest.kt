@@ -2,6 +2,8 @@ package so.cap.mobile
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -14,9 +16,11 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -107,8 +111,17 @@ class CapSocialTest {
         }
     }
 
+    private val isPlaced = SemanticsMatcher("is placed") { it.layoutInfo.isPlaced }
+
+    /**
+     * Rows scroll to the very top of the list, which is under the tabs, so this brings them out
+     * from there.
+     */
     private fun reveal(matcher: SemanticsMatcher) {
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(matcher)
+        val list = compose.onNode(hasScrollToNodeAction())
+        list.performScrollToNode(matcher and isPlaced)
+        val tabs = with(compose.density) { 72.dp.toPx() }
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -tabs) }
     }
 
     private fun newestFirst() {
@@ -225,7 +238,9 @@ class CapSocialTest {
         await { model.pendingCommentIds.isEmpty() }
 
         reveal(hasText(text))
-        compose.onNode(hasText(text)).performTouchInput { longClick() }
+        compose.onNode(hasText(text)).performTouchInput {
+            longClick(bottomCenter - Offset(0f, 12.dp.toPx()))
+        }
         compose.onNode(hasText("Delete")).performClick()
         compose.onNode(hasText(text)).assertDoesNotExist()
         compose.onNode(hasText("Undo") and hasClickAction()).performClick()
@@ -269,23 +284,25 @@ class CapSocialTest {
         val model = open("cap_london")
         fun count(emoji: String) =
             model.reactionCounts.firstOrNull { it.emoji == emoji }?.count ?: 0
-        val thumbs = count("👍")
-        val wows = count("😮")
+        val usual = model.favouriteReaction
+        val other = if (usual == "😮") "🙌" else "😮"
+        val usuals = count(usual)
+        val others = count(other)
 
-        compose.onNode(hasContentDescription("React with 👍")).performClick()
+        compose.onNode(hasContentDescription("React with $usual")).performClick()
         await { model.pendingCommentIds.isEmpty() }
-        assertEquals(thumbs + 1, count("👍"))
+        assertEquals(usuals + 1, count(usual))
 
-        compose.onNode(hasContentDescription("React with 👍")).performTouchInput { longClick() }
-        compose.onNode(hasContentDescription("React with 😮")).performClick()
+        compose.onNode(hasContentDescription("React with $usual")).performTouchInput { longClick() }
+        compose.onNode(hasContentDescription("React with $other")).performClick()
         await { model.pendingCommentIds.isEmpty() }
 
-        assertEquals(wows + 1, count("😮"))
-        assertEquals("😮", model.favouriteReaction)
+        assertEquals(others + 1, count(other))
+        assertEquals(other, model.favouriteReaction)
         assertTrue(
             relay.requests.any { it.startsWith("POST /api/mobile/caps/cap_london/reactions") }
         )
-        assertTrue(relay.bodies.values.any { "😮" in it })
+        assertTrue(relay.bodies.values.any { other in it })
     }
 
     private fun openTranscript(id: String): CapDetailModel {

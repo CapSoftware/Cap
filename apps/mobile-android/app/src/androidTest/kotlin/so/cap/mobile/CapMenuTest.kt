@@ -352,7 +352,9 @@ class CapMenuTest {
     @Test
     fun theLinkCanStartWhereTheVideoIs() {
         launch(Intent(Intent.ACTION_VIEW, Uri.parse("cap://s/cap_london?t=4")))
-        loaded(Route.Cap("cap_london", startTime = 4.0))
+        val route = Route.Cap("cap_london", startTime = 4.0)
+        loaded(route)
+        await { (models.player(route)?.currentTime ?: 0.0) >= 4.0 }
 
         openShareSheet()
         compose.onNode(hasText("Start at 0:04") and isToggleable()).performClick()
