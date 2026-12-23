@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.round
+import androidx.compose.ui.unit.toOffset
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -164,10 +166,13 @@ internal fun ViewerScaffold(
                 translationY = shift.y
                 alpha = viewer.fullness
             }
-            picture.placeWithLayer(0, 0) {
+            // Placed where it rests, not moved there by the layer: a shared element is only told
+            // about placement, and would fly to the wrong spot.
+            val rest = (open.topLeft - own.topLeft).round()
+            picture.placeWithLayer(rest) {
                 val inline = lerp(open, small, viewer.shrunk)
                 val target = lerp(inline, whole.translate(shift), viewer.fullness)
-                move(own, target)
+                move(own, target.translate(-rest.toOffset()))
             }
             val timelineTop =
                 if (full) {

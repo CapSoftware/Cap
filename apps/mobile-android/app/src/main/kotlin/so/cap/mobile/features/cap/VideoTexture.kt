@@ -17,7 +17,9 @@ internal fun VideoTexture(player: CapPlayer, modifier: Modifier = Modifier) {
     key(player) {
         AndroidView(
             factory = { context ->
-                TextureView(context).apply { surfaceTextureListener = VideoTextureListener(player) }
+                TextureView(context).apply {
+                    surfaceTextureListener = VideoTextureListener(player)
+                }
             },
             modifier = modifier,
         )

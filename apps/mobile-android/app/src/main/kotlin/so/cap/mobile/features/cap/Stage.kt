@@ -64,7 +64,7 @@ internal fun Stage(
             }
         }
         val captions = model.captions
-        if (player != null && captions != null && !viewer.showsStrip) {
+        if (player != null && player.hasFrame && captions != null && !viewer.showsStrip) {
             val raised = player.controls.visible && !player.isScrubbing
             val lift =
                 when {
