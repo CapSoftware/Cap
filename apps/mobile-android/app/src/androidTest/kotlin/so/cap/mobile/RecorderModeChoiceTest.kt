@@ -134,7 +134,9 @@ class RecorderModeChoiceTest {
         compose.onNode(hasTestTag("recording-source") and hasText("Screen")).assertIsDisplayed()
         compose.onNode(hasText("Record screen")).assertIsDisplayed().assertIsEnabled()
         compose.onNode(hasText("Use your camera?")).assertDoesNotExist()
-        compose.onNode(hasText("Turn on notifications?")).assertDoesNotExist()
+        compose
+            .onNode(hasText(app.getString(R.string.permission_notifications_title)))
+            .assertDoesNotExist()
         assertEquals(
             PermissionMemory.Fresh,
             app.services.firstRun.permissionMemory(Manifest.permission.CAMERA),

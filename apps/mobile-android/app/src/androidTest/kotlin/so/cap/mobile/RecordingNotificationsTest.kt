@@ -163,7 +163,10 @@ class RecordingNotificationsTest {
         compose.onNode(hasContentDescription("Close")).performClick()
 
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Turn on notifications?")).fetchSemanticsNodes().isNotEmpty()
+            compose
+                .onAllNodes(hasText(app.getString(R.string.permission_notifications_title)))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
         assertFalse(device.hasObject(permissionDialog))
 
