@@ -74,7 +74,7 @@ class SegmentWriter(
     private val interval = segmentInterval
     private val videoTimeline = VideoTimeline(video.fps)
     private val audioTimeline = AudioTimeline(AudioEncoder.SAMPLE_RATE)
-    private val governor = CaptureGovernor(video.fps)
+    private val governor = CaptureGovernor()
     @Volatile private var videoEncoder: VideoEncoder
     private var parameters: Pair<ByteArray, ByteArray>? = null
     private var restarts = 0
