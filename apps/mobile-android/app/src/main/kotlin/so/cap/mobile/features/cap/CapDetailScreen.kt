@@ -347,11 +347,9 @@ private fun ViewerStrip(
     ) {
         Row(
             Modifier.fillMaxSize()
+                .padding(start = ViewerSizes.stripInset)
                 .clickable(onClickLabel = label, onClick = onOpen)
-                .padding(
-                    start = ViewerSizes.stripInset + ViewerSizes.stripPictureWidth + 12.dp,
-                    end = 6.dp,
-                ),
+                .padding(start = ViewerSizes.stripPictureWidth + 12.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
