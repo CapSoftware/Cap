@@ -18,6 +18,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.serializer
 import so.cap.kit.Bootstrap
 import so.cap.kit.CapApi
@@ -28,6 +29,7 @@ import so.cap.kit.CapSummary
 import so.cap.kit.CapUser
 import so.cap.kit.CredentialSnapshot
 import so.cap.kit.LinkAccess
+import so.cap.kit.NotificationPreferences
 import so.cap.kit.Organization
 import so.cap.kit.PlanStatus
 import so.cap.kit.SnapshotCache
@@ -38,6 +40,7 @@ import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.cap.CommentDrafts
 import so.cap.mobile.features.edit.EditSaves
 import so.cap.mobile.features.settings.NotificationSettingsModel
+import so.cap.mobile.features.settings.ProfileModel
 
 class SessionModel(
     val api: CapApi,
@@ -68,8 +71,11 @@ class SessionModel(
     var libraryScope: LibraryScope by mutableStateOf(LibraryScope.Personal)
         private set
 
-    var isSwitchingOrganization: Boolean by mutableStateOf(false)
+    var switchingTo: Organization? by mutableStateOf(null)
         private set
+
+    val isSwitchingOrganization: Boolean
+        get() = switchingTo != null
 
     private var started = false
     private var bootstrapRefresh: Job? = null
@@ -264,7 +270,7 @@ class SessionModel(
 
     fun switchOrganization(organization: Organization): Job? {
         if (organization.id == organizationId || isSwitchingOrganization) return null
-        isSwitchingOrganization = true
+        switchingTo = organization
         organizationAnalytics?.organizationChanged(null)
         val switch = scope.launch {
             organizationWrites.withLock {
@@ -278,7 +284,7 @@ class SessionModel(
                 } catch (failure: CapApiException) {
                     toasts.show(failure.error)
                 } finally {
-                    isSwitchingOrganization = false
+                    switchingTo = null
                     organizationAnalytics?.organizationChanged(organizationId)
                 }
             }
@@ -287,13 +293,39 @@ class SessionModel(
         return switch
     }
 
-    val notificationSettings by lazy { NotificationSettingsModel(api, scope) }
+    val notificationSettings by lazy {
+        NotificationSettingsModel(
+            api,
+            scope,
+            recall = { recall(NotificationPreferences.serializer(), NOTIFICATIONS_KEY) },
+            keep = { keep(NotificationPreferences.serializer(), it, NOTIFICATIONS_KEY) },
+        )
+    }
+
+    val profile by lazy { ProfileModel(this) }
 
     fun updateUser(user: CapUser) {
         bootstrapGeneration += 1
         bootstrapRefresh = null
         bootstrap = bootstrap?.copy(user = user)
     }
+
+    internal fun renameOrganization(id: String, name: String) {
+        val current = bootstrap ?: return
+        bootstrapGeneration += 1
+        bootstrapRefresh = null
+        bootstrap =
+            current.copy(
+                organizations =
+                    current.organizations.map { if (it.id == id) it.copy(name = name) else it }
+            )
+    }
+
+    internal suspend fun <T> recall(serializer: KSerializer<T>, key: String): T? =
+        cache.read(serializer, credentials.userId, key)
+
+    internal suspend fun <T> keep(serializer: KSerializer<T>, value: T, key: String) =
+        cache.write(serializer, value, credentials.userId, key)
 
     var folderDraft: FolderDraft? by mutableStateOf(null)
         private set
@@ -499,6 +531,7 @@ class SessionModel(
     internal companion object {
         const val BOOTSTRAP_KEY = "bootstrap"
         private const val PLAN_KEY = "plan"
+        private const val NOTIFICATIONS_KEY = "notification-preferences"
         private const val MAX_TITLE = 255
         private const val KEPT_CAP_ANALYTICS = 12
     }
