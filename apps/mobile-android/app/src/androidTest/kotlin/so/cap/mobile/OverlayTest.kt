@@ -420,7 +420,7 @@ class OverlayTest {
         overlay(allowed = true)
         startInstant()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
-        assertTrue(device.wait(Until.gone(By.desc(HANDLE)), WAIT_MILLIS))
+        compose.waitUntil(WAIT_MILLIS) { !device.hasObject(By.desc(HANDLE)) }
 
         device.pressHome()
         openControls()
@@ -428,8 +428,8 @@ class OverlayTest {
         assertNotNull(device.wait(Until.findObject(By.desc(DRAW_DONE)), WAIT_MILLIS))
         shell("am start -W -n ${app.packageName}/${MainActivity::class.java.name}")
 
-        assertTrue(device.wait(Until.gone(By.desc(DRAW_DONE)), WAIT_MILLIS))
-        assertTrue(device.wait(Until.gone(By.desc(HANDLE)), WAIT_MILLIS))
+        compose.waitUntil(WAIT_MILLIS) { !device.hasObject(By.desc(DRAW_DONE)) }
+        compose.waitUntil(WAIT_MILLIS) { !device.hasObject(By.desc(HANDLE)) }
         await { window(INK_WINDOW)?.contains("NOT_TOUCHABLE") == true }
         assertNotNull(device.findObject(By.desc(BUBBLE)))
 
