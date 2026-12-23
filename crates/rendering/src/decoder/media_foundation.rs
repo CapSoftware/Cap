@@ -268,7 +268,14 @@ impl MFDecoder {
                             Vec::new()
                         }
                         Err(e) => {
-                            warn!("MediaFoundation seek failed: {e}");
+                            // A failed seek answers what waits, so the next request finds
+                            // none waiting; counting it as an error keeps a decoder whose
+                            // every seek fails from looking idle.
+                            health.record_error();
+                            warn!(
+                                consecutive_errors = health.consecutive_errors,
+                                "MediaFoundation seek failed: {e}"
+                            );
                             requests.stopped()
                         }
                     },
@@ -562,6 +569,24 @@ mod tests {
         health.record_success(secs(0.01), now);
         health.record_request(now, false);
         assert!(!health.should_warn_unhealthy(now));
+    }
+
+    #[test]
+    fn requests_that_each_end_in_a_failed_seek_warn_after_ten() {
+        // Each failed seek answers the waiting request, so every request finds none waiting
+        // and restarts the clock; the error count is what still catches it.
+        let created = Instant::now();
+        let mut health = DecoderHealthMonitor::new(created);
+        let mut warned = Vec::new();
+        for index in 0..12 {
+            let now = created + secs(f64::from(index) * 0.1);
+            health.record_request(now, true);
+            if health.should_warn_unhealthy(now) {
+                warned.push(index);
+            }
+            health.record_error();
+        }
+        assert_eq!(warned, [10]);
     }
 
     #[test]
