@@ -2,6 +2,7 @@ package so.cap.kit
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -118,6 +119,25 @@ class ExportPlanTest {
         assertEquals(89, camera.showing(3.99))
         assertNull(camera.showing(4.0))
         assertNull(CameraTimes(steady(0.0), 0.0, null).showing(1.0))
+    }
+
+    @Test
+    fun aCameraThatOpenedBeforeTheScreenSkipsAheadAndLeavesEarly() {
+        val camera = CameraTimes(steady(2.0), offset = -0.3, duration = 2.0)
+
+        assertEquals(9, camera.showing(0.0))
+        assertNotNull(camera.showing(1.6))
+        assertNull(camera.showing(1.7))
+    }
+
+    @Test
+    fun aClipThatEndsBeforeTheCameraOpensNeverShowsIt() {
+        val camera = CameraTimes(steady(2.0), offset = 0.35, duration = 2.0)
+        val frames =
+            plan(steady(3.0), EditRange(0.0, 0.3), EditRange(1.0, 2.0)).frames(camera = camera)
+
+        assertTrue(frames.filter { it.source < 0.3 }.all { it.camera == null })
+        assertTrue(frames.filter { it.source >= 1.0 }.all { it.camera != null })
     }
 
     @Test

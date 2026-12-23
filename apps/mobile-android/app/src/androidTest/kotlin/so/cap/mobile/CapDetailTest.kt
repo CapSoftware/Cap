@@ -5,11 +5,13 @@ import android.content.Intent
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -161,7 +163,7 @@ class CapDetailTest {
     }
 
     @Test
-    fun aShortScrollWithoutAFlingTucksTheVideoAwayInsteadOfSpringingBack() {
+    fun aShortScrollTucksTheVideoAwayAndATapOnItsStripBringsItBack() {
         open("cap://s/cap_london")
         pause(player(Route.Cap("cap_london")))
         val step = with(compose.density) { 48.dp.toPx() }
@@ -176,6 +178,13 @@ class CapDetailTest {
                     app.getString(R.string.viewer_open_video)
             }
         compose.onNode(opensTheVideo).assertIsDisplayed()
+
+        val before = player(Route.Cap("cap_london")).currentTime
+        compose.onNode(opensTheVideo).performTouchInput {
+            click(Offset(width * 0.6f, height * 0.6f))
+        }
+        compose.onNode(opensTheVideo).assertIsNotDisplayed()
+        assertEquals(before, player(Route.Cap("cap_london")).currentTime, 0.0)
     }
 
     @Test

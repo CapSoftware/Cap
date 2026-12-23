@@ -36,8 +36,8 @@ import so.cap.mobile.features.studio.ExportDestination
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.ExportQualityChoice
-import so.cap.mobile.features.studio.StudioBatch
 import so.cap.mobile.features.studio.StudioEditorModel
+import so.cap.mobile.features.studio.StudioExportHandle
 import so.cap.mobile.features.studio.StudioExportModel
 import so.cap.mobile.features.studio.StudioExportSheet
 import so.cap.mobile.features.studio.StudioStills
@@ -89,7 +89,7 @@ class StudioExportSheetTest {
     }
 
     private fun finish(vararg names: String) {
-        exports.start { StudioBatch(emptyList()) }
+        exports.start { StudioExportHandle {} }
         exports.finished(names.map { File(app.cacheDir, it) })
     }
 
@@ -144,10 +144,11 @@ class StudioExportSheetTest {
     @Test
     fun exportingShowsTheReportedPercentAndStopReturnsToTheChoices() {
         exports.open()
-        exports.start { StudioBatch(emptyList()) }
-        exports.progressed(0, 0.62f)
+        exports.start { StudioExportHandle {} }
+        exports.progressed(0, 0.62f, 24)
         showing(height = 160.dp) {
             compose.onNodeWithText("62%").assertIsDisplayed()
+            compose.onNodeWithText("About 30 seconds left").assertIsDisplayed()
             compose.onNodeWithTag("export-stop").performClick()
             compose.runOnIdle { assertEquals(StudioExportModel.Stage.CHOOSING, exports.stage) }
         }
@@ -157,7 +158,7 @@ class StudioExportSheetTest {
     fun exportingAllThreeSaysWhichOneAndPutsItOnThePicture() {
         exports.open()
         exports.choose(ExportFormat.ALL)
-        exports.start { StudioBatch(emptyList()) }
+        exports.start { StudioExportHandle {} }
         exports.progressed(1, 0.5f)
         showing(height = 160.dp) {
             compose.onNodeWithText("50%").assertIsDisplayed()

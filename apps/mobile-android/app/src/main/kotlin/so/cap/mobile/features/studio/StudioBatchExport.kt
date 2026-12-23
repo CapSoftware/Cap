@@ -20,13 +20,14 @@ sealed interface StudioBatchResult {
     data class Failed(val message: Int) : StudioBatchResult
 }
 
-class StudioBatch internal constructor(private val items: List<StudioBatchItem>) {
+class StudioBatch internal constructor(private val items: List<StudioBatchItem>) :
+    StudioExportHandle {
     internal var current: StudioExport? = null
     internal var owner: Job? = null
     internal var running = true
         private set
 
-    fun cancel() {
+    override fun cancel() {
         if (!running) return
         stop()
         current?.cancel()
@@ -51,10 +52,8 @@ fun startStudioBatch(
     scope: CoroutineScope,
     onProgress: (index: Int, fraction: Float) -> Unit,
     onFinished: (StudioBatchResult) -> Unit,
-    ready: suspend () -> StudioProject = { project },
 ): StudioBatch {
     val batch = StudioBatch(items)
-    var edit = project
     fun run(index: Int) {
         if (!batch.running) return
         if (!scope.isActive) {
@@ -71,7 +70,7 @@ fun startStudioBatch(
         batch.current =
             startStudioExport(
                 context,
-                edit.reframed(item.aspect),
+                project.reframed(item.aspect),
                 screen,
                 camera,
                 quality,
@@ -99,9 +98,6 @@ fun startStudioBatch(
             batch.cancel()
         }
     }
-    scope.launch {
-        edit = ready()
-        run(0)
-    }
+    run(0)
     return batch
 }
