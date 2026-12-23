@@ -72,7 +72,7 @@ class CaptureCardTest {
     fun closeCap() {
         ScreenRecordingService.stop(app)
         awaiting { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
-        instrumentation.runOnMainSync { app.services.captureCards.dismiss() }
+        runBlocking { app.services.captureCards.dismiss() }
         app.services.capture.setMode("INSTANT")
         if (::scenario.isInitialized) scenario.close()
         relay.close()

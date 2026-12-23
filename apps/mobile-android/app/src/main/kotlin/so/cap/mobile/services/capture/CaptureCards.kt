@@ -237,9 +237,7 @@ class CaptureCards(
             )
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    fun dismiss() {
-        current?.close()
-    }
+    suspend fun dismiss() = withContext(Dispatchers.Main.immediate) { current?.close() ?: Unit }
 
     private fun show(state: CardState, text: (Shown) -> CardText): Boolean {
         val overlay = if (context.capOnScreen()) null else overlayContext(context)
