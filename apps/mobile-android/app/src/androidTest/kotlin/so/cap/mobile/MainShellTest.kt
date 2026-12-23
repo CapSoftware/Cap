@@ -57,7 +57,7 @@ class MainShellTest {
 
     private fun settingsTitle() = compose.onNode(hasText("Settings") and isHeading())
 
-    private fun libraryTitle() = compose.onNode(hasText("Caps") and isHeading())
+    private fun libraryTitle() = compose.onNode(hasText("My Caps") and isHeading())
 
     @Test
     fun theAppStartsOnTheRecorderHome() {

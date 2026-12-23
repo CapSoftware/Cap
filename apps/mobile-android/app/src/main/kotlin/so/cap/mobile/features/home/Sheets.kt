@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -50,7 +48,6 @@ import androidx.compose.ui.window.DialogWindowProvider
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.ErrorText
 
 // Material gives the sheet's window adjust=nothing from API 30, and the system hides the keyboard
 // each time such a window takes focus. That hide reaches the app late and can land after the field
@@ -77,13 +74,6 @@ fun rememberSheetFocus(): FocusRequester {
     }
     LaunchedEffect(focus) { focus.requestFocus() }
     return focus
-}
-
-@Composable
-fun SheetError(message: String) {
-    val place = remember { BringIntoViewRequester() }
-    LaunchedEffect(message) { place.bringIntoView() }
-    ErrorText(message, Modifier.bringIntoViewRequester(place))
 }
 
 @Composable
