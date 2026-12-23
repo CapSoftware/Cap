@@ -1,0 +1,289 @@
+package so.cap.kit
+
+import java.awt.Color
+import java.awt.Font
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import java.awt.image.DataBufferByte
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sin
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HideFollowingTest {
+    /** A page of contact rows drawn once at full size, looked at through a phone-sized window. */
+    private class Page(seed: Int, private val chat: Boolean = false) {
+        private val image =
+            BufferedImage(WIDTH, ROWS * ROW, BufferedImage.TYPE_BYTE_GRAY).apply {
+                val g = createGraphics()
+                g.setRenderingHint(
+                    RenderingHints.KEY_TEXT_ANTIALIASING,
+                    RenderingHints.VALUE_TEXT_ANTIALIAS_ON,
+                )
+                g.color = Color.WHITE
+                g.fillRect(0, 0, WIDTH, height)
+                val random = java.util.Random(seed.toLong())
+                for (row in 0 until ROWS) {
+                    val top = row * ROW
+                    if (chat) {
+                        val left = if (row % 3 == 0) 60 else 330
+                        g.color = Color.LIGHT_GRAY
+                        g.fillRoundRect(left, top + 12, 690, 150, 60, 60)
+                        g.color = Color.BLACK
+                        g.font = Font(Font.SANS_SERIF, Font.PLAIN, 40)
+                        g.drawString(
+                            "See you at ${random.nextInt(12) + 1}, by the door",
+                            left + 40,
+                            top + 70,
+                        )
+                        continue
+                    }
+                    g.color = Color.BLACK
+                    g.font = Font(Font.SANS_SERIF, Font.PLAIN, 46)
+                    g.drawString(
+                        "${NAMES[random.nextInt(NAMES.size)]} ${random.nextInt(90) + 10}",
+                        180,
+                        top + 80,
+                    )
+                    g.color = Color.GRAY
+                    g.font = Font(Font.SANS_SERIF, Font.PLAIN, 36)
+                    g.drawString("07700 ${900_000 + random.nextInt(99_999)}", 180, top + 135)
+                    g.fillOval(50, top + 45, 90, 90)
+                }
+                g.dispose()
+            }
+        private val pixels = (image.raster.dataBuffer as DataBufferByte).data
+
+        fun at(time: Double, scroll: Double): LumaFrame {
+            val offset = scroll.toInt()
+            val width = WIDTH / STEP
+            val height = HEIGHT / STEP
+            val luma = ByteArray(width * height)
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    var sum = 0
+                    for (dy in 0 until STEP) {
+                        for (dx in 0 until STEP) {
+                            val line = y * STEP + dy
+                            sum +=
+                                if (line < HEADER)
+                                    if ((x / 9) % 4 == 1 && line in 60..110) 40 else 235
+                                else
+                                    pixels[(line + offset) * WIDTH + x * STEP + dx].toInt() and 0xFF
+                        }
+                    }
+                    luma[y * width + x] = (sum / (STEP * STEP)).toByte()
+                }
+            }
+            return LumaFrame(time, width, height, luma)
+        }
+    }
+
+    private val page = Page(1)
+    private val other = Page(2, chat = true)
+    private val rate = 30.0
+
+    private fun row(index: Int, scroll: Double) =
+        HideBox(
+            160.0 / WIDTH,
+            (index * ROW + 95 - scroll) / HEIGHT,
+            560.0 / WIDTH,
+            60.0 / HEIGHT,
+        )
+
+    private fun recording(frame: (Double) -> LumaFrame) = HideFrames { from, to, backwards, each ->
+        val times =
+            generateSequence(0) { it + 1 }
+                .map { it / rate }
+                .dropWhile { it < from - 1e-9 }
+                .takeWhile { it <= to + 1e-9 }
+                .toList()
+        for (time in if (backwards) times.reversed() else times) if (!each(frame(time))) break
+    }
+
+    private fun area(time: Double, end: Double, box: HideBox, start: Double = time) =
+        HiddenArea("a", start, end, listOf(HideKey(time, box, placed = true)))
+
+    private fun assertFollows(
+        found: HiddenArea,
+        range: ClosedFloatingPointRange<Double>,
+        slack: Double = 3.0,
+        expected: (Double) -> HideBox,
+    ) {
+        var worst = 0.0
+        var time = range.start
+        while (time <= range.endInclusive) {
+            val box = found.boxAt(time)
+            val want = expected(time)
+            worst = max(worst, abs(box.y - want.y) * HEIGHT)
+            worst = max(worst, abs(box.x - want.x) * WIDTH)
+            time += 1 / rate
+        }
+        assertTrue("off by $worst px", worst <= slack)
+    }
+
+    private fun HiddenArea.with(followed: HideFollowed) =
+        following(EditRange(start, end), followed.path)
+
+    @Test
+    fun aBoxStaysOnItsRowThroughSlowAndFastScrolling() = runTest {
+        val scroll = { t: Double -> 900 + 850 * sin(t * PI / 2) }
+        val area = area(0.0, 6.0, row(9, scroll(0.0)))
+
+        val found = area.with(HideFollowing.follow(area, recording { page.at(it, scroll(it)) }))
+
+        assertTrue(found.lost.toString(), found.lost.isEmpty())
+        assertFollows(found, 0.0..6.0) { row(9, scroll(it).toInt().toDouble()) }
+    }
+
+    @Test
+    fun aRowThatLeavesThePictureIsCoveredAgainTheMomentItComesBack() = runTest {
+        val scroll = { t: Double -> 2600 * (1 - kotlin.math.cos(t * PI / 3)) / 2 }
+        val area = area(0.0, 6.0, row(5, 0.0))
+
+        val found = area.with(HideFollowing.follow(area, recording { page.at(it, scroll(it)) }))
+
+        assertTrue(found.boxAt(3.0).bottom < 0)
+        assertFollows(found, 0.0..6.0, slack = 4.0) { row(5, scroll(it).toInt().toDouble()) }
+    }
+
+    @Test
+    fun aBoxOnAFixedHeaderDoesNotScrollWithThePage() = runTest {
+        val area = area(0.0, 3.0, HideBox(0.1, 40.0 / HEIGHT, 0.5, 90.0 / HEIGHT))
+
+        val found = area.with(HideFollowing.follow(area, recording { page.at(it, it * 700) }))
+
+        assertFollows(found, 0.0..3.0, slack = 1.0) { area.keys.single().box }
+    }
+
+    @Test
+    fun anotherScreenKeepsTheLastPlaceCoveredAndIsReportedUntilTheRowIsBack() = runTest {
+        val frames = recording { if (it in 1.0..3.0) other.at(it, 1111.0) else page.at(it, 300.0) }
+        val area = area(0.0, 4.0, row(6, 300.0))
+
+        val found = area.with(HideFollowing.follow(area, frames))
+
+        assertFollows(found, 0.0..4.0, slack = 1.0) { row(6, 300.0) }
+        val lost = found.lost.single()
+        assertEquals(1.0, lost.start, 0.05)
+        assertEquals(3.0, lost.end, 0.05)
+    }
+
+    @Test
+    fun aRowThatIsSomewhereElseWhenItComesBackIsFoundThere() = runTest {
+        val frames = recording {
+            if (it in 1.0..2.0) other.at(it, 1111.0)
+            else page.at(it, if (it < 1.5) 300.0 else 760.0)
+        }
+        val area = area(0.0, 4.0, row(7, 300.0))
+
+        val found = area.with(HideFollowing.follow(area, frames))
+
+        assertFollows(found, 2.1..4.0, slack = 2.0) { row(7, 760.0) }
+        val justBefore = found.boxAt(1.95)
+        assertTrue(justBefore.covers(row(7, 300.0), 0.002))
+        assertTrue(justBefore.covers(row(7, 760.0), 0.002))
+    }
+
+    @Test
+    fun aHandPlacedFixIsKeptAndTheDoubtBeforeItStaysCovered() = runTest {
+        val frames = recording { if (it < 2.0) page.at(it, 300.0) else other.at(it, 0.0) }
+        val placed = area(0.0, 4.0, row(6, 300.0)).placing(3.0, row(3, 0.0))
+
+        val found = placed.with(HideFollowing.follow(placed, frames))
+
+        assertFollows(found, 0.0..1.9, slack = 1.0) { row(6, 300.0) }
+        assertFollows(found, 2.1..4.0, slack = 1.0) { row(3, 0.0) }
+        assertEquals(2, found.placedKeys.size)
+    }
+
+    @Test
+    fun itSaysHowLongTheSameThingWasOnScreenBeforeItWasHidden() = runTest {
+        val scroll = { t: Double -> 200 + t * 220 }
+        val frames = recording { if (it < 1.0) other.at(it, 0.0) else page.at(it, scroll(it)) }
+        val area = area(3.0, 4.0, row(9, scroll(3.0)))
+
+        val earlier = HideFollowing.follow(area, frames).earlier
+
+        assertNotNull(earlier)
+        assertEquals(1.0, earlier!!.from, 0.1)
+        val shown = area.copy(start = earlier.from, keys = earlier.keys + area.keys)
+        assertFollows(shown, 1.1..3.0) { row(9, scroll(it).toInt().toDouble()) }
+    }
+
+    @Test
+    fun aThingThatJustAppearedHasNothingEarlierToHide() = runTest {
+        val frames = recording { if (it < 2.0) other.at(it, 0.0) else page.at(it, 300.0) }
+        val area = area(2.0, 3.0, row(6, 300.0))
+
+        assertNull(HideFollowing.follow(area, frames).earlier)
+    }
+
+    @Test
+    fun startingBeforeTheBoxWasDrawnFollowsBackwards() = runTest {
+        val scroll = { t: Double -> 1200 - t * 300 }
+        val area = area(2.0, 3.0, row(8, scroll(2.0)), start = 0.5)
+
+        val found = area.with(HideFollowing.follow(area, recording { page.at(it, scroll(it)) }))
+
+        assertFollows(found, 0.5..3.0) { row(8, scroll(it).toInt().toDouble()) }
+    }
+
+    @Test
+    fun aStillRecordingNeedsOnlyAFewKeys() = runTest {
+        val area = area(0.0, 6.0, row(6, 300.0))
+        val path = HideFollowing.follow(area, recording { page.at(it, 300.0) }).path
+
+        assertTrue("${path.keys.size} keys", path.keys.size <= 3)
+    }
+
+    @Test
+    fun textLinesAreFoundAndABoxSnapsToTheLineItWasDrawnAround() {
+        val lines = TextLines.find(page.at(0.0, 300.0))
+        val number = row(5, 300.0)
+        val line = HideSnapping.line(0.35, number.y + number.height / 2, lines, 0.0)
+
+        assertNotNull(line)
+        assertEquals(180.0, line!!.x * WIDTH, 25.0)
+        val rough =
+            HideBox.of(line.x - 0.02, line.y + 0.004, line.right + 0.02, line.bottom + 0.005)
+        val snapped = HideSnapping.snap(rough, lines, 0.03, 0.015)
+        assertEquals(line.x, snapped.x, 1e-9)
+        assertEquals(line.y, snapped.y, 1e-9)
+        assertEquals(line.right, snapped.right, 1e-9)
+        assertEquals(line.bottom, snapped.bottom, 1e-9)
+    }
+
+    @Test
+    fun aBoxNearTheSideOfThePictureSnapsToIt() {
+        val snapped = HideSnapping.snap(HideBox.of(0.01, 0.5, 0.985, 0.6), emptyList(), 0.03, 0.015)
+        assertEquals(HideBox.of(0.0, 0.5, 1.0, 0.6), snapped)
+        val moved =
+            HideSnapping.snap(
+                HideBox.of(0.01, 0.5, 0.5, 0.6),
+                emptyList(),
+                0.03,
+                0.015,
+                moving = true,
+            )
+        assertEquals(0.0, moved.x, 1e-9)
+        assertEquals(0.49, moved.width, 1e-9)
+    }
+
+    private companion object {
+        const val WIDTH = 1080
+        const val HEIGHT = 2400
+        const val STEP = 4
+        const val ROW = 190
+        const val ROWS = 40
+        const val HEADER = 200
+        val NAMES =
+            listOf("Priya", "Tom", "Beatriz", "Oluwaseun", "Mei", "Jack", "Zofia", "Hamza", "Ines")
+    }
+}

@@ -144,6 +144,7 @@ data class StudioProject(
     val reframes: Map<SocialAspect, ReframeOverride> = emptyMap(),
     val zoomsSuggested: Boolean = false,
     val wordFixes: List<WordFix> = emptyList(),
+    val hidden: List<HiddenArea> = emptyList(),
 ) {
     val timeline: EditTimeline
         get() = EditTimeline(recording.duration, clips)

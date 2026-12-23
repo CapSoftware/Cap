@@ -87,6 +87,7 @@ class StudioEditorModel(
                 is TimelineSelection.Zoom ->
                     current.takeIf { it.index in project.zoomSegments.indices }
                 TimelineSelection.Camera -> current.takeIf { project.recording.camera != null }
+                is TimelineSelection.Hidden -> current.takeIf { it.index in project.hidden.indices }
                 else -> current
             } ?: TimelineSelection.Nothing
 
@@ -194,13 +195,15 @@ class StudioEditorModel(
     fun closePanel() {
         stopTrying()
         tool = null
+        if (chosen is TimelineSelection.Hidden) chosen = TimelineSelection.Nothing
     }
 
     /** A paused zoom is shown where it is fully in, so the picture says what it does. */
     fun select(next: TimelineSelection) {
         stopTrying()
         chosen = next
-        if (next != TimelineSelection.Nothing) tool = null
+        if (next is TimelineSelection.Hidden) tool = Tool.HIDE
+        else if (next != TimelineSelection.Nothing) tool = null
         val range = loop ?: return
         if (next is TimelineSelection.Zoom && !isPlaying) {
             val settled = range.start + minOf(range.duration / 2, StudioLayout.ZOOM_RAMP)
@@ -231,6 +234,13 @@ class StudioEditorModel(
     fun adjust(next: StudioProject) {
         stopTrying()
         draft = next
+    }
+
+    /** Fills in something that was worked out, in every step of the history rather than as one. */
+    fun amend(change: (StudioProject) -> StudioProject) {
+        history = history.mapping(change)
+        draft = draft?.let(change)
+        onChange(history.current)
     }
 
     fun showReframe(aspect: SocialAspect?) {

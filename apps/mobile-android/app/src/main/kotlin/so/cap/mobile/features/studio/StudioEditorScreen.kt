@@ -287,15 +287,15 @@ private fun Stage(
         project =
             if (previewBar) project.copy(background = project.background.withCleanStatusBar())
             else project,
-        zoom = if (previewBar) Unzoomed else zoom,
+        zoom = if (previewBar || hiding) Unzoomed else zoom,
         modifier = modifier,
         aim = aim,
         touch = touch.takeUnless { export.isOpen || full || hiding || previewBar },
         cameraSelected = model.selection == TimelineSelection.Camera && !full,
-        camera = picture.camera,
+        camera = picture.camera.takeUnless { hiding },
         captions = picture.captions,
         insets = insets,
-        layer = slots.stage,
+        layer = slots.stage.takeIf { hiding && !full && !export.isOpen },
         screen = picture.screen,
     )
 }
