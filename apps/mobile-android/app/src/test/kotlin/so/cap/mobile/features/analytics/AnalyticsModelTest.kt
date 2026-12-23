@@ -1,5 +1,7 @@
 package so.cap.mobile.features.analytics
 
+import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -10,6 +12,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.AnalyticsData
 import so.cap.kit.AnalyticsRange
+import so.cap.kit.AnalyticsSnapshot
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapId
@@ -22,7 +25,6 @@ import so.cap.mobile.app.ModelClock
 import so.cap.mobile.app.RecordedRequest
 import so.cap.mobile.app.Reply
 import so.cap.mobile.app.Samples
-import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.features.analytics.AnalyticsModel.State
 
 class AnalyticsModelTest {
@@ -30,8 +32,8 @@ class AnalyticsModelTest {
 
     private val clock = ModelClock()
     private val cache by lazy { SnapshotCache(folder.root) }
-    private val toasts = ToastCenter(clock.scope)
     private var server: ApiServer? = null
+    private var now = Instant.parse("2026-12-23T12:30:00Z")
 
     @After
     fun stopTheServer() {
@@ -45,9 +47,10 @@ class AnalyticsModelTest {
         val started = ApiServer(handler)
         server = started
         val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
-        return AnalyticsModel(scope, api, cache, Samples.richie.userId, toasts, clock.scope).also {
-            it.organizationChanged("org_cap")
-        }
+        return AnalyticsModel(scope, api, cache, Samples.richie.userId, clock.scope) { now }
+            .also {
+                it.organizationChanged("org_cap")
+            }
     }
 
     private fun data(views: Int) =
@@ -57,23 +60,36 @@ class AnalyticsModelTest {
 
     private fun available(views: Int) = json("""{"available":true,"data":${data(views)}}""")
 
-    private fun decoded(views: Int) =
-        CapJson.json.decodeFromString(AnalyticsData.serializer(), data(views))
+    private fun saved(views: Int, fetchedAt: Instant = now.minus(Duration.ofHours(2))) =
+        AnalyticsSnapshot(
+            CapJson.json.decodeFromString(AnalyticsData.serializer(), data(views)),
+            fetchedAt,
+        )
+
+    private suspend fun cached(range: String = "7d") =
+        cache.read(
+            AnalyticsSnapshot.serializer(),
+            Samples.richie.userId,
+            "analytics-org_cap-all-$range",
+        )
+
+    private suspend fun save(snapshot: AnalyticsSnapshot, range: String = "7d") =
+        cache.write(
+            AnalyticsSnapshot.serializer(),
+            snapshot,
+            Samples.richie.userId,
+            "analytics-org_cap-all-$range",
+        )
 
     private val requests
         get() = checkNotNull(server).requests.map { it.path }
 
     private val AnalyticsModel.views
-        get() = (state as State.Loaded).data.counts.views
+        get() = (state as State.Loaded).snapshot.data.counts.views
 
     @Test
     fun cachedAnalyticsShowFirstAndTheServersReplaceThem() = runBlocking {
-        cache.write(
-            AnalyticsData.serializer(),
-            decoded(7),
-            Samples.richie.userId,
-            "analytics-org_cap-all-7d",
-        )
+        save(saved(7))
         val held = HeldReply(available(42))
         val model = model { held.answer() }
 
@@ -85,13 +101,8 @@ class AnalyticsModelTest {
         held.release.complete(Unit)
         load.join()
         assertEquals(42, model.views)
-        val saved =
-            cache.read(
-                AnalyticsData.serializer(),
-                Samples.richie.userId,
-                "analytics-org_cap-all-7d",
-            )
-        assertEquals(42, saved?.counts?.views)
+        assertEquals(42, cached()?.data?.counts?.views)
+        assertEquals(now, cached()?.fetchedAt)
     }
 
     @Test
@@ -107,13 +118,7 @@ class AnalyticsModelTest {
 
         model.organizationChanged("org_cap")
         assertEquals(State.Loading, model.state)
-        assertNull(
-            cache.read(
-                AnalyticsData.serializer(),
-                Samples.richie.userId,
-                "analytics-org_cap-all-7d",
-            )
-        )
+        assertNull(cached())
     }
 
     @Test
@@ -130,13 +135,7 @@ class AnalyticsModelTest {
         assertTrue(load.isCancelled)
         model.organizationChanged("org_cap")
         assertEquals(State.Loading, model.state)
-        assertNull(
-            cache.read(
-                AnalyticsData.serializer(),
-                Samples.richie.userId,
-                "analytics-org_cap-all-7d",
-            )
-        )
+        assertNull(cached())
     }
 
     @Test
@@ -155,11 +154,11 @@ class AnalyticsModelTest {
         model.load()?.join()
 
         assertEquals(State.Failed(CapApiError.Server(500)), model.state)
-        assertNull(toasts.current.value)
+        assertNull(model.problem)
     }
 
     @Test
-    fun aFailureOverLoadedAnalyticsKeepsThemAndShowsAToast() = runBlocking {
+    fun aFailureOverLoadedAnalyticsKeepsThemAndSaysSo() = runBlocking {
         var reply = available(42)
         val model = model { reply }
         model.load()?.join()
@@ -168,7 +167,13 @@ class AnalyticsModelTest {
         model.load(force = true)?.join()
 
         assertEquals(42, model.views)
-        assertEquals(CapApiError.Server(500).description, toasts.current.value?.message)
+        assertEquals(CapApiError.Server(500), model.problem)
+
+        reply = available(43)
+        model.load(force = true)?.join()
+
+        assertEquals(43, model.views)
+        assertNull(model.problem)
     }
 
     @Test
@@ -179,7 +184,11 @@ class AnalyticsModelTest {
         assertNull(model.load())
         model.load(force = true)?.join()
 
-        assertEquals(2, requests.size)
+        assertEquals(2, requests.count { "range=7d" in it })
+
+        now = now.plus(Duration.ofMinutes(5))
+        model.load()?.join()
+        assertEquals(3, requests.count { "range=7d" in it })
     }
 
     @Test
@@ -189,19 +198,14 @@ class AnalyticsModelTest {
         }
         model.load()?.join()
 
-        model.range = AnalyticsRange.MONTH
+        model.select(AnalyticsRange.MONTH)
         model.spaceId = "space_design"
         model.load()?.join()
 
-        assertEquals(
-            listOf(
-                "/api/mobile/analytics?range=7d",
-                "/api/mobile/analytics?range=30d&spaceId=space_design",
-            ),
-            requests,
-        )
+        assertTrue("/api/mobile/analytics?range=7d" in requests)
+        assertTrue("/api/mobile/analytics?range=30d&spaceId=space_design" in requests)
         assertEquals(30, model.views)
-        model.range = AnalyticsRange.WEEK
+        model.select(AnalyticsRange.WEEK)
         model.spaceId = null
         assertEquals(7, model.views)
     }
@@ -246,8 +250,86 @@ class AnalyticsModelTest {
 
         model.load()?.join()
 
-        assertEquals(listOf("/api/mobile/caps/cap_a/analytics?range=7d"), requests)
+        assertEquals("/api/mobile/caps/cap_a/analytics?range=7d", requests.first())
         assertEquals(9, model.views)
         assertTrue(folder.root.walk().none { it.isFile })
+    }
+
+    @Test
+    fun theRangesNextToTheOneOnScreenAreFetchedAhead() = runBlocking {
+        val held = mapOf("24h" to HeldReply(available(1)), "30d" to HeldReply(available(30)))
+        val model = model { request ->
+            held.entries.firstOrNull { "range=${it.key}" in request.path }?.value?.answer()
+                ?: available(7)
+        }
+
+        model.load()?.join()
+        held.values.forEach { it.arrived.await() }
+        model.select(AnalyticsRange.MONTH)
+        val month = checkNotNull(model.load())
+        held.values.forEach { it.release.complete(Unit) }
+        month.join()
+
+        assertEquals(30, model.views)
+        assertEquals(1, requests.count { "range=30d" in it })
+    }
+
+    @Test
+    fun aRangeThatIsStillLoadingLeavesTheLastOneUp() = runBlocking {
+        val held = HeldReply(available(30))
+        val model = model { request ->
+            if ("range=30d" in request.path) held.answer() else available(7)
+        }
+        model.load()?.join()
+
+        model.select(AnalyticsRange.MONTH)
+        val load = checkNotNull(model.load())
+        assertEquals(State.Loading, model.state)
+        assertEquals(AnalyticsRange.WEEK, model.shown?.range)
+
+        held.release.complete(Unit)
+        load.join()
+        assertEquals(AnalyticsRange.MONTH, model.shown?.range)
+        assertEquals(30, model.shown?.snapshot?.data?.counts?.views)
+    }
+
+    @Test
+    fun aFetchAheadThatFailsStaysQuietUntilItsRangeIsChosen() = runBlocking {
+        val failing = HeldReply(json("{}", status = 500))
+        val model = model { request ->
+            if ("range=24h" in request.path) failing.answer() else available(7)
+        }
+        model.load()?.join()
+        failing.arrived.await()
+
+        model.select(AnalyticsRange.DAY)
+        val load = checkNotNull(model.load())
+        failing.release.complete(Unit)
+        load.join()
+
+        assertEquals(State.Failed(CapApiError.Server(500)), model.state)
+        assertNull(model.shown)
+    }
+
+    @Test
+    fun savedNumbersKeepTheirAgeWhenTheServerCannotBeReached() = runBlocking {
+        val old = saved(7)
+        save(old)
+        val model = model { json("{}", status = 503) }
+
+        model.load()?.join()
+
+        assertEquals(old, model.shown?.snapshot)
+        assertEquals(CapApiError.Server(503), model.problem)
+    }
+
+    @Test
+    fun aSpaceDoesNotBorrowTheOrganizationsNumbers() = runBlocking {
+        val model = model { available(7) }
+        model.load()?.join()
+
+        model.spaceId = "space_design"
+
+        assertNull(model.shown)
     }
 }

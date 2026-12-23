@@ -25,6 +25,10 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.ZERO
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -41,9 +45,9 @@ import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploads
 import so.cap.media.CaptureClock
-import so.cap.media.ScreenCapture
 import so.cap.media.ScreenSize
 import so.cap.media.Segment
+import so.cap.media.SegmentFolder
 import so.cap.media.SegmentTrack
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
@@ -84,10 +88,34 @@ sealed interface ScreenRecordingState {
 }
 
 class ScreenRecordingService : Service() {
+    private class Prepared(
+        val job: RecordingJob,
+        val shipments: Shipments,
+        val feed: LiveRecordingFeed,
+        val pipeline: ScreenPipeline,
+        var audio: ScreenAudio? = null,
+    )
+
+    // Encoders can hand over their track headers as soon as they start, which is before the
+    // recording, and so before there is a job to add them to.
+    private class Shipments(private val uploads: RecordingUploads, private val jobId: String) {
+        private var held: MutableList<RecordedSegment>? = mutableListOf()
+
+        @Synchronized
+        fun add(segment: RecordedSegment) {
+            held?.add(segment) ?: uploads.add(segment, jobId)
+        }
+
+        @Synchronized
+        fun begin() {
+            held?.forEach { uploads.add(it, jobId) }
+            held = null
+        }
+    }
+
     private class Recording(
         val job: RecordingJob,
-        val writer: SegmentWriter,
-        val capture: ScreenCapture,
+        val pipeline: ScreenPipeline,
         val audio: ScreenAudio?,
         val stops: ScreenRecordingStops,
         val feed: LiveRecordingFeed,
@@ -103,7 +131,6 @@ class ScreenRecordingService : Service() {
 
     private var startedAt = 0L
     private var projection: MediaProjection? = null
-    private var failedStarts = 0
     private var handedToUpload = false
     private var recording: Recording? = null
     private var uploadFailure: String? = null
@@ -113,7 +140,7 @@ class ScreenRecordingService : Service() {
     private var bubble = false
     private var types = 0
     private var overlay: RecordingOverlay? = null
-    private var countdown: Job? = null
+    private var preparing: Job? = null
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -147,106 +174,111 @@ class ScreenRecordingService : Service() {
         live?.let(LiveRecordings::drop)
         clearCountdownRequest()
         if (state.value is ScreenRecordingState.Counting) state.value = ScreenRecordingState.Idle
+        releaseProjection()
         scope.cancel()
         super.onDestroy()
     }
 
     private fun start(intent: Intent) {
-        if (projection != null || state.value != ScreenRecordingState.Idle) return
-        val live = LiveRecordings.begin(RecordingKind.INSTANT)
-        this.live = live
-        val countdownSeconds = intent.getIntExtra(EXTRA_COUNTDOWN, 0)
-        if (countdownSeconds <= 0) {
-            begin(intent)
+        if (preparing != null || projection != null || state.value != ScreenRecordingState.Idle) {
             return
         }
+        val live = LiveRecordings.begin(RecordingKind.INSTANT)
+        this.live = live
+        uploadFailure = null
+        writerFailure = null
+        val seconds = intent.getIntExtra(EXTRA_COUNTDOWN, 0).seconds
+        val recordingAt = System.currentTimeMillis() + seconds.inWholeMilliseconds
         val microphone =
             intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
-                checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED
-        val types =
-            if (microphone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            }
-        val countdownMillis = countdownSeconds * 1000L
-        val recordingAt = System.currentTimeMillis() + countdownMillis
+                granted(Manifest.permission.RECORD_AUDIO)
+        types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (microphone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
         startForeground(
             NOTIFICATION_ID,
-            notifications.recordingCountdown(recordingAt, stopFromNotification(this)),
+            if (seconds > ZERO) {
+                notifications.recordingCountdown(recordingAt, stopFromNotification(this))
+            } else {
+                notifications.recording(recordingAt, withCamera = false, stopping = false)
+            },
             types,
         )
+        val countdown = RecordingCountdown(seconds)
         RecordingReadiness.obstacle(this, RecordingKind.INSTANT)?.let {
             return fail(it)
         }
-        live.recordingAt = recordingAt
-        state.value = ScreenRecordingState.Counting(recordingAt)
-        countdown = scope.launch {
-            delay(countdownMillis)
-            if (state.value !is ScreenRecordingState.Counting) return@launch
-            countdown = null
-            clearCountdownRequest()
-            begin(intent)
+        val userId = services.vault.credentials?.userId ?: return fail(RecordingBlocker.SIGNED_OUT)
+        val projection = project(intent) ?: return fail(RecordingBlocker.CONSENT_LOST)
+        if (countdown.counts) {
+            live.recordingAt = recordingAt
+            state.value = ScreenRecordingState.Counting(recordingAt)
+        }
+        preparing = scope.launch {
+            var prepared: Prepared? = null
+            try {
+                val opened =
+                    opening(::abandon) { prepare(intent, projection, userId, live) }
+                        .also { prepared = it }
+                delay(countdown.untilMicrophone())
+                opened.audio =
+                    startScreenAudio(
+                        projection,
+                        opened.pipeline.writer,
+                        microphone,
+                        granted(Manifest.permission.RECORD_AUDIO),
+                        opened.feed,
+                    )
+                val readyNs = CaptureClock.nowNs()
+                delay(countdown.left())
+                prepared = null
+                preparing = null
+                begin(intent, opened, countdown.start(readyNs))
+            } catch (_: SegmentWriterException) {
+                preparing = null
+                fail(RecordingBlocker.NO_ENCODER)
+            } finally {
+                prepared?.let(::abandon)
+            }
         }
     }
 
-    private fun begin(intent: Intent) {
-        if (projection != null) return
+    private fun granted(permission: String): Boolean =
+        checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun project(intent: Intent): MediaProjection? {
         val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
-        val audioGranted =
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        val microphone = intent.getBooleanExtra(EXTRA_MICROPHONE, false) && audioGranted
-        val withOverlay =
-            intent.getBooleanExtra(EXTRA_OVERLAY, false) && Settings.canDrawOverlays(this)
-        bubble =
-            withOverlay &&
-                intent.getBooleanExtra(EXTRA_CAMERA, false) &&
-                checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        val live = live ?: return
-        uploadFailure = null
-        writerFailure = null
-        startedAt = System.currentTimeMillis()
-        clock = RecordingClock(startedAt)
-        types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            if (bubble) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        }
-        startForeground(
-            NOTIFICATION_ID,
-            notifications.recording(startedAt, withCamera = bubble, stopping = false),
-            types,
-        )
-        RecordingReadiness.obstacle(this, RecordingKind.INSTANT)?.let {
-            return fail(it)
-        }
-        val started =
-            try {
-                consent?.let {
+        return try {
+            consent
+                ?.let {
                     getSystemService(MediaProjectionManager::class.java)
                         .getMediaProjection(Activity.RESULT_OK, it)
                 }
-            } catch (_: SecurityException) {
-                null
-            } ?: return fail(RecordingBlocker.CONSENT_LOST)
-        started.registerCallback(projectionStopped, main)
-        projection = started
-        val userId = services.vault.credentials?.userId ?: return fail(RecordingBlocker.SIGNED_OUT)
-        val quality = intent.getIntExtra(EXTRA_QUALITY, 1080)
-        val framesPerSecond = intent.getIntExtra(EXTRA_FPS, 60)
+                ?.also {
+                    it.registerCallback(projectionStopped, main)
+                    projection = it
+                }
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
+    private fun prepare(
+        intent: Intent,
+        projection: MediaProjection,
+        userId: String,
+        live: LiveRecording,
+    ): Prepared {
         val display = ScreenSize.of(this)
         val format =
             screenRecordingFormat(
                 display.width,
                 display.height,
-                quality,
-                framesPerSecond,
+                intent.getIntExtra(EXTRA_QUALITY, 1080),
+                intent.getIntExtra(EXTRA_FPS, 60),
                 VideoEncoderCapabilities::capFrameRate,
             )
-        val size = ScreenSize(format.width, format.height)
         val job =
             RecordingJob(
                 userId = userId,
@@ -265,25 +297,27 @@ class ScreenRecordingService : Service() {
                 hasAudio = true,
             )
         val uploads = services.recordingUploads
-        val bitrate = VideoFormat.screenBitrate(format.width, format.height)
+        val directory = uploads.directory(job.id)
+        val bitrate = VideoFormat.screenBitrate(format.width, format.height, format.fps)
+        val shipments = Shipments(uploads, job.id)
         val feed =
             LiveRecordingFeed(
                 live,
-                uploads.directory(job.id),
+                directory,
                 RecordingReadiness.forecast(RecordingKind.INSTANT, bitrate),
                 scope,
                 onNoSpace = { stop(ScreenRecordingStop.NO_SPACE) },
             )
-        val writer =
-            try {
+        try {
+            val writer =
                 SegmentWriter(
-                    uploads.directory(job.id),
+                    SegmentFolder(directory),
                     VideoFormat(format.width, format.height, format.fps, bitrate),
                     audio = true,
                     onSegment = {
                         illustrate(it, job.id)
                         feed.recorded(it)
-                        uploads.add(it.recorded(), job.id)
+                        shipments.add(it.recorded())
                     },
                     onFailure = {
                         main.post {
@@ -293,79 +327,81 @@ class ScreenRecordingService : Service() {
                     },
                     onStart = { main.post { firstFrame(it) } },
                 )
-            } catch (_: SegmentWriterException) {
-                uploads.discard(job.id)
-                return fail(RecordingBlocker.NO_ENCODER)
-            }
-        RecordingUploads.markActive(job.id, true)
-        uploads.begin(job)
-        val capture =
-            try {
-                ScreenCapture(
-                    started,
-                    size,
-                    resources.configuration.densityDpi,
+            val pipeline =
+                ScreenPipeline.open(
+                    this,
+                    projection,
+                    ScreenSize(format.width, format.height),
                     format.fps,
-                    writer.inputSurface,
+                    repeatsStillFrames = false,
+                    writer,
                 ) {
                     main.post { stop(ScreenRecordingStop.FAILED) }
                 }
-            } catch (_: IllegalStateException) {
-                writer.cancel {
-                    main.post {
-                        releaseProjection()
-                        state.value = ScreenRecordingState.Idle
-                        microphoneOn.value = null
-                        LiveRecordings.refuse(live, RecordingBlocker.NO_ENCODER)
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        notifications.post(
-                            SAVED_NOTIFICATION_ID,
-                            notifications.recordingFailed(
-                                getString(R.string.screen_recording_start_failed)
-                            ),
-                        )
-                        failedStarts++
-                        scope.launch {
-                            try {
-                                concludeScreenRecording(uploads, services.api, job.id, 0.0)
-                            } finally {
-                                failedStarts--
-                                if (
-                                    projection == null && state.value == ScreenRecordingState.Idle
-                                ) {
-                                    stopWhenDone()
-                                }
-                            }
-                        }
-                    }
-                }
-                return
-            }
+            return Prepared(job, shipments, feed, pipeline)
+        } catch (error: SegmentWriterException) {
+            uploads.discard(job.id)
+            throw error
+        }
+    }
+
+    private fun abandon(prepared: Prepared) {
+        prepared.audio?.stop()
+        prepared.feed.stop()
+        prepared.pipeline.cancel { services.recordingUploads.discard(prepared.job.id) }
+    }
+
+    private fun begin(intent: Intent, prepared: Prepared, start: RecordingStart) {
+        val live = prepared.feed.live
+        val job = prepared.job
+        prepared.pipeline.begin(start)
+        clearCountdownRequest()
         val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, onStop = ::finish)
-        val audio = startScreenAudio(started, writer, microphone, audioGranted, feed)
-        microphoneOn.value = audio?.microphone?.on
-        recording = Recording(job, writer, capture, audio, stops, feed)
-        feed.watchSpace()
-        feed.followUpload(uploads, job.id)
+        recording = Recording(job, prepared.pipeline, prepared.audio, stops, prepared.feed)
+        startedAt = System.currentTimeMillis() - (CaptureClock.nowNs() - start.atNs) / 1_000_000
+        clock = RecordingClock(startedAt)
         live.limitMillis = stops.limit?.inWholeMilliseconds
         live.stage = RecordingStage.RECORDING
+        microphoneOn.value = prepared.audio?.microphone?.on
+        val withOverlay =
+            intent.getBooleanExtra(EXTRA_OVERLAY, false) && Settings.canDrawOverlays(this)
+        bubble =
+            withOverlay &&
+                intent.getBooleanExtra(EXTRA_CAMERA, false) &&
+                granted(Manifest.permission.CAMERA)
+        if (bubble && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        startForeground(
+            NOTIFICATION_ID,
+            notifications.recording(startedAt, withCamera = bubble, stopping = false),
+            types,
+        )
+        state.value = ScreenRecordingState.Recording(startedAt, limit = stops.limit)
+        val uploads = services.recordingUploads
+        RecordingUploads.markActive(job.id, true)
+        uploads.begin(job)
+        prepared.shipments.begin()
+        prepared.feed.watchSpace()
+        prepared.feed.followUpload(uploads, job.id)
         ContextCompat.registerReceiver(
             this,
             screenOff,
             IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        state.value = ScreenRecordingState.Recording(startedAt, limit = stops.limit)
         if (withOverlay) {
             overlay =
                 RecordingOverlay(
                         this,
                         services.capture,
                         scope,
-                        clock,
+                        live,
+                        mutedLevel = { prepared.audio?.microphone?.mutedLevel ?: 0f },
                         onPauseToggle = ::togglePause,
                         onStop = { stop(ScreenRecordingStop.OVERLAY) },
-                        onCameraGone = ::cameraGone,
+                        onMicrophoneToggle = ::toggleMicrophone,
+                        onCamera = ::filmBubble,
                     )
                     .takeIf { it.show(withCamera = bubble) }
         }
@@ -411,12 +447,12 @@ class ScreenRecordingService : Service() {
         val nowUs = CaptureClock.nowUs()
         if (clock.isPaused) {
             clock.resume(now)
-            current.writer.resume(nowUs)
+            current.pipeline.writer.resume(nowUs)
             live?.resumed(nowUs)
             current.stops.resume()
         } else {
             clock.pause(now)
-            current.writer.pause(nowUs)
+            current.pipeline.writer.pause(nowUs)
             live?.paused(nowUs)
             current.stops.pause()
         }
@@ -443,23 +479,33 @@ class ScreenRecordingService : Service() {
         overlay?.update()
     }
 
-    private fun cameraGone() {
-        if (!bubble || recording == null) return
-        bubble = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            types = types and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA.inv()
+    private fun filmBubble(on: Boolean): Boolean {
+        if (recording == null) return false
+        if (bubble == on) return true
+        val next =
+            when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> types
+                on -> types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                else -> types and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA.inv()
+            }
+        try {
+            startForeground(
+                NOTIFICATION_ID,
+                notifications.recording(
+                    clock.startedAt,
+                    withCamera = on,
+                    stopping = false,
+                    paused = clock.isPaused,
+                    pausedAtMillis = clock.pausedAt,
+                ),
+                next,
+            )
+        } catch (_: SecurityException) {
+            return false
         }
-        startForeground(
-            NOTIFICATION_ID,
-            notifications.recording(
-                clock.startedAt,
-                withCamera = false,
-                stopping = false,
-                paused = clock.isPaused,
-                pausedAtMillis = clock.pausedAt,
-            ),
-            types,
-        )
+        types = next
+        bubble = on
+        return true
     }
 
     private fun dismissOverlay() {
@@ -474,31 +520,23 @@ class ScreenRecordingService : Service() {
     }
 
     private fun stop(reason: ScreenRecordingStop) {
-        if (state.value is ScreenRecordingState.Counting) {
-            cancelCountdown()
-            return
-        }
         val current = recording
-        if (current != null) {
-            current.stops.stop(reason)
-        } else if (state.value == ScreenRecordingState.Idle) {
-            stopWhenDone()
+        when {
+            current != null -> current.stops.stop(reason)
+            preparing == null -> if (state.value == ScreenRecordingState.Idle) stopSelf()
+            reason == ScreenRecordingStop.FAILED -> fail(RecordingBlocker.NO_ENCODER)
+            else -> cancelCountdown()
         }
     }
 
     private fun cancelCountdown() {
         clearCountdownRequest()
-        countdown?.cancel()
-        countdown = null
-        if (state.value !is ScreenRecordingState.Counting) {
+        if (preparing == null) {
             if (recording == null && projection == null) stopSelf()
             return
         }
-        state.value = ScreenRecordingState.Idle
         live?.let(LiveRecordings::drop)
-        microphoneOn.value = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        end()
     }
 
     private fun discard() {
@@ -510,12 +548,10 @@ class ScreenRecordingService : Service() {
         live?.let(LiveRecordings::drop)
         unregisterReceiver(screenOff)
         current.audio?.stop()
-        current.capture.stop {
-            current.writer.cancel {
-                main.post {
-                    RecordingUploads.markActive(current.job.id, false)
-                    end()
-                }
+        current.pipeline.cancel {
+            main.post {
+                RecordingUploads.markActive(current.job.id, false)
+                end()
             }
         }
         releaseProjection()
@@ -532,17 +568,15 @@ class ScreenRecordingService : Service() {
             NOTIFICATION_ID,
             notifications.recording(clock.startedAt, withCamera = bubble, stopping = true),
         )
-        current.audio?.stop()
         val stopUs = CaptureClock.nowUs()
-        current.capture.stop {
-            current.writer.finish(stopUs) { result ->
-                main.post { conclude(current, reason, result) }
-            }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            launch(Dispatchers.Default) { current.audio?.stop() }
+            conclude(current, reason, current.pipeline.finish(stopUs))
         }
         releaseProjection()
     }
 
-    private fun conclude(
+    private suspend fun conclude(
         current: Recording,
         reason: ScreenRecordingStop,
         result: Result<Double>,
@@ -550,44 +584,39 @@ class ScreenRecordingService : Service() {
         val job = current.job
         val uploads = services.recordingUploads
         val duration = result.getOrElse { uploads.job(job.id)?.recordedDuration ?: 0.0 }
-        scope.launch {
-            val kept = concludeScreenRecording(uploads, services.api, job.id, duration)
-            val finished = uploads.job(job.id)
-            if (kept) services.recordingCoordinator.screenRecordingStopped(job.id)
-            current.feed.stop()
-            LiveRecordings.end(current.feed.live, reason.end(writerFailure), kept)
-            val failure = uploadFailure ?: finished?.failure
-            handedToUpload = kept && failure == null
-            if (failure != null) {
-                notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
-            } else if (kept) {
-                val unfinished =
-                    (result.exceptionOrNull() as? SegmentWriterException)?.reason ==
-                        SegmentWriterException.Reason.UNFINISHED
-                saved(finished, reason, duration.takeIf { unfinished })
-            } else if (
-                capOnScreen() &&
-                    (reason == ScreenRecordingStop.APP ||
-                        reason == ScreenRecordingStop.NOTIFICATION)
-            ) {
-                services.recordingCoordinator.screenRecordingTooShort()
-            } else if (
-                reason == ScreenRecordingStop.OVERLAY || reason == ScreenRecordingStop.NOTIFICATION
-            ) {
-                notifications.post(
-                    SAVED_NOTIFICATION_ID,
-                    notifications.recordingFailed(getString(R.string.screen_recording_too_short)),
-                )
-            } else if (reason == ScreenRecordingStop.FAILED) {
-                notifications.post(
-                    SAVED_NOTIFICATION_ID,
-                    notifications.recordingFailed(
-                        getString(R.string.screen_recording_start_failed)
-                    ),
-                )
-            }
-            end()
+        val kept = concludeScreenRecording(uploads, services.api, job.id, duration)
+        val finished = uploads.job(job.id)
+        if (kept) services.recordingCoordinator.screenRecordingStopped(job.id)
+        current.feed.stop()
+        LiveRecordings.end(current.feed.live, reason.end(writerFailure), kept)
+        val failure = uploadFailure ?: finished?.failure
+        handedToUpload = kept && failure == null
+        if (failure != null) {
+            notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
+        } else if (kept) {
+            val unfinished =
+                (result.exceptionOrNull() as? SegmentWriterException)?.reason ==
+                    SegmentWriterException.Reason.UNFINISHED
+            saved(finished, reason, duration.takeIf { unfinished })
+        } else if (
+            capOnScreen() &&
+                (reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION)
+        ) {
+            services.recordingCoordinator.screenRecordingTooShort()
+        } else if (
+            reason == ScreenRecordingStop.OVERLAY || reason == ScreenRecordingStop.NOTIFICATION
+        ) {
+            notifications.post(
+                SAVED_NOTIFICATION_ID,
+                notifications.recordingFailed(getString(R.string.screen_recording_too_short)),
+            )
+        } else if (reason == ScreenRecordingStop.FAILED) {
+            notifications.post(
+                SAVED_NOTIFICATION_ID,
+                notifications.recordingFailed(getString(R.string.screen_recording_start_failed)),
+            )
         }
+        end()
     }
 
     private fun saved(job: RecordingJob?, reason: ScreenRecordingStop, unfinished: Double?) {
@@ -629,16 +658,14 @@ class ScreenRecordingService : Service() {
     }
 
     private fun end() {
+        preparing?.cancel()
+        preparing = null
         releaseProjection()
         state.value = ScreenRecordingState.Idle
         microphoneOn.value = null
         stopForeground(if (handedToUpload) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
         handedToUpload = false
-        stopWhenDone()
-    }
-
-    private fun stopWhenDone() {
-        if (failedStarts == 0) stopSelf()
+        stopSelf()
     }
 
     companion object {
@@ -730,18 +757,23 @@ class ScreenRecordingService : Service() {
             )
         }
 
+        private fun idle(): Boolean =
+            state.value == ScreenRecordingState.Idle &&
+                LiveRecordings.current.value?.kind != RecordingKind.INSTANT
+
         fun stop(context: Context) {
-            if (state.value == ScreenRecordingState.Idle) return
+            if (idle()) return
             context.startService(
                 Intent(context, ScreenRecordingService::class.java).setAction(ACTION_STOP)
             )
         }
 
         suspend fun discard(context: Context) {
-            if (state.value == ScreenRecordingState.Idle) return
+            if (idle()) return
             context.startService(
                 Intent(context, ScreenRecordingService::class.java).setAction(ACTION_DISCARD)
             )
+            LiveRecordings.current.first { it?.kind != RecordingKind.INSTANT }
             state.first { it == ScreenRecordingState.Idle }
         }
 

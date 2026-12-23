@@ -337,4 +337,56 @@ class StudioTest {
         val fast = project.changingSpeed(2.0).cutting(listOf(EditRange(5.0, 7.0)))
         assertEquals(listOf(EditRange(0.0, 5.0, 2.0), EditRange(7.0, 20.0, 2.0)), fast.clips)
     }
+
+    private fun cutProject(vararg clips: EditRange) =
+        StudioProject(
+            "id",
+            "Title",
+            0,
+            StudioRecording(20.0, StudioTrack(1080, 2340)),
+            clips = clips.toList(),
+        )
+
+    @Test
+    fun bringingBackACutJoinsTheClipsItWasBetween() {
+        val project = cutProject(EditRange(0.0, 4.0), EditRange(6.0, 10.0), EditRange(12.0, 20.0))
+
+        assertEquals(
+            listOf(EditRange(0.0, 10.0), EditRange(12.0, 20.0)),
+            project.restoring(EditRange(3.0, 7.0)).clips,
+        )
+        assertEquals(project, project.restoring(EditRange(1.0, 3.0)))
+    }
+
+    @Test
+    fun bringingBackTheEndsReachesTheEnds() {
+        val project = cutProject(EditRange(2.0, 8.0))
+
+        assertEquals(listOf(EditRange(0.0, 8.0)), project.restoring(EditRange(0.0, 3.0)).clips)
+        assertEquals(listOf(EditRange(2.0, 20.0)), project.restoring(EditRange(8.0, 30.0)).clips)
+    }
+
+    @Test
+    fun whatComesBackPlaysAsFastAsTheClipBeforeIt() {
+        val project = cutProject(EditRange(0.0, 4.0, 2.0), EditRange(6.0, 20.0))
+
+        assertEquals(
+            listOf(EditRange(0.0, 6.0, 2.0), EditRange(6.0, 20.0)),
+            project.restoring(EditRange(4.0, 6.0)).clips,
+        )
+    }
+
+    @Test
+    fun whatComesBackGrowsTheClipItTouches() {
+        val project = cutProject(EditRange(10.0, 20.0), EditRange(0.0, 4.0))
+
+        assertEquals(
+            setOf(EditRange(10.0, 20.0), EditRange(0.0, 10.0)),
+            project.restoring(EditRange(4.0, 10.0)).clips.toSet(),
+        )
+        assertEquals(
+            setOf(EditRange(6.0, 7.0), EditRange(10.0, 20.0), EditRange(0.0, 4.0)),
+            project.restoring(EditRange(6.0, 7.0)).clips.toSet(),
+        )
+    }
 }

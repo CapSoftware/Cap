@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -45,12 +46,19 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.awaitCancellation
+import so.cap.kit.AnalyticsBreakdowns
+import so.cap.kit.AnalyticsCounts
+import so.cap.kit.AnalyticsData
+import so.cap.kit.AnalyticsMetric
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
+import so.cap.kit.AnalyticsSnapshot
+import so.cap.kit.AnnotationPoint
 import so.cap.kit.CapApiError
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CapSummary
 import so.cap.kit.DeviceStyle
+import so.cap.kit.LookKind
 import so.cap.kit.SocialAspect
 import so.cap.kit.UploadPhase
 import so.cap.kit.UploadProgress
@@ -84,9 +92,11 @@ import so.cap.mobile.designsystem.StatLabel
 import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.designsystem.TonalButton
 import so.cap.mobile.designsystem.shimmering
-import so.cap.mobile.features.analytics.TrendCard
+import so.cap.mobile.features.analytics.AnalyticsModel
+import so.cap.mobile.features.analytics.TrendPanel
+import so.cap.mobile.features.analytics.rememberTrendFormat
 import so.cap.mobile.features.record.CaptureMode
-import so.cap.mobile.features.screenshot.ScreenshotEditorModel
+import so.cap.mobile.features.screenshot.Tool
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
 import so.cap.mobile.features.studio.StudioEditorModel
@@ -200,44 +210,25 @@ enum class GallerySection(
     ScreenshotEditor(
         "Screenshot editor",
         true,
-        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.SELECT) },
-    ),
-    ScreenshotArrow(
-        "Screenshot editor, arrow",
-        true,
-        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.ARROW) },
-    ),
-    ScreenshotStyle(
-        "Screenshot editor, style",
-        true,
-        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.STYLE) },
-    ),
-    ScreenshotFrame(
-        "Screenshot editor, phone frame",
-        true,
-        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.STYLE, DeviceStyle(frame = true)) },
-    ),
-    ScreenshotStatusBar(
-        "Screenshot editor, clean status bar",
-        true,
         {
-            ScreenshotEditorSample(
-                ScreenshotEditorModel.Tool.STYLE,
-                DeviceStyle(cleanStatusBar = true),
-            )
+            ScreenshotEditorSample(Tool.ARROW) { model ->
+                model.tap(AnnotationPoint(740.0, 985.0), 40.0)
+            }
         },
+    ),
+    ScreenshotShapes("Screenshot editor, shapes", true, { ScreenshotEditorSample(Tool.SHAPE) }),
+    ScreenshotCrop("Screenshot editor, crop", true, { ScreenshotEditorSample(Tool.CROP) }),
+    ScreenshotFrame("Screenshot editor, frame", true, { ScreenshotEditorSample(Tool.FRAME) }),
+    ScreenshotMatch(
+        "Screenshot editor, matched background",
+        true,
+        { ScreenshotEditorSample(Tool.FRAME, LookKind.MATCH) },
     ),
     ScreenshotDevice(
         "Screenshot editor, phone frame and clean status bar",
         true,
-        {
-            ScreenshotEditorSample(
-                ScreenshotEditorModel.Tool.STYLE,
-                DeviceStyle(frame = true, cleanStatusBar = true),
-            )
-        },
+        { ScreenshotEditorSample(Tool.FRAME, LookKind.PHONE, cleanStatusBar = true) },
     ),
-    ScreenshotShare("Screenshot share", true, { ScreenshotShareSample() }),
     StudioRoot(
         "Studio editor",
         true,
@@ -319,12 +310,14 @@ enum class GallerySection(
         true,
         { StudioCaptionsSmallPhoneSample() },
     ),
-    StudioTidy("Studio clean up", true, { StudioCleanupSample(fillersUnavailable = false) }),
-    StudioTidySmallPhone(
-        "Studio clean up on a small phone",
+    StudioWords("Studio editor, words", true, { StudioWordsSample() }),
+    StudioWordsUnread("Studio editor, words not read yet", true, { StudioWordsUnreadSample() }),
+    StudioWordsWaiting(
+        "Studio editor, words waiting for Wi-Fi",
         true,
-        { StudioCleanupSample(fillersUnavailable = true) },
+        { StudioWordsUnreadSample(SpeechModelStatus.Waiting) },
     ),
+    StudioWordsSilent("Studio editor, nobody speaks", true, { StudioWordsSilentSample() }),
     CaptionSettings(
         "Caption settings",
         true,
@@ -593,15 +586,42 @@ private fun SkeletonSamples() {
 @Composable
 private fun ChartSamples() {
     val start = Instant.parse("2026-11-01T00:00:00Z")
-    fun day(offset: Long, views: Int) =
-        AnalyticsPoint(start.plus(offset, ChronoUnit.DAYS).toString(), views = views)
-    TrendCard(emptyList(), AnalyticsRange.WEEK, Modifier.testTag("chart-empty"))
-    TrendCard(listOf(day(0, 12)), AnalyticsRange.WEEK, Modifier.testTag("chart-one"))
-    TrendCard(
-        (0L until 30L).map { day(it, ((it * 37) % 23 + it).toInt()) },
-        AnalyticsRange.MONTH,
-        Modifier.testTag("chart-many"),
-    )
+    @Composable
+    fun sample(tag: String, range: AnalyticsRange, views: List<Int>) {
+        val shown = remember {
+            val points = views.mapIndexed { day, count ->
+                val at = start.plus(day.toLong(), ChronoUnit.DAYS)
+                AnalyticsPoint(at.toString(), views = count)
+            }
+            AnalyticsModel.Shown(
+                range,
+                AnalyticsSnapshot(
+                    AnalyticsData(
+                        capName = null,
+                        AnalyticsCounts(views = views.sum()),
+                        points,
+                        AnalyticsBreakdowns(),
+                    ),
+                    start.plus(views.size.toLong(), ChronoUnit.DAYS),
+                ),
+            )
+        }
+        Column(Modifier.testTag(tag)) {
+            TrendPanel(
+                shown,
+                wider = null,
+                isComparing = false,
+                AnalyticsMetric.VIEWS,
+                rememberTrendFormat(),
+                isPending = false,
+                onZoom = { false },
+                modifier = Modifier.height(256.dp),
+            )
+        }
+    }
+    sample("chart-empty", AnalyticsRange.WEEK, List(8) { 0 })
+    sample("chart-one", AnalyticsRange.WEEK, listOf(0, 0, 0, 12, 0, 0, 0, 0))
+    sample("chart-many", AnalyticsRange.MONTH, List(31) { it * 37 % 23 + it })
 }
 
 private fun sampleCap(

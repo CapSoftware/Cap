@@ -61,6 +61,13 @@ class NoticeArt(private val directory: File) {
         }
     }
 
+    fun share(key: String, with: String) {
+        if (key == with) return
+        try {
+            file(key).copyTo(file(with), overwrite = true)
+        } catch (_: IOException) {}
+    }
+
     fun forget(key: String) {
         recent.remove(key)
         file(key).delete()
