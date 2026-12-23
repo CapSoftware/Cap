@@ -17,10 +17,10 @@ import so.cap.kit.ContentReportReason
 import so.cap.kit.LinkAccess
 import so.cap.kit.SafeUrl
 import so.cap.kit.SharingAudience
-import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SharingResult
 import so.cap.mobile.app.Toast
+import so.cap.mobile.designsystem.CapIcons
 
 class CapManagement(
     private val model: CapDetailModel,
@@ -130,7 +130,7 @@ class CapManagement(
                 val updated = api.updateTitle(model.id, wanted)
                 model.capUpdated { it.copy(title = updated.title) }
                 session.capChanged(updated.id) { it.copy(title = updated.title) }
-                session.toasts.show("Title updated", R.drawable.ic_edit)
+                session.toasts.show("Title updated", CapIcons.Edit)
             } catch (failure: CapApiException) {
                 model.capUpdated { if (it.title == wanted) it.copy(title = cap.title) else it }
                 session.toasts.show(failure.error)
@@ -148,9 +148,9 @@ class CapManagement(
                 model.capUpdated { it.copy(isProtected = updated.isProtected) }
                 session.capChanged(updated.id) { it.copy(isProtected = updated.isProtected) }
                 if (password == null) {
-                    session.toasts.show("Password removed", R.drawable.ic_lock_open)
+                    session.toasts.show("Password removed", CapIcons.Unlock)
                 } else {
-                    session.toasts.show("Password set", R.drawable.ic_lock)
+                    session.toasts.show("Password set", CapIcons.Lock)
                 }
                 passwordSaved = true
                 true
@@ -170,7 +170,7 @@ class CapManagement(
     fun report(reason: ContentReportReason): Job = scope.launch {
         try {
             api.reportCap(model.id, reason)
-            session.toasts.show("Thanks. Cap Support will review this.", R.drawable.ic_flag)
+            session.toasts.show("Thanks. Cap Support will review this.", CapIcons.Flag)
         } catch (failure: CapApiException) {
             session.toasts.show(failure.error)
         }
@@ -187,7 +187,7 @@ class CapManagement(
             try {
                 api.blockUser(ownerId)
                 session.ownerBlocked(model.id.rawValue)
-                session.toasts.show("User blocked", R.drawable.ic_back_hand)
+                session.toasts.show("User blocked", CapIcons.Block)
                 isGone = true
                 true
             } catch (failure: CapApiException) {
@@ -227,11 +227,11 @@ class CapManagement(
                     isSaving = false
                 }
             if (saved) {
-                session.toasts.show("Saved to your device", R.drawable.ic_check_circle)
+                session.toasts.show("Saved to your device", CapIcons.CheckCircle)
             } else {
                 session.toasts.show(
                     "The video couldn't be saved. Try again.",
-                    R.drawable.ic_warning,
+                    CapIcons.Warning,
                     Toast.Style.Error,
                 )
             }

@@ -54,6 +54,7 @@ import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapSecondaryButton
 import so.cap.mobile.designsystem.CapTheme
@@ -114,7 +115,7 @@ private fun Content(
         CapTopBar(
             navigation = {
                 CapIconButton(
-                    R.drawable.ic_cap_close,
+                    CapIcons.Close,
                     stringResource(R.string.after_close),
                     onClose,
                     modifier = Modifier.testTag("afterClose"),
@@ -210,9 +211,9 @@ private fun RecordingSummary(item: RecentRecording, cap: CapSummary?) {
     val status = item.status
     val icon =
         when (status) {
-            is RecentStatus.Uploading -> R.drawable.ic_upload_file
-            RecentStatus.Ready -> R.drawable.ic_cap_check
-            is RecentStatus.Failed -> R.drawable.ic_warning
+            is RecentStatus.Uploading -> CapIcons.Upload
+            RecentStatus.Ready -> CapIcons.Check
+            is RecentStatus.Failed -> CapIcons.Warning
         }
     val statusIcon: @Composable () -> Unit = {
         Box(

@@ -612,7 +612,7 @@ class CommentsModelTest {
         val before = model.threads
 
         val deletion = checkNotNull(model.deleteComment(before.first().root))
-        checkNotNull(session.toasts.current.value?.undo).invoke()
+        checkNotNull(session.toasts.current.value?.action).run()
         clock.advance(CapDetailModel.UNDO_WINDOW)
         deletion.join()
 

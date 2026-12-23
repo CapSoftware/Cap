@@ -47,10 +47,12 @@ import so.cap.kit.Chapter
 import so.cap.kit.SummaryBlock
 import so.cap.kit.SummaryText
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 internal class SummaryContents(val blocks: List<SummaryBlock>, val chapters: List<Chapter>)
 
@@ -113,7 +115,7 @@ internal fun chapterKey(index: Int) = "chapter-$index"
 @Composable
 private fun NoSummary(generating: Boolean, modifier: Modifier) {
     EmptyState(
-        icon = if (generating) R.drawable.ic_hourglass else R.drawable.ic_subject,
+        icon = if (generating) CapIcons.Clock else CapIcons.Document,
         title =
             stringResource(if (generating) R.string.summary_generating else R.string.summary_none),
         modifier = modifier,
@@ -190,7 +192,7 @@ internal fun summaryText(markdown: String): AnnotatedString = buildAnnotatedStri
         append(markdown, at, match.range.first)
         val (bold, italic) = match.destructured
         if (bold.isNotEmpty()) {
-            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(bold) }
+            withStyle(SpanStyle(fontWeight = FontWeight.Medium)) { append(bold) }
         } else {
             withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(italic) }
         }

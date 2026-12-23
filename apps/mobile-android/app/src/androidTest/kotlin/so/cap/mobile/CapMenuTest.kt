@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -158,7 +159,7 @@ class CapMenuTest {
 
     private fun togglePassword() {
         if (!shareSheetIsOpen()) openShareSheet()
-        compose.onNode(hasContentDescription("Password") and hasClickAction()).performClick()
+        compose.onNode(hasText("Password") and isToggleable()).performClick()
     }
 
     private fun body(request: String) = relay.bodies[request]
@@ -287,7 +288,7 @@ class CapMenuTest {
         compose
             .onNode(hasContentDescription("Password") and hasSetTextAction())
             .performTextInput("hunter2")
-        compose.onNode(hasContentDescription("Save") and hasClickAction()).performClick()
+        compose.onNode(hasText("Save") and hasClickAction()).performClick()
         awaitToast("Password set")
         assertEquals(
             """{"password":"hunter2"}""",
@@ -314,7 +315,7 @@ class CapMenuTest {
         compose
             .onNode(hasContentDescription("Password") and hasSetTextAction())
             .performTextInput("hunter2")
-        compose.onNode(hasContentDescription("Save") and hasClickAction()).performClick()
+        compose.onNode(hasText("Save") and hasClickAction()).performClick()
         await { hold.isHolding }
         checkNotNull(scenario).recreate()
         compose.onNode(hasText(passwordFooter)).assertExists()
@@ -354,7 +355,7 @@ class CapMenuTest {
         loaded(Route.Cap("cap_london", startTime = 4.0))
 
         openShareSheet()
-        compose.onNode(hasContentDescription("Start at 0:04") and hasClickAction()).performClick()
+        compose.onNode(hasText("Start at 0:04") and isToggleable()).performClick()
 
         compose.onNode(hasText("t=4", substring = true)).assertIsDisplayed()
         compose.onNode(hasText("Copy link") and hasClickAction()).performClick()

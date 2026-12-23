@@ -31,8 +31,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
@@ -90,11 +88,15 @@ import so.cap.kit.TranscriptText
 import so.cap.mobile.R
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMenu
+import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.features.cap.CapDetailModel.Transcript
 
 internal fun LazyListScope.transcriptSection(
@@ -156,7 +158,7 @@ private fun NoTranscript(
     val waiting = transcript.message == R.string.transcript_processing
     val failed = transcript.message == R.string.transcript_failed
     EmptyState(
-        icon = if (waiting) R.drawable.ic_hourglass else R.drawable.ic_closed_caption,
+        icon = if (waiting) CapIcons.Clock else CapIcons.Transcript,
         title =
             stringResource(
                 when (transcript.message) {
@@ -352,7 +354,7 @@ private fun LazyListScope.matchedSentences(
     if (matches.isEmpty()) {
         item(key = TRANSCRIPT_NO_RESULTS_KEY) {
             EmptyState(
-                icon = R.drawable.ic_cap_search,
+                icon = CapIcons.Search,
                 title = stringResource(R.string.transcript_no_results, reading.query),
                 description = stringResource(R.string.transcript_no_results_hint),
                 actions = {
@@ -482,7 +484,7 @@ internal fun TranscriptSearch(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        painterResource(R.drawable.ic_cap_search),
+                        painterResource(CapIcons.Search),
                         null,
                         tint = colors.onCanvasSecondary,
                         modifier = Modifier.size(20.dp),
@@ -500,7 +502,7 @@ internal fun TranscriptSearch(
                     }
                     if (searching) {
                         CapIconButton(
-                            R.drawable.ic_cap_close,
+                            CapIcons.Close,
                             stringResource(R.string.transcript_clear),
                             onClick = stop,
                             tint = colors.onCanvasSecondary,
@@ -520,21 +522,21 @@ private fun TranscriptOptions(title: String?, text: TranscriptText, toasts: Toas
     val subject = title ?: stringResource(R.string.cap_section_transcript)
     Box {
         CapIconButton(
-            R.drawable.ic_cap_copy,
+            CapIcons.Copy,
             stringResource(R.string.transcript_options),
             onClick = { open = true },
             tint = CapTheme.colors.onCanvas,
         )
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            TranscriptOption(R.string.viewer_copy_transcript, R.drawable.ic_cap_copy) {
+        CapMenu(expanded = open, onDismiss = { open = false }) {
+            TranscriptOption(R.string.viewer_copy_transcript, CapIcons.Copy) {
                 open = false
                 copyTranscript(context, text.plain(), toasts)
             }
-            TranscriptOption(R.string.transcript_copy_timestamps, R.drawable.ic_schedule) {
+            TranscriptOption(R.string.transcript_copy_timestamps, CapIcons.Clock) {
                 open = false
                 copyTranscript(context, text.timed(), toasts)
             }
-            TranscriptOption(R.string.transcript_share, R.drawable.ic_cap_share) {
+            TranscriptOption(R.string.transcript_share, CapIcons.Share) {
                 open = false
                 val send =
                     Intent(Intent.ACTION_SEND)
@@ -550,19 +552,13 @@ private fun TranscriptOptions(title: String?, text: TranscriptText, toasts: Toas
 
 @Composable
 private fun TranscriptOption(label: Int, icon: Int, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = { Text(stringResource(label), style = CapType.bodyText) },
-        leadingIcon = {
-            Icon(painterResource(icon), null, modifier = Modifier.size(20.dp))
-        },
-        onClick = onClick,
-    )
+    CapMenuItem(stringResource(label), onClick, icon = icon)
 }
 
 private fun copyTranscript(context: Context, text: String, toasts: ToastCenter) {
     copyPlainText(context, R.string.cap_section_transcript, text)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        toasts.show(context.getString(R.string.transcript_copied), R.drawable.ic_cap_copy)
+        toasts.show(context.getString(R.string.transcript_copied), CapIcons.Copy)
     }
 }
 
@@ -666,7 +662,7 @@ private fun SelectionBar(reading: TranscriptReading, text: TranscriptText, toast
             reading.clearSelection()
         }
         CapIconButton(
-            R.drawable.ic_cap_close,
+            CapIcons.Close,
             stringResource(R.string.transcript_clear_selection),
             onClick = reading::clearSelection,
             tint = CapTheme.colors.canvas,

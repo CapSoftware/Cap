@@ -33,6 +33,7 @@ import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadJob
 import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -73,9 +74,9 @@ internal fun UploadBanner(
             Icon(
                 painterResource(
                     when (phase) {
-                        is UploadPhase.Failed -> R.drawable.ic_warning
-                        is UploadPhase.Done -> R.drawable.ic_check_circle
-                        else -> R.drawable.ic_upload_file
+                        is UploadPhase.Failed -> CapIcons.Warning
+                        is UploadPhase.Done -> CapIcons.CheckCircle
+                        else -> CapIcons.Upload
                     }
                 ),
                 contentDescription = null,
@@ -155,7 +156,7 @@ internal fun UploadBanner(
                         },
                         modifier = Modifier.semantics { contentDescription = copy },
                     ) {
-                        Icon(painterResource(R.drawable.ic_link), contentDescription = null)
+                        Icon(painterResource(CapIcons.Link), contentDescription = null)
                         Text(
                             copy,
                             modifier = Modifier.padding(start = 8.dp),

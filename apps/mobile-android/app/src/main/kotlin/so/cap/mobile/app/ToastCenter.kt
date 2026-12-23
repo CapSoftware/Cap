@@ -12,15 +12,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApiError
-import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 
 data class Toast(
     val id: UUID,
     val message: String,
     @DrawableRes val icon: Int,
     val style: Style,
-    val undo: (() -> Unit)? = null,
+    val action: Action? = null,
 ) {
+    data class Action(val label: String, val run: () -> Unit)
+
     enum class Style {
         Info,
         Success,
@@ -36,17 +38,17 @@ class ToastCenter(private val scope: CoroutineScope) {
 
     fun show(
         message: String,
-        @DrawableRes icon: Int = R.drawable.ic_check_circle,
+        @DrawableRes icon: Int = CapIcons.CheckCircle,
         style: Toast.Style = Toast.Style.Success,
-        undo: (() -> Unit)? = null,
+        action: Toast.Action? = null,
     ) {
-        val toast = Toast(UUID.randomUUID(), message, icon, style, undo)
+        val toast = Toast(UUID.randomUUID(), message, icon, style, action)
         state.value = toast
         dismissJob?.cancel()
         dismissJob = scope.launch {
             delay(
                 when {
-                    undo != null -> UNDO_DURATION
+                    action != null -> ACTION_DURATION
                     style == Toast.Style.Error -> ERROR_DURATION
                     else -> DEFAULT_DURATION
                 }
@@ -57,7 +59,7 @@ class ToastCenter(private val scope: CoroutineScope) {
 
     fun show(error: CapApiError) {
         if (error == CapApiError.Cancelled) return
-        show(error.description, icon = R.drawable.ic_warning, style = Toast.Style.Error)
+        show(error.description, icon = CapIcons.Warning, style = Toast.Style.Error)
     }
 
     fun dismiss(id: UUID) {
@@ -67,6 +69,6 @@ class ToastCenter(private val scope: CoroutineScope) {
     companion object {
         val DEFAULT_DURATION = 2400.milliseconds
         val ERROR_DURATION = 4000.milliseconds
-        val UNDO_DURATION = 5000.milliseconds
+        val ACTION_DURATION = 6000.milliseconds
     }
 }

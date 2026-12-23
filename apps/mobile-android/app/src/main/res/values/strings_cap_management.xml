@@ -37,7 +37,7 @@
     <string name="cap_done">Done</string>
     <string name="cap_copied">Copied</string>
     <string name="cap_downloading">Downloading</string>
-    <string name="cap_downloading_progress">Downloading, %1$d%%</string>
+    <string name="cap_download_percent">%1$d%%</string>
     <string name="cap_more">More options</string>
     <string name="cap_share_start_at">Start at %1$s</string>
 </resources>

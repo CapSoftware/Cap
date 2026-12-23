@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,10 +51,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import so.cap.kit.CapApiError
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapMotion
-import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 @Composable
 internal fun PasswordGate(model: CapDetailModel) {
@@ -148,20 +147,13 @@ internal fun PasswordGate(model: CapDetailModel) {
                 onSubmit = { submit() },
             )
             model.unlockError?.let { UnlockError(it) }
-            CapPrimaryButton(
+            CapButton(
+                stringResource(R.string.cap_password_watch),
                 onClick = { submit() },
-                enabled = canSubmit,
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-            ) {
-                if (model.isUnlocking) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp).clearAndSetSemantics {},
-                        color = LocalContentColor.current,
-                        strokeWidth = 2.dp,
-                    )
-                }
-                Text(stringResource(R.string.cap_password_watch), style = CapType.control)
-            }
+                enabled = canSubmit || model.isUnlocking,
+                loading = model.isUnlocking,
+            )
         }
     }
 }

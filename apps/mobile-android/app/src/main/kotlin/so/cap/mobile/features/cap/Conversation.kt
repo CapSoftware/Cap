@@ -5,27 +5,21 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -45,9 +39,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
@@ -55,9 +47,9 @@ import so.cap.kit.CapDetail
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
-import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
-import so.cap.mobile.designsystem.CapScopeSegmentedControl
+import so.cap.mobile.designsystem.CapSegmented
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.cap.CapDetailModel.Section
@@ -303,7 +295,7 @@ private fun RevealComment(
         val row = if (model.commentsEnabled) model.revealRow(id) else null
         if (row == null) {
             model.highlightedCommentId = null
-            if (id == model.target.commentId) session.toasts.show(missing, R.drawable.ic_forum)
+            if (id == model.target.commentId) session.toasts.show(missing, CapIcons.Comment)
             return@LaunchedEffect
         }
         model.section = Section.Comments
@@ -320,65 +312,18 @@ private fun SectionPicker(
     current: Section,
     onSelect: (Section) -> Unit,
 ) {
-    val colors = CapTheme.colors
     val ordered = sections.sortedBy { it == Section.Summary }
-    val count = model.threadedCommentCount
-    val labels = ordered.map { section ->
+    val count = if (LocalDensity.current.fontScale < LARGE_TEXT) model.threadedCommentCount else 0
+    CapSegmented(
+        ordered,
+        current,
+        onSelect,
+        Modifier.background(CapTheme.colors.canvas)
+            .padding(horizontal = CapTheme.compactMargin, vertical = 6.dp),
+    ) { section ->
         if (section == Section.Comments && count > 0) {
             stringResource(R.string.cap_section_comments_count, CapFormat.count(count))
         } else stringResource(section.title)
-    }
-    val index = ordered.indexOf(current)
-    val measure = rememberTextMeasurer()
-    BoxWithConstraints(
-        Modifier.fillMaxWidth()
-            .background(colors.canvas)
-            .padding(horizontal = CapTheme.compactMargin)
-    ) {
-        val needed =
-            with(LocalDensity.current) {
-                labels.sumOf { label ->
-                    maxOf(
-                        CapTheme.touchTarget.roundToPx(),
-                        measure.measure(label, style = CapType.control).size.width,
-                        measure.measure(label, style = CapType.bodyText).size.width,
-                    )
-                } + (labels.size - 1) * 22.dp.roundToPx()
-            }
-        if (needed <= constraints.maxWidth) {
-            CapScopeSegmentedControl(labels, index, onSelected = { onSelect(ordered[it]) })
-        } else {
-            var open by remember { mutableStateOf(false) }
-            TextButton(
-                onClick = { open = true },
-                modifier = Modifier.heightIn(min = CapTheme.touchTarget),
-            ) {
-                Text(
-                    labels[index],
-                    modifier = Modifier.weight(1f, fill = false),
-                    color = colors.link,
-                    style = CapType.control,
-                )
-                Icon(painterResource(R.drawable.ic_cap_chevron_down), null, tint = colors.link)
-            }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                labels.forEachIndexed { i, label ->
-                    DropdownMenuItem(
-                        text = { Text(label, style = CapType.control) },
-                        modifier = Modifier.semantics { selected = i == index },
-                        onClick = {
-                            open = false
-                            onSelect(ordered[i])
-                        },
-                        trailingIcon =
-                            if (i == index) {
-                                { Icon(painterResource(R.drawable.ic_cap_check), null) }
-                            } else null,
-                    )
-                }
-            }
-            CapHairline(Modifier.align(Alignment.BottomCenter))
-        }
     }
 }
 
@@ -415,7 +360,7 @@ private fun CapHeader(detail: CapDetail, owned: Boolean, modifier: Modifier) {
         ) {
             if (owned) {
                 Icon(
-                    painterResource(if (cap.isPublic) R.drawable.ic_public else R.drawable.ic_lock),
+                    painterResource(if (cap.isPublic) CapIcons.Globe else CapIcons.Lock),
                     stringResource(if (cap.isPublic) R.string.cap_public else R.string.cap_private),
                     tint = colors.onCanvasSecondary,
                     modifier = Modifier.size(15.dp),
@@ -434,6 +379,7 @@ private fun CapHeader(detail: CapDetail, owned: Boolean, modifier: Modifier) {
     }
 }
 
+private const val LARGE_TEXT = 1.3f
 private const val HEADER_KEY = "header"
 private const val REACTIONS_KEY = "reactions"
 internal const val SECTIONS_KEY = "sections"

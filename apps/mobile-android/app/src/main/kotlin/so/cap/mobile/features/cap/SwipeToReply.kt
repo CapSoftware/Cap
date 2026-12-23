@@ -26,9 +26,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 @Composable
 internal fun SwipeToReply(
@@ -85,7 +86,7 @@ private fun ReplyBadge(threshold: Float, modifier: Modifier, pulled: () -> Float
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            painterResource(R.drawable.ic_reply),
+            painterResource(CapIcons.Reply),
             null,
             tint = CapTheme.colors.onAction,
             modifier = Modifier.size(18.dp),

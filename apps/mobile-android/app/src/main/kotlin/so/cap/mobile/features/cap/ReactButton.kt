@@ -63,6 +63,7 @@ import so.cap.kit.Reactions
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 @Stable
 private class FanState {

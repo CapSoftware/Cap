@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 @Stable
 internal class ReactionFlightState {

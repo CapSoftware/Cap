@@ -36,6 +36,7 @@ import so.cap.kit.CapId
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
 import so.cap.mobile.app.UploadCenter
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -104,7 +105,7 @@ fun LoomImportSheet(uploads: UploadCenter, onImported: (CapId) -> Unit, onCancel
         LibraryField(
             state = link,
             label = stringResource(R.string.loom_placeholder),
-            icon = R.drawable.ic_link,
+            icon = CapIcons.Link,
             keyboardOptions =
                 KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
@@ -149,7 +150,7 @@ fun LoomImportSheet(uploads: UploadCenter, onImported: (CapId) -> Unit, onCancel
                     } else error = enterALink
                 },
             ) {
-                Icon(painterResource(R.drawable.ic_content_paste), contentDescription = null)
+                Icon(painterResource(CapIcons.Paste), contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.link_paste))
             }

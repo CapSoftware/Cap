@@ -19,6 +19,7 @@ import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.app.RecorderSurfaceCenter
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.RecorderSurfaceStatus
 import so.cap.mobile.features.record.recordingClock
@@ -114,8 +115,8 @@ class RecorderTileService : TileService() {
             android.graphics.drawable.Icon.createWithResource(
                 this,
                 when (state.status) {
-                    RecorderSurfaceStatus.Live -> R.drawable.ic_cap_stop
-                    RecorderSurfaceStatus.Paused -> R.drawable.ic_play_arrow
+                    RecorderSurfaceStatus.Live -> CapIcons.Stop
+                    RecorderSurfaceStatus.Paused -> CapIcons.Play
                     else -> R.drawable.ic_cap_tile
                 },
             )

@@ -114,7 +114,7 @@ internal fun PasswordField(
     val ring by
         animateColorAsState(
             targetValue = if (focused) focus else ink.copy(alpha = 0.18f),
-            animationSpec = CapMotion.focus(),
+            animationSpec = CapMotion.fade(),
         )
     BasicSecureTextField(
         state = password,

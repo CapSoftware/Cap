@@ -16,12 +16,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.drawCapHand
 
 internal data class HandSpot(val key: Any, val part: Int = 0)
 
@@ -83,24 +83,25 @@ internal fun Modifier.marginHand(
         val y = (state.y() ?: return@drawWithContent) + state.slide.value
         val header = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == headerKey }
         val ceiling = if (header == null) 0f else (header.offset + header.size).toFloat()
-        if (y < ceiling + HAND_STROKE.toPx() || y > size.height) return@drawWithContent
+        if (y < ceiling + HAND_WIDTH.toPx() || y > size.height) return@drawWithContent
         drawHand(red, y, state.presence.value)
     }
 }
 
-private fun DrawScope.drawHand(
-    color: Color,
-    y: Float,
-    presence: Float,
-) {
-    val stroke = HAND_STROKE.toPx()
-    val reach = HAND_LENGTH.toPx() * presence
-    if (reach <= 0f) return
+private fun DrawScope.drawHand(color: Color, y: Float, presence: Float) {
+    if (presence <= 0f) return
     val rtl = layoutDirection == LayoutDirection.Rtl
-    val edge = if (rtl) size.width else 0f
-    val tip = if (rtl) size.width - reach else reach
-    drawLine(color, Offset(edge, y), Offset(tip, y), stroke, StrokeCap.Round)
+    val length = HAND_LENGTH.toPx()
+    val reach = HAND_REACH.toPx() * presence - length * (1f - presence)
+    drawCapHand(
+        Offset(if (rtl) size.width - reach else reach, y),
+        length,
+        color,
+        headWidth = HAND_WIDTH,
+        angle = if (rtl) 90f else -90f,
+    )
 }
 
-private val HAND_STROKE = 3.dp
-private val HAND_LENGTH = 12.dp
+private val HAND_WIDTH = 9.dp
+private val HAND_LENGTH = 14.dp
+private val HAND_REACH = 16.dp

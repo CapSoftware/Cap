@@ -9,12 +9,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +53,7 @@ import so.cap.kit.CapFormat
 import so.cap.kit.Reactions
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -124,17 +124,14 @@ private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: 
     val colors = CapTheme.colors
     val reactions = model.reactions
     val at = remember { player?.currentTime ?: 0.0 }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.canvas,
-        contentColor = colors.onCanvas,
+    CapSheet(
+        onDismiss = onDismiss,
+        title = pluralStringResource(R.plurals.marker_reactions, reactions.size, reactions.size),
+        scrollable = false,
+        contentPadding = PaddingValues(0.dp),
     ) {
-        Column(Modifier.navigationBarsPadding()) {
-            Text(
-                pluralStringResource(R.plurals.marker_reactions, reactions.size, reactions.size),
-                modifier = Modifier.padding(horizontal = 20.dp),
-                style = CapType.panelHeading,
-            )
+        val sheet = this
+        Column {
             if (model.reactionsEnabled) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
@@ -147,8 +144,7 @@ private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: 
                                 .clip(CircleShape)
                                 .background(colors.panel)
                                 .clickable(role = Role.Button) {
-                                    onDismiss()
-                                    model.react(emoji, at)
+                                    sheet.close { model.react(emoji, at) }
                                 }
                                 .semantics { contentDescription = label },
                             contentAlignment = Alignment.Center,
@@ -164,7 +160,13 @@ private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: 
             }
             LazyColumn(Modifier.fillMaxWidth()) {
                 items(reactions, key = { model.rowKey(it.id) }, contentType = { "reaction" }) {
-                    ReactionRow(model, player, it, onDismiss, Modifier.animateItem())
+                    ReactionRow(
+                        model,
+                        player,
+                        it,
+                        onPlay = { time -> sheet.close { player?.seek(time) } },
+                        Modifier.animateItem(),
+                    )
                 }
             }
         }
@@ -176,7 +178,7 @@ private fun ReactionRow(
     model: CapDetailModel,
     player: CapPlayer?,
     reaction: CapComment,
-    onDismiss: () -> Unit,
+    onPlay: (Double) -> Unit,
     modifier: Modifier,
 ) {
     val colors = CapTheme.colors
@@ -190,8 +192,7 @@ private fun ReactionRow(
             .then(
                 if (time != null && player != null)
                     Modifier.clickable(role = Role.Button, onClickLabel = play) {
-                        onDismiss()
-                        player.seek(time)
+                        onPlay(time)
                     }
                 else Modifier
             )

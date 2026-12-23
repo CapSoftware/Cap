@@ -15,6 +15,7 @@ import kotlin.time.Duration.Companion.minutes
 import so.cap.kit.CapId
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.UploadActions
@@ -50,7 +51,7 @@ class Notifications(private val context: Context) {
 
     fun transcribing(percent: Int?, timeLeft: String?, cancel: PendingIntent): Notification =
         builder(TRANSCRIPTION, context.getString(R.string.captions_notification_title), null)
-            .setSmallIcon(R.drawable.ic_closed_caption)
+            .setSmallIcon(CapIcons.Captions)
             .setContentText(timeLeft)
             .setOngoing(true)
             .setProgress(100, percent ?: 0, percent == null)
@@ -97,7 +98,7 @@ class Notifications(private val context: Context) {
                         Notification.Action.Builder(
                                 Icon.createWithResource(
                                     context,
-                                    if (paused) R.drawable.ic_play_arrow else R.drawable.ic_pause,
+                                    if (paused) CapIcons.Play else CapIcons.Pause,
                                 ),
                                 if (paused) "Resume" else "Pause",
                                 if (studio)
@@ -110,7 +111,7 @@ class Notifications(private val context: Context) {
                         Notification.Action.Builder(
                                 Icon.createWithResource(
                                     context,
-                                    R.drawable.ic_radio_button_checked,
+                                    CapIcons.Record,
                                 ),
                                 "Stop",
                                 if (studio) StudioRecordingService.stopFromNotification(context)
@@ -130,7 +131,7 @@ class Notifications(private val context: Context) {
 
     fun recordingCountdown(recordingAtMillis: Long): Notification =
         builder(RECORDING, context.getString(R.string.screen_recording_countdown), null)
-            .setSmallIcon(R.drawable.ic_schedule)
+            .setSmallIcon(CapIcons.Clock)
             .setContentText(context.getString(R.string.screen_recording_countdown_detail))
             .setOngoing(true)
             .setGroup(RECORDING)
@@ -146,7 +147,7 @@ class Notifications(private val context: Context) {
                 context.getString(R.string.screen_recording_saved),
                 capId?.let(CapId::parse)?.let(::capLink),
             )
-            .setSmallIcon(R.drawable.ic_check_circle)
+            .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setAutoCancel(true)
@@ -164,14 +165,14 @@ class Notifications(private val context: Context) {
                     PendingIntent.FLAG_IMMUTABLE,
                 )
             )
-            .setSmallIcon(R.drawable.ic_check_circle)
+            .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(detail)
             .setAutoCancel(true)
             .build()
 
     fun screenshotCountdown(captureAtMillis: Long): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_counting), null)
-            .setSmallIcon(R.drawable.ic_timer)
+            .setSmallIcon(CapIcons.Timer)
             .setContentText(context.getString(R.string.screenshot_counting_detail))
             .setOngoing(true)
             .setShowWhen(true)
@@ -183,7 +184,7 @@ class Notifications(private val context: Context) {
     fun screenshotReady(id: String): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_ready), null)
             .setGroup(RECORDING)
-            .setSmallIcon(R.drawable.ic_check_circle)
+            .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(context.getString(R.string.screenshot_ready_detail))
             .setContentIntent(
                 PendingIntent.getActivity(
@@ -199,10 +200,7 @@ class Notifications(private val context: Context) {
             .build()
 
     fun recordingFailed(message: String): Notification =
-        builder(RECORDING, message, null)
-            .setSmallIcon(R.drawable.ic_error)
-            .setAutoCancel(true)
-            .build()
+        builder(RECORDING, message, null).setSmallIcon(CapIcons.Error).setAutoCancel(true).build()
 
     fun upload(title: String, kind: LiveKind, state: LiveState, stale: Boolean): Notification {
         return uploadBuilder(title, kind, state, stale).build()
@@ -226,7 +224,7 @@ class Notifications(private val context: Context) {
                     LiveCopy.headline(name, state),
                     state.capId?.let(CapId::parse)?.let(::capLink),
                 )
-                .setSmallIcon(R.drawable.ic_upload_file)
+                .setSmallIcon(CapIcons.Upload)
                 .setContentText(LiveCopy.body(name, kind, state, stale))
         val determinate = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
         if (state.isActive) {

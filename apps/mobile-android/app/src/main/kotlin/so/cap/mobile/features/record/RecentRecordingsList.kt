@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -35,6 +34,8 @@ import so.cap.mobile.R
 import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.RecordingCoordinator
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapType
 
 private val Ready = Color(0xFF34C759)
 private val Failed = Color(0xFFFF9500)
@@ -79,13 +80,13 @@ private fun RecentRow(
                     if (item.screen) R.string.recent_screen_recording
                     else R.string.recent_camera_recording
                 ),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
+                style = CapType.control,
+                fontWeight = FontWeight.Medium,
                 color = Color.White,
             )
             Text(
                 detail(item),
-                style = MaterialTheme.typography.bodySmall,
+                style = CapType.secondary,
                 color = Color.White.copy(alpha = 0.6f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -93,7 +94,7 @@ private fun RecentRow(
         }
         if (item.shareUrl != null) {
             SmallButton(
-                icon = if (item.linkCopied) R.drawable.ic_check else R.drawable.ic_link,
+                icon = if (item.linkCopied) CapIcons.Check else CapIcons.Link,
                 label =
                     stringResource(
                         if (item.linkCopied) R.string.recent_link_copied
@@ -104,7 +105,7 @@ private fun RecentRow(
             }
         }
         if (item.status is RecentStatus.Failed) {
-            SmallButton(R.drawable.ic_close, stringResource(R.string.recent_dismiss)) {
+            SmallButton(CapIcons.Close, stringResource(R.string.recent_dismiss)) {
                 coordinator.dismiss(item)
             }
         }
@@ -124,14 +125,14 @@ private fun Status(status: RecentStatus) {
             )
         RecentStatus.Ready ->
             Icon(
-                painterResource(R.drawable.ic_check_circle),
+                painterResource(CapIcons.CheckCircle),
                 contentDescription = null,
                 modifier = Modifier.size(26.dp),
                 tint = Ready,
             )
         is RecentStatus.Failed ->
             Icon(
-                painterResource(R.drawable.ic_warning),
+                painterResource(CapIcons.Warning),
                 contentDescription = null,
                 modifier = Modifier.size(22.dp),
                 tint = Failed,

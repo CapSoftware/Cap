@@ -53,7 +53,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -69,10 +68,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.drawCapHand
 import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 internal val COMMENT_FIELD_HEIGHT = 56.dp
 internal val COMMENT_PADDING = 8.dp
@@ -352,7 +354,7 @@ private fun ComposerContext(model: CapDetailModel) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painterResource(R.drawable.ic_cap_close),
+                painterResource(CapIcons.Close),
                 stringResource(
                     if (edits) R.string.composer_cancel_edit else R.string.composer_cancel_reply
                 ),
@@ -389,7 +391,7 @@ private fun SendButton(model: CapDetailModel, edits: Boolean, onSend: () -> Unit
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            painterResource(if (edits) R.drawable.ic_cap_check else R.drawable.ic_cap_send),
+            painterResource(if (edits) CapIcons.Check else CapIcons.ArrowUp),
             contentDescription = null,
             tint = if (enabled) colors.onAction else colors.onCanvasSecondary,
             modifier = Modifier.size(22.dp),
@@ -423,17 +425,13 @@ private fun PinToggle(pinned: Double?, now: Double?, onChange: (Boolean) -> Unit
     ) {
         val hand = if (pinned != null) colors.playhead else colors.onCanvasSecondary
         Box(
-            Modifier.size(width = 7.dp, height = 20.dp).drawBehind {
-                val stroke = 2.5.dp.toPx()
-                val middle = size.width / 2
-                drawLine(
+            Modifier.size(width = 10.dp, height = 22.dp).drawBehind {
+                drawCapHand(
+                    Offset(size.width / 2, size.height),
+                    size.height,
                     hand,
-                    Offset(middle, stroke),
-                    Offset(middle, size.height - stroke / 2),
-                    stroke,
-                    StrokeCap.Round,
+                    headWidth = 10.dp,
                 )
-                drawCircle(hand, size.width / 2, Offset(middle, size.width / 2))
             }
         )
         if (pinned != null) {
@@ -444,7 +442,7 @@ private fun PinToggle(pinned: Double?, now: Double?, onChange: (Boolean) -> Unit
                 style = CapType.control.monospacedDigit(),
             )
             Icon(
-                painterResource(R.drawable.ic_cap_close),
+                painterResource(CapIcons.Close),
                 contentDescription = null,
                 tint = colors.onCanvasSecondary,
                 modifier = Modifier.size(14.dp),

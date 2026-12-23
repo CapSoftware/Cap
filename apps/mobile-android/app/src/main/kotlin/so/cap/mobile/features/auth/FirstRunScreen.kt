@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import so.cap.mobile.R
 import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTextAction
 import so.cap.mobile.designsystem.CapTheme
@@ -79,7 +80,7 @@ fun FirstRunScreen(preferences: FirstRunPreferences, onContinue: () -> Unit) {
                 )
                 Spacer(Modifier.height(24.dp))
                 PermissionRow(
-                    R.drawable.ic_cap_mic,
+                    CapIcons.Mic,
                     stringResource(R.string.first_run_microphone),
                     stringResource(R.string.first_run_microphone_detail),
                     runtimeStates[RuntimeAppPermission.Microphone] == true,
@@ -88,7 +89,7 @@ fun FirstRunScreen(preferences: FirstRunPreferences, onContinue: () -> Unit) {
                     requester.ask(RuntimeAppPermission.Microphone) {}
                 }
                 PermissionRow(
-                    R.drawable.ic_cap_camera,
+                    CapIcons.Camera,
                     stringResource(R.string.first_run_camera),
                     stringResource(R.string.first_run_camera_detail),
                     runtimeStates[RuntimeAppPermission.Camera] == true,
@@ -97,7 +98,7 @@ fun FirstRunScreen(preferences: FirstRunPreferences, onContinue: () -> Unit) {
                     requester.ask(RuntimeAppPermission.Camera) {}
                 }
                 PermissionRow(
-                    R.drawable.ic_entry_notifications,
+                    CapIcons.Bell,
                     stringResource(R.string.first_run_notifications),
                     stringResource(R.string.first_run_notifications_detail),
                     runtimeStates[RuntimeAppPermission.Notifications] == true,
@@ -106,7 +107,7 @@ fun FirstRunScreen(preferences: FirstRunPreferences, onContinue: () -> Unit) {
                     requester.ask(RuntimeAppPermission.Notifications) {}
                 }
                 PermissionRow(
-                    R.drawable.ic_entry_overlay,
+                    CapIcons.Overlay,
                     stringResource(R.string.first_run_overlay),
                     stringResource(R.string.first_run_overlay_detail),
                     overlayGranted,
@@ -114,7 +115,7 @@ fun FirstRunScreen(preferences: FirstRunPreferences, onContinue: () -> Unit) {
                     explainOverlay = true
                 }
                 PermissionRow(
-                    R.drawable.ic_entry_capture,
+                    CapIcons.Record,
                     stringResource(R.string.first_run_screen_capture),
                     stringResource(R.string.first_run_screen_capture_detail),
                 )
@@ -199,7 +200,7 @@ private fun PermissionAction(
             )
         allowed ->
             Icon(
-                painterResource(R.drawable.ic_cap_check),
+                painterResource(CapIcons.Check),
                 stringResource(R.string.first_run_granted, title),
                 Modifier.size(24.dp),
                 tint = colors.link,

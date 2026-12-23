@@ -60,6 +60,7 @@ import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.text
+import so.cap.mobile.designsystem.CapIcons
 
 class CapDetailModel(
     val target: ShareTarget,
@@ -847,12 +848,17 @@ class CapDetailModel(
                 }
             }
         if (after > Duration.ZERO) {
-            session.toasts.show(COMMENT_DELETED, R.drawable.ic_delete) {
-                if (!asked) {
-                    deletion.cancel()
-                    restore()
-                }
-            }
+            session.toasts.show(
+                COMMENT_DELETED,
+                CapIcons.Delete,
+                action =
+                    Toast.Action(UNDO) {
+                        if (!asked) {
+                            deletion.cancel()
+                            restore()
+                        }
+                    },
+            )
         }
         return deletion
     }
@@ -964,13 +970,13 @@ class CapDetailModel(
                     CapEditState.Status.BUSY ->
                         session.toasts.show(
                             EDITING_BUSY,
-                            icon = R.drawable.ic_hourglass,
+                            icon = CapIcons.Clock,
                             style = Toast.Style.Info,
                         )
                     CapEditState.Status.NOT_EDITABLE ->
                         session.toasts.show(
                             "This Cap can't be edited until it has finished processing.",
-                            icon = R.drawable.ic_hourglass,
+                            icon = CapIcons.Clock,
                             style = Toast.Style.Info,
                         )
                 }
@@ -1037,9 +1043,10 @@ class CapDetailModel(
     }
 
     companion object {
-        val UNDO_WINDOW = ToastCenter.UNDO_DURATION
+        val UNDO_WINDOW = ToastCenter.ACTION_DURATION
         private val DRAFT_PAUSE = 400.milliseconds
         private const val DEFAULT_REACTION = "👍"
+        private const val UNDO = "Undo"
         private const val COMMENT_DELETED = "Comment deleted"
         private const val MIN_FEEDBACK_TIME = 0.5
         private const val MOMENT_SECONDS = 5.0

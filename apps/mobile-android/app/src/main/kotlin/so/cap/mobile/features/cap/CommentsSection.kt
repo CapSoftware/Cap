@@ -25,10 +25,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -87,12 +84,18 @@ import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapButtonSize
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMenu
+import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
-import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.drawCapHand
 import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 internal fun LazyListScope.commentsSection(
     model: CapDetailModel,
@@ -165,24 +168,21 @@ private fun CommentOrderRow(model: CapDetailModel, modifier: Modifier) {
             ) {
                 Text(order, color = colors.onCanvasSecondary, style = CapType.secondary)
                 Icon(
-                    painterResource(R.drawable.ic_cap_chevron_down),
+                    painterResource(CapIcons.ChevronDown),
                     null,
                     tint = colors.onCanvasSecondary,
                     modifier = Modifier.size(18.dp),
                 )
             }
-            DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+            CapMenu(expanded = choosing, onDismiss = { choosing = false }) {
                 for (option in CapDetailModel.CommentOrder.entries) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(option.title), style = CapType.bodyText) },
+                    CapMenuItem(
+                        stringResource(option.title),
                         onClick = {
                             model.commentOrder = option
                             choosing = false
                         },
-                        trailingIcon =
-                            if (option == model.commentOrder) {
-                                { Icon(painterResource(R.drawable.ic_cap_check), null) }
-                            } else null,
+                        selected = option == model.commentOrder,
                     )
                 }
             }
@@ -287,7 +287,7 @@ private fun CommentRow(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    painterResource(R.drawable.ic_more_horiz),
+                                    painterResource(CapIcons.More),
                                     more,
                                     tint = colors.onCanvasSecondary,
                                     modifier = Modifier.size(20.dp),
@@ -334,7 +334,7 @@ private fun FailedNote(comment: CapComment, model: CapDetailModel) {
     ) {
         Text(
             stringResource(R.string.comment_not_sent),
-            color = MaterialTheme.colorScheme.error,
+            color = CapTheme.colors.warning,
             style = CapType.secondary,
         )
         LinkButton(stringResource(R.string.home_try_again)) { model.retryComment(comment) }
@@ -439,7 +439,6 @@ private fun AnswerRow(root: CapComment, model: CapDetailModel, modifier: Modifie
 private class CommentAction(
     val label: String,
     val icon: Int,
-    val destructive: Boolean = false,
     val run: () -> Unit,
 )
 
@@ -460,20 +459,20 @@ private fun commentActions(
     return buildList {
         if (sent && model.commentsEnabled) {
             add(
-                CommentAction(stringResource(R.string.comment_reply), R.drawable.ic_reply) {
+                CommentAction(stringResource(R.string.comment_reply), CapIcons.Reply) {
                     model.startReply(comment)
                 }
             )
         }
         if (model.canEdit(comment)) {
             add(
-                CommentAction(stringResource(R.string.comment_edit), R.drawable.ic_cap_edit) {
+                CommentAction(stringResource(R.string.comment_edit), CapIcons.Edit) {
                     model.startEditing(comment)
                 }
             )
         }
         add(
-            CommentAction(stringResource(R.string.comment_copy), R.drawable.ic_cap_copy) {
+            CommentAction(stringResource(R.string.comment_copy), CapIcons.Copy) {
                 copyPlainText(context, R.string.comment_clip_label, comment.content)
             }
         )
@@ -481,7 +480,7 @@ private fun commentActions(
             add(
                 CommentAction(
                     stringResource(R.string.viewer_copy_comment_link),
-                    R.drawable.ic_link,
+                    CapIcons.Link,
                 ) {
                     val moment = if (model.isScreenshot) 0.0 else comment.timestamp ?: 0.0
                     val link =
@@ -493,7 +492,7 @@ private fun commentActions(
                             .build()
                     copyPlainText(context, R.string.cap_link_clip_label, link.toString())
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                        toasts.show(linkCopied, R.drawable.ic_link)
+                        toasts.show(linkCopied, CapIcons.Link)
                     }
                 }
             )
@@ -502,7 +501,7 @@ private fun commentActions(
             add(
                 CommentAction(
                     stringResource(R.string.comment_play_from, CapFormat.timestamp(time)),
-                    R.drawable.ic_cap_play,
+                    CapIcons.Play,
                 ) {
                     player.seek(time)
                 }
@@ -512,8 +511,7 @@ private fun commentActions(
             add(
                 CommentAction(
                     stringResource(R.string.comment_delete),
-                    R.drawable.ic_delete,
-                    destructive = true,
+                    CapIcons.Delete,
                 ) {
                     model.deleteComment(comment)
                 }
@@ -524,24 +522,15 @@ private fun commentActions(
 
 @Composable
 private fun CommentMenu(open: Boolean, actions: List<CommentAction>, onDismiss: () -> Unit) {
-    val destructive = MaterialTheme.colorScheme.error
-    DropdownMenu(expanded = open, onDismissRequest = onDismiss) {
+    CapMenu(expanded = open, onDismiss = onDismiss) {
         for (action in actions) {
-            val color = if (action.destructive) destructive else CapTheme.colors.onCanvas
-            DropdownMenuItem(
-                text = { Text(action.label, color = color, style = CapType.bodyText) },
-                leadingIcon = {
-                    Icon(
-                        painterResource(action.icon),
-                        null,
-                        tint = color,
-                        modifier = Modifier.size(20.dp),
-                    )
-                },
+            CapMenuItem(
+                action.label,
                 onClick = {
                     onDismiss()
                     action.run()
                 },
+                icon = action.icon,
             )
         }
     }
@@ -590,17 +579,13 @@ private fun EmptyDiscussion(
             style = CapType.bodyText,
             textAlign = TextAlign.Center,
         )
-        CapPrimaryButton(
+        CapButton(
+            if (moment == null) stringResource(R.string.comments_empty_action)
+            else stringResource(R.string.comments_empty_action_at, CapFormat.timestamp(moment)),
             onClick = model::requestComposer,
             modifier = Modifier.padding(top = 18.dp),
-            height = 48.dp,
-        ) {
-            Text(
-                if (moment == null) stringResource(R.string.comments_empty_action)
-                else stringResource(R.string.comments_empty_action_at, CapFormat.timestamp(moment)),
-                style = CapType.control.monospacedDigit(),
-            )
-        }
+            size = CapButtonSize.Medium,
+        )
     }
 }
 
@@ -624,12 +609,11 @@ private fun RulerSketch() {
                 StrokeCap.Round,
             )
         }
-        drawLine(
-            hand,
-            Offset(size.width / 2, 2.dp.toPx()),
+        drawCapHand(
             Offset(size.width / 2, size.height - 1.dp.toPx()),
-            2.5.dp.toPx(),
-            StrokeCap.Round,
+            size.height - 1.dp.toPx(),
+            hand,
+            headWidth = 11.dp,
         )
     }
 }
