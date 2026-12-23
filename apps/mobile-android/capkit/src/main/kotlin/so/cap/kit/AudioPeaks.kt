@@ -1,6 +1,7 @@
 package so.cap.kit
 
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -44,6 +45,17 @@ class AudioPeaks(val levels: ByteArray) {
         }
         return loudest / 255f
     }
+
+    /** The level at one moment, for views closer in than the levels themselves. */
+    fun level(at: Double): Float {
+        val position = at * RATE - 0.5
+        val first = floor(position).toInt()
+        val share = (position - first).toFloat()
+        return amount(first) * (1 - share) + amount(first + 1) * share
+    }
+
+    private fun amount(index: Int): Float =
+        if (index in levels.indices) (levels[index].toInt() and 0xFF) / 255f else 0f
 
     /** Pauses long enough to cut on. The threshold follows the recording's own noise floor. */
     val pauses: List<EditRange> by lazy {

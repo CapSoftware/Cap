@@ -57,6 +57,7 @@ class FilmFrames(
     var revision by mutableIntStateOf(0)
         private set
 
+    private val most = MEMORY_BYTES / (width * height * 4)
     private val frames = MutableIntObjectMap<Frame>()
     private val held = ConcurrentHashMap.newKeySet<Int>()
     private val failed = ConcurrentHashMap.newKeySet<Int>()
@@ -70,11 +71,11 @@ class FilmFrames(
         this.view.value = view
     }
 
-    /** The best frame there is for [slot]: the exact one, or a neighbour from a coarser level. */
-    fun frame(slot: Int, step: Int): Frame? {
-        frames[slot]?.let {
-            return it
-        }
+    /** The picture for [slot] itself, if it is there yet. */
+    fun exact(slot: Int): Frame? = frames[slot]
+
+    /** The nearest picture from a coarser level, to stand in for [slot] until its own arrives. */
+    fun coarser(slot: Int, step: Int): Frame? {
         var level = step * 2
         while (level <= FilmstripPlan.COARSEST) {
             frames[(slot + level / 2) / level * level]?.let {
@@ -200,7 +201,7 @@ class FilmFrames(
         val frame = Frame(image.asImageBitmap(), SystemClock.uptimeMillis())
         withContext(Dispatchers.Main) {
             frames[slot] = frame
-            if (frames.size > MOST_IN_MEMORY) forget()
+            if (frames.size > most) forget()
             revision++
         }
     }
@@ -212,7 +213,7 @@ class FilmFrames(
         val far = ArrayList<Int>(frames.size)
         frames.forEachKey { if (it % overview != 0) far += it }
         far.sortByDescending { abs(it - middle) }
-        for (slot in far.take(frames.size - MOST_IN_MEMORY + SPARE)) {
+        for (slot in far.take(frames.size - most * 7 / 8)) {
             frames.remove(slot)
             held -= slot
         }
@@ -227,8 +228,7 @@ class FilmFrames(
     private companion object {
         const val TAG = "FilmFrames"
         const val BATCH = 6
-        const val MOST_IN_MEMORY = 420
-        const val SPARE = 60
+        const val MEMORY_BYTES = 40_000_000
     }
 }
 

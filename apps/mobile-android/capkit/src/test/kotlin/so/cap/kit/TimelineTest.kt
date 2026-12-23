@@ -342,6 +342,22 @@ class TimelineTest {
     }
 
     @Test
+    fun aDraggedTimeShowsTenths() {
+        assertEquals("0:12.4", CapFormat.precise(12.46))
+        assertEquals("0:01.0", CapFormat.precise(1.0))
+        assertEquals("1:02:03.9", CapFormat.precise(3723.9))
+        assertEquals("0:00.0", CapFormat.precise(-1.0))
+    }
+
+    @Test
+    fun theLevelBetweenTwoMomentsIsBetweenTheirLevels() {
+        val peaks = AudioPeaks(byteArrayOf(0, 100, 100))
+        assertEquals(50 / 255f, peaks.level(0.02), 1e-4f)
+        assertEquals(100 / 255f, peaks.level(0.04), 1e-4f)
+        assertEquals(0f, peaks.level(9.0), 0f)
+    }
+
+    @Test
     fun aFastClipIsShorterAndTrimsUnderTheFinger() {
         val timeline =
             EditTimeline.arranged(20.0, listOf(EditRange(10.0, 20.0, 2.0), EditRange(0.0, 10.0)))
