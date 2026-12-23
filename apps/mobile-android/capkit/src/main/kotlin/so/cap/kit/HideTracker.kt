@@ -43,6 +43,9 @@ class HideTracker(first: LumaFrame, box: HideBox) {
     private val scroll = PageScroll(first)
     private var scaled = reference
     private var recent = reference
+
+    // How badly the box may fit before another size is worth trying again.
+    private var sameSize = SHARP
     private var previous = first
     private var x = originX
     private var y = originY
@@ -87,8 +90,15 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         }
         val same = if (page == null) FOUND else SAME
         val match = near(scaled)
-        if (match == null || match.seen < MIN_SEEN || match.error > SHARP) {
-            if (resize(frame, match?.takeIf { it.seen >= MIN_SEEN }?.error)) return true
+        val error = match?.takeIf { it.seen >= MIN_SEEN }?.error ?: UNSEEN
+        if (error <= SHARP) {
+            sameSize = SHARP
+        } else {
+            sameSize -= FORGET
+            if (error > sameSize) {
+                if (resize(frame, error)) return true
+                sameSize = error + WORSE
+            }
         }
         if (match != null && match.seen >= MIN_SEEN && match.error <= same) {
             settle(frame, scaled, match)
@@ -104,7 +114,7 @@ class HideTracker(first: LumaFrame, box: HideBox) {
     }
 
     /** Whether the box's own pixels fit much better a little larger or smaller than they were. */
-    private fun resize(frame: LumaFrame, error: Double?): Boolean {
+    private fun resize(frame: LumaFrame, error: Double): Boolean {
         val middleX = x + size.width * frameWidth * scale / 2
         val middleY = y + size.height * frameHeight * scale / 2
         var found: Match? = null
@@ -125,9 +135,10 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         val rough = chosen
         for (step in listOf(1 - PINCH_FINE, 1 + PINCH_FINE)) consider(rough * step)
         val match = found ?: return false
-        if (match.error > FOUND || match.error > (error ?: 1.0) * BETTER) return false
+        if (match.error > FOUND || match.error > error * BETTER) return false
         scale = chosen
         scaled = fitting
+        sameSize = SHARP
         settle(frame, fitting, match)
         recent = fitting
         return true
@@ -319,6 +330,9 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         const val FOUND = 0.25
         const val SHARP = 0.12
         const val BETTER = 0.75
+        const val UNSEEN = 1.0
+        const val WORSE = 0.03
+        const val FORGET = 0.005
         const val SMALLEST = 0.4
         const val LARGEST = 3.0
         const val PINCH_X = 6
