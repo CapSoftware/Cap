@@ -229,6 +229,7 @@ class CameraRecorder(
         pending++
         val feed = feed
         feed?.live?.stage = RecordingStage.SAVING
+        feed?.saving()
         renderer.stopEncoding {
             writer.finish(CaptureClock.nowUs()) { result ->
                 main.post {
