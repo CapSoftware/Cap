@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as Db from "@cap/database/schema";
 import type { Video } from "@cap/web-domain";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
 import { createPool, type Pool } from "mysql2/promise";
 import {
@@ -13,12 +13,25 @@ import {
 	it,
 	vi,
 } from "vitest";
+import { IMPORT_TRANSCRIPTION_LIMIT } from "@/lib/import-transcription-queue";
+import { assemblyAIEditResponse } from "../fixtures/assemblyai-edit-response";
+
+type Payload = {
+	videoId: string;
+	userId: string;
+	aiGenerationEnabled: boolean;
+	waitForTurn?: boolean;
+};
 
 const fixture = vi.hoisted(() => ({
 	database: undefined as unknown,
-	start: vi.fn(async () => ({ runId: "run" })),
+	payloads: [] as unknown[],
+	sleep: vi.fn(),
+	transcribe: vi.fn(),
+	startAiGeneration: vi.fn(async () => ({ success: true, message: "ok" })),
 }));
 
+vi.mock("server-only", () => ({}));
 vi.mock("@cap/database", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@cap/database")>()),
 	db: () => {
@@ -27,30 +40,83 @@ vi.mock("@cap/database", async (importOriginal) => ({
 	},
 }));
 vi.mock("@cap/env", () => ({
-	serverEnv: () => ({ ASSEMBLY_API_KEY: "synthetic" }),
+	serverEnv: () => ({
+		ASSEMBLY_API_KEY: "synthetic",
+		NEXTAUTH_SECRET: "synthetic-test-secret-that-is-long-enough",
+	}),
+}));
+vi.mock("workflow", () => ({
+	FatalError: class FatalError extends Error {},
+	sleep: fixture.sleep,
+}));
+vi.mock("workflow/api", () => ({
+	start: async (_workflow: unknown, [payload]: [unknown]) => {
+		fixture.payloads.push(payload);
+		return { runId: "run" };
+	},
 }));
 vi.mock("@/lib/media-processing-policy", () => ({
 	isMediaProcessingSuspended: async () => false,
 }));
-vi.mock("workflow/api", () => ({ start: fixture.start }));
-vi.mock("@/workflows/transcribe", () => ({
-	transcribeVideoWorkflow: "transcribe-workflow",
+vi.mock("@/lib/assemblyai", () => ({
+	createAssemblyAIClient: () => ({
+		transcripts: { transcribe: fixture.transcribe },
+	}),
+	getAssemblyAITranscriptionOptions: () => ({}),
 }));
+vi.mock("@/lib/generate-ai", () => ({
+	startAiGeneration: fixture.startAiGeneration,
+}));
+vi.mock("@/lib/media-client", () => ({
+	isMediaServerConfigured: () => true,
+	probeVideoViaMediaServer: async () => ({ audioCodec: "aac" }),
+	extractAudioViaMediaServer: async () => Buffer.from("audio"),
+}));
+vi.mock("@/lib/storage-fetch", () => ({
+	fetchStorageUrl: async () => ({
+		ok: true,
+		arrayBuffer: async () => new ArrayBuffer(8),
+	}),
+}));
+vi.mock("@/lib/video-storage", () => ({
+	decodeStorageVideo: (video: unknown) => video,
+}));
+vi.mock("@/lib/workflow-runtime", () => ({
+	runWorkflowPromise: async (value: unknown) => value,
+}));
+vi.mock("@cap/web-backend/src/Storage/index", () => {
+	const result = (value: unknown) => ({
+		pipe: (run: (input: unknown) => unknown) => run(value),
+	});
+	const bucket = {
+		putObject: () => result(undefined),
+		deleteObject: () => result(undefined),
+		getInternalSignedObjectUrl: () => result("https://storage.test/object"),
+	};
+	return { Storage: { getAccessForVideo: () => result([bucket]) } };
+});
 
 const { transcribeVideo } = await import("@/lib/transcribe");
+const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
 
-const LIMIT = 10;
 const databaseUrl = process.env.CAP_LOOM_CONCIERGE_TEST_DATABASE_URL;
 const id = () => randomUUID().replaceAll("-", "").slice(0, 15);
 const database = () => fixture.database as MySql2Database;
+const yieldTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe.runIf(Boolean(databaseUrl))(
 	"transcribing imported videos on their first view",
 	() => {
 		let pool: Pool;
-		let ownerId: string;
+		const workspaces: string[] = [];
 
+		const createWorkspace = () => {
+			const workspaceId = id();
+			workspaces.push(workspaceId);
+			return workspaceId;
+		};
 		const createVideos = async (
+			workspaceId: string,
 			amount: number,
 			values: Partial<typeof Db.videos.$inferInsert> = {},
 		) => {
@@ -60,35 +126,27 @@ describe.runIf(Boolean(databaseUrl))(
 				.values(
 					ids.map((videoId) => ({
 						id: videoId,
-						ownerId: ownerId as never,
-						orgId: ownerId as never,
+						ownerId: workspaceId as never,
+						orgId: workspaceId as never,
 						name: "Video",
+						duration: 4,
 						...values,
 					})),
 				);
 			return ids;
 		};
-		const createImports = (amount: number) =>
-			createVideos(amount, { metadata: { transcribeOnView: true } });
-
-		const idsWithStatus = async (status: "PROCESSING" | null) => {
-			const rows = await database()
-				.select({ id: Db.videos.id })
-				.from(Db.videos)
-				.where(
-					and(
-						eq(Db.videos.ownerId, ownerId as never),
-						status
-							? eq(Db.videos.transcriptionStatus, status)
-							: isNull(Db.videos.transcriptionStatus),
-					),
-				);
-			return rows.map((row) => row.id);
-		};
-
-		const viewInTurn = async (videoIds: Video.VideoId[]) => {
-			for (const videoId of videoIds) await transcribeVideo(videoId, ownerId);
-		};
+		const createImports = (workspaceId: string, amount: number) =>
+			createVideos(workspaceId, amount, {
+				metadata: { transcribeOnView: true },
+			});
+		const open = (workspaceId: string, videoIds: Video.VideoId[]) =>
+			Promise.all(
+				videoIds.map((videoId) => transcribeVideo(videoId, workspaceId, true)),
+			);
+		const runStartedWorkflows = () =>
+			Promise.all(
+				(fixture.payloads.splice(0) as Payload[]).map(transcribeVideoWorkflow),
+			);
 
 		beforeAll(() => {
 			if (!databaseUrl) throw new Error("Missing isolated test database URL.");
@@ -99,82 +157,99 @@ describe.runIf(Boolean(databaseUrl))(
 				!/^\/cap_infra_[a-z0-9_]+$/.test(url.pathname)
 			)
 				throw new Error("These tests require a session-scoped local database.");
-			pool = createPool({ uri: databaseUrl, connectionLimit: 40 });
+			pool = createPool({ uri: databaseUrl, connectionLimit: 20 });
 			fixture.database = drizzle(pool);
 		});
 
-		beforeEach(async () => {
-			if (ownerId)
-				await database()
-					.delete(Db.videos)
-					.where(eq(Db.videos.ownerId, ownerId as never));
-			ownerId = id();
-			fixture.start.mockClear();
+		beforeEach(() => {
+			fixture.payloads.length = 0;
+			fixture.startAiGeneration.mockClear();
+			fixture.sleep.mockReset().mockImplementation(yieldTurn);
+			fixture.transcribe
+				.mockReset()
+				.mockResolvedValue({ ...assemblyAIEditResponse, audio_duration: 4 });
 		});
 
 		afterAll(async () => {
-			await database()
-				.delete(Db.videos)
-				.where(eq(Db.videos.ownerId, ownerId as never));
+			if (workspaces.length > 0)
+				await database()
+					.delete(Db.videos)
+					.where(inArray(Db.videos.orgId, workspaces as never[]));
 			await pool.end();
 		});
 
-		it("fills the free slots when many are opened at once", async () => {
-			const imports = await createImports(200);
+		it("transcribes a whole library a few at a time and misses none", async () => {
+			const workspaceId = createWorkspace();
+			const imports = await createImports(workspaceId, 60);
+			let running = 0;
+			let mostRunning = 0;
+			fixture.transcribe.mockImplementation(async () => {
+				running++;
+				mostRunning = Math.max(mostRunning, running);
+				await database().select({ id: Db.videos.id }).from(Db.videos).limit(1);
+				running--;
+				return { ...assemblyAIEditResponse, audio_duration: 4 };
+			});
 
-			const results = await Promise.all(
-				imports.map((videoId) => transcribeVideo(videoId, ownerId)),
-			);
+			await open(workspaceId, imports);
+			await runStartedWorkflows();
 
-			const started = fixture.start.mock.calls.length;
-			expect(started).toBeGreaterThanOrEqual(LIMIT);
-			expect(started).toBeLessThan(imports.length / 2);
-			expect(await idsWithStatus("PROCESSING")).toHaveLength(started);
-			expect(await idsWithStatus(null)).toHaveLength(imports.length - started);
-			expect(results.filter((result) => result.waiting)).toHaveLength(
-				imports.length - started,
-			);
-		});
-
-		it("starts a waiting import once a running one finishes", async () => {
-			await createImports(LIMIT + 5);
-
-			await viewInTurn(await idsWithStatus(null));
-			expect(fixture.start).toHaveBeenCalledTimes(LIMIT);
-
-			const finished = (await idsWithStatus("PROCESSING")).slice(0, 3);
-			await database()
-				.update(Db.videos)
-				.set({ transcriptionStatus: "COMPLETE" })
-				.where(inArray(Db.videos.id, finished));
-
-			await viewInTurn(await idsWithStatus(null));
-			expect(fixture.start).toHaveBeenCalledTimes(LIMIT + 3);
-			expect(await idsWithStatus("PROCESSING")).toHaveLength(LIMIT);
+			expect(mostRunning).toBeGreaterThan(1);
+			expect(mostRunning).toBeLessThanOrEqual(IMPORT_TRANSCRIPTION_LIMIT);
+			expect(fixture.transcribe).toHaveBeenCalledTimes(imports.length);
+			expect(fixture.startAiGeneration).toHaveBeenCalledTimes(imports.length);
+			const complete = await database()
+				.select({ id: Db.videos.id })
+				.from(Db.videos)
+				.where(
+					and(
+						inArray(Db.videos.id, imports),
+						eq(Db.videos.transcriptionStatus, "COMPLETE"),
+					),
+				);
+			expect(complete).toHaveLength(imports.length);
 		});
 
 		it("never makes a recording wait", async () => {
-			await createVideos(LIMIT * 2, { transcriptionStatus: "PROCESSING" });
-			const [recording] = await createVideos(1);
-			if (!recording) throw new Error("Missing recording.");
-
-			await expect(transcribeVideo(recording, ownerId)).resolves.toEqual({
-				success: true,
-				message: "Transcription workflow started",
-			});
-		});
-
-		it("ignores videos that stopped transcribing long ago", async () => {
-			await createVideos(LIMIT * 2, {
+			const workspaceId = createWorkspace();
+			await createVideos(workspaceId, IMPORT_TRANSCRIPTION_LIMIT * 2, {
 				transcriptionStatus: "PROCESSING",
-				updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
 			});
-			const [imported] = await createImports(1);
-			if (!imported) throw new Error("Missing import.");
 
-			await transcribeVideo(imported, ownerId);
+			await open(workspaceId, await createVideos(workspaceId, 1));
+			await runStartedWorkflows();
 
-			expect(fixture.start).toHaveBeenCalledTimes(1);
+			expect(fixture.sleep).not.toHaveBeenCalled();
+			expect(fixture.transcribe).toHaveBeenCalledTimes(1);
 		});
+
+		it.each([
+			{
+				waitingBehind: "another workspace",
+				sameWorkspace: false,
+				claimedAt: new Date(Date.now() - 60 * 1000),
+			},
+			{
+				waitingBehind: "transcriptions that died long ago",
+				sameWorkspace: true,
+				claimedAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+			},
+		])(
+			"does not wait behind $waitingBehind",
+			async ({ sameWorkspace, claimedAt }) => {
+				const workspaceId = createWorkspace();
+				await createVideos(
+					sameWorkspace ? workspaceId : createWorkspace(),
+					IMPORT_TRANSCRIPTION_LIMIT * 2,
+					{ transcriptionStatus: "PROCESSING", updatedAt: claimedAt },
+				);
+
+				await open(workspaceId, await createImports(workspaceId, 1));
+				await runStartedWorkflows();
+
+				expect(fixture.sleep).toHaveBeenCalledTimes(1);
+				expect(fixture.transcribe).toHaveBeenCalledTimes(1);
+			},
+		);
 	},
 );

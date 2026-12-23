@@ -6,8 +6,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	rows: [] as Record<string, unknown>[],
 	allowed: true,
-	speechKey: undefined as string | undefined,
-	uploads: [] as Record<string, unknown>[],
 	read: vi.fn(),
 	transcribe: vi.fn(),
 	generate: vi.fn(),
@@ -17,19 +15,15 @@ vi.mock("@cap/database", () => ({
 	db: () => ({
 		select: () => ({
 			from: () => ({
-				where: () => {
+				where: async () => {
 					mocks.read();
-					return Object.assign(Promise.resolve(mocks.rows), {
-						limit: async () => mocks.uploads,
-					});
+					return mocks.rows;
 				},
 			}),
 		}),
 	}),
 }));
-vi.mock("@cap/env", () => ({
-	serverEnv: () => ({ ASSEMBLY_API_KEY: mocks.speechKey }),
-}));
+vi.mock("@cap/env", () => ({ serverEnv: () => ({}) }));
 vi.mock("@cap/web-backend", async () => {
 	const { Effect } = await import("effect");
 	const { Policy } = await import("@cap/web-domain");
@@ -65,7 +59,6 @@ const videoId = Video.VideoId.make("missing-video");
 beforeEach(() => {
 	mocks.rows = [];
 	mocks.allowed = true;
-	mocks.speechKey = undefined;
 });
 
 describe("video status", () => {
@@ -91,36 +84,6 @@ describe("video status", () => {
 		await expect(getVideoStatus(videoId)).resolves.toMatchObject({
 			name: "Recording",
 			transcriptionStatus: "COMPLETE",
-		});
-	});
-
-	it("says when an import is still waiting to be transcribed", async () => {
-		mocks.speechKey = "synthetic";
-		mocks.rows = [
-			{
-				name: "Import",
-				transcriptionStatus: null,
-				metadata: { transcribeOnView: true },
-			},
-		];
-		mocks.transcribe.mockResolvedValueOnce({ success: false, waiting: true });
-		await expect(getVideoStatus(videoId)).resolves.toMatchObject({
-			transcriptionStatus: "PROCESSING",
-			transcriptionWaiting: true,
-		});
-
-		mocks.transcribe.mockResolvedValueOnce({ success: true });
-		await expect(getVideoStatus(videoId)).resolves.not.toHaveProperty(
-			"transcriptionWaiting",
-		);
-	});
-
-	it("answers for a recording without waiting for its transcription to start", async () => {
-		mocks.speechKey = "synthetic";
-		mocks.rows = [{ name: "Recording", transcriptionStatus: null }];
-		mocks.transcribe.mockReturnValueOnce(new Promise(() => {}));
-		await expect(getVideoStatus(videoId)).resolves.toMatchObject({
-			transcriptionStatus: "PROCESSING",
 		});
 	});
 

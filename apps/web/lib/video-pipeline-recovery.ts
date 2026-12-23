@@ -26,6 +26,7 @@ import {
 	isAiGenerationEnabledForUser,
 } from "@/lib/ai-generation-entitlement";
 import { startAiGeneration } from "@/lib/generate-ai";
+import { IMPORT_TRANSCRIPTION_MAX_WAIT_MS } from "@/lib/import-transcription-queue";
 import {
 	getLoomImportRunState,
 	LOOM_IMPORT_CONFIRMATION_MESSAGE,
@@ -340,6 +341,9 @@ export async function recoverStalledVideoPipeline({
 } = {}): Promise<StalledVideoPipelineRecoverySummary> {
 	const staleBefore = new Date(now.getTime() - STALLED_PIPELINE_MIN_AGE_MS);
 	const recentBefore = new Date(now.getTime() - STALLED_PIPELINE_MAX_AGE_MS);
+	const importWaitedBefore = new Date(
+		staleBefore.getTime() - IMPORT_TRANSCRIPTION_MAX_WAIT_MS,
+	);
 
 	const mediaCandidates = await db()
 		.select({
@@ -402,7 +406,14 @@ export async function recoverStalledVideoPipeline({
 						isNull(videos.transcriptionStatus),
 						sql`JSON_EXTRACT(${videos.metadata}, '$.transcribeOnView') IS NULL`,
 					),
-					eq(videos.transcriptionStatus, "PROCESSING"),
+					and(
+						eq(videos.transcriptionStatus, "PROCESSING"),
+						// An import can wait its turn in PROCESSING for this long.
+						or(
+							sql`JSON_EXTRACT(${videos.metadata}, '$.transcribeOnView') IS NULL`,
+							lte(videos.updatedAt, importWaitedBefore),
+						),
+					),
 				),
 			),
 		)

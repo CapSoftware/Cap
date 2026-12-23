@@ -34,7 +34,6 @@ type AiGenerationStatus =
 
 export interface VideoStatusResult {
 	transcriptionStatus: TranscriptionStatus | null;
-	transcriptionWaiting?: boolean;
 	aiGenerationStatus: AiGenerationStatus | null;
 	name: string | null;
 	aiTitle: string | null;
@@ -115,22 +114,15 @@ export async function getVideoStatus(
 			`[Get Status] Transcription not started for video ${videoId}, triggering transcription`,
 		);
 		try {
-			const starting = transcribeVideo(videoId, video.ownerId).catch(
-				(error) => {
-					console.error(
-						`[Get Status] Error starting transcription for video ${videoId}:`,
-						error,
-					);
-					return null;
-				},
-			);
-			const transcriptionWaiting =
-				metadata.transcribeOnView === true &&
-				(await starting)?.waiting === true;
+			transcribeVideo(videoId, video.ownerId).catch((error) => {
+				console.error(
+					`[Get Status] Error starting transcription for video ${videoId}:`,
+					error,
+				);
+			});
 
 			return {
 				transcriptionStatus: "PROCESSING",
-				...(transcriptionWaiting ? { transcriptionWaiting } : {}),
 				aiGenerationStatus:
 					(metadata.aiGenerationStatus as AiGenerationStatus) || null,
 				name: video.name,

@@ -17,9 +17,9 @@ import {
 	parseAiGenerationLanguage,
 	Video,
 } from "@cap/web-domain";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, count, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
 import { Either, Option, Schema } from "effect";
-import { FatalError } from "workflow";
+import { FatalError, sleep } from "workflow";
 import { start } from "workflow/api";
 import {
 	createAssemblyAIClient,
@@ -40,6 +40,12 @@ import {
 } from "@/lib/edit-transcript";
 import { encryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
 import { startAiGeneration } from "@/lib/generate-ai";
+import {
+	IMPORT_TRANSCRIPTION_LIMIT,
+	IMPORT_TRANSCRIPTION_MAX_WAIT_MS,
+	IMPORT_TRANSCRIPTION_SETTLE_SECONDS,
+	importTranscriptionWaitSeconds,
+} from "@/lib/import-transcription-queue";
 import { getLiveTranscriptObjectKey } from "@/lib/live-transcribe-core";
 import {
 	checkHasAudioTrackViaMediaServer,
@@ -63,6 +69,11 @@ interface TranscribeWorkflowPayload {
 	 * back to the normal post-mux queue if that isn't possible.
 	 */
 	earlyFromSegments?: boolean;
+	/**
+	 * Imports are transcribed on their first view, and a whole library can be
+	 * opened at once, so each one waits behind its workspace's earlier ones.
+	 */
+	waitForTurn?: boolean;
 }
 
 interface VideoData {
@@ -93,6 +104,7 @@ export async function transcribeVideoWorkflow(
 
 	let videoData: VideoData;
 	try {
+		if (payload.waitForTurn) await waitForImportTurn(videoId);
 		videoData = await validateVideo(videoId);
 	} catch (error) {
 		await markError(videoId);
@@ -253,6 +265,53 @@ export async function backfillEditTranscriptWorkflow(
 		}
 		return { success: false };
 	}
+}
+
+async function waitForImportTurn(videoId: string): Promise<void> {
+	let waitSeconds = IMPORT_TRANSCRIPTION_SETTLE_SECONDS;
+	let waitedMs = 0;
+
+	while (waitedMs < IMPORT_TRANSCRIPTION_MAX_WAIT_MS) {
+		await sleep(`${waitSeconds}s`);
+		waitedMs += waitSeconds * 1000;
+		const ahead = await countTranscriptionsAhead(videoId);
+		if (ahead < IMPORT_TRANSCRIPTION_LIMIT) return;
+		waitSeconds = importTranscriptionWaitSeconds(ahead);
+	}
+}
+
+async function countTranscriptionsAhead(videoId: string): Promise<number> {
+	"use step";
+
+	const [video] = await db()
+		.select({
+			id: videos.id,
+			orgId: videos.orgId,
+			updatedAt: videos.updatedAt,
+		})
+		.from(videos)
+		.where(eq(videos.id, videoId as Video.VideoId));
+	if (!video) throw new FatalError("Video does not exist");
+
+	const [row] = await db()
+		.select({ ahead: count() })
+		.from(videos)
+		.where(
+			and(
+				eq(videos.isScreenshot, false),
+				eq(videos.transcriptionStatus, "PROCESSING"),
+				eq(videos.orgId, video.orgId),
+				gte(
+					videos.updatedAt,
+					new Date(Date.now() - IMPORT_TRANSCRIPTION_MAX_WAIT_MS),
+				),
+				or(
+					lt(videos.updatedAt, video.updatedAt),
+					and(eq(videos.updatedAt, video.updatedAt), lt(videos.id, video.id)),
+				),
+			),
+		);
+	return row?.ahead ?? 0;
 }
 
 async function validateVideo(videoId: string): Promise<VideoData> {

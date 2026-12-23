@@ -2,7 +2,7 @@ import { db } from "@cap/database";
 import { organizations, videos, videoUploads } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import type { User, Video } from "@cap/web-domain";
-import { and, asc, eq, gte, isNull } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { start } from "workflow/api";
 import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import { transcribeVideoWorkflow } from "@/workflows/transcribe";
@@ -10,7 +10,6 @@ import { transcribeVideoWorkflow } from "@/workflows/transcribe";
 type TranscribeResult = {
 	success: boolean;
 	message: string;
-	waiting?: boolean;
 };
 
 export type TranscribeVideoOptions = {
@@ -32,18 +31,6 @@ const TRANSCRIPTION_ALREADY_HANDLED_MESSAGE =
  * letting a dead workflow block transcription forever. */
 const LIVE_CLAIM_FRESHNESS_MS = 3 * 60 * 1000;
 
-const IMPORT_TRANSCRIPTION_LIMIT = 10;
-
-/** Workflows that died in the past left videos in PROCESSING for good, so
- * only recently claimed ones count as running. */
-const RUNNING_TRANSCRIPTION_WINDOW_MS = 60 * 60 * 1000;
-
-const IMPORT_TRANSCRIPTION_WAITING: TranscribeResult = {
-	success: false,
-	waiting: true,
-	message: "Transcription is waiting for others to finish, try again shortly",
-};
-
 const getAffectedRows = (result: unknown) => {
 	if (Array.isArray(result)) {
 		return (
@@ -53,25 +40,6 @@ const getAffectedRows = (result: unknown) => {
 
 	return (result as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
 };
-
-async function getOldestRunningTranscriptions() {
-	const rows = await db()
-		.select({ id: videos.id })
-		.from(videos)
-		.where(
-			and(
-				eq(videos.isScreenshot, false),
-				eq(videos.transcriptionStatus, "PROCESSING"),
-				gte(
-					videos.updatedAt,
-					new Date(Date.now() - RUNNING_TRANSCRIPTION_WINDOW_MS),
-				),
-			),
-		)
-		.orderBy(asc(videos.updatedAt), asc(videos.id))
-		.limit(IMPORT_TRANSCRIPTION_LIMIT);
-	return rows.map((row) => row.id);
-}
 
 export async function transcribeVideo(
 	videoId: Video.VideoId,
@@ -203,17 +171,6 @@ export async function transcribeVideo(
 		}
 	}
 
-	// Imports transcribe on their first view and viewers keep asking, so one
-	// that has to wait stays unclaimed and starts on a later request.
-	const isImport = video.metadata?.transcribeOnView === true;
-	if (
-		isImport &&
-		(await getOldestRunningTranscriptions()).length >=
-			IMPORT_TRANSCRIPTION_LIMIT
-	) {
-		return IMPORT_TRANSCRIPTION_WAITING;
-	}
-
 	try {
 		const transitionResult = await db()
 			.update(videos)
@@ -227,24 +184,6 @@ export async function transcribeVideo(
 			};
 		}
 
-		// Requests in a burst can all pass the check above. The oldest claims
-		// keep their place, so the burst fills the free slots and the rest wait.
-		if (
-			isImport &&
-			!(await getOldestRunningTranscriptions()).includes(video.id)
-		) {
-			await db()
-				.update(videos)
-				.set({ transcriptionStatus: null })
-				.where(
-					and(
-						eq(videos.id, videoId),
-						eq(videos.transcriptionStatus, "PROCESSING"),
-					),
-				);
-			return IMPORT_TRANSCRIPTION_WAITING;
-		}
-
 		console.log(
 			`[transcribeVideo] Triggering transcription workflow for video ${videoId}`,
 		);
@@ -255,6 +194,7 @@ export async function transcribeVideo(
 				userId,
 				aiGenerationEnabled,
 				...(options.earlyFromSegments ? { earlyFromSegments: true } : {}),
+				...(video.metadata?.transcribeOnView ? { waitForTurn: true } : {}),
 			},
 		]);
 
