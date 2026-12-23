@@ -411,7 +411,21 @@ impl ClipboardExport {
                 let path = dunce::simplified(&path)
                     .to_str()
                     .ok_or_else(|| tr::editor::export::destination::invalid_path().to_string())?;
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.to_owned()));
+                let item = gpui::ClipboardItem::new_string(path.to_owned());
+                #[cfg(target_os = "linux")]
+                if matches!(cx.compositor_name(), "Wayland" | "X11") {
+                    return crate::wayland_clipboard::write(item, cx)
+                        .map_err(tr::dialog::clipboard::copy_file);
+                }
+                cx.write_to_clipboard(item);
+                if cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref()
+                    != Some(path)
+                {
+                    return Err(tr::dialog::clipboard::copy_file_failed().into());
+                }
             }
         }
         Ok(())
@@ -423,6 +437,7 @@ pub struct ExportUi {
     clipboard_export: ClipboardExport,
     clipboard_menu: Option<ui::MenuState>,
     _keyboard_nav: Option<gpui::Subscription>,
+    _window_bounds: Option<gpui::Subscription>,
     pub format: ExportFormatKind,
     pub resolution: ExportResolution,
     pub fps: u32,
@@ -590,6 +605,7 @@ impl ExportUi {
             clipboard_export: ClipboardExport::default(),
             clipboard_menu: None,
             _keyboard_nav: None,
+            _window_bounds: None,
             format: ExportFormatKind::from_slug(&prefs.format),
             resolution: ExportResolution::from_slug(&prefs.resolution),
             fps: prefs.fps,
@@ -850,11 +866,18 @@ impl ExportUi {
         copy_link(link);
     }
 
-    fn install_keyboard_nav(&mut self, window: &Window, cx: &mut Context<EditorWindow>) {
+    fn install_window_handlers(&mut self, window: &mut Window, cx: &mut Context<EditorWindow>) {
         self._keyboard_nav = Some(ui::keyboard_nav::install(window, cx, |this, _| {
             this.export
                 .as_ref()
-                .is_none_or(|ui| ui.phase.is_busy() || ui.clipboard_menu.is_some())
+                .is_none_or(|ui| ui.phase != ExportPhase::Idle || ui.clipboard_menu.is_some())
+        }));
+        self._window_bounds = Some(cx.observe_window_bounds(window, |this, _, cx| {
+            if let Some(ui) = this.export.as_mut()
+                && ui.clipboard_menu.take().is_some()
+            {
+                cx.notify();
+            }
         }));
     }
 
@@ -1082,7 +1105,7 @@ impl EditorWindow {
             ui.set_destination(ExportDestination::File);
         }
         self.normalize_export_options(&mut ui);
-        ui.install_keyboard_nav(window, cx);
+        ui.install_window_handlers(window, cx);
         self.export = Some(ui);
         self.subscribe_export_to_sign_in(window, cx);
         self.refresh_export_preview(window, cx);
@@ -3404,6 +3427,7 @@ impl EditorWindow {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(ui) = this.export.as_mut()
+                            && ui.phase == ExportPhase::Idle
                             && let Some(bounds) = bounds.get()
                         {
                             ui.clipboard_menu = if ui.clipboard_menu.is_some() {
@@ -3445,6 +3469,9 @@ impl EditorWindow {
                         let selected = ui.destination == dest;
                         let disabled = (dest == ExportDestination::Link && link_disabled)
                             || (dest == ExportDestination::Clipboard && !ui.format.writes_video());
+                        let show_clipboard_trigger = dest == ExportDestination::Clipboard
+                            && !disabled
+                            && ui.phase == ExportPhase::Idle;
                         let ink = Hsla::from(if selected {
                             editor.text_1
                         } else {
@@ -3495,7 +3522,7 @@ impl EditorWindow {
                                     .text_color(ink),
                             )
                             .child(div().max_w_full().truncate().child(label))
-                            .when(dest == ExportDestination::Clipboard && !disabled, |tile| {
+                            .when(show_clipboard_trigger, |tile| {
                                 let opens_below = ui
                                     .clipboard_menu
                                     .as_ref()
@@ -5965,7 +5992,7 @@ mod tests {
         let (editor, cx) = cx.add_window_view(|window, cx| {
             let mut editor = super::EditorWindow::new(project.path().to_path_buf(), window, cx);
             let mut export = clipboard_export();
-            export.install_keyboard_nav(window, cx);
+            export.install_window_handlers(window, cx);
             editor.export = Some(export);
             editor
         });
@@ -6022,6 +6049,26 @@ mod tests {
             assert!(export.clipboard_export == super::ClipboardExport::Path);
             assert!(export.clipboard_menu.is_none());
         });
+
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        assert!(editor.read_with(cx, |editor, _| {
+            editor.export.as_ref().unwrap().clipboard_menu.is_some()
+        }));
+        cx.simulate_resize(size(gpui::px(1120.), gpui::px(760.)));
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| {
+            editor.export.as_ref().unwrap().clipboard_menu.is_none()
+        }));
+
+        for phase in [ExportPhase::Done, ExportPhase::Failed] {
+            editor.update(cx, |editor, cx| {
+                editor.export.as_mut().unwrap().phase = phase;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("export-clipboard-trigger").is_none());
+        }
     }
 
     #[test]
