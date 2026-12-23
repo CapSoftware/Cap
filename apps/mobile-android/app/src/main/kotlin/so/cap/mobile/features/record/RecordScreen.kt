@@ -1,8 +1,6 @@
 package so.cap.mobile.features.record
 
 import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
 import android.provider.Settings
 import android.view.Surface
 import androidx.activity.compose.BackHandler
@@ -97,6 +95,7 @@ import so.cap.mobile.features.permissions.PermissionOutcome
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
 import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.permissions.openOverlaySettings
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.screenshot.importScreenshot
 import so.cap.mobile.services.AppStatusBar
@@ -300,6 +299,7 @@ internal fun RecordScreen(
     LaunchedEffect(studio, model.screen) {
         if (studio != StudioRecordingState.Idle || model.screen != ScreenRecordingState.Idle) {
             captureStarting = false
+            firstRun.setCompleted(true)
         }
     }
     fun proceed(step: OverlayStep) {
@@ -310,12 +310,7 @@ internal fun RecordScreen(
                 overlayInSettings = true
                 coordinator.pendingOverlayMode = overlayFor
                 try {
-                    context.startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.fromParts("package", context.packageName, null),
-                        )
-                    )
+                    openOverlaySettings(context)
                 } catch (_: ActivityNotFoundException) {
                     overlayFlow?.returned(false)?.let(::proceed)
                 }
@@ -339,7 +334,11 @@ internal fun RecordScreen(
     val askForOverlay: (CaptureMode?) -> Unit = { mode ->
         scope.launch {
             val flow =
-                OverlayPermissionFlow(declined = mode != null && capture.overlayDeclined.first())
+                OverlayPermissionFlow(
+                    declined =
+                        mode != null &&
+                            (!firstRun.completed() || capture.overlayDeclined.first())
+                )
             overlayFlow = flow
             overlayFor = mode
             proceed(flow.start(Settings.canDrawOverlays(context)))
@@ -364,7 +363,6 @@ internal fun RecordScreen(
     }
     if (overlaySheet) {
         OverlaySheet(
-            studio = overlayFor == CaptureMode.STUDIO,
             onAllow = { overlayFlow?.allow()?.let(::proceed) },
             onNotNow = {
                 capture.setOverlayDeclined(true)

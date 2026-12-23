@@ -70,7 +70,6 @@ import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
-import so.cap.mobile.features.auth.FirstRunScreen
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.cap.CapDetailModels
@@ -374,11 +373,6 @@ private fun Root(
                 SignInScreen(current.signIn, current.notice, onProvider)
             }
             is Phase.SignedIn -> {
-                var firstRunComplete by
-                    remember(current.credentials) {
-                        mutableStateOf(firstRun.completed())
-                    }
-                if (firstRunComplete) {
                     sessions.session
                         ?.takeIf { it.credentials == current.credentials }
                         ?.let { session ->
@@ -404,13 +398,6 @@ private fun Root(
                                 speechModels = speechModels,
                             )
                         }
-                } else {
-                    SystemBarIcons()
-                    FirstRunScreen(firstRun) {
-                        firstRun.setCompleted(true)
-                        firstRunComplete = true
-                    }
-                }
             }
         }
     }

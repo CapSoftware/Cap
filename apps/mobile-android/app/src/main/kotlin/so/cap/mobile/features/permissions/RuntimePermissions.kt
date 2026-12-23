@@ -2,6 +2,7 @@ package so.cap.mobile.features.permissions
 
 import android.Manifest
 import android.app.Activity
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,29 +13,23 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -49,12 +44,16 @@ import kotlin.time.TimeSource
 import so.cap.kit.PermissionMemory
 import so.cap.mobile.R
 import so.cap.mobile.app.FirstRunPreferences
-import so.cap.mobile.designsystem.CapPrimaryButton
-import so.cap.mobile.designsystem.CapTextAction
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapButtonSize
+import so.cap.mobile.designsystem.CapButtonStyle
+import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
 private const val POST_NOTIFICATIONS_PERMISSION = "android.permission.POST_NOTIFICATIONS"
+private const val NOTIFICATIONS_OP = "android:post_notification"
 
 enum class RuntimeAppPermission(
     val manifestPermission: String,
@@ -62,6 +61,7 @@ enum class RuntimeAppPermission(
     @StringRes val message: Int,
     @StringRes val allow: Int,
     @StringRes val settingsTitle: Int,
+    @StringRes val settingsMessage: Int,
 ) {
     Camera(
         Manifest.permission.CAMERA,
@@ -69,6 +69,7 @@ enum class RuntimeAppPermission(
         R.string.permission_camera_message,
         R.string.permission_camera_allow,
         R.string.permission_camera_settings_title,
+        R.string.permission_camera_settings_message,
     ),
     Microphone(
         Manifest.permission.RECORD_AUDIO,
@@ -76,6 +77,7 @@ enum class RuntimeAppPermission(
         R.string.permission_microphone_message,
         R.string.permission_microphone_allow,
         R.string.permission_microphone_settings_title,
+        R.string.permission_microphone_settings_message,
     ),
     Notifications(
         POST_NOTIFICATIONS_PERMISSION,
@@ -83,6 +85,7 @@ enum class RuntimeAppPermission(
         R.string.permission_notifications_message,
         R.string.permission_notifications_allow,
         R.string.permission_notifications_settings_title,
+        R.string.permission_notifications_settings_message,
     ),
 }
 
@@ -107,30 +110,35 @@ fun RuntimeAppPermission.granted(context: Context): Boolean =
 fun RuntimeAppPermission.shouldShowRationale(activity: Activity?): Boolean =
     required() && activity?.shouldShowRequestPermissionRationale(manifestPermission) == true
 
-fun openNotificationSettings(context: Context) {
-    context.startActivity(
-        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-    )
-}
-
-fun openAppSettings(context: Context) {
-    context.startActivity(
-        Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.fromParts("package", context.packageName, null),
-        )
+private fun RuntimeAppPermission.openSettings(context: Context) {
+    val notifications = this == RuntimeAppPermission.Notifications
+    context.openSettingsFor(
+        op =
+            when (this) {
+                RuntimeAppPermission.Camera -> AppOpsManager.OPSTR_CAMERA
+                RuntimeAppPermission.Microphone -> AppOpsManager.OPSTR_RECORD_AUDIO
+                RuntimeAppPermission.Notifications -> NOTIFICATIONS_OP
+            },
+        granted = { granted(context) },
+        settings =
+            if (notifications) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, context.packageUri())
+            },
     )
 }
 
 fun openOverlaySettings(context: Context) {
-    context.startActivity(
-        Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.fromParts("package", context.packageName, null),
-        )
+    context.openSettingsFor(
+        op = AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+        granted = { Settings.canDrawOverlays(context) },
+        settings = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, context.packageUri()),
     )
 }
+
+private fun Context.packageUri() = Uri.fromParts("package", packageName, null)
 
 enum class PermissionOutcome {
     Granted,
@@ -267,13 +275,7 @@ fun rememberRuntimePermissionRequester(
                     isGranted = { it.granted(context) },
                     shouldShowRationale = { it.shouldShowRationale(activity) },
                     launch = { launcher.launch(arrayOf(it.manifestPermission)) },
-                    openSettings = {
-                        if (it == RuntimeAppPermission.Notifications) {
-                            openNotificationSettings(context)
-                        } else {
-                            openAppSettings(context)
-                        }
-                    },
+                    openSettings = { it.openSettings(context) },
                 )
                 .also { reference.requester = it }
         }
@@ -284,29 +286,20 @@ fun rememberRuntimePermissionRequester(
 @Composable
 fun RuntimePermissionPrimeSheet(requester: RuntimePermissionRequester) {
     val prime = requester.prime ?: return
+    val permission = prime.permission
+    val blocked = prime.permanentlyDenied
     PermissionContextSheet(
-        title =
-            stringResource(
-                if (prime.permanentlyDenied) prime.permission.settingsTitle
-                else prime.permission.title
-            ),
-        detail =
-            stringResource(
-                if (prime.permanentlyDenied) R.string.permission_settings_message
-                else prime.permission.message
-            ),
+        title = stringResource(if (blocked) permission.settingsTitle else permission.title),
+        detail = stringResource(if (blocked) permission.settingsMessage else permission.message),
         action =
-            stringResource(
-                if (prime.permanentlyDenied) R.string.permission_open_settings
-                else prime.permission.allow
-            ),
+            stringResource(if (blocked) R.string.permission_open_settings else permission.allow),
         onAllow = requester::allow,
         onNotNow = requester::notNow,
         onDismiss = requester::dismiss,
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Dismissing stops what was asked for. Not now carries on without the permission. */
 @Composable
 internal fun PermissionContextSheet(
     title: String,
@@ -315,53 +308,39 @@ internal fun PermissionContextSheet(
     onAllow: () -> Unit,
     onNotNow: () -> Unit,
     onDismiss: () -> Unit,
+    picture: (@Composable () -> Unit)? = null,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = CapTheme.colors.canvas,
-        contentColor = CapTheme.colors.onCanvas,
-        dragHandle = null,
-        sheetState =
-            rememberBottomSheetState(
-                SheetValue.Hidden,
-                setOf(SheetValue.Hidden, SheetValue.Expanded),
-            ),
-    ) {
-        Column(
-            Modifier.fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = CapTheme.compactMargin)
-                .padding(top = 10.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            val stacked = LocalDensity.current.fontScale >= 1.5f
-            val close = stringResource(R.string.permission_close)
-            if (stacked) CapTextAction(close, onDismiss, Modifier.align(Alignment.End))
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = CapTheme.touchTarget),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+    CapSheet(onDismiss = onDismiss) {
+        AnimatedContent(
+            targetState = title to detail,
+            transitionSpec = { fadeIn(CapMotion.smooth()) togetherWith fadeOut(CapMotion.fade()) },
+            label = "permission",
+        ) { (shownTitle, shownDetail) ->
+            Column(Modifier.fillMaxWidth()) {
                 Text(
-                    title,
-                    modifier = Modifier.weight(1f).semantics { heading() },
+                    shownTitle,
+                    Modifier.semantics { heading() },
                     style = CapType.panelHeading,
                 )
-                if (!stacked) CapTextAction(close, onDismiss)
+                Text(
+                    shownDetail,
+                    Modifier.padding(top = 8.dp),
+                    color = CapTheme.colors.onCanvasSecondary,
+                    style = CapType.bodyText,
+                )
             }
-            Text(
-                detail,
-                color = CapTheme.colors.onCanvasSecondary,
-                style = CapType.bodyText,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-            CapPrimaryButton(action, onAllow, Modifier.fillMaxWidth())
-            CapTextAction(
-                stringResource(R.string.permission_not_now),
-                onNotNow,
-                Modifier.fillMaxWidth(),
-            )
         }
+        if (picture != null) {
+            Spacer(Modifier.height(20.dp))
+            picture()
+        }
+        CapButton(action, onAllow, Modifier.fillMaxWidth().padding(top = 24.dp))
+        CapButton(
+            stringResource(R.string.permission_not_now),
+            { close(onNotNow) },
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            style = CapButtonStyle.Plain,
+            size = CapButtonSize.Medium,
+        )
     }
 }
