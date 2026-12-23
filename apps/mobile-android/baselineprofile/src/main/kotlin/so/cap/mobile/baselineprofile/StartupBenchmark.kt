@@ -36,7 +36,7 @@ class StartupBenchmark {
             setupBlock = { pressHome() },
         ) {
             launchApp()
-            // Home's content can come a few frames after the first one. This only has to outlast it.
+            // Home's content can come after the first frame. This only has to outlast it.
             SystemClock.sleep(CONTENT_WINDOW)
         }
 
