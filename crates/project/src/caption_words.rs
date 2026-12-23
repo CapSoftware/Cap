@@ -251,20 +251,17 @@ pub fn caption_display_segment(
     }
     let mut start = segment.start;
     let mut end = segment.end;
-    if let (Some(first), Some(last)) = (words.first(), words.last()) {
-        if segment
-            .words
-            .first()
-            .is_some_and(|word| is_hesitation_filler(&word.text))
-        {
-            start = start.max(f64::from(first.start));
+    if !words.is_empty() && words.len() < segment.words.len() {
+        let first = words.iter().map(|w| w.start).fold(f32::INFINITY, f32::min);
+        let last = words
+            .iter()
+            .map(|w| w.end)
+            .fold(f32::NEG_INFINITY, f32::max);
+        if segment.words.iter().any(|w| w.start < first) {
+            start = start.max(f64::from(first));
         }
-        if segment
-            .words
-            .last()
-            .is_some_and(|word| is_hesitation_filler(&word.text))
-        {
-            end = end.min(f64::from(last.end)).max(start);
+        if segment.words.iter().any(|w| w.end > last) {
+            end = end.min(f64::from(last)).max(start);
         }
     }
     Some(Cow::Owned(CaptionTrackSegment {
@@ -529,6 +526,26 @@ mod tests {
             background_color_override: None,
             font_size_override: Some(40),
         }
+    }
+
+    #[test]
+    fn hidden_fillers_inside_the_text_can_be_first_and_last_in_time() {
+        let mut segment = track(
+            "late um uh early",
+            &[
+                ("late", 4.0, 4.4),
+                ("um", 5.5, 6.0),
+                ("uh", 1.0, 1.2),
+                ("early", 1.9, 4.4),
+            ],
+        );
+        segment.start = 1.0;
+        segment.end = 6.0;
+        let shown = caption_display_segment(&segment, true).unwrap();
+        assert_eq!(shown.text, "late early");
+        assert_eq!(shown.start, f64::from(1.9_f32));
+        assert_eq!(shown.end, f64::from(4.4_f32));
+        assert_eq!(caption_segment_effective_end(&shown), shown.end);
     }
 
     #[test]

@@ -296,14 +296,18 @@ fn find_active_word_index(current_time: f32, words: &[CaptionWord]) -> Option<us
         return Some(idx);
     }
 
-    let mut last_before: Option<usize> = None;
-    for (idx, word) in words.iter().enumerate() {
-        if current_time >= word.end {
-            last_before = Some(idx);
-        }
-    }
-
-    last_before.or(Some(0))
+    words
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| word.end <= current_time)
+        .max_by(|(_, a), (_, b)| a.end.total_cmp(&b.end))
+        .or_else(|| {
+            words
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| a.start.total_cmp(&b.start))
+        })
+        .map(|(index, _)| index)
 }
 
 fn word_byte_range(
@@ -1751,6 +1755,14 @@ mod tests {
         assert!(find_active_caption_segment(41.0, &segments, 0.2, true).is_none());
         // Still active while the (capped) word is on screen.
         assert!(find_active_caption_segment(37.0, &segments, 0.2, true).is_some());
+    }
+
+    #[test]
+    fn highlighting_follows_time_through_gaps_and_fade_out() {
+        let words = [word(4.0, 4.5), word(1.0, 1.5)];
+        for (time, index) in [(0.9, 1), (1.2, 1), (2.0, 1), (4.25, 0), (4.6, 0)] {
+            assert_eq!(find_active_word_index(time, &words), Some(index));
+        }
     }
 
     #[test]
