@@ -228,7 +228,9 @@ internal suspend fun withPreparationNotice(
 class UploadCenter(private val services: AppServices, context: Context) {
     private val applicationContext = context.applicationContext
     private val resolver = context.contentResolver
-    private val notifications = services.notifications
+    private val notifications
+        get() = services.notifications
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val queue = UploadQueue(scope, services.vault)
     private var attached: SessionModel? = null

@@ -143,7 +143,7 @@ class RecorderLaunchTest {
 
     private companion object {
         val shutter = hasContentDescription("Start recording") and isEnabled()
-        const val COUNTDOWN = "Tap the shutter to cancel."
+        const val COUNTDOWN = "Open what you want to show."
         const val UI_TIMEOUT = 15_000L
     }
 }

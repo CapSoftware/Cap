@@ -529,6 +529,13 @@ class StudioEditorModel(
         select(index?.let { TimelineSelection.Clip(it) } ?: TimelineSelection.Nothing)
     }
 
+    /** Picks the clip in the hand without moving the playhead to it. */
+    fun hold(clip: Int) {
+        stopTrying()
+        chosen = TimelineSelection.Clip(clip)
+        tool = null
+    }
+
     fun clearSelection() {
         chosen = TimelineSelection.Nothing
     }

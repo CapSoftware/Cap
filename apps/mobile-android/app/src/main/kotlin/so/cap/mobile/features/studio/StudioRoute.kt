@@ -21,6 +21,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -128,7 +130,18 @@ private fun StudioSession(
             }
         }
     }
-    val model = remember { StudioEditorModel(initial, scope, ::save) }
+    val model =
+        rememberSaveable(
+            saver =
+                Saver<StudioEditorModel, Double>(
+                    save = { it.outputTime },
+                    restore = { place ->
+                        StudioEditorModel(initial, scope, ::save).apply { seek(place) }
+                    },
+                )
+        ) {
+            StudioEditorModel(initial, scope, ::save)
+        }
     var exportFailure by remember { mutableStateOf<String?>(null) }
 
     val speech = remember {

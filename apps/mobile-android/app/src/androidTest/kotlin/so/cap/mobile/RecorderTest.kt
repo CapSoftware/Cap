@@ -96,7 +96,7 @@ class RecorderTest {
         compose.onNode(hasText("Studio")).assertIsDisplayed()
         compose.onNode(hasText("Screenshot")).assertIsDisplayed()
         compose.onNode(hasText("Uploads as you record.")).assertIsDisplayed()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).assertIsSelected()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).assertIsNotSelected()
         compose.onNode(hasTestTag("source-CAMERA")).performClick()
@@ -110,7 +110,7 @@ class RecorderTest {
 
     @Test
     fun theMicrophoneButtonTurnsTheMicrophoneOffAndOnBeforeACameraRecording() {
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).assertIsSelected()
         compose.onNode(hasTestTag("source-CAMERA")).performClick()
         val microphone = compose.onNode(hasContentDescription("Microphone"))
@@ -170,17 +170,17 @@ class RecorderTest {
 
     @Test
     fun screenModeUsesTheSameInstantRecorder() {
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
 
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).assertIsSelected()
         compose.onNode(hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
         compose.onNode(hasText("Uploads as you record.")).assertIsDisplayed()
         assertFalse(cameraFlipVisible())
 
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).performClick()
         awaitCamera()
         assertTrue(cameraFlipVisible())
