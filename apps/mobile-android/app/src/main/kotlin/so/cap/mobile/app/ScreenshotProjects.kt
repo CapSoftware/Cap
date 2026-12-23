@@ -87,7 +87,7 @@ class ScreenshotProjects(
         return project
     }
 
-    fun source(id: String): File = File(directory(id), "source.png")
+    fun source(id: String): File = File(directory(id), SOURCE)
 
     fun export(id: String, name: String = "Screenshot.png"): File =
         File(File(File(exports, id), UUID.randomUUID().toString()).apply { mkdirs() }, name)
@@ -130,8 +130,9 @@ class ScreenshotProjects(
                 throw IOException("Couldn't save the screenshot")
         }
 
-    private companion object {
-        const val PROJECT = "project.json"
-        val WRITES = Any()
+    companion object {
+        internal const val SOURCE = "source.png"
+        private const val PROJECT = "project.json"
+        private val WRITES = Any()
     }
 }
