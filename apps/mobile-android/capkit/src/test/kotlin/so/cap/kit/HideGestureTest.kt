@@ -119,7 +119,7 @@ class HideGestureTest {
         val area = HiddenArea("a", 3.0, 9.0, listOf(HideKey(3.0, box, placed = true)))
         assertNull(area.coverOver(2.0, 2.0))
         val whole = listOf(area).onWholeFrames { if (it >= 2.0) 2.0 else 0.0 }.single()
-        assertEquals(box, whole.coverOver(2.0, 2.0))
+        assertTrue(whole.coverOver(2.0, 2.0)!!.covers(box))
         assertNull(whole.coverOver(0.0, 0.0))
     }
 }

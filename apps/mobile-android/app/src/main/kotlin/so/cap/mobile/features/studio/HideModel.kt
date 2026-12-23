@@ -14,7 +14,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.EditRange
@@ -24,9 +23,7 @@ import so.cap.kit.HideColor
 import so.cap.kit.HideEarlier
 import so.cap.kit.HideFollowing
 import so.cap.kit.HideFrames
-import so.cap.kit.HideKey
 import so.cap.kit.HideStyle
-import so.cap.kit.Hiding
 import so.cap.kit.LumaFrame
 import so.cap.kit.Rgb
 import so.cap.kit.StudioProject
@@ -208,7 +205,9 @@ class HideModel(
                 val found =
                     withContext(Dispatchers.Default) {
                         HideFollowing.follow(area, frames) { done ->
-                            scope.launch { if (following?.asked == area) progress = area.id to done }
+                            scope.launch {
+                                if (following?.asked == area) progress = area.id to done
+                            }
                         }
                     }
                 following = null

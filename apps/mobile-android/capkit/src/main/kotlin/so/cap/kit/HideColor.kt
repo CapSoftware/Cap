@@ -20,8 +20,8 @@ object HideColor {
             val blue = (pixel shr (8 - BITS)) and MASK
             return (red shl (2 * BITS)) or (green shl BITS) or blue
         }
-        for (y in top until bottom step step)
-            for (x in left until right step step) counts[bin(pixels[y * width + x])]++
+        for (y in top until bottom step step) for (x in left until right step step) counts[
+            bin(pixels[y * width + x])]++
         val most = counts.indices.maxBy { counts[it] }
         var red = 0L
         var green = 0L

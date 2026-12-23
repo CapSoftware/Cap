@@ -133,8 +133,7 @@ private suspend fun decode(
                 if (input >= 0) {
                     val size =
                         if (past >= REORDER_DEPTH) -1
-                        else
-                            extractor.readSampleData(checkNotNull(codec.getInputBuffer(input)), 0)
+                        else extractor.readSampleData(checkNotNull(codec.getInputBuffer(input)), 0)
                     if (size < 0) {
                         codec.queueInputBuffer(
                             input,

@@ -4,7 +4,9 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-/** Reads the recording's frames between two times, stopping early when [read]'s callback says so. */
+/**
+ * Reads the recording's frames between two times, stopping early when [read]'s callback says so.
+ */
 fun interface HideFrames {
     /**
      * Starts with the frame nearest to [from], or to [to] when [backwards], and hands them over in
@@ -18,7 +20,9 @@ fun interface HideFrames {
     )
 }
 
-/** [path] covers the area's own time. [earlier] is where the same thing was before it was hidden. */
+/**
+ * [path] covers the area's own time. [earlier] is where the same thing was before it was hidden.
+ */
 data class HideFollowed(val path: HidePath, val earlier: HideEarlier? = null)
 
 data class HideEarlier(val from: Double, val keys: List<HideKey>)
@@ -104,15 +108,13 @@ object HideFollowing {
         return there.map { sample ->
             while (
                 index < other.lastIndex &&
-                    abs(other[index + 1].time - sample.time) <=
-                        abs(other[index].time - sample.time)
+                    abs(other[index + 1].time - sample.time) <= abs(other[index].time - sample.time)
             ) index++
             val opposite = other[index]
             when {
                 near(sample.box, opposite.box) ->
                     if (sample.lost && !opposite.lost) opposite else sample
-                sample.lost && !opposite.lost ->
-                    Sample(sample.time, opposite.box, opposite.state)
+                sample.lost && !opposite.lost -> Sample(sample.time, opposite.box, opposite.state)
                 opposite.lost && !sample.lost -> sample
                 else -> Sample(sample.time, sample.box.union(opposite.box), sample.state)
             }
@@ -140,9 +142,8 @@ object HideFollowing {
             }
         }
         val since =
-            samples
-                .lastOrNull { it.state == HideTracker.State.FOLLOWING && it.box.visible }
-                ?.time ?: return null
+            samples.lastOrNull { it.state == HideTracker.State.FOLLOWING && it.box.visible }?.time
+                ?: return null
         if (start - since < MIN_EARLIER) return null
         val kept = samples.filter { it.time >= since && it.time < start }
         return HideEarlier(since, path(kept, emptyList()).keys)
@@ -163,8 +164,8 @@ object HideFollowing {
             val held = samples[start].box
             val gone = abs(again.time - samples[start].time)
             if (gone < BLINK && near(held, again.box)) {
-                for (i in start until index)
-                    result[i] = Sample(samples[i].time, held, HideTracker.State.CARRIED)
+                for (i in start until index) result[i] =
+                    Sample(samples[i].time, held, HideTracker.State.CARRIED)
                 continue
             }
             for (i in start until index) {

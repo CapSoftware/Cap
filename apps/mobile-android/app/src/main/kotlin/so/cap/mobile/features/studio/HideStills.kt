@@ -85,11 +85,11 @@ class HideStills(scope: CoroutineScope) {
 
 /** Belongs to the one thread it is made on. */
 @OptIn(UnstableApi::class)
-private class StillPainter : Closeable {
+internal class StillPainter(shaders: () -> HideShader = ::HideShader) : Closeable {
     private val display = GlUtil.getDefaultEglDisplay()
     private val context = GlUtil.createEglContext(display)
     private val surface = GlUtil.createFocusedPlaceholderEglSurface(context, display)
-    private val shader = HideShader()
+    private val shader = shaders()
     private val texture = GlUtil.generateTexture()
     private var source: Bitmap? = null
     private var target = 0

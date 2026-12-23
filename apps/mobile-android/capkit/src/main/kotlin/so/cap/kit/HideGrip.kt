@@ -53,8 +53,7 @@ enum class HideGrip(private val left: Boolean, private val top: Boolean) {
         ): HideGrip? {
             val corner =
                 if (x < (left + right) / 2) if (y < (top + bottom) / 2) TOP_LEFT else BOTTOM_LEFT
-                else if (y < (top + bottom) / 2) TOP_RIGHT
-                else BOTTOM_RIGHT
+                else if (y < (top + bottom) / 2) TOP_RIGHT else BOTTOM_RIGHT
             val aside = if (corner.left) x - left else right - x
             val along = if (corner.top) y - top else bottom - y
             val near = hypot(aside, along) <= reach

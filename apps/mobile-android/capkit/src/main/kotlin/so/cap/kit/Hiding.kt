@@ -122,11 +122,10 @@ data class HiddenArea(
     /** Puts the box somewhere by hand. What following found after it no longer applies. */
     fun placing(time: Double, box: HideBox): HiddenArea {
         val next = keys.firstOrNull { it.placed && it.time > time + Hiding.SAME_MOMENT }
-        val kept =
-            keys.filterNot {
-                abs(it.time - time) <= Hiding.SAME_MOMENT ||
-                    (!it.placed && it.time > time && it.time < (next?.time ?: Double.MAX_VALUE))
-            }
+        val kept = keys.filterNot {
+            abs(it.time - time) <= Hiding.SAME_MOMENT ||
+                (!it.placed && it.time > time && it.time < (next?.time ?: Double.MAX_VALUE))
+        }
         return copy(
             keys = (kept + HideKey(time, box, placed = true)).sortedBy { it.time },
             followed = null,
@@ -162,8 +161,7 @@ data class HiddenArea(
         )
 
     /** Whether a path found for [asked] still belongs to this area. */
-    fun matches(asked: HiddenArea): Boolean =
-        id == asked.id && placedKeys == asked.placedKeys
+    fun matches(asked: HiddenArea): Boolean = id == asked.id && placedKeys == asked.placedKeys
 
     private fun firstKeyAfter(time: Double): Int {
         var low = 0

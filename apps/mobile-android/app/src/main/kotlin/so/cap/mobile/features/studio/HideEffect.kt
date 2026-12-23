@@ -16,8 +16,8 @@ import so.cap.kit.StudioProject
 import so.cap.kit.onWholeFrames
 
 /**
- * Hides a project's private areas. It belongs first in the chain, on the recording's own pixels,
- * so zooming, framing and the background all happen to an already covered picture.
+ * Hides a project's private areas. It belongs first in the chain, on the recording's own pixels, so
+ * zooming, framing and the background all happen to an already covered picture.
  */
 @OptIn(UnstableApi::class)
 internal class HideEffect(private val covers: (timeUs: Long) -> List<HideCover>) : GlEffect {

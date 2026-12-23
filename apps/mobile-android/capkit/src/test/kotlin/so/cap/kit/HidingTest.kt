@@ -149,7 +149,8 @@ class HidingTest {
 
     @Test
     fun stretchingAnAreaPastWhatWasFollowedAsksForMore() {
-        val area = area(placed(4.0, 0.4), start = 4.0, end = 8.0).copy(followed = EditRange(4.0, 8.0))
+        val area =
+            area(placed(4.0, 0.4), start = 4.0, end = 8.0).copy(followed = EditRange(4.0, 8.0))
         val hidden = project.hiding(area)
         assertFalse(hidden.trimmingHidden("a", 5.0, 7.0).hidden.single().needsFollowing)
         assertTrue(hidden.trimmingHidden("a", 3.0, 8.0).hidden.single().needsFollowing)
@@ -176,7 +177,8 @@ class HidingTest {
     @Test
     fun followingKeepsHandPlacedKeysOverWhatItFoundThere() {
         val area = area(placed(1.0, 0.4))
-        val path = HidePath(listOf(found(1.004, 0.41), found(2.0, 0.3)), listOf(EditRange(3.0, 4.0)))
+        val path =
+            HidePath(listOf(found(1.004, 0.41), found(2.0, 0.3)), listOf(EditRange(3.0, 4.0)))
         val next = area.following(EditRange(0.0, 20.0), path)
         assertEquals(listOf(1.0, 2.0), next.keys.map { it.time })
         assertTrue(next.keys.first().placed)

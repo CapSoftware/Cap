@@ -16,7 +16,10 @@ object TextLines {
             for (column in 1 until width) {
                 val index = row * width + column
                 val step =
-                    abs((frame.luma[index].toInt() and 0xFF) - (frame.luma[index - 1].toInt() and 0xFF))
+                    abs(
+                        (frame.luma[index].toInt() and 0xFF) -
+                            (frame.luma[index - 1].toInt() and 0xFF)
+                    )
                 if (step < STROKE) continue
                 if (last >= 0 && column - last <= reach) ink.fill(true, row * width + last, index)
                 ink[index] = true
@@ -89,13 +92,12 @@ object HideSnapping {
         reachY: Double,
         moving: Boolean = false,
     ): HideBox {
-        val beside =
-            lines.filter {
-                it.y < box.bottom + reachY &&
-                    it.bottom > box.y - reachY &&
-                    it.x < box.right + reachX &&
-                    it.right > box.x - reachX
-            }
+        val beside = lines.filter {
+            it.y < box.bottom + reachY &&
+                it.bottom > box.y - reachY &&
+                it.x < box.right + reachX &&
+                it.right > box.x - reachX
+        }
         val left = nearest(box.x, beside.map { it.x } + 0.0, reachX)
         val right = nearest(box.right, beside.map { it.right } + 1.0, reachX)
         val top = nearest(box.y, beside.map { it.y } + 0.0, reachY)
@@ -131,7 +133,9 @@ object HideSnapping {
     /** The line of text under a finger, forgiving a near miss. */
     fun line(x: Double, y: Double, lines: List<HideBox>, slackY: Double): HideBox? =
         lines
-            .filter { x in it.x - slackY..it.right + slackY && y in it.y - slackY..it.bottom + slackY }
+            .filter {
+                x in it.x - slackY..it.right + slackY && y in it.y - slackY..it.bottom + slackY
+            }
             .minByOrNull { abs((it.y + it.bottom) / 2 - y) }
 
     private fun nearest(edge: Double, targets: List<Double>, reach: Double): Double? =

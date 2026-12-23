@@ -22,16 +22,18 @@ import so.cap.kit.HideStyle
  * All calls belong on one GL thread. The target is whatever framebuffer is bound.
  */
 @OptIn(UnstableApi::class)
-internal class HideShader {
+internal class HideShader(secret: ByteArray = NOISE) {
     private val copy = program(COPY)
     private val cells = program(CELLS)
     private val cover = program(COVER)
     private val cellTexture = texture(CELL_LIMIT, null)
     private val cellTarget = GlUtil.createFboForTexture(cellTexture)
-    private val noise = texture(CELL_LIMIT, NOISE)
+    private val noise = texture(CELL_LIMIT, secret)
     private val restored = IntArray(1)
 
-    /** [topDown] says the texture's first row is the top of the picture, as in an Android bitmap. */
+    /**
+     * [topDown] says the texture's first row is the top of the picture, as in an Android bitmap.
+     */
     fun draw(texture: Int, width: Int, height: Int, topDown: Boolean, covers: List<HideCover>) {
         GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, restored, 0)
         val target = restored[0]
@@ -157,18 +159,21 @@ internal class HideShader {
         return texture
     }
 
-    private companion object {
-        const val CELL_LIMIT = 16
-        const val CELL = 0.09f
-        const val CELLS_ACROSS = 5f
-        const val PAD = 0.003f
+    companion object {
+        private const val CELL_LIMIT = 16
+        private const val CELL = 0.09f
+        private const val CELLS_ACROSS = 5f
+        private const val PAD = 0.003f
 
         // Rounding this far keeps the corner outside the area itself, so no corner is uncovered.
-        const val CORNER = 2.6f
+        private const val CORNER = 2.6f
 
-        val NOISE = ByteArray(CELL_LIMIT * CELL_LIMIT * 4).also { SecureRandom().nextBytes(it) }
+        private val NOISE = newNoise()
 
-        const val VERTEX =
+        fun newNoise(): ByteArray =
+            ByteArray(CELL_LIMIT * CELL_LIMIT * 4).also { SecureRandom().nextBytes(it) }
+
+        private const val VERTEX =
             """
 attribute vec4 aFramePosition;
 varying highp vec2 vAt;
@@ -178,7 +183,7 @@ void main() {
 }
 """
 
-        const val COPY =
+        private const val COPY =
             """
 precision highp float;
 uniform sampler2D uPicture;
@@ -188,7 +193,7 @@ void main() {
 }
 """
 
-        const val CELLS =
+        private const val CELLS =
             """
 precision highp float;
 uniform sampler2D uPicture;
@@ -209,7 +214,7 @@ void main() {
 }
 """
 
-        const val COVER =
+        private const val COVER =
             """
 precision highp float;
 uniform sampler2D uCells;

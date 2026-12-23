@@ -37,12 +37,20 @@ class HideFollowingTest {
                         g.fillRoundRect(left, top + 12, 690, 150, 60, 60)
                         g.color = Color.BLACK
                         g.font = Font(Font.SANS_SERIF, Font.PLAIN, 40)
-                        g.drawString("See you at ${random.nextInt(12) + 1}, by the door", left + 40, top + 70)
+                        g.drawString(
+                            "See you at ${random.nextInt(12) + 1}, by the door",
+                            left + 40,
+                            top + 70,
+                        )
                         continue
                     }
                     g.color = Color.BLACK
                     g.font = Font(Font.SANS_SERIF, Font.PLAIN, 46)
-                    g.drawString("${NAMES[random.nextInt(NAMES.size)]} ${random.nextInt(90) + 10}", 180, top + 80)
+                    g.drawString(
+                        "${NAMES[random.nextInt(NAMES.size)]} ${random.nextInt(90) + 10}",
+                        180,
+                        top + 80,
+                    )
                     g.color = Color.GRAY
                     g.font = Font(Font.SANS_SERIF, Font.PLAIN, 36)
                     g.drawString("07700 ${900_000 + random.nextInt(99_999)}", 180, top + 135)
@@ -64,8 +72,10 @@ class HideFollowingTest {
                         for (dx in 0 until STEP) {
                             val line = y * STEP + dy
                             sum +=
-                                if (line < HEADER) if ((x / 9) % 4 == 1 && line in 60..110) 40 else 235
-                                else pixels[(line + offset) * WIDTH + x * STEP + dx].toInt() and 0xFF
+                                if (line < HEADER)
+                                    if ((x / 9) % 4 == 1 && line in 60..110) 40 else 235
+                                else
+                                    pixels[(line + offset) * WIDTH + x * STEP + dx].toInt() and 0xFF
                         }
                     }
                     luma[y * width + x] = (sum / (STEP * STEP)).toByte()
@@ -122,16 +132,6 @@ class HideFollowingTest {
         following(EditRange(start, end), followed.path)
 
     @Test
-    fun traceTRACE() {
-        val scroll = { t: Double -> 900 + 850 * sin(t * PI / 2) }
-        val page = page
-        val s = PageScroll(page.at(0.0, scroll(0.0)))
-        val tr = HideTracker(page.at(0.0, scroll(0.0)), row(9, scroll(0.0)))
-        for (i in 1..180) { val t = i / rate; val f = page.at(t, scroll(t)); val m = s.add(f); val st = tr.add(f)
-            println("TRACE $i want ${(scroll(t - 1 / rate).toInt() - scroll(t).toInt()) / 4.0} got $m  $st box ${tr.box.y * 600} want ${row(9, scroll(t).toInt().toDouble()).y * 600}") }
-    }
-
-    @Test
     fun aBoxStaysOnItsRowThroughSlowAndFastScrolling() = runTest {
         val scroll = { t: Double -> 900 + 850 * sin(t * PI / 2) }
         val area = area(0.0, 6.0, row(9, scroll(0.0)))
@@ -178,7 +178,8 @@ class HideFollowingTest {
     @Test
     fun aRowThatIsSomewhereElseWhenItComesBackIsFoundThere() = runTest {
         val frames = recording {
-            if (it in 1.0..2.0) other.at(it, 1111.0) else page.at(it, if (it < 1.5) 300.0 else 760.0)
+            if (it in 1.0..2.0) other.at(it, 1111.0)
+            else page.at(it, if (it < 1.5) 300.0 else 760.0)
         }
         val area = area(0.0, 4.0, row(7, 300.0))
 
@@ -246,12 +247,12 @@ class HideFollowingTest {
     fun textLinesAreFoundAndABoxSnapsToTheLineItWasDrawnAround() {
         val lines = TextLines.find(page.at(0.0, 300.0))
         val number = row(5, 300.0)
-        val line =
-            HideSnapping.line(0.35, number.y + number.height / 2, lines, 0.0)
+        val line = HideSnapping.line(0.35, number.y + number.height / 2, lines, 0.0)
 
         assertNotNull(line)
         assertEquals(180.0, line!!.x * WIDTH, 25.0)
-        val rough = HideBox.of(line.x - 0.02, line.y + 0.004, line.right + 0.02, line.bottom + 0.005)
+        val rough =
+            HideBox.of(line.x - 0.02, line.y + 0.004, line.right + 0.02, line.bottom + 0.005)
         val snapped = HideSnapping.snap(rough, lines, 0.03, 0.015)
         assertEquals(line.x, snapped.x, 1e-9)
         assertEquals(line.y, snapped.y, 1e-9)
@@ -264,7 +265,13 @@ class HideFollowingTest {
         val snapped = HideSnapping.snap(HideBox.of(0.01, 0.5, 0.985, 0.6), emptyList(), 0.03, 0.015)
         assertEquals(HideBox.of(0.0, 0.5, 1.0, 0.6), snapped)
         val moved =
-            HideSnapping.snap(HideBox.of(0.01, 0.5, 0.5, 0.6), emptyList(), 0.03, 0.015, moving = true)
+            HideSnapping.snap(
+                HideBox.of(0.01, 0.5, 0.5, 0.6),
+                emptyList(),
+                0.03,
+                0.015,
+                moving = true,
+            )
         assertEquals(0.0, moved.x, 1e-9)
         assertEquals(0.49, moved.width, 1e-9)
     }

@@ -124,7 +124,8 @@ private class HideDrag(
                 ?: HideBox.between(from.x, from.y, from.x + dx, from.y + dy).clipped()
         val snapped =
             HideSnapping.snap(
-                if (held == null) HideSnapping.swiped(next, hide.lines, reach.y * THINNEST) else next,
+                if (held == null) HideSnapping.swiped(next, hide.lines, reach.y * THINNEST)
+                else next,
                 hide.lines,
                 reach.x.toDouble(),
                 reach.y.toDouble(),
@@ -158,7 +159,12 @@ private class HideDrag(
         val free = raw ?: return
         val end = target ?: return
         val wanted =
-            HideInsets(free.x - end.x, free.y - end.y, end.right - free.right, end.bottom - free.bottom)
+            HideInsets(
+                free.x - end.x,
+                free.y - end.y,
+                end.right - free.right,
+                end.bottom - free.bottom,
+            )
         settling = scope.launch {
             pull.animateTo(wanted, spring(stiffness = PULL_STIFFNESS))
             finish()
@@ -377,7 +383,8 @@ private fun HiddenOutline(
         )
     val colour = CapTheme.colors.focus
     Canvas(Modifier.fillMaxSize()) {
-        if (line > 0f) outline(place, colour.copy(alpha = line), if (selected) 2.dp.toPx() else 1.dp.toPx())
+        if (line > 0f)
+            outline(place, colour.copy(alpha = line), if (selected) 2.dp.toPx() else 1.dp.toPx())
         if (handles > 0f)
             for (corner in
                 listOf(place.topLeft, place.topRight, place.bottomLeft, place.bottomRight)) {
@@ -465,12 +472,15 @@ private fun HiddenSemantics(
         )
         for ((name, by) in listOf(larger to NUDGE / 2, smaller to -NUDGE / 2)) add(
             CustomAccessibilityAction(name) {
-                box()?.grown(HideInsets(by, by, by, by))?.takeIf {
-                    it.width > 0.02 && it.height > 0.02
-                }?.let {
-                    hide.resize(area.id, it)
-                    hide.finish()
-                }
+                box()
+                    ?.grown(HideInsets(by, by, by, by))
+                    ?.takeIf {
+                        it.width > 0.02 && it.height > 0.02
+                    }
+                    ?.let {
+                        hide.resize(area.id, it)
+                        hide.finish()
+                    }
                 true
             }
         )
@@ -559,7 +569,8 @@ private fun BoxScope.HideStatus(editor: StudioEditorModel, hide: HideModel) {
             Modifier.heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(CapTheme.pillRadius))
                 .then(
-                    if (act == null) Modifier else Modifier.clickable(role = Role.Button, onClick = act)
+                    if (act == null) Modifier
+                    else Modifier.clickable(role = Role.Button, onClick = act)
                 )
                 .testTag("hide-status"),
             contentAlignment = Alignment.Center,

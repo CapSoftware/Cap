@@ -11,7 +11,8 @@ suspend fun findZooms(
     screen: File,
     duration: Double,
     report: (Float) -> Unit,
-): List<ZoomSegment> = findZooms(duration, report) { emit ->
+): List<ZoomSegment> =
+    findZooms(duration, report) { emit ->
         withContext(Dispatchers.Default) {
             readLuma(screen, SAMPLE_WIDTH, interval = SAMPLE_INTERVAL) {
                 emit(it)

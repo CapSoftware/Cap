@@ -460,16 +460,16 @@ private fun screenSequence(
         Effects(
             emptyList(),
             listOfNotNull(HideEffect.of(project, screen)) +
-            listOf(
-                Presentation.createForWidthAndHeight(
-                    width,
-                    height,
-                    Presentation.LAYOUT_SCALE_TO_FIT,
-                ),
-                MatrixTransformation { Matrix().apply { setScale(placement, placement) } },
-                OverlayEffect(overlays),
-                MatrixTransformation { timeUs -> zoomMatrix(project, output, display, timeUs) },
-            ) +
+                listOf(
+                    Presentation.createForWidthAndHeight(
+                        width,
+                        height,
+                        Presentation.LAYOUT_SCALE_TO_FIT,
+                    ),
+                    MatrixTransformation { Matrix().apply { setScale(placement, placement) } },
+                    OverlayEffect(overlays),
+                    MatrixTransformation { timeUs -> zoomMatrix(project, output, display, timeUs) },
+                ) +
                 listOfNotNull(
                     ZoomBlur(project, output, display).takeIf { motionBlur },
                     CameraCutout(project, output, holdMs).takeIf { withCamera },

@@ -137,15 +137,16 @@ private fun StudioSession(
     val camera = projects.camera(initial.id).takeIf { initial.recording.camera != null }
     val preview = remember {
         EditorPreview(
-            context,
-            client,
-            Uri.fromFile(projects.screen(initial.id)).toString(),
-            model,
-            initial.recording.duration,
-            camera?.let { Uri.fromFile(it).toString() },
-            initial.recording.cameraOffset,
-            initial.recording.cameraDuration,
-        ).apply { hidden = initial.hidden }
+                context,
+                client,
+                Uri.fromFile(projects.screen(initial.id)).toString(),
+                model,
+                initial.recording.duration,
+                camera?.let { Uri.fromFile(it).toString() },
+                initial.recording.cameraOffset,
+                initial.recording.cameraDuration,
+            )
+            .apply { hidden = initial.hidden }
     }
     val frames = remember {
         PausedFrames(

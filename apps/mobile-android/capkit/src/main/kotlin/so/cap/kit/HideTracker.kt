@@ -191,8 +191,7 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         for (row in top until bottom) {
             for (index in row * frameWidth + left until row * frameWidth + right) {
                 val difference =
-                    (frame.luma[index].toInt() and 0xFF) -
-                        (previous.luma[index].toInt() and 0xFF)
+                    (frame.luma[index].toInt() and 0xFF) - (previous.luma[index].toInt() and 0xFF)
                 if (abs(difference) > QUIET) changed++
             }
         }
@@ -255,6 +254,7 @@ class PageScroll(first: LumaFrame) {
     private var anchor = previous
     private var shift = 0.0
     private var speed = 0.0
+    private val tally = IntArray(CAP / TALLY + 1)
 
     /** Rows the content moved down by, 0 for a still page, null when no scroll explains it. */
     fun add(frame: LumaFrame): Double? {
@@ -265,11 +265,11 @@ class PageScroll(first: LumaFrame) {
             speed = 0.0
             return 0.0
         }
-        var next = moved(anchor, after, shift + speed)
+        var next = moved(anchor, after, shift, shift + speed)
         if (next == null) {
             anchor = before
             shift = 0.0
-            next = moved(before, after, speed)
+            next = moved(before, after, 0.0, speed)
         }
         if (next == null) {
             anchor = after
@@ -286,21 +286,37 @@ class PageScroll(first: LumaFrame) {
         return speed
     }
 
-    private fun moved(before: IntArray, after: IntArray, guess: Double): Double? {
+    private fun moved(
+        before: IntArray,
+        after: IntArray,
+        still: Double,
+        guess: Double,
+    ): Double? {
         val rows = changed(before, after).filter { texture(after, it) > MIN_TEXTURE }
         if (rows.isEmpty()) return 0.0
         if (rows.size < MIN_ROWS) return null
         val clutter = rows.sumOf { min(texture(after, it, SPREAD), CAP) }.toDouble() / rows.size
+        // Rows that slide out from under a header match nothing, so only the better part counts.
         fun cost(shift: Int): Double {
-            var sum = 0
+            tally.fill(0)
             var count = 0
             for (row in rows) {
                 val from = row - shift
                 if (from < 0 || from >= height) continue
-                sum += min(distance(before, from, after, row), CAP)
+                tally[min(distance(before, from, after, row), CAP) / TALLY]++
                 count++
             }
-            return if (count < rows.size * MIN_SHARED) Double.MAX_VALUE else sum.toDouble() / count
+            if (count < rows.size * MIN_SHARED) return Double.MAX_VALUE
+            val wanted = max(1, (count * COUNTED).toInt())
+            var left = wanted
+            var sum = 0.0
+            for (bin in tally.indices) {
+                val taken = min(left, tally[bin])
+                sum += taken * (bin + 0.5) * TALLY
+                left -= taken
+                if (left == 0) break
+            }
+            return sum / wanted
         }
         var best = 0
         var least = Double.MAX_VALUE
@@ -315,6 +331,8 @@ class PageScroll(first: LumaFrame) {
         }
         val near = guess.roundToInt()
         consider(near - NEAR..near + NEAR)
+        val rested = still.roundToInt()
+        if (abs(rested - near) > NEAR) consider(rested - NEAR..rested + NEAR)
         if (least > clutter * SURE) {
             // Rows of a list look alike, so a jump by whole rows has to be a much better answer
             // than the scroll already under way.
@@ -379,8 +397,10 @@ class PageScroll(first: LumaFrame) {
         const val MIN_SHARED = 0.4
         const val NEAR = 5
         const val REACH = 0.6
-        const val SURE = 0.3
-        const val LIKELY = 0.5
+        const val COUNTED = 0.7
+        const val TALLY = 4
+        const val SURE = 0.15
+        const val LIKELY = 0.35
         const val CLEARER = 0.5
     }
 }
