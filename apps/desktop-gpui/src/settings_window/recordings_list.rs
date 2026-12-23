@@ -3,7 +3,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 
-use super::{CONTENT_PADDING_X, SettingsWindow, has_more_recordings, load_more_count};
+use super::{CONTENT_PADDING_X, Page, SettingsWindow, has_more_recordings, load_more_count};
 use crate::{i18n::tr, ui};
 
 impl SettingsWindow {
@@ -101,9 +101,17 @@ impl SettingsWindow {
         empty_library: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // `variant="gray" size="sm" class="h-[36px] px-3 gap-1.5"` --
-        // `importVideoFromPicker` (`recordings.tsx:192-215`), through this
-        // build's own remux pipeline.
+        let settings = self
+            .button(
+                "recordings-settings",
+                (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
+                tr::recording_options::settings(),
+                false,
+                cx,
+                |this, window, cx| this.show_recording_settings(window, cx),
+            )
+            .height(px(36.))
+            .into_any_element();
         let import = self
             .button(
                 "recordings-import",
@@ -115,13 +123,25 @@ impl SettingsWindow {
             )
             .height(px(36.))
             .into_any_element();
+        let actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(settings)
+            .child(import)
+            .into_any_element();
+
         // `when={recordings.data && recordings.data.length > 0}`: an empty
         // library and a scan still in flight take the same branch, because the
         // route has no loading state of its own.
         let children = if empty_library {
             vec![
-                self.recordings_message(tr::settings::recordings::empty_library())
-                    .into_any_element(),
+                self.empty_library_message(
+                    Page::Recordings.icon(),
+                    tr::settings::recordings::empty_library(),
+                )
+                .into_any_element(),
             ]
         } else {
             vec![self.render_recordings_filters(cx).into_any_element()]
@@ -129,7 +149,7 @@ impl SettingsWindow {
         self.section(
             tr::settings::recordings::title(),
             Some(tr::settings::recordings::description()),
-            Some(import),
+            Some(actions),
             children,
         )
     }

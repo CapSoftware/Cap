@@ -348,6 +348,14 @@ struct Session {
     tap: Obj,
     destroy_tap: DestroyTap,
     sample_rate: u32,
+    skip: usize,
+}
+
+fn rescale_frame_offset(sample_rate: &mut u32, frame_offset: &mut u64, next_rate: u32) {
+    if next_rate != *sample_rate {
+        *frame_offset = *frame_offset * u64::from(next_rate) / u64::from((*sample_rate).max(1));
+        *sample_rate = next_rate;
+    }
 }
 
 impl Session {
@@ -357,7 +365,7 @@ impl Session {
         readers: &[u32],
     ) -> Result<Self, TapError> {
         let mut session = Self::build(context, exclude_own_audio, readers)?;
-        session.run()?;
+        session.run(context)?;
         Ok(session)
     }
 
@@ -393,7 +401,8 @@ impl Session {
         description.set_mixdown(true);
         description.set_mono(true);
         description.set_private(true);
-        description.set_name(Some(ns::str!(c"Cap meeting audio")));
+        let name = ns::String::with_str(crate::CAPTURE_DEVICE_NAME);
+        description.set_name(Some(&*name));
 
         let mut tap = Obj::UNKNOWN;
         unsafe { create_tap(&description, &mut tap) }.result()?;
@@ -448,7 +457,7 @@ impl Session {
                 cf::Boolean::value_true().as_type_ref(),
                 cf::Boolean::value_false(),
                 cf::Boolean::value_true(),
-                cf::str!(c"Cap meeting audio"),
+                &cf::String::from_str(crate::CAPTURE_DEVICE_NAME),
                 &output_uid,
                 &cf::Uuid::new().to_cf_string(),
                 &cf::ArrayOf::from_slice(&[sub_device.as_ref()]),
@@ -478,7 +487,6 @@ impl Session {
                 0
             }
         };
-        context.skip.store(skip, Ordering::Relaxed);
         let proc_id = aggregate.create_io_proc_id(io_proc, Some(context))?;
 
         std::mem::forget(tap_guard);
@@ -490,12 +498,16 @@ impl Session {
             tap,
             destroy_tap,
             sample_rate: format.sample_rate.round() as u32,
+            skip,
         })
     }
 
     /// Starts delivering. A session dropped before it runs cleans up all the
     /// same.
-    fn run(&mut self) -> Result<(), TapError> {
+    fn run(&mut self, context: &IoContext) -> Result<(), TapError> {
+        // Apply the new skip count only after any prior active session has
+        // stopped so a failed hot-swap cannot corrupt a running IO proc.
+        context.skip.store(self.skip, Ordering::Release);
         let started = ca::device_start(Device(Obj(self.aggregate_id)), Some(self.proc_id))?;
         self.started = Some(started);
         Ok(())
@@ -542,9 +554,13 @@ impl Drop for Session {
         // the stop worked, and when coreaudiod has just restarted it can't,
         // which would take the whole capture thread down with it.
         if let Some(started) = self.started.take() {
-            let status = unsafe { AudioDeviceStop(self.aggregate_id, self.proc_id as *const c_void) };
+            let status =
+                unsafe { AudioDeviceStop(self.aggregate_id, self.proc_id as *const c_void) };
             if status != 0 {
-                tracing::warn!(status, "system audio device did not stop cleanly (audio service restarted?)");
+                tracing::warn!(
+                    status,
+                    "system audio device did not stop cleanly (audio service restarted?)"
+                );
             }
             std::mem::forget(started);
         }
@@ -723,11 +739,54 @@ impl SystemAudioTap {
                             }
                         };
 
+                    let mut drain_ring =
+                        |sample_rate: u32,
+                         frame_offset: &mut u64,
+                         last_data: &mut Instant,
+                         sink: &mut dyn FnMut(TapChunk<'_>),
+                         emit_silence: &mut dyn FnMut(
+                            u64,
+                            u32,
+                            &mut u64,
+                            &mut dyn FnMut(TapChunk<'_>),
+                        )|
+                         -> bool {
+                            samples.clear();
+                            ring.drain_into(&mut samples);
+                            let dropped = ring.dropped.swap(0, Ordering::Relaxed);
+                            counters.dropped.fetch_add(dropped, Ordering::Relaxed);
+                            if samples.is_empty() {
+                                return false;
+                            }
+                            if dropped > 0 {
+                                emit_silence(dropped, sample_rate, frame_offset, sink);
+                            }
+                            sink(TapChunk {
+                                samples: &samples,
+                                sample_rate,
+                                frame_offset: *frame_offset,
+                                synthetic: false,
+                            });
+                            *frame_offset += samples.len() as u64;
+                            counters
+                                .frames
+                                .fetch_add(samples.len() as u64, Ordering::Relaxed);
+                            *last_data = Instant::now();
+                            true
+                        };
+
                     while !stop.load(Ordering::Acquire) {
                         if changed_rx.try_recv().is_ok()
                             || counters.rebuild.swap(false, Ordering::AcqRel)
                         {
                             session = None;
+                            drain_ring(
+                                sample_rate,
+                                &mut frame_offset,
+                                &mut last_data,
+                                &mut sink,
+                                &mut emit_silence,
+                            );
                             rebuilds_left = REBUILD_ATTEMPTS;
                             next_rebuild = Instant::now() + REBUILD_SETTLE;
                             counters.gave_up.store(false, Ordering::Relaxed);
@@ -743,9 +802,21 @@ impl SystemAudioTap {
                                     match Session::build(&mut context, exclude_own_audio, &now) {
                                         Ok(mut next) => {
                                             drop(active);
-                                            match next.run() {
+                                            drain_ring(
+                                                sample_rate,
+                                                &mut frame_offset,
+                                                &mut last_data,
+                                                &mut sink,
+                                                &mut emit_silence,
+                                            );
+                                            match next.run(&context) {
                                                 Ok(()) => {
                                                     counters.restarts.fetch_add(1, Ordering::Relaxed);
+                                                    rescale_frame_offset(
+                                                        &mut sample_rate,
+                                                        &mut frame_offset,
+                                                        next.sample_rate,
+                                                    );
                                                     tracing::info!(
                                                         readers = now.len(),
                                                         "the screen readers computer audio leaves out changed"
@@ -756,7 +827,13 @@ impl SystemAudioTap {
                                                     tracing::warn!(%error, "could not change which screen readers computer audio leaves out; recording as before");
                                                     drop(next);
                                                     session = Session::start(&mut context, exclude_own_audio, &[]).ok();
-                                                    if session.is_none() {
+                                                    if let Some(fallback) = &session {
+                                                        rescale_frame_offset(
+                                                            &mut sample_rate,
+                                                            &mut frame_offset,
+                                                            fallback.sample_rate,
+                                                        );
+                                                    } else {
                                                         rebuilds_left = REBUILD_ATTEMPTS;
                                                     }
                                                 }
@@ -775,15 +852,21 @@ impl SystemAudioTap {
                         {
                             rebuilds_left -= 1;
                             readers = reader_processes();
+                            drain_ring(
+                                sample_rate,
+                                &mut frame_offset,
+                                &mut last_data,
+                                &mut sink,
+                                &mut emit_silence,
+                            );
                             match start_session(&mut context, exclude_own_audio, &readers) {
                                 Ok(rebuilt) => {
                                     counters.restarts.fetch_add(1, Ordering::Relaxed);
-                                    if rebuilt.sample_rate != sample_rate {
-                                        frame_offset = frame_offset
-                                            * u64::from(rebuilt.sample_rate)
-                                            / u64::from(sample_rate.max(1));
-                                        sample_rate = rebuilt.sample_rate;
-                                    }
+                                    rescale_frame_offset(
+                                        &mut sample_rate,
+                                        &mut frame_offset,
+                                        rebuilt.sample_rate,
+                                    );
                                     session = Some(rebuilt);
                                 }
                                 Err(error) => {
@@ -797,37 +880,32 @@ impl SystemAudioTap {
                             }
                         }
 
-                        samples.clear();
-                        ring.drain_into(&mut samples);
-                        let dropped = ring.dropped.swap(0, Ordering::Relaxed);
-                        counters.dropped.fetch_add(dropped, Ordering::Relaxed);
-                        let now = Instant::now();
                         let mut interval = DRAIN_INTERVAL;
-                        if !samples.is_empty() {
-                            if dropped > 0 {
-                                emit_silence(dropped, sample_rate, &mut frame_offset, &mut sink);
+                        if !drain_ring(
+                            sample_rate,
+                            &mut frame_offset,
+                            &mut last_data,
+                            &mut sink,
+                            &mut emit_silence,
+                        ) {
+                            let now = Instant::now();
+                            if now.duration_since(last_data) > STALL_THRESHOLD {
+                                let rate = f64::from(sample_rate);
+                                let target =
+                                    (now.duration_since(origin).as_secs_f64() * rate) as u64;
+                                let margin = (DRAIN_INTERVAL.as_secs_f64() * rate) as u64;
+                                let missing =
+                                    target.saturating_sub(margin).saturating_sub(frame_offset);
+                                if missing > 0 {
+                                    emit_silence(
+                                        missing,
+                                        sample_rate,
+                                        &mut frame_offset,
+                                        &mut sink,
+                                    );
+                                }
+                                interval = IDLE_INTERVAL;
                             }
-                            sink(TapChunk {
-                                samples: &samples,
-                                sample_rate,
-                                frame_offset,
-                                synthetic: false,
-                            });
-                            frame_offset += samples.len() as u64;
-                            counters
-                                .frames
-                                .fetch_add(samples.len() as u64, Ordering::Relaxed);
-                            last_data = now;
-                        } else if now.duration_since(last_data) > STALL_THRESHOLD {
-                            let rate = f64::from(sample_rate);
-                            let target = (now.duration_since(origin).as_secs_f64() * rate) as u64;
-                            let margin = (DRAIN_INTERVAL.as_secs_f64() * rate) as u64;
-                            let missing =
-                                target.saturating_sub(margin).saturating_sub(frame_offset);
-                            if missing > 0 {
-                                emit_silence(missing, sample_rate, &mut frame_offset, &mut sink);
-                            }
-                            interval = IDLE_INTERVAL;
                         }
                         std::thread::sleep(interval);
                     }
@@ -1017,5 +1095,16 @@ mod tests {
         assert!(numbers(&exclusion(None, &[])).is_empty());
         assert_eq!(numbers(&exclusion(Some(7), &[41, 52])), vec![7, 41, 52]);
         assert_eq!(numbers(&exclusion(None, &[41])), vec![41]);
+    }
+
+    #[test]
+    fn rescale_frame_offset_updates_sample_rate_and_position() {
+        let mut rate = 48_000u32;
+        let mut offset = 480_000u64;
+        rescale_frame_offset(&mut rate, &mut offset, 44_100);
+        assert_eq!(rate, 44_100);
+        assert_eq!(offset, 441_000);
+        rescale_frame_offset(&mut rate, &mut offset, 44_100);
+        assert_eq!(offset, 441_000);
     }
 }

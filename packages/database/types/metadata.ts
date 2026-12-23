@@ -37,6 +37,7 @@ export interface VideoMetadata {
 		startedAt?: string;
 	};
 	transcribeOnView?: boolean;
+	transcriptionQueuedAt?: string;
 	loomPreviewGif?: {
 		status: "pending" | "started" | "complete";
 		startedAt?: string;
@@ -102,7 +103,11 @@ export interface VideoMetadata {
 	 * Title of the captured monitor or window
 	 */
 	sourceName?: string;
-	desktopClient?: { version: string; gpui: boolean };
+	desktopClient?: {
+		version: string;
+		gpui: boolean;
+		stopsAtFreeLimit?: true;
+	};
 	/**
 	 * AI generated title for the video
 	 */

@@ -2706,3 +2706,709 @@ mod word_edit_ui {
         );
     }
 }
+
+#[test]
+fn captions_offer_dismiss_stays_legible_on_hover_in_light_and_dark() {
+    let variant = super::view::captions_offer_dismiss_variant();
+    let light = crate::ui::Button::editor(
+        &crate::theme::Theme::light(),
+        "transcript-captions-offer-dismiss",
+        variant,
+        crate::ui::ButtonSize::Sm,
+    );
+    let dark = crate::ui::Button::editor(
+        &crate::theme::Theme::dark(),
+        "transcript-captions-offer-dismiss",
+        variant,
+        crate::ui::ButtonSize::Sm,
+    );
+    assert!(
+        light.hover_text_color().l < 0.5,
+        "light hover text should stay dark, got {:?}",
+        light.hover_text_color()
+    );
+    assert!(
+        dark.hover_text_color().l > 0.5,
+        "dark hover text should stay light, got {:?}",
+        dark.hover_text_color()
+    );
+}
+
+#[test]
+fn source_lookup_matches_linear_scan_for_random_mappings_and_holds() {
+    use super::model::Mapping;
+
+    fn reference(mappings: &[Mapping], holds: &[(f64, f64)], source: f64) -> Option<f64> {
+        let mapping = mappings
+            .iter()
+            .find(|mapping| mapping.source_start <= source && source < mapping.source_end)
+            .or_else(|| {
+                mappings
+                    .iter()
+                    .find(|mapping| (mapping.source_end - source).abs() < 1e-9)
+            })?;
+        Some(editor_edits::effective_to_output(
+            holds,
+            mapping.effective_at(source),
+        ))
+    }
+
+    let mut state: u64 = 0x1234_5678_9abc_def0;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as f64) / ((1u64 << 31) as f64)
+    };
+
+    for case in 0..300 {
+        let count = 1 + (next() * 12.0) as usize;
+        let mut mappings = Vec::with_capacity(count);
+        let mut effective = 0.0;
+        for segment in 0..count {
+            let source_start = if next() < 0.1 {
+                -(next() * 5.0)
+            } else {
+                next() * 50.0
+            };
+            let len = if next() < 0.08 {
+                0.0
+            } else {
+                0.05 + next() * 5.0
+            };
+            let timescale = 0.5 + next() * 2.0;
+            let source_end = source_start + len;
+            mappings.push(Mapping {
+                segment,
+                recording_clip: (next() * 3.0) as u32,
+                source_start,
+                source_end,
+                effective_start: effective,
+                timescale,
+            });
+            effective += len / timescale + 0.01;
+        }
+        if count > 1 && next() < 0.35 {
+            let shift = (next() * count as f64) as usize;
+            mappings.rotate_left(shift);
+        }
+        let mut holds = Vec::new();
+        let mut time = next() * 3.0;
+        for index in 0..(next() * 4.0) as usize {
+            let len = next() * 0.4;
+            if next() < 0.85 || index == 0 {
+                holds.push((time, time + len));
+                time += len + next() * 0.2;
+            } else {
+                holds.push((time + len, time));
+                time += len + 0.1;
+            }
+        }
+        let edl = TranscriptEdl::for_source_lookup_test(mappings.clone(), holds.clone());
+        let mut probes = vec![f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 0.0, -1.0, 51.0];
+        for mapping in &mappings {
+            probes.extend([
+                mapping.source_start,
+                mapping.source_end,
+                mapping.source_end - 1e-9,
+                mapping.source_end + 1e-9,
+                mapping.source_end - 5e-10,
+                mapping.source_end + 5e-10,
+                (mapping.source_start + mapping.source_end) / 2.0,
+            ]);
+        }
+        for _ in 0..25 {
+            probes.push(next() * 60.0 - 5.0);
+        }
+        for source in probes {
+            let expected = reference(&mappings, &holds, source);
+            let actual = edl.source_to_output(source);
+            match (expected, actual) {
+                (None, None) => {}
+                (Some(expected), Some(actual)) => assert_eq!(
+                    expected.to_bits(),
+                    actual.to_bits(),
+                    "case {case} source {source} mappings {mappings:?} holds {holds:?}"
+                ),
+                _ => panic!(
+                    "case {case} source {source}: expected {expected:?}, got {actual:?}, mappings {mappings:?} holds {holds:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn hold_prefix_lookups_match_reference() {
+    use super::model::Mapping;
+
+    fn reference_output_to_source(
+        holds: &[(f64, f64)],
+        mappings: &[Mapping],
+        output: f64,
+    ) -> Option<f64> {
+        let effective = output - editor_edits::held_time_before(holds, output);
+        let index = mappings
+            .partition_point(|mapping| mapping.effective_start <= effective)
+            .checked_sub(1)?;
+        let mapping = &mappings[index];
+        (effective <= mapping.effective_end() + 1e-9).then_some(
+            mapping.source_start + (effective - mapping.effective_start) * mapping.timescale,
+        )
+    }
+
+    let mut state: u64 = 0x0fed_cba9_8765_4321;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as f64) / ((1u64 << 31) as f64)
+    };
+    for case in 0..120 {
+        let mut mappings = Vec::new();
+        let mut effective = 0.0;
+        for segment in 0..(1 + (next() * 6.0) as usize) {
+            let len = 0.2 + next() * 2.0;
+            mappings.push(Mapping {
+                segment,
+                recording_clip: 0,
+                source_start: segment as f64 * 10.0 + next(),
+                source_end: segment as f64 * 10.0 + 5.0 + next(),
+                effective_start: effective,
+                timescale: 0.5 + next() * 2.0,
+            });
+            effective += len + 0.05;
+        }
+        let mut holds = Vec::new();
+        let mut time = next() * 2.0;
+        let well_formed = case % 5 != 0;
+        for _ in 0..(next() * 10.0) as usize {
+            let len = next() * 1.5;
+            if well_formed {
+                holds.push((time, time + len));
+                time += len + next() * 0.5;
+            } else if next() < 0.5 {
+                holds.push((time + len, time));
+                time += len + next() * 0.5;
+            } else {
+                holds.push((time, time + len));
+                time += next() * 0.3;
+            }
+        }
+        let edl = TranscriptEdl::for_source_lookup_test(mappings.clone(), holds.clone());
+        let mut probes = vec![-2.0, 0.0, 1e9, f64::NAN, f64::INFINITY];
+        for (start, end) in &holds {
+            probes.extend([
+                *start - 1e-9,
+                *start,
+                *start + 1e-9,
+                (*start + *end) / 2.0,
+                *end - 1e-9,
+                *end,
+                *end + 1e-9,
+            ]);
+        }
+        for mapping in &mappings {
+            probes.extend([
+                mapping.effective_start,
+                mapping.effective_end(),
+                (mapping.effective_start + mapping.effective_end()) / 2.0,
+            ]);
+        }
+        for _ in 0..40 {
+            probes.push(next() * 30.0);
+        }
+        for output in probes {
+            let expected = reference_output_to_source(&holds, &mappings, output);
+            let actual = edl.output_to_source(output);
+            match (expected, actual) {
+                (None, None) => {}
+                (Some(expected), Some(actual)) => assert_eq!(
+                    expected.to_bits(),
+                    actual.to_bits(),
+                    "case {case} output {output} holds {holds:?} mappings {mappings:?}"
+                ),
+                _ => panic!("case {case} output {output}: expected {expected:?}, got {actual:?}"),
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn cleanup_cache_matches_fresh_reference_across_mutations(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use super::TranscriptState;
+
+    let words = [
+        ("We", 1.0, 1.3),
+        ("um,", 1.5, 1.8),
+        ("sorted.", 3.2, 3.6),
+        ("The", 5.0, 5.3),
+        ("uh,", 5.6, 5.9),
+        ("toggle.", 7.8, 8.2),
+        ("One", 8.5, 8.8),
+        ("two", 9.0, 9.3),
+        ("three.", 9.5, 9.8),
+    ];
+    let durations = [10.0];
+    let mut project = project(&words, &durations);
+    let mut state = cx.update(|cx| TranscriptState::new(cx.focus_handle()));
+    state.open = true;
+    state.cleanup.pause_longer_than = 1.0;
+    state.cleanup.pause_keep = 0.5;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_eq!(state.doc.as_ref().unwrap().fillers.len(), 2);
+
+    let fresh_fillers = |state: &TranscriptState| {
+        let (Some(doc), Some(edl)) = (&state.doc, &state.edl) else {
+            return Vec::new();
+        };
+        doc.fillers
+            .iter()
+            .enumerate()
+            .filter(|(_, filler)| {
+                !state.cleanup.ignored.contains(&filler.words.start)
+                    && filler.words.clone().all(|word| edl.is_kept(word))
+            })
+            .map(|(index, filler)| (index, filler.clone()))
+            .collect::<Vec<_>>()
+    };
+    let fresh_counts = |fillers: &[(usize, cap_project::disfluency::Disfluency)]| {
+        let mut counts = [0usize; 4];
+        for (_, filler) in fillers {
+            counts[super::category_index(filler.kind)] += 1;
+        }
+        counts
+    };
+    let fresh_plan = |state: &TranscriptState| {
+        let plan = match (&state.doc, &state.edl) {
+            (Some(doc), Some(edl)) => plan_pause_cuts(
+                doc,
+                edl,
+                state.energy.as_deref(),
+                state.cleanup.pause_longer_than,
+                state.cleanup.pause_keep,
+            ),
+            _ => Vec::new(),
+        };
+        let saved: f64 = plan.iter().map(|pause| pause.saves).sum();
+        (plan, saved)
+    };
+    let check =
+        |state: &TranscriptState, expected_fillers_computes: u64, expected_plan_computes: u64| {
+            let fillers = state.live_fillers();
+            let expected_fillers = fresh_fillers(state);
+            assert_eq!(*fillers, expected_fillers);
+            assert_eq!(state.filler_counts(), fresh_counts(&expected_fillers));
+            assert_eq!(
+                state.cleanup_cache.borrow().live_fillers_computes(),
+                expected_fillers_computes
+            );
+            let again = state.live_fillers();
+            assert!(Arc::ptr_eq(&fillers, &again));
+            assert_eq!(
+                state.cleanup_cache.borrow().live_fillers_computes(),
+                expected_fillers_computes
+            );
+
+            let (plan, saved) = state.pause_plan_with_saved();
+            let (expected_plan, expected_saved) = fresh_plan(state);
+            assert_eq!(*plan, expected_plan);
+            assert_eq!(saved.to_bits(), expected_saved.to_bits());
+            assert_eq!(
+                state.cleanup_cache.borrow().pause_plan_computes(),
+                expected_plan_computes
+            );
+            let (again, saved_again) = state.pause_plan_with_saved();
+            assert!(Arc::ptr_eq(&plan, &again));
+            assert_eq!(saved_again.to_bits(), expected_saved.to_bits());
+            assert_eq!(
+                state.cleanup_cache.borrow().pause_plan_computes(),
+                expected_plan_computes
+            );
+        };
+
+    let mut fillers_computes = 1;
+    let mut plan_computes = 1;
+    check(&state, fillers_computes, plan_computes);
+    assert!(!fresh_plan(&state).0.is_empty());
+
+    state.cleanup.pause_longer_than = 0.8;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+    state.cleanup.pause_keep = 0.7;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    let ignored_start = state.doc.as_ref().unwrap().fillers[0].words.start;
+    let ignored_before = state.ignored_revision;
+    state.ignore_filler(ignored_start);
+    assert_ne!(state.ignored_revision, ignored_before);
+    fillers_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    let edited = [
+        ("We", 1.0, 1.3),
+        ("um,", 1.5, 1.8),
+        ("sorted.", 3.2, 3.6),
+        ("The", 5.0, 5.3),
+        ("uh,", 5.6, 5.9),
+        ("toggled.", 7.8, 8.2),
+        ("One", 8.5, 8.8),
+        ("two", 9.0, 9.3),
+        ("three.", 9.5, 9.9),
+    ];
+    project.captions = Some(captions(&edited));
+    let model_before = state.model_revision;
+    let ignored_before = state.ignored_revision;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_ne!(state.model_revision, model_before);
+    assert_ne!(state.ignored_revision, ignored_before);
+    assert!(state.cleanup.ignored.is_empty());
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    apply_source_cuts(timeline_mut(&mut project), &durations, &[4.0..4.5]);
+    let model_before = state.model_revision;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_ne!(state.model_revision, model_before);
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    let speech = synthetic_speech(&[(1.0, 1.3), (3.2, 3.6), (7.8, 8.2), (9.5, 9.9)], 10.0);
+    let energy_before = state.energy_revision;
+    state.install_energy(speech.envelope);
+    assert_ne!(state.energy_revision, energy_before);
+    assert!(state.dirty);
+    assert!(state.refresh(&project, &durations));
+    assert!(state.energy.is_some());
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    let energy_before = state.energy_revision;
+    state.clear_energy();
+    assert_ne!(state.energy_revision, energy_before);
+    assert!(state.energy.is_none());
+    assert!(state.dirty);
+    assert!(state.refresh(&project, &durations));
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    project.captions = None;
+    let model_before = state.model_revision;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_ne!(state.model_revision, model_before);
+    assert!(state.doc.is_none());
+    assert!(state.edl.is_none());
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    assert!(!state.refresh(&project, &durations));
+    check(&state, fillers_computes, plan_computes);
+}
+
+fn cleanup_bench_project(
+    lines: usize,
+    words_per_line: usize,
+) -> (ProjectConfiguration, Vec<f64>, TranscriptDoc, TranscriptEdl) {
+    let mut raw = Vec::with_capacity(lines * words_per_line);
+    let mut time = 0.5;
+    for line in 0..lines {
+        for slot in 0..words_per_line {
+            let index = line * words_per_line + slot;
+            let text = if index % 97 == 5 {
+                "um,".to_string()
+            } else if slot + 1 == words_per_line {
+                format!("w{index}.")
+            } else {
+                format!("w{index}")
+            };
+            let start = time;
+            let end = start + 0.24;
+            raw.push((text, start, end));
+            time = end
+                + if slot + 1 == words_per_line {
+                    1.5
+                } else {
+                    0.11
+                };
+        }
+    }
+    let borrowed_words = borrowed(&raw);
+    let durations = vec![time + 1.0];
+    let project = project(&borrowed_words, &durations);
+    let doc = TranscriptDoc::build(project.captions.as_ref().unwrap());
+    let edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
+    (project, durations, doc, edl)
+}
+
+fn cleanup_bench_envelope(duration: f64) -> EnergyEnvelope {
+    let hops = ((duration / HOP_SECONDS).ceil() as usize).max(1);
+    EnergyEnvelope::new(vec![vec![0.002f32; hops]], &[duration])
+}
+
+#[test]
+#[ignore = "performance benchmark"]
+fn bench_cleanup_render_5k_lines() {
+    use std::time::Instant;
+
+    use super::{CleanupCache, CleanupRevision};
+
+    let (project, durations, mut doc, _) = cleanup_bench_project(5_000, 10);
+    let duration = durations[0];
+    let energy = cleanup_bench_envelope(duration);
+    doc.refine_voiced(Some(&energy));
+    let edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
+    let longer_than = 1.0;
+    let keep = 0.5;
+
+    let fresh_render = |doc: &TranscriptDoc,
+                        edl: &TranscriptEdl,
+                        energy: Option<&EnergyEnvelope>,
+                        longer: f64,
+                        keep: f64,
+                        ignored: &std::collections::HashSet<usize>| {
+        let fillers: Vec<_> = doc
+            .fillers
+            .iter()
+            .enumerate()
+            .filter(|(_, filler)| {
+                !ignored.contains(&filler.words.start)
+                    && filler.words.clone().all(|word| edl.is_kept(word))
+            })
+            .map(|(index, filler)| (index, filler.clone()))
+            .collect();
+        let mut counts = [0usize; 4];
+        for (_, filler) in &fillers {
+            counts[super::category_index(filler.kind)] += 1;
+        }
+        let listed = fillers.len();
+        let pauses = plan_pause_cuts(doc, edl, energy, longer, keep);
+        let saved: f64 = pauses.iter().map(|pause| pause.saves).sum();
+        (fillers.len(), counts, listed, pauses.len(), saved)
+    };
+
+    let ignored: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let first_started = Instant::now();
+    let fresh = fresh_render(&doc, &edl, Some(&energy), longer_than, keep, &ignored);
+    let fresh_time = first_started.elapsed();
+    println!(
+        "AFTER fresh render 5k lines: {fresh_time:?} fillers={} pauses={}",
+        fresh.0, fresh.3
+    );
+
+    let rev = CleanupRevision {
+        model: 0,
+        energy: 1,
+        ignored: 0,
+    };
+    let mut cache = CleanupCache::new();
+    let first_started = Instant::now();
+    let fillers = cache.live_fillers(rev, Some(&doc), Some(&edl), &ignored);
+    let counts = cache.filler_counts();
+    let listed_count = fillers
+        .iter()
+        .filter(|(_, filler)| {
+            let categories = [true, true, true, false];
+            categories[super::category_index(filler.kind)]
+        })
+        .count();
+    let (pauses, saved) = cache.pause_plan(
+        rev,
+        longer_than,
+        keep,
+        Some(&doc),
+        Some(&edl),
+        Some(&energy),
+    );
+    let cached_first = first_started.elapsed();
+    assert_eq!(fillers.len(), fresh.0);
+    assert_eq!(counts, fresh.1);
+    assert_eq!(listed_count, fresh.2);
+    assert_eq!(pauses.len(), fresh.3);
+    assert_eq!(saved.to_bits(), fresh.4.to_bits());
+    println!(
+        "AFTER cached first render 5k lines: {cached_first:?} fillers={} pauses={} computes={}",
+        fillers.len(),
+        pauses.len(),
+        cache.pause_plan_computes()
+    );
+
+    let renders = 2_000usize;
+    let started = Instant::now();
+    let mut checksum = 0usize;
+    for _ in 0..renders {
+        let fillers = cache.live_fillers(rev, Some(&doc), Some(&edl), &ignored);
+        let counts = cache.filler_counts();
+        let listed = fillers
+            .iter()
+            .filter(|(_, filler)| [true, true, true, false][super::category_index(filler.kind)])
+            .count();
+        let (pauses, saved) = cache.pause_plan(
+            rev,
+            longer_than,
+            keep,
+            Some(&doc),
+            Some(&edl),
+            Some(&energy),
+        );
+        checksum ^= fillers.len() + counts[0] + listed + pauses.len() + saved.to_bits() as usize;
+    }
+    let cached_render = started.elapsed() / renders as u32;
+    println!(
+        "AFTER cached subsequent render 5k lines: {cached_render:?} (checksum {checksum}) computes={}",
+        cache.pause_plan_computes()
+    );
+
+    let mut fresh_total = std::time::Duration::ZERO;
+    let fresh_runs = 5usize;
+    for _ in 0..fresh_runs {
+        let started = Instant::now();
+        let result = fresh_render(&doc, &edl, Some(&energy), longer_than, keep, &ignored);
+        fresh_total += started.elapsed();
+        checksum ^= result.0 + result.3;
+    }
+    println!(
+        "AFTER fresh render avg 5k lines: {:?} (checksum {checksum})",
+        fresh_total / fresh_runs as u32
+    );
+
+    let clicks = 20usize;
+    let mut cached_clicks = std::time::Duration::ZERO;
+    for index in 0..clicks {
+        let longer = if index % 2 == 0 { 0.9 } else { 1.1 };
+        let started = Instant::now();
+        let (pauses, _) =
+            cache.pause_plan(rev, longer, keep, Some(&doc), Some(&edl), Some(&energy));
+        cached_clicks += started.elapsed();
+        checksum ^= pauses.len();
+    }
+    println!(
+        "AFTER threshold click avg 5k lines: {:?} (checksum {checksum})",
+        cached_clicks / clicks as u32
+    );
+    let mut fresh_clicks = std::time::Duration::ZERO;
+    for index in 0..clicks {
+        let longer = if index % 2 == 0 { 0.9 } else { 1.1 };
+        let started = Instant::now();
+        let pauses = plan_pause_cuts(&doc, &edl, Some(&energy), longer, keep);
+        fresh_clicks += started.elapsed();
+        checksum ^= pauses.len();
+    }
+    println!(
+        "AFTER fresh plan threshold click avg 5k lines: {:?} (checksum {checksum})",
+        fresh_clicks / clicks as u32
+    );
+}
+
+#[test]
+#[ignore = "performance benchmark"]
+fn bench_cleanup_render_many_cuts() {
+    use std::time::Instant;
+
+    use super::{CleanupCache, CleanupRevision};
+
+    let (mut project, durations, mut doc, _) = cleanup_bench_project(5_000, 10);
+    let duration = durations[0];
+    let energy = cleanup_bench_envelope(duration);
+    doc.refine_voiced(Some(&energy));
+    let runs: Vec<Range<usize>> = doc
+        .fillers
+        .iter()
+        .take(400)
+        .map(|filler| filler.words.clone())
+        .collect();
+    let word_cuts = plan_word_cuts(&doc, Some(&energy), None, &runs);
+    let report = apply_source_cuts(timeline_mut(&mut project), &durations, &word_cuts);
+    assert!(report.applied >= 390, "{report:?}");
+    let edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
+    let longer_than = 1.0;
+    let keep = 0.5;
+    println!(
+        "many cuts fixture: segments={} mappings={} fillers={} kept={}",
+        timeline(&project).segments.len(),
+        edl.mappings.len(),
+        doc.fillers.len(),
+        edl.kept_count
+    );
+
+    let started = Instant::now();
+    let fresh_pauses = plan_pause_cuts(&doc, &edl, Some(&energy), longer_than, keep);
+    let fresh_time = started.elapsed();
+    println!(
+        "AFTER fresh render many cuts: {fresh_time:?} pauses={}",
+        fresh_pauses.len()
+    );
+
+    let revision = CleanupRevision {
+        model: 0,
+        energy: 1,
+        ignored: 0,
+    };
+    let mut cache = CleanupCache::new();
+    let started = Instant::now();
+    let (first, saved) = cache.pause_plan(
+        revision,
+        longer_than,
+        keep,
+        Some(&doc),
+        Some(&edl),
+        Some(&energy),
+    );
+    let first_time = started.elapsed();
+    let renders = 2_000usize;
+    for _ in 0..renders {
+        let (pauses, saved_again) = cache.pause_plan(
+            revision,
+            longer_than,
+            keep,
+            Some(&doc),
+            Some(&edl),
+            Some(&energy),
+        );
+        assert_eq!(saved_again.to_bits(), saved.to_bits());
+        std::hint::black_box(&pauses);
+    }
+    let cached_render = started.elapsed().saturating_sub(first_time) / renders as u32;
+    println!(
+        "AFTER cached first render many cuts: {first_time:?}; subsequent render: {cached_render:?} pauses={}",
+        first.len()
+    );
+
+    let clicks = 20usize;
+    let mut fresh_clicks = std::time::Duration::ZERO;
+    let mut cached_clicks = std::time::Duration::ZERO;
+    for index in 0..clicks {
+        let longer = if index % 2 == 0 { 0.9 } else { 1.1 };
+        let started = Instant::now();
+        let pauses = plan_pause_cuts(&doc, &edl, Some(&energy), longer, keep);
+        fresh_clicks += started.elapsed();
+        std::hint::black_box(&pauses);
+        let started = Instant::now();
+        let (pauses, _) = cache.pause_plan(
+            revision,
+            longer,
+            keep,
+            Some(&doc),
+            Some(&edl),
+            Some(&energy),
+        );
+        cached_clicks += started.elapsed();
+        std::hint::black_box(&pauses);
+    }
+    println!(
+        "AFTER threshold click many cuts: fresh {:?}, cached {:?}",
+        fresh_clicks / clicks as u32,
+        cached_clicks / clicks as u32
+    );
+}
