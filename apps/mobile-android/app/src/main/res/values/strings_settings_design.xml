@@ -65,8 +65,9 @@
     <string name="recording_camera_medium">Medium</string>
     <string name="recording_camera_large">Large</string>
     <string name="recording_microphone">Microphone</string>
-    <string name="recording_preview_drag">Less when little on screen moves. Drag the camera to where it should start.</string>
-    <string name="recording_preview_no_camera">Less when little on screen moves. The camera is off when you start.</string>
+    <string name="recording_size_studio">About %1$s in Studio, which keeps more detail. Less when little moves.</string>
+    <string name="recording_quiet_blocked">Android hasn\'t allowed this for Cap yet</string>
+    <string name="recording_camera_drag">You can also drag the camera in the picture above.</string>
     <string name="recording_preview_description">Preview of your recording</string>
     <string name="show_taps">Show taps</string>
     <string name="show_taps_detail">A dot under your finger, set in Android\'s developer options</string>

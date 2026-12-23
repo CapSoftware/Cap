@@ -78,7 +78,7 @@ internal fun RecordingPreview(
     onCamera: (CameraLook) -> Unit,
 ) {
     val context = LocalContext.current
-    val bytes = screenBytesPerMinute(screen, defaults.quality, framesPerSecond)
+    val size = RecordingSize(screen, defaults.quality, framesPerSecond)
     Row(
         Modifier.fillMaxWidth()
             .background(CapTheme.colors.panel, RoundedCornerShape(CapTheme.groupRadius))
@@ -89,7 +89,7 @@ internal fun RecordingPreview(
         PreviewPhone(camera, defaults.cameraOn, person, screen, onCamera)
         Column(Modifier.weight(1f)) {
             Text(
-                Formatter.formatShortFileSize(context, bytes),
+                Formatter.formatShortFileSize(context, size.instantBytesPerMinute),
                 style = CapType.mediaTime,
                 color = CapTheme.colors.onCanvas,
             )
@@ -100,8 +100,11 @@ internal fun RecordingPreview(
             )
             Text(
                 stringResource(
-                    if (defaults.cameraOn) R.string.recording_preview_drag
-                    else R.string.recording_preview_no_camera
+                    R.string.recording_size_studio,
+                    Formatter.formatShortFileSize(
+                        context,
+                        size.studioBytesPerMinute(defaults.cameraOn),
+                    ),
                 ),
                 Modifier.padding(top = 12.dp),
                 style = CapType.secondary,

@@ -115,6 +115,9 @@ class Notifications(
             )
             .setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
+            // On its own, or four Cap notices are bundled and a tap opens the bundle instead of
+            // stopping the recording.
+            .setGroup(RECORDING)
             .setCategory(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     Notification.CATEGORY_STOPWATCH
@@ -216,6 +219,7 @@ class Notifications(
 
     fun screenshotReady(id: String): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_ready), null)
+            .setGroup(RECORDING)
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(context.getString(R.string.screenshot_ready_detail))
             .setContentIntent(

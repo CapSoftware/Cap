@@ -16,8 +16,9 @@ class Fmp4WriterTest {
     private val emitted = ArrayList<Emitted>()
 
     private fun writer(track: Fmp4Track) =
-        Fmp4Writer(track, 2L * track.timescale) { index, duration, data ->
-            emitted += Emitted(index, duration, data)
+        Fmp4Writer(track, 2L * track.timescale) { fragment ->
+            emitted += Emitted(fragment.index, fragment.duration, fragment.toByteArray())
+            fragment.recycle()
         }
 
     private fun frame(index: Int) = byteArrayOf(index.toByte(), (index shr 8).toByte(), 7)

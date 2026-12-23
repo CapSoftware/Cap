@@ -64,7 +64,7 @@ fun RecordingDefaultsScreen(
         val user = session.bootstrap?.user
         RecordingPreview(
             defaults = defaults,
-            framesPerSecond = defaults.framesPerSecond,
+            framesPerSecond = shownFrameRate(defaults, rates),
             camera = bubble,
             person = PreviewPerson(user?.displayName.orEmpty(), user?.imageUrl),
             screen = screen,
@@ -74,7 +74,7 @@ fun RecordingDefaultsScreen(
             RecordingChoices(
                 defaults,
                 rates,
-                { screenBytesPerMinute(screen, it, defaults.framesPerSecond) },
+                { RecordingSize(screen, it, defaults.framesPerSecond).instantBytesPerMinute },
                 settings::setRecordingQuality,
                 settings::setRecordingFramesPerSecond,
             )
@@ -89,7 +89,10 @@ fun RecordingDefaultsScreen(
                 onSelect = settings::setRecordingCountdownSeconds,
             )
         }
-        SettingsGroup(stringResource(R.string.recording_group_camera)) {
+        SettingsGroup(
+            stringResource(R.string.recording_group_camera),
+            note = stringResource(R.string.recording_camera_drag),
+        ) {
             SettingsSwitch(
                 title = stringResource(R.string.recording_microphone),
                 checked = defaults.microphoneOn,
@@ -111,6 +114,7 @@ fun RecordingDefaultsScreen(
             stringResource(R.string.recording_group_during),
             note = stringResource(R.string.recording_screen_off),
         ) {
+            QuietWhileRecording(settings)
             ShowTaps()
         }
         SettingsGroup(stringResource(R.string.recording_group_saved)) {
@@ -156,10 +160,7 @@ internal fun RecordingChoices(
     SettingsChoice(
         title = stringResource(R.string.recording_frame_rate),
         options = RecordingDefaults.FRAME_RATES,
-        selected =
-            RecordingDefaults.FRAME_RATES.lastOrNull {
-                it <= defaults.framesPerSecond && limit != null && it <= limit
-            } ?: defaults.framesPerSecond,
+        selected = shownFrameRate(defaults, rates),
         label = { stringResource(R.string.recording_frame_rate_value, it) },
         detail = {
             if (limit != null && it > limit)
@@ -169,6 +170,13 @@ internal fun RecordingChoices(
         enabled = { limit != null && it <= limit },
         onSelect = onFrameRate,
     )
+}
+
+private fun shownFrameRate(defaults: RecordingDefaults, rates: Map<Int, Int?>?): Int {
+    val limit = rates?.get(defaults.quality) ?: return defaults.framesPerSecond
+    return RecordingDefaults.FRAME_RATES.lastOrNull {
+        it <= defaults.framesPerSecond && it <= limit
+    } ?: defaults.framesPerSecond
 }
 
 private enum class CameraSize(val points: Double, val label: Int) {

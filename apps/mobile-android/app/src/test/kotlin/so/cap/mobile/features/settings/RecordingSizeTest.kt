@@ -14,15 +14,26 @@ class RecordingSizeTest {
     fun theEstimateIsWhatTheEncoderIsAskedForPlusSound() {
         assertEquals(
             (VideoFormat.screenBitrate(864, 1920) + 96_000L) * 60 / 8,
-            screenBytesPerMinute(phone, 1080, 30),
+            RecordingSize(phone, 1080, 30).instantBytesPerMinute,
         )
+    }
+
+    @Test
+    fun studioCountsItsCameraFileToo() {
+        val size = RecordingSize(phone, 1080, 60)
+        assertEquals(
+            VideoFormat.studioCameraBitrate(1080, 1920, 60) * 60L / 8,
+            size.studioBytesPerMinute(withCamera = true) -
+                size.studioBytesPerMinute(withCamera = false),
+        )
+        assertTrue(size.studioBytesPerMinute(withCamera = false) > size.instantBytesPerMinute)
     }
 
     @Test
     fun aHigherQualityNeverLooksSmaller() {
         val sizes =
             RecordingDefaults.QUALITIES.map {
-                screenBytesPerMinute(phone, it, framesPerSecond = 30)
+                RecordingSize(phone, it, framesPerSecond = 30).instantBytesPerMinute
             }
         assertEquals(sizes.sorted(), sizes)
         assertTrue(sizes.first() < sizes.last())

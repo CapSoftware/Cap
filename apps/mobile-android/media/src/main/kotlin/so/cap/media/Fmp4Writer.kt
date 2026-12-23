@@ -1,6 +1,9 @@
 package so.cap.media
 
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.util.concurrent.ArrayBlockingQueue
 
 internal sealed class Fmp4Track(val timescale: Int) {
     class Video(val width: Int, val height: Int, val sps: ByteArray, val pps: ByteArray) :
@@ -10,76 +13,136 @@ internal sealed class Fmp4Track(val timescale: Int) {
         Fmp4Track(sampleRate)
 }
 
+internal class Fmp4Fragment(
+    val index: Int,
+    val duration: Long,
+    private val header: ByteArray,
+    private val samples: SampleBuffer,
+    private val recycle: (SampleBuffer) -> Unit,
+) {
+    val bytes: Int
+        get() = header.size + samples.size
+
+    fun writeTo(out: OutputStream) {
+        out.write(header)
+        out.write(samples.bytes, 0, samples.size)
+    }
+
+    fun toByteArray(): ByteArray = ByteArrayOutputStream(bytes).also(::writeTo).toByteArray()
+
+    fun recycle() = recycle(samples)
+}
+
 internal class Fmp4Writer(
     private val track: Fmp4Track,
     private val interval: Long,
-    private val onSegment: (index: Int, duration: Long, data: ByteArray) -> Unit,
+    private val trackId: Int = 1,
+    private val onSegment: (Fmp4Fragment) -> Unit,
 ) {
-    private class Sample(val data: ByteArray, val duration: Long, val sync: Boolean)
-
-    private val samples = ArrayList<Sample>()
-    private var pending: ByteArray? = null
+    private val pool = ArrayBlockingQueue<SampleBuffer>(POOLED)
+    private var data = SampleBuffer()
+    private var sizes = IntArray(INITIAL_SAMPLES)
+    private var durations = LongArray(INITIAL_SAMPLES)
+    private var syncs = BooleanArray(INITIAL_SAMPLES)
+    private var count = 0
+    private var pending = false
     private var pendingTime = 0L
-    private var pendingSync = false
     private var start = 0L
     private var sequence = 0
 
     var nextMark = interval
         private set
 
-    fun append(data: ByteArray, time: Long, sync: Boolean) {
-        val previous = pending
-        if (previous == null) {
+    fun append(sample: ByteBuffer, time: Long, sync: Boolean): Boolean {
+        val from = data.size
+        data.put(sample)
+        if (track is Fmp4Track.Video) H264.lengthPrefix(data, from)
+        return close(from, time, sync)
+    }
+
+    fun append(sample: ByteArray, time: Long, sync: Boolean): Boolean {
+        val from = data.size
+        data.put(sample, 0, sample.size)
+        return close(from, time, sync)
+    }
+
+    private fun close(from: Int, time: Long, sync: Boolean): Boolean {
+        val size = data.size - from
+        if (size == 0) return false
+        if (!pending) {
             start = time
             nextMark = markAfter(time)
         } else {
-            samples += Sample(previous, time - pendingTime, pendingSync)
-            if (sync && time >= nextMark) flush(time)
+            durations[count - 1] = time - pendingTime
+            if (sync && time >= nextMark) {
+                val next = pool.poll() ?: SampleBuffer()
+                next.put(data.bytes, from, size)
+                data.size = from
+                flush(time, next)
+            }
         }
-        pending = data
+        if (count == sizes.size) grow()
+        sizes[count] = size
+        syncs[count] = sync
+        count += 1
+        pending = true
         pendingTime = time
-        pendingSync = sync
+        return true
     }
 
     fun finish(end: Long) {
-        val last = pending ?: return
-        pending = null
+        if (!pending) return
+        pending = false
         val duration = maxOf(1, end - pendingTime)
-        samples += Sample(last, duration, pendingSync)
-        flush(pendingTime + duration)
+        durations[count - 1] = duration
+        flush(pendingTime + duration, pool.poll() ?: SampleBuffer(0))
+    }
+
+    private fun grow() {
+        sizes = sizes.copyOf(count * 2)
+        durations = durations.copyOf(count * 2)
+        syncs = syncs.copyOf(count * 2)
     }
 
     private fun markAfter(time: Long) = (time / interval + 1) * interval
 
-    private fun flush(end: Long) {
+    private fun flush(end: Long, next: SampleBuffer) {
         sequence += 1
         val moofSize = moof(0).size
-        val media =
-            Bytes().apply {
-                raw(moof(moofSize + 8))
-                u32(8L + samples.sumOf { it.data.size })
-                ascii("mdat")
-                samples.forEach { raw(it.data) }
-            }
-        onSegment(sequence, end - start, media.toByteArray())
-        samples.clear()
+        val header =
+            Bytes()
+                .apply {
+                    raw(moof(moofSize + 8))
+                    u32(8L + data.size)
+                    ascii("mdat")
+                }
+                .toByteArray()
+        val fragment = Fmp4Fragment(sequence, end - start, header, data, ::recycle)
+        data = next
+        count = 0
         start = end
         nextMark = markAfter(end)
+        onSegment(fragment)
+    }
+
+    private fun recycle(buffer: SampleBuffer) {
+        buffer.size = 0
+        pool.offer(buffer)
     }
 
     private fun moof(dataOffset: Int): ByteArray {
         val defaultFlags = if (track is Fmp4Track.Video) DEPENDENT else SYNC
-        val flags = samples.map { if (it.sync) SYNC else DEPENDENT }
+        val flags = List(count) { if (syncs[it]) SYNC else DEPENDENT }
         val firstOnly = flags.drop(1).all { it == defaultFlags } && flags[0] != defaultFlags
         val perSample = !firstOnly && flags.any { it != defaultFlags }
-        val uniform = samples.all { it.duration == samples[0].duration }
+        val uniform = (0 until count).all { durations[it] == durations[0] }
         return Bytes()
             .box("moof") {
                 fullBox("mfhd", 0, 0) { u32(sequence.toLong()) }
                 box("traf") {
                     fullBox("tfhd", 0, 0x020020 or (if (uniform) 0x8 else 0)) {
-                        u32(1)
-                        if (uniform) u32(samples[0].duration)
+                        u32(trackId.toLong())
+                        if (uniform) u32(durations[0])
                         u32(defaultFlags)
                     }
                     fullBox("tfdt", 1, 0) { u64(start) }
@@ -89,12 +152,12 @@ internal class Fmp4Writer(
                             (if (firstOnly) 0x4 else 0) or
                             (if (perSample) 0x400 else 0)
                     fullBox("trun", 0, layout) {
-                        u32(samples.size.toLong())
+                        u32(count.toLong())
                         u32(dataOffset.toLong())
                         if (firstOnly) u32(flags[0])
-                        samples.forEachIndexed { index, sample ->
-                            if (!uniform) u32(sample.duration)
-                            u32(sample.data.size.toLong())
+                        for (index in 0 until count) {
+                            if (!uniform) u32(durations[index])
+                            u32(sizes[index].toLong())
                             if (perSample) u32(flags[index])
                         }
                     }
@@ -122,12 +185,12 @@ internal class Fmp4Writer(
                     zeros(10)
                     matrix()
                     zeros(24)
-                    u32(2)
+                    u32(trackId + 1L)
                 }
                 box("trak") {
                     fullBox("tkhd", 0, 3) {
                         zeros(8)
-                        u32(1)
+                        u32(trackId.toLong())
                         zeros(20)
                         u16(if (track is Fmp4Track.Audio) 0x0100 else 0)
                         zeros(2)
@@ -180,7 +243,7 @@ internal class Fmp4Writer(
                 }
                 box("mvex") {
                     fullBox("trex", 0, 0) {
-                        u32(1)
+                        u32(trackId.toLong())
                         u32(1)
                         zeros(12)
                     }
@@ -254,10 +317,12 @@ internal class Fmp4Writer(
         const val SYNC = 0x02000000L
         const val DEPENDENT = 0x01010000L
         const val HIGH_PROFILE = 100
+        const val POOLED = 2
+        const val INITIAL_SAMPLES = 256
     }
 }
 
-private class Bytes {
+internal class Bytes {
     private val out = ByteArrayOutputStream()
 
     fun u8(value: Int) = out.write(value)
