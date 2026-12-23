@@ -42,36 +42,27 @@ object SpeechCatalogue {
 
     val BASE_EN =
         SpeechModel(
-            id = "ggml-base.en-q5_1",
-            url = "$BASE_URL/ggml-base.en-q5_1.bin",
-            bytes = 59_721_011,
-            sha256 = "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
+            id = "ggml-base.en-q8_0",
+            url = "$BASE_URL/ggml-base.en-q8_0.bin",
+            bytes = 81_781_811,
+            sha256 = "a4d4a0768075e13cfd7e19df3ae2dbc4a68d37d36a7dad45e8410c9a34f8c87e",
         )
 
     val ALL = listOf(TINY_EN, BASE_EN)
-
-    fun findsFillers(model: String): Boolean = model == BASE_EN.id.removePrefix("ggml-")
 }
 
 object SpeechModelChoice {
-    private const val MIB = 1L shl 20
     const val SMALL_PHONE = 3L shl 30
-    val BASE_RUN = 300 * MIB
-    const val RUN_PER_SECOND = 512L * 1024
-    const val LONGEST_SECONDS = 60 * 60
+    const val BASE_RUN = 300L shl 20
 
-    fun forDownload(totalMemory: Long, lowRam: Boolean): SpeechModel =
-        if (lowRam || totalMemory < SMALL_PHONE) SpeechCatalogue.TINY_EN
+    fun forDownload(totalMemory: Long, lowRam: Boolean, fastCpu: Boolean): SpeechModel =
+        if (lowRam || !fastCpu || totalMemory < SMALL_PHONE) SpeechCatalogue.TINY_EN
         else SpeechCatalogue.BASE_EN
 
-    fun forRun(installed: List<SpeechModel>, headroom: Long, seconds: Double): SpeechModel? {
+    fun forRun(installed: List<SpeechModel>, headroom: Long): SpeechModel? {
         val base = SpeechCatalogue.BASE_EN.takeIf { it in installed }
         val tiny = SpeechCatalogue.TINY_EN.takeIf { it in installed }
-        val needed = BASE_RUN + (seconds * RUN_PER_SECOND).toLong()
-        return when {
-            base != null && (headroom >= needed || tiny == null) -> base
-            else -> tiny
-        }
+        return if (base != null && (headroom >= BASE_RUN || tiny == null)) base else tiny
     }
 }
 
@@ -95,6 +86,12 @@ class ModelDownloadException(val failure: ModelFailure, message: String) : IOExc
 
 class ModelStore(private val directory: File, private val client: OkHttpClient) {
     private val lock = Mutex()
+    private var trusted: Stamp? = null
+
+    private data class Stamp(val hash: String, val bytes: Long, val modified: Long)
+
+    private fun stamp(model: SpeechModel, file: File) =
+        Stamp(model.sha256, file.length(), file.lastModified())
 
     fun file(model: SpeechModel): File = File(directory, model.fileName)
 
@@ -106,8 +103,11 @@ class ModelStore(private val directory: File, private val client: OkHttpClient) 
     suspend fun verified(model: SpeechModel): File? = lock.withLock {
         withContext(Dispatchers.IO) {
             val file = installed(model) ?: return@withContext null
-            if (sha256(file) == model.sha256) file
-            else {
+            if (trusted == stamp(model, file)) return@withContext file
+            if (sha256(file) == model.sha256) {
+                trusted = stamp(model, file)
+                file
+            } else {
                 file.delete()
                 null
             }
@@ -150,6 +150,7 @@ class ModelStore(private val directory: File, private val client: OkHttpClient) 
                     StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING,
                 )
+                trusted = stamp(model, target)
                 onState(ModelState.Ready(target))
                 target
             }

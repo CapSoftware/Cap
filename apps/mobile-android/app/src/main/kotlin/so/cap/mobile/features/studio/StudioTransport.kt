@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.floor
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -61,7 +62,7 @@ internal fun StudioTransport(
         )
         val play = !model.isPlaying
         TransportButton(
-            if (play) R.drawable.ic_cap_play else R.drawable.ic_cap_pause,
+            if (play) CapIcons.Play else CapIcons.Pause,
             stringResource(if (play) R.string.player_play else R.string.player_pause),
             model::togglePlay,
             Modifier.testTag("studio-play"),
@@ -79,7 +80,7 @@ internal fun StudioTransport(
         )
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
             TransportButton(
-                if (full) R.drawable.ic_cap_close else R.drawable.ic_fullscreen,
+                if (full) CapIcons.ExitFullscreen else CapIcons.Fullscreen,
                 stringResource(
                     if (full) R.string.player_close_fullscreen else R.string.player_fullscreen
                 ),

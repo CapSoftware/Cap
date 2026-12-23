@@ -15,12 +15,13 @@ internal object NativeLibrary {
     var name: String? = null
         private set
 
-    private val loaded: Boolean by lazy {
-        val features = runCatching {
-            SpeechCpu.features(File("/proc/cpuinfo").readText())
-        }
+    val features: Set<String> by lazy {
+        runCatching { SpeechCpu.features(File("/proc/cpuinfo").readText()) }
             .getOrDefault(emptySet())
-            .let { if (baselineOnly) it - "asimddp" else it }
+    }
+
+    private val loaded: Boolean by lazy {
+        val features = if (baselineOnly) features - "asimddp" else features
         val library = SpeechCpu.library(Build.SUPPORTED_ABIS.toList(), features)
         if (library == null) {
             failure = UnsupportedOperationException("On-device speech does not support this CPU")

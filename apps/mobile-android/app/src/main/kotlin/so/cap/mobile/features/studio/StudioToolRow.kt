@@ -1,5 +1,6 @@
 package so.cap.mobile.features.studio
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,11 +16,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,9 +52,11 @@ import so.cap.kit.CameraShape
 import so.cap.kit.Studio
 import so.cap.kit.StudioTouch
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 /** One thing that can be done to what is selected. */
 class StudioAction(
@@ -122,11 +135,11 @@ internal fun ActionButton(
     ) {
         Icon(painterResource(action.icon), null, Modifier.size(22.dp), tint = tint)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(action.label, style = CapType.small, color = tint, maxLines = 1)
+            Text(action.label, style = CapType.caption, color = tint, maxLines = 1)
             if (count != null) {
                 Text(
                     count.toString(),
-                    style = CapType.small.monospacedDigit(),
+                    style = CapType.caption.monospacedDigit(),
                     color = CapTheme.colors.link,
                     maxLines = 1,
                 )
@@ -142,7 +155,12 @@ internal fun StudioSelectionRow(
     selection: TimelineSelection,
     modifier: Modifier = Modifier,
 ) {
-    val actions = selectionActions(model, selection)
+    var pickingSpeed by remember(selection) { mutableStateOf(false) }
+    if (pickingSpeed && selection is TimelineSelection.Clip) {
+        SpeedRow(model, { pickingSpeed = false }, modifier)
+        return
+    }
+    val actions = selectionActions(model, selection) { pickingSpeed = true }
     BoxWithConstraints(modifier.testTag("studio-selection-row")) {
         val scale = LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
         val button = ActionWidth * scale
@@ -166,6 +184,49 @@ internal fun StudioSelectionRow(
     }
 }
 
+/** Every speed at once, so one tap sets it and the clip on the timeline answers. */
+@Composable
+private fun SpeedRow(model: StudioEditorModel, onBack: () -> Unit, modifier: Modifier) {
+    val haptics = rememberCapHaptics()
+    BackHandler(onBack = onBack)
+    Row(
+        modifier.testTag("studio-speed-row").selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BackButton(onBack)
+        LazyRow(
+            Modifier.weight(1f).fillMaxHeight(),
+            rememberLazyListState((Studio.SPEEDS.indexOf(model.clipSpeed) - 2).coerceAtLeast(0)),
+            contentPadding = PaddingValues(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items(Studio.SPEEDS) { speed ->
+                val chosen = speed == model.clipSpeed
+                Box(
+                    Modifier.fillMaxHeight()
+                        .widthIn(min = 56.dp)
+                        .selectable(chosen, role = Role.RadioButton) {
+                            haptics.detent()
+                            model.changeSpeed(speed)
+                        }
+                        .testTag("studio-speed-$speed"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        speedLabel(speed),
+                        style = CapType.control.monospacedDigit(),
+                        color =
+                            if (chosen) CapTheme.colors.link else CapTheme.colors.onCanvasSecondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun speedLabel(speed: Double): String =
+    (if (speed % 1.0 == 0.0) speed.toInt().toString() else speed.toString()) + "×"
+
 @Composable
 internal fun BackButton(onClick: () -> Unit) {
     val label = stringResource(R.string.studio_back_to_tools)
@@ -178,7 +239,7 @@ internal fun BackButton(onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            painterResource(R.drawable.ic_cap_back),
+            painterResource(CapIcons.Back),
             null,
             Modifier.size(22.dp),
             tint = CapTheme.colors.onCanvasSecondary,
@@ -190,13 +251,14 @@ internal fun BackButton(onClick: () -> Unit) {
 internal fun selectionActions(
     model: StudioEditorModel,
     selection: TimelineSelection,
+    onSpeed: () -> Unit,
 ): List<StudioAction> =
     when (selection) {
         is TimelineSelection.Clip ->
             listOf(
                 StudioAction(
                     stringResource(R.string.studio_split),
-                    R.drawable.ic_content_cut,
+                    CapIcons.Split,
                     "studio-split",
                     enabled =
                         model.canSplit &&
@@ -204,8 +266,15 @@ internal fun selectionActions(
                     onClick = model::split,
                 ),
                 StudioAction(
+                    stringResource(R.string.studio_speed),
+                    CapIcons.Speed,
+                    "studio-speed",
+                    selected = model.clipSpeed != 1.0,
+                    onClick = onSpeed,
+                ),
+                StudioAction(
                     stringResource(R.string.studio_delete),
-                    R.drawable.ic_delete,
+                    CapIcons.Delete,
                     "studio-delete-clip",
                     enabled = model.canDelete,
                     onClick = model::deleteSelected,
@@ -217,13 +286,13 @@ internal fun selectionActions(
                     stringResource(
                         if (model.isPlaying) R.string.player_pause else R.string.player_play
                     ),
-                    if (model.isPlaying) R.drawable.ic_cap_pause else R.drawable.ic_cap_play,
+                    if (model.isPlaying) CapIcons.Pause else CapIcons.Play,
                     "studio-zoom-play",
                     onClick = model::togglePlay,
                 ),
                 StudioAction(
                     stringResource(R.string.studio_delete),
-                    R.drawable.ic_delete,
+                    CapIcons.Delete,
                     "studio-zoom-delete",
                     onClick = model::deleteZoom,
                 ),
@@ -240,7 +309,7 @@ private fun cameraActions(model: StudioEditorModel): List<StudioAction> {
         return listOf(
             StudioAction(
                 stringResource(R.string.camera_show),
-                R.drawable.ic_cap_camera,
+                CapIcons.Camera,
                 "studio-camera-show",
                 onClick = { change(camera.copy(hide = false)) },
             )
@@ -256,14 +325,14 @@ private fun cameraActions(model: StudioEditorModel): List<StudioAction> {
         ),
         StudioAction(
             stringResource(R.string.camera_mirror),
-            R.drawable.ic_cameraswitch,
+            CapIcons.FlipCamera,
             "studio-camera-mirror",
             selected = camera.mirror,
             onClick = { change(camera.copy(mirror = !camera.mirror)) },
         ),
         StudioAction(
             stringResource(R.string.camera_hide),
-            R.drawable.ic_cap_camera_off,
+            CapIcons.CameraOff,
             "studio-camera-hide",
             onClick = { change(camera.copy(hide = true)) },
         ),
@@ -271,8 +340,8 @@ private fun cameraActions(model: StudioEditorModel): List<StudioAction> {
 }
 
 private enum class CameraLook(val label: Int, @DrawableRes val icon: Int) {
-    Circle(R.string.camera_shape_circle, R.drawable.ic_studio_circle),
-    Square(R.string.camera_shape_square, R.drawable.ic_crop_square),
+    Circle(R.string.camera_shape_circle, CapIcons.Circle),
+    Square(R.string.camera_shape_square, CapIcons.Square),
     Source(R.string.camera_shape_source, R.drawable.ic_studio_upright);
 
     fun next() = entries[(ordinal + 1) % entries.size]
@@ -307,8 +376,10 @@ private fun SelectionControl(model: StudioEditorModel, selection: TimelineSelect
                     color = Color.White,
                     maxLines = 1,
                 )
+                val speed = timeline.clips[selection.index].speed
+                val length = stringResource(R.string.studio_seconds, end - start)
                 Text(
-                    stringResource(R.string.studio_seconds, end - start),
+                    if (speed == 1.0) length else "$length, ${speedLabel(speed)}",
                     style = CapType.secondary.monospacedDigit(),
                     color = CapTheme.colors.onCanvasSecondary,
                     maxLines = 1,
@@ -369,11 +440,11 @@ private fun RowSlider(
 ) {
     Column(verticalArrangement = Arrangement.Center) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(label, style = CapType.small, color = Color.White, maxLines = 1)
+            Text(label, style = CapType.caption, color = Color.White, maxLines = 1)
             Text(
                 format(value),
                 Modifier.widthIn(min = 36.dp),
-                style = CapType.small.monospacedDigit(),
+                style = CapType.caption.monospacedDigit(),
                 color = CapTheme.colors.onCanvasSecondary,
                 maxLines = 1,
             )
@@ -399,11 +470,11 @@ internal fun toolLabel(tool: StudioEditorModel.Tool): String =
 @DrawableRes
 private fun toolIcon(tool: StudioEditorModel.Tool): Int =
     when (tool) {
-        StudioEditorModel.Tool.BACKGROUND -> R.drawable.ic_studio_background
-        StudioEditorModel.Tool.ZOOM -> R.drawable.ic_studio_zoom
-        StudioEditorModel.Tool.WORDS -> R.drawable.ic_text_fields
-        StudioEditorModel.Tool.CAPTIONS -> R.drawable.ic_studio_captions
-        StudioEditorModel.Tool.CAMERA -> R.drawable.ic_studio_camera
-        StudioEditorModel.Tool.HIDE -> R.drawable.ic_blur_on
-        StudioEditorModel.Tool.SHAPE -> R.drawable.ic_studio_reframe
+        StudioEditorModel.Tool.BACKGROUND -> CapIcons.Background
+        StudioEditorModel.Tool.ZOOM -> CapIcons.Zoom
+        StudioEditorModel.Tool.WORDS -> CapIcons.Words
+        StudioEditorModel.Tool.CAPTIONS -> CapIcons.Captions
+        StudioEditorModel.Tool.CAMERA -> CapIcons.CameraBubble
+        StudioEditorModel.Tool.HIDE -> CapIcons.Blur
+        StudioEditorModel.Tool.SHAPE -> CapIcons.Reframe
     }

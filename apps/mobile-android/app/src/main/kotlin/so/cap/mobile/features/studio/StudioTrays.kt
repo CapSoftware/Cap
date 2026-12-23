@@ -67,6 +67,7 @@ import so.cap.kit.StudioTouch
 import so.cap.kit.StudioTrack
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -434,7 +435,7 @@ internal fun MiniatureStrip(
                     Text(
                         choice.label,
                         Modifier.padding(top = 2.dp),
-                        style = CapType.small,
+                        style = CapType.caption,
                         color =
                             if (choice.selected) Color.White else CapTheme.colors.onCanvasSecondary,
                         maxLines = 1,
@@ -500,7 +501,7 @@ internal fun ZoomTray(
                 ActionButton(
                     StudioAction(
                         stringResource(R.string.zoom_add_here),
-                        R.drawable.ic_add,
+                        CapIcons.Add,
                         "studio-zoom-add",
                         enabled = !model.isPlaying && project.addingZoom(model.outputTime) != null,
                         onClick = model::addZoom,
@@ -518,7 +519,7 @@ internal fun TrayStatus(text: String, action: String, tag: String, onAction: () 
         Text(
             text,
             Modifier.width(196.dp),
-            style = CapType.small,
+            style = CapType.caption,
             color = CapTheme.colors.onCanvasSecondary,
             maxLines = 3,
         )
@@ -563,7 +564,7 @@ private fun ZoomCard(
             Text(time, style = CapType.secondary.monospacedDigit(), color = Color.White)
             Text(
                 factor,
-                style = CapType.small.monospacedDigit(),
+                style = CapType.caption.monospacedDigit(),
                 color = CapTheme.colors.onCanvasSecondary,
             )
         }

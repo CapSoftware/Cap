@@ -3,18 +3,14 @@ package so.cap.mobile.features.studio
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -52,14 +48,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import so.cap.kit.StudioFrame
 import so.cap.kit.StudioZoom
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapButtonSize
+import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMediaTheme
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -127,11 +129,11 @@ fun StudioEditorScreen(
             export.isOpen -> StudioTraySize.TALL
             else -> model.tool?.tray ?: StudioTraySize.ROW
         }
-    CapTheme(darkTheme = true) {
+    CapMediaTheme {
         CompositionLocalProvider(LocalStatusBarPreview provides statusBarPreview) {
             BoxWithConstraints(
                 Modifier.fillMaxSize()
-                    .background(CapTheme.colors.viewer)
+                    .background(CapTheme.colors.canvas)
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .testTag("studio-editor")
             ) {
@@ -148,8 +150,10 @@ fun StudioEditorScreen(
                         LocalDensity.current.fontScale,
                         full,
                     )
-                val bottom by animateDpAsState(plan.bottom, bench(), label = "studio bench")
-                val header by animateDpAsState(plan.header, bench(), label = "studio header")
+                val bottom by
+                    animateDpAsState(plan.bottom, CapMotion.smooth(), label = "studio bench")
+                val header by
+                    animateDpAsState(plan.header, CapMotion.smooth(), label = "studio header")
                 val bench: @Composable (Modifier) -> Unit = { modifier ->
                     Bench(
                         model,
@@ -210,8 +214,6 @@ fun StudioEditorScreen(
     }
 }
 
-private fun <T> bench() = spring<T>(Spring.DampingRatioNoBouncy, 700f)
-
 @Composable
 private fun Header(
     model: StudioEditorModel,
@@ -220,58 +222,43 @@ private fun Header(
     onExport: () -> Unit,
     modifier: Modifier,
 ) {
-    val alpha by animateFloatAsState(if (export.isOpen) 0f else 1f, label = "studio header")
+    val alpha by
+        animateFloatAsState(
+            if (export.isOpen) 0f else 1f,
+            CapMotion.fade(),
+            label = "studio header",
+        )
     Row(
         modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        EditorIcon(
-            R.drawable.ic_cap_close,
-            stringResource(R.string.studio_close),
-            true,
-            onClose,
-        )
+        CapIconButton(CapIcons.Close, stringResource(R.string.studio_close), onClose)
         Spacer(Modifier.weight(1f))
         Row(
             Modifier.graphicsLayer { this.alpha = alpha },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val open = !export.isOpen
-            EditorIcon(
-                R.drawable.ic_cap_undo,
+            CapIconButton(
+                CapIcons.Undo,
                 stringResource(R.string.studio_undo),
-                open && model.canUndo,
                 model::undo,
+                enabled = open && model.canUndo,
             )
-            EditorIcon(
-                R.drawable.ic_cap_redo,
+            CapIconButton(
+                CapIcons.Redo,
                 stringResource(R.string.studio_redo),
-                open && model.canRedo,
                 model::redo,
+                enabled = open && model.canRedo,
             )
             Spacer(Modifier.width(8.dp))
             if (open)
-                Box(
-                    Modifier.height(48.dp)
-                        .testTag("studio-export")
-                        .clickable(
-                            remember { MutableInteractionSource() },
-                            null,
-                            role = Role.Button,
-                            onClick = onExport,
-                        )
-                        .padding(vertical = 5.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(CapTheme.colors.action)
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        stringResource(R.string.studio_export),
-                        style = CapType.control,
-                        color = Color.White,
-                    )
-                }
+                CapButton(
+                    stringResource(R.string.studio_export),
+                    onExport,
+                    Modifier.testTag("studio-export"),
+                    size = CapButtonSize.Medium,
+                )
         }
     }
 }
@@ -354,8 +341,10 @@ private fun Bench(
                 rest,
                 Modifier.fillMaxWidth().height(plan.row),
                 transitionSpec = {
-                    (fadeIn(bench()) + slideInVertically(bench()) { it / 6 }) togetherWith
-                        fadeOut(spring(stiffness = Spring.StiffnessHigh))
+                    (fadeIn(CapMotion.fade()) +
+                        slideInVertically(CapMotion.smooth(IntOffset(1, 1))) {
+                            it / 6
+                        }) togetherWith fadeOut(CapMotion.fade())
                 },
                 contentKey = {
                     if (it is BenchRow.Selected) it.selection::class else it::class
@@ -375,14 +364,15 @@ private fun Bench(
             if (export.isOpen) null to true else over to false,
             Modifier.fillMaxSize(),
             transitionSpec = {
-                (fadeIn(bench()) + slideInVertically(bench()) { it / 8 }) togetherWith
-                    (fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
-                        slideOutVertically(bench()) { it / 8 })
+                (fadeIn(CapMotion.fade()) +
+                    slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 8 }) togetherWith
+                    (fadeOut(CapMotion.fade()) +
+                        slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 8 })
             },
             label = "studio tray",
         ) { (shown, exports) ->
             val fill =
-                Modifier.fillMaxSize().background(CapTheme.colors.viewer).testTag("studio-panel")
+                Modifier.fillMaxSize().background(CapTheme.colors.canvas).testTag("studio-panel")
             when {
                 exports ->
                     slots.export(fill.padding(horizontal = 20.dp).testTag("studio-export-panel"))
@@ -432,13 +422,17 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
     AnimatedVisibility(
         note != null || onRetrySave != null,
         modifier,
-        enter = fadeIn(bench()) + slideInVertically(bench()) { it / 2 },
-        exit = fadeOut() + slideOutVertically(bench()) { it / 2 },
+        enter =
+            fadeIn(CapMotion.fade()) +
+                slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 2 },
+        exit =
+            fadeOut(CapMotion.fade()) +
+                slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 2 },
     ) {
         val failed = onRetrySave != null
         Row(
             Modifier.clip(RoundedCornerShape(12.dp))
-                .background(CapTheme.colors.tray)
+                .background(CapTheme.colors.panel)
                 .padding(start = 16.dp, end = 8.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite }
                 .testTag("studio-note"),

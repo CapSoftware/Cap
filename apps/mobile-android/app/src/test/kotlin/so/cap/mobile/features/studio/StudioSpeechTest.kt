@@ -145,6 +145,35 @@ class StudioSpeechTest {
     }
 
     @Test
+    fun wordsShowWhileTheRestIsStillBeingRead() = runTest {
+        val (speech, projects, id) = follow()
+        val run = UUID.randomUUID()
+        suspend fun heard(seconds: Double, vararg words: SpokenWord) {
+            val transcript =
+                Transcript("whisper.cpp", "base.en-q8_0", "en", words.toList(), aligned = true)
+            projects.saveSpeech(id, SpeechAnalysis(emptyList(), transcript, heardUntil = seconds))
+            show(
+                work(
+                    WorkInfo.State.RUNNING,
+                    run,
+                    progress =
+                        workDataOf(
+                            TranscriptionWorker.PHASE to TranscriptionWorker.TRANSCRIBING,
+                            TranscriptionWorker.HEARD to seconds,
+                        ),
+                )
+            )
+        }
+
+        heard(8.0, SpokenWord("Hello", 0.5, 1.0, 0.9))
+        assertEquals("Hello", speech.analysis?.transcript?.text)
+
+        heard(20.0, SpokenWord("Hello", 0.5, 1.0, 0.9), SpokenWord("there", 9.0, 9.4, 0.9))
+        assertEquals("Hello there", speech.analysis?.transcript?.text)
+        assertEquals(true, speech.working)
+    }
+
+    @Test
     fun pausesSavedByARunThatFailedOrWasCancelledShowAtOnce() = runTest {
         val (speech, projects, id) = follow()
         val pauses = SpeechAnalysis(listOf(EditRange(1.0, 2.5)))

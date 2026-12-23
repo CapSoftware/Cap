@@ -69,6 +69,7 @@ import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
 import so.cap.kit.Transcript
 import so.cap.mobile.app.SpeechModelStatus
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.settings.CaptionSettingsContent
 import so.cap.mobile.features.studio.CaptionsPanel
 import so.cap.mobile.features.studio.CleanupPanel
@@ -204,7 +205,7 @@ fun SampleCamera(modifier: Modifier) {
         contentAlignment = Alignment.BottomCenter,
     ) {
         Icon(
-            painterResource(R.drawable.ic_person),
+            painterResource(CapIcons.Person),
             contentDescription = null,
             tint = Color(0xFF3B2A22),
             modifier = Modifier.fillMaxSize(0.9f),

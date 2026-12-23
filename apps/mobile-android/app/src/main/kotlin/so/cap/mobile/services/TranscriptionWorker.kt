@@ -14,18 +14,30 @@ import androidx.work.workDataOf
 import java.io.File
 import java.io.IOException
 import kotlin.math.ceil
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import so.cap.kit.HeardWord
 import so.cap.kit.Pcm
 import so.cap.kit.Silence
+import so.cap.kit.SoundLevels
 import so.cap.kit.SpeechAnalysis
+import so.cap.kit.SpeechBursts
+import so.cap.kit.SpeechCleanup
 import so.cap.kit.SpeechModel
-import so.cap.kit.SpeechModelChoice
+import so.cap.kit.SpeechPiece
+import so.cap.kit.SpeechPieces
+import so.cap.kit.SpeechSpool
+import so.cap.kit.SpokenWord
 import so.cap.kit.Transcript
 import so.cap.kit.TranscriptionEstimate
+import so.cap.kit.WordTiming
 import so.cap.mobile.CapApplication
 import so.cap.mobile.app.SpeechModelCheckException
 import so.cap.mobile.features.studio.timeLeft
@@ -40,7 +52,6 @@ enum class TranscriptionFailure {
     NO_AUDIO,
     UNSUPPORTED,
     MODEL,
-    TOO_LONG,
     FAILED,
 }
 
@@ -48,6 +59,9 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
     CoroutineWorker(context, parameters) {
     private val services
         get() = (applicationContext as CapApplication).services
+
+    private val projects
+        get() = services.studioProjects
 
     private val projectId: String
         get() = inputData.getString(PROJECT).orEmpty()
@@ -66,38 +80,18 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
     }
 
     private suspend fun analyse(): Result {
-        started = SystemClock.elapsedRealtime()
-        val projects = services.studioProjects
+        val before = withContext(Dispatchers.IO) { projects.speech(projectId) }
         val marker = projects.transcribing(projectId)
-        if (withContext(Dispatchers.IO) { marker.delete() }) {
+        if (withContext(Dispatchers.IO) { stoppedInTheSamePlace(marker, before) }) {
             return failed(TranscriptionFailure.CRASHED)
+        }
+        if (before?.finished == true) {
+            withContext(Dispatchers.IO) { projects.speechWanted(projectId).delete() }
+            return Result.success()
         }
         return try {
             setProgress(workDataOf(PHASE to LISTENING))
-            val seconds =
-                withContext(Dispatchers.IO) { projects.load(projectId) }?.recording?.duration
-            if (seconds != null && !fitsInMemory(seconds))
-                return failed(TranscriptionFailure.TOO_LONG)
-            val audio = AudioDecoder.decode(projects.screen(projectId).absolutePath)
-            val silences =
-                withContext(Dispatchers.Default) { Silence.detect(audio, Pcm.SPEECH_RATE) }
-            val previous = withContext(Dispatchers.IO) { projects.speech(projectId) }
-            withContext(Dispatchers.IO) {
-                projects.saveSpeech(projectId, SpeechAnalysis(silences, previous?.transcript))
-            }
-            val (model, file) =
-                services.speechModels.forRun(audio.size.toDouble() / Pcm.SPEECH_RATE)
-                    ?: return Result.success()
-            val transcript =
-                try {
-                    withContext(Dispatchers.IO) { projects.markTranscribing(projectId) }
-                    transcribe(model, file, audio)
-                } finally {
-                    withContext(NonCancellable + Dispatchers.IO) { marker.delete() }
-                }
-            withContext(Dispatchers.IO) {
-                projects.saveSpeech(projectId, SpeechAnalysis(silences, transcript))
-            }
+            read(before)
             Result.success()
         } catch (_: NoAudioTrackException) {
             failed(TranscriptionFailure.NO_AUDIO)
@@ -112,54 +106,166 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         }
     }
 
-    private suspend fun transcribe(
-        model: SpeechModel,
-        file: File,
-        audio: FloatArray,
-    ): Transcript {
-        val preferences = services.speechModels.preferences
-        val audioSeconds = audio.size.toDouble() / Pcm.SPEECH_RATE
-        val rate = preferences.rate(model)
-        var percent = 0
-        var shown: Pair<Int, Long>? = null
-        fun publish() {
-            val left =
-                TranscriptionEstimate.remaining(rate, audioSeconds, elapsed)?.let {
-                    ceil(it).toLong()
-                } ?: UNKNOWN
-            val next = percent to left
-            if (next == shown) return
-            shown = next
-            setForegroundAsync(
-                foreground(
-                    percent,
-                    timeLeft(applicationContext.resources, left.takeIf { it != UNKNOWN }),
-                )
-            )
-            setProgressAsync(
-                workDataOf(PHASE to TRANSCRIBING, PERCENT to percent, REMAINING to left)
-            )
-        }
-        publish()
-        val engine = WhisperEngine.load(file, model.id.removePrefix("ggml-"))
-        val transcript =
-            try {
-                engine.transcribe(audio) {
-                    percent = it
-                    publish()
-                }
-            } finally {
-                withContext(NonCancellable) { engine.release() }
-            }
-        TranscriptionEstimate.rate(elapsed, audioSeconds)?.let { preferences.saveRate(model, it) }
-        return transcript
+    // A run that was killed carries on by itself, unless the last one stopped at this very place:
+    // then the recording is what stops it.
+    private fun stoppedInTheSamePlace(marker: File, before: SpeechAnalysis?): Boolean {
+        if (!marker.exists()) return false
+        val place = marker.readText().toDoubleOrNull() ?: 0.0
+        marker.delete()
+        return (before?.heardUntil ?: 0.0) <= place
     }
 
-    private fun fitsInMemory(seconds: Double): Boolean {
-        if (seconds > SpeechModelChoice.LONGEST_SECONDS) return false
-        val runtime = Runtime.getRuntime()
-        val free = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
-        return seconds * Pcm.SPEECH_RATE * Float.SIZE_BYTES * 2 < free
+    private suspend fun read(before: SpeechAnalysis?) = coroutineScope {
+        val spool = SpeechSpool(File(applicationContext.cacheDir, "speech-$id"), Pcm.SPEECH_RATE)
+        val grown = Channel<Unit>(Channel.CONFLATED)
+        try {
+            val sound =
+                async(Dispatchers.IO) {
+                    AudioDecoder.decode(projects.screen(projectId).absolutePath) {
+                        spool.add(it)
+                        grown.trySend(Unit)
+                    }
+                    spool.levels()
+                }
+            sound.invokeOnCompletion { grown.close() }
+            val model = async {
+                val (model, file) = model() ?: return@async null
+                model to WhisperEngine.load(file, model.id.removePrefix("ggml-"))
+            }
+            model.invokeOnCompletion { failure -> if (failure != null) sound.cancel() }
+            val pauses =
+                async(Dispatchers.Default) {
+                    val levels = sound.await()
+                    SpeechAnalysis(
+                        silences = Silence.detect(levels),
+                        speech = SpeechBursts.find(levels),
+                        heardUntil = 0.0,
+                    )
+                }
+            val loaded = model.await()
+            if (loaded == null) {
+                save(resumed(pauses.await(), before))
+                return@coroutineScope
+            }
+            try {
+                transcribe(loaded.first, loaded.second, spool, sound, grown, pauses, before)
+            } finally {
+                withContext(NonCancellable) { loaded.second.release() }
+            }
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { spool.close() }
+        }
+    }
+
+    // The model may still be downloading. Its worker looks for this mark when it finishes, so the
+    // mark has to be there before the check.
+    private suspend fun model(): Pair<SpeechModel, File>? {
+        withContext(Dispatchers.IO) { projects.markSpeechWanted(projectId) }
+        val found = services.speechModels.forRun() ?: return null
+        withContext(Dispatchers.IO) { projects.speechWanted(projectId).delete() }
+        return found
+    }
+
+    private suspend fun transcribe(
+        model: SpeechModel,
+        engine: WhisperEngine,
+        spool: SpeechSpool,
+        sound: Deferred<SoundLevels>,
+        grown: Channel<Unit>,
+        pauses: Deferred<SpeechAnalysis>,
+        before: SpeechAnalysis?,
+    ) {
+        val marker = projects.transcribing(projectId)
+        val seconds =
+            withContext(Dispatchers.IO) { projects.load(projectId) }?.recording?.duration ?: 0.0
+        val kept = before?.takeIf { it.transcript?.aligned == true && it.heardUntil != null }
+        val words = kept?.transcript?.words.orEmpty().toMutableList()
+        val from = kept?.heardUntil ?: 0.0
+        var heard = from
+        var pieces = 0
+        var rate = services.speechModels.preferences.rate(model)
+        started = SystemClock.elapsedRealtime()
+        try {
+            withContext(Dispatchers.IO) { projects.markTranscribing(projectId, heard) }
+            publish(heard, seconds, rate)
+            while (true) {
+                val piece = next(spool, sound, grown, heard, SpeechPieces.wanted(pieces)) ?: break
+                if (piece.duration >= SHORTEST_PIECE) {
+                    val spoken =
+                        engine.transcribe(withContext(Dispatchers.IO) { spool.read(piece) })
+                    words +=
+                        withContext(Dispatchers.Default) {
+                            SpeechCleanup.collapseRepeats(
+                                WordTiming.align(
+                                    spoken.map { it.placed(piece) },
+                                    spool.levels(),
+                                    heard,
+                                    piece.until,
+                                )
+                            )
+                        }
+                }
+                heard = piece.until
+                pieces++
+                rate = TranscriptionEstimate.rate(elapsed, heard - from)
+                val found = if (pauses.isCompleted) pauses.await() else SpeechAnalysis(emptyList())
+                save(found.copy(transcript = engine.transcript(words), heardUntil = heard))
+                publish(heard, maxOf(seconds, spool.seconds), rate)
+            }
+            save(pauses.await().copy(transcript = engine.transcript(words), heardUntil = null))
+            rate?.let { services.speechModels.preferences.saveRate(model, it) }
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { marker.delete() }
+        }
+    }
+
+    private suspend fun next(
+        spool: SpeechSpool,
+        sound: Deferred<SoundLevels>,
+        grown: Channel<Unit>,
+        from: Double,
+        wanted: Double,
+    ): SpeechPiece? {
+        while (true) {
+            val complete = sound.isCompleted
+            if (complete || spool.seconds >= from + wanted) {
+                val levels = spool.levels()
+                if (complete && from >= levels.duration) return null
+                val piece =
+                    withContext(Dispatchers.Default) {
+                        SpeechPieces.next(levels, from, wanted, complete)
+                    }
+                if (piece != null || complete) return piece
+            }
+            grown.receiveCatching()
+        }
+    }
+
+    private fun HeardWord.placed(piece: SpeechPiece): HeardWord =
+        copy(first = piece.sourceTime(first), last = piece.sourceTime(last))
+
+    private fun WhisperEngine.transcript(words: List<SpokenWord>) =
+        Transcript(id, model, WhisperEngine.LANGUAGE, words.toList(), aligned = true)
+
+    private fun resumed(sound: SpeechAnalysis, before: SpeechAnalysis?): SpeechAnalysis =
+        if (before?.transcript?.aligned != true) sound
+        else sound.copy(transcript = before.transcript, heardUntil = before.heardUntil)
+
+    private suspend fun save(analysis: SpeechAnalysis) =
+        withContext(Dispatchers.IO) { projects.saveSpeech(projectId, analysis) }
+
+    private fun publish(heard: Double, seconds: Double, rate: Double?) {
+        val percent = if (seconds > 0) (heard / seconds * 100).toInt().coerceIn(0, 100) else 0
+        val left = rate?.let { ceil((seconds - heard).coerceAtLeast(0.0) * it).toLong() }
+        setForegroundAsync(foreground(percent, timeLeft(applicationContext.resources, left)))
+        setProgressAsync(
+            workDataOf(
+                PHASE to TRANSCRIBING,
+                PERCENT to percent,
+                REMAINING to (left ?: UNKNOWN),
+                HEARD to heard,
+            )
+        )
     }
 
     private fun failed(failure: TranscriptionFailure) =
@@ -185,20 +291,26 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         const val PHASE = "phase"
         const val PERCENT = "percent"
         const val REMAINING = "remaining"
+        const val HEARD = "heard"
         const val UNKNOWN = -1L
         const val FAILURE = "failure"
         const val WAITING = "waiting"
         const val LISTENING = "listening"
         const val TRANSCRIBING = "transcribing"
         private const val PROJECT = "project"
+        private const val SHORTEST_PIECE = 0.3
         private val running = Mutex()
 
         fun name(projectId: String) = "transcribe-$projectId"
 
-        fun start(workManager: WorkManager, projectId: String) {
+        fun start(
+            workManager: WorkManager,
+            projectId: String,
+            policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
+        ) {
             workManager.enqueueUniqueWork(
                 name(projectId),
-                ExistingWorkPolicy.KEEP,
+                policy,
                 OneTimeWorkRequestBuilder<TranscriptionWorker>()
                     .setInputData(workDataOf(PROJECT to projectId))
                     .addTag(TAG)

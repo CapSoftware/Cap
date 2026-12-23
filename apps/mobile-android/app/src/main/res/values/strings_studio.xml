@@ -126,6 +126,7 @@
     <string name="studio_tool_shape">Shape</string>
     <string name="studio_back_to_tools">Back to tools</string>
     <string name="studio_split">Split</string>
+    <string name="studio_speed">Speed</string>
     <string name="studio_delete">Delete</string>
     <string name="studio_seconds">%1$.1f s</string>
     <string name="studio_step_back">Previous frame</string>

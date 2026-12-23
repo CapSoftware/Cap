@@ -1,9 +1,7 @@
 package so.cap.mobile.features.studio
 
 import android.content.res.Resources
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -45,12 +43,10 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.shadow.Shadow
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.imageResource
@@ -89,7 +85,9 @@ import so.cap.kit.StudioTouch
 import so.cap.kit.StudioZoom
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.rememberCapHaptics
 
 internal fun fitStudioPreview(base: StudioSize, bounds: Size): StudioSize {
     val fit = minOf(bounds.width / base.width, bounds.height / base.height)
@@ -161,11 +159,11 @@ fun StudioStage(
     screen: @Composable (Modifier) -> Unit,
 ) {
     val base = StudioLayout.baseSize(project)
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberCapHaptics()
     val aiming =
         animateFloatAsState(
             if (aim == null) 0f else 1f,
-            spring(stiffness = Spring.StiffnessMediumLow),
+            CapMotion.smooth(),
             label = "studio aim",
         )
     var lastAim by remember { mutableStateOf(aim) }
@@ -272,7 +270,7 @@ fun StudioStage(
                             shownZoom,
                             touch,
                             { guide = it },
-                            { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) },
+                            haptics::detent,
                         )
                     }
             )

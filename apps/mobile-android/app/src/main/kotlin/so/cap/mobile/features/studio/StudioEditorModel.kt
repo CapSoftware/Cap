@@ -17,6 +17,7 @@ import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
 import so.cap.kit.InsetSpan
 import so.cap.kit.SocialAspect
+import so.cap.kit.Studio
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioZoom
@@ -309,6 +310,34 @@ class StudioEditorModel(
         adjust(project.replacingZoom(index, project.zoomSegments[index].copy(amount = amount)))
     }
 
+    /** The clip a change of speed is for: the selected one, else the one under the playhead. */
+    val speedClip: Int?
+        get() = activeClip ?: timeline.locate(outputTime)?.index
+
+    val clipSpeed: Double
+        get() = speedClip?.let { timeline.clips[it].speed } ?: 1.0
+
+    fun changeSpeed(speed: Double) {
+        val index = speedClip ?: return
+        changeKeepingMoment(project.changingSpeed(index, speed))
+    }
+
+    fun changeSpeedOfEveryClip(speed: Double) = changeKeepingMoment(project.changingSpeed(speed))
+
+    /** Plays the pauses [silences], in source seconds, fast instead of cutting them. */
+    fun speedUpQuietParts(silences: List<EditRange>, speed: Double = Studio.QUIET_SPEED) {
+        val next = project.speedingUpQuietParts(silences, speed)
+        if (next.clips == project.clips) return
+        chosen = TimelineSelection.Nothing
+        changeKeepingMoment(next)
+    }
+
+    private fun changeKeepingMoment(next: StudioProject) {
+        if (next == project) return
+        val source = playheadSource
+        edit(next.timeline, next.timeline.outputTime(source))
+    }
+
     fun applyCuts(cuts: List<Cut>) {
         val next = project.cutting(cuts.map { it.range })
         if (next == project) return
@@ -452,7 +481,8 @@ class StudioEditorModel(
         }
         val start = next.outputStarts[index]
         val resumeAt =
-            if (edge == TrimEdge.START) start else start + next.clips[index].duration - END_SLACK
+            if (edge == TrimEdge.START) start
+            else start + next.clips[index].outputDuration - END_SLACK
         edit(next, resumeAt.coerceAtLeast(0.0))
     }
 
