@@ -403,7 +403,7 @@ internal fun SettingsLead(
     style: TextStyle = CapType.panelHeading,
 ) {
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = SettingsInset),
+        Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(title, style = style, color = CapTheme.colors.onCanvas)

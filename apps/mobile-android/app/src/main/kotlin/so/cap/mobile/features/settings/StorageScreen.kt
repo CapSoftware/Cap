@@ -112,11 +112,12 @@ internal fun StorageContent(
         )
         StorageBar(use)
         SettingsGroup(note = stringResource(R.string.storage_temporary_note)) {
-            SettingsRow(
-                stringResource(R.string.storage_studio),
-                value = fileSize(use.studioBytes),
-                leading = { StorageKey(CapTheme.colors.link) },
-            )
+            if (use.studioBytes > UNFINISHED_NOISE)
+                SettingsRow(
+                    stringResource(R.string.storage_studio),
+                    value = fileSize(use.studioBytes),
+                    leading = { StorageKey(CapTheme.colors.link) },
+                )
             if (use.unsentBytes > 0 || use.unsentCount > 0)
                 SettingsRow(
                     stringResource(R.string.storage_unsent),
@@ -126,7 +127,9 @@ internal fun StorageContent(
                 )
             SettingsRow(
                 stringResource(R.string.storage_speech),
-                value = fileSize(use.speechBytes),
+                value =
+                    if (use.speechBytes > 0) fileSize(use.speechBytes)
+                    else stringResource(R.string.captions_summary_absent),
                 leading = { StorageKey(CapTheme.colors.focus) },
                 onClick = onOpenCaptions,
             )
@@ -176,14 +179,13 @@ private fun Projects(
     onOpen: (String) -> Unit,
     onDelete: (StoredProject) -> Unit,
 ) {
+    if (use.projects.isEmpty() && use.unfinishedBytes <= UNFINISHED_NOISE) return
     var all by rememberSaveable { mutableStateOf(false) }
     val shown = if (all) use.projects else use.projects.take(FIRST_PROJECTS)
     SettingsGroup(
         stringResource(R.string.storage_studio),
         note = stringResource(R.string.storage_projects_note),
     ) {
-        if (use.projects.isEmpty() && use.unfinishedBytes <= UNFINISHED_NOISE)
-            SettingsRow(stringResource(R.string.storage_empty))
         shown.forEach { project ->
             key(project.id) {
                 SettingsActionsRow(
@@ -233,7 +235,6 @@ private fun StorageKey(color: Color) {
 
 @Composable
 private fun StorageBar(use: StorageUse) {
-    if (use.totalBytes <= 0) return
     val colors = CapTheme.colors
     val parts =
         listOf(
@@ -243,14 +244,8 @@ private fun StorageBar(use: StorageUse) {
             use.screenshotBytes to colors.onCanvasSecondary,
             use.temporaryBytes to colors.onCanvasSecondary.copy(alpha = 0.45f),
         )
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = SettingsInset)
-            .padding(top = 4.dp, bottom = 16.dp)
-            .height(14.dp)
-            .clip(CircleShape)
-            .clearAndSetSemantics {}
-    ) {
+    if (parts.count { (bytes, _) -> bytes > UNFINISHED_NOISE } < 2) return
+    Row(Modifier.fillMaxWidth().height(14.dp).clip(CircleShape).clearAndSetSemantics {}) {
         parts.forEach { (bytes, color) ->
             val share = bytes.toFloat() / use.totalBytes
             if (share > 0f)

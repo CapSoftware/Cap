@@ -19,6 +19,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import so.cap.kit.BubbleSpot
+import so.cap.kit.DockSpot
+import so.cap.kit.InkChoice
+import so.cap.kit.InkColour
+import so.cap.kit.InkTool
 import so.cap.kit.OverlaySide
 
 data class CaptureSelection(val mode: String?, val instantMode: String?)
@@ -72,12 +76,52 @@ class CapturePreferences(file: File) {
         return BubbleSpot(side, along, size).held()
     }
 
-    suspend fun setBubble(spot: BubbleSpot) {
+    suspend fun bubbleRound(): Boolean = read()[BUBBLE_ROUND] != false
+
+    suspend fun setBubble(spot: BubbleSpot, round: Boolean = true) {
         try {
             store.edit {
+                it[BUBBLE_ROUND] = round
                 it[BUBBLE_SIDE] = spot.side.name
                 it[BUBBLE_ALONG] = spot.along
                 it[BUBBLE_SIZE] = spot.size
+            }
+        } catch (_: IOException) {}
+    }
+
+    suspend fun dock(): DockSpot {
+        val stored = read()
+        val side =
+            stored[DOCK_SIDE]?.let { saved ->
+                OverlaySide.entries.firstOrNull { it.name == saved }
+            } ?: return DockSpot.DEFAULT
+        return DockSpot(side, stored[DOCK_ALONG] ?: return DockSpot.DEFAULT).held()
+    }
+
+    suspend fun setDock(spot: DockSpot) {
+        try {
+            store.edit {
+                it[DOCK_SIDE] = spot.side.name
+                it[DOCK_ALONG] = spot.along
+            }
+        } catch (_: IOException) {}
+    }
+
+    suspend fun ink(): InkChoice {
+        val stored = read()
+        return InkChoice(
+            InkTool.entries.firstOrNull { it.name == stored[INK_TOOL] } ?: InkTool.PEN,
+            InkColour.entries.firstOrNull { it.name == stored[INK_COLOUR] } ?: InkColour.BLUE,
+            stored[INK_FADES] != false,
+        )
+    }
+
+    suspend fun setInk(choice: InkChoice) {
+        try {
+            store.edit {
+                it[INK_TOOL] = choice.tool.name
+                it[INK_COLOUR] = choice.colour.name
+                it[INK_FADES] = choice.fades
             }
         } catch (_: IOException) {}
     }
@@ -104,6 +148,12 @@ class CapturePreferences(file: File) {
         val BUBBLE_SIDE = stringPreferencesKey("overlay.bubble.side")
         val BUBBLE_ALONG = doublePreferencesKey("overlay.bubble.along")
         val BUBBLE_SIZE = doublePreferencesKey("overlay.bubble.size")
+        val BUBBLE_ROUND = booleanPreferencesKey("overlay.bubble.round")
+        val DOCK_SIDE = stringPreferencesKey("overlay.dock.side")
+        val DOCK_ALONG = doublePreferencesKey("overlay.dock.along")
+        val INK_TOOL = stringPreferencesKey("overlay.ink.tool")
+        val INK_COLOUR = stringPreferencesKey("overlay.ink.colour")
+        val INK_FADES = booleanPreferencesKey("overlay.ink.fades")
         val OVERLAY_DECLINED = booleanPreferencesKey("overlay.declined")
     }
 }

@@ -5,7 +5,6 @@
     <string name="settings_group_phone">On this phone</string>
     <string name="settings_group_cap">Cap</string>
     <string name="settings_recording">Recording</string>
-    <string name="settings_recording_value">%1$dp, %2$d fps</string>
     <string name="settings_storage">Storage</string>
     <string name="settings_captions">Captions</string>
     <string name="settings_appearance">Appearance</string>
@@ -53,9 +52,14 @@
     <string name="recording_not_at_quality">Not at %1$dp on this phone</string>
     <string name="recording_camera">Camera</string>
     <string name="recording_camera_detail">Screen and Studio recordings start with it on</string>
-    <string name="recording_camera_side">Camera side</string>
-    <string name="recording_camera_left">Left</string>
-    <string name="recording_camera_right">Right</string>
+    <string name="recording_camera_corner">Camera corner</string>
+    <string name="recording_camera_top_left">Top left</string>
+    <string name="recording_camera_top_right">Top right</string>
+    <string name="recording_camera_bottom_left">Bottom left</string>
+    <string name="recording_camera_bottom_right">Bottom right</string>
+    <string name="recording_camera_shape">Camera shape</string>
+    <string name="recording_camera_round">Circle</string>
+    <string name="recording_camera_square">Rounded square</string>
     <string name="recording_camera_size">Camera size</string>
     <string name="recording_camera_small">Small</string>
     <string name="recording_camera_medium">Medium</string>
@@ -64,9 +68,9 @@
     <string name="recording_preview_drag">Drag the camera to where it should start.</string>
     <string name="recording_preview_no_camera">The camera is off when you start.</string>
     <string name="recording_preview_description">Preview of your recording</string>
-    <string name="recording_show_taps">Show taps</string>
-    <string name="recording_show_taps_detail">A dot under your finger, set in Android\'s developer options</string>
-    <string name="recording_show_taps_locked">Turn on developer options first: in About phone, tap Build number seven times</string>
+    <string name="show_taps">Show taps</string>
+    <string name="show_taps_detail">A dot under your finger, set in Android\'s developer options</string>
+    <string name="show_taps_locked">To unlock it in Android, tap Build number seven times</string>
     <string name="recording_screen_off">When the screen turns off, the recording stops and is saved.</string>
     <string name="recording_goes_instant">Instant</string>
     <string name="recording_goes_instant_value">Your Cap library</string>
@@ -168,7 +172,6 @@
     <string name="storage_project_keep">Keep it</string>
     <string name="storage_project_deleted">%1$s freed</string>
     <string name="storage_project_failed">Couldn\'t delete that project. Try again.</string>
-    <string name="storage_empty">Nothing yet</string>
     <string name="storage_show_all">Show all %1$d</string>
 
     <string name="plan_title">Plan</string>
@@ -189,6 +192,11 @@
 
     <string name="about_title">About</string>
     <string name="about_version">Version %1$s (%2$d)</string>
+    <string name="about_group_new">What\'s new</string>
+    <string name="about_new_draw">Draw on the screen while you record</string>
+    <string name="about_new_hide">Hide private things in a Studio video</string>
+    <string name="about_new_share">Share videos into Cap from any app</string>
+    <string name="about_new_storage">See and free the space Cap uses</string>
     <string name="about_group_app">This app</string>
     <string name="about_permissions">App permissions</string>
     <string name="about_licences">Open source licences</string>
@@ -217,6 +225,5 @@
     </plurals>
     <string name="captions_state">Status</string>
     <string name="storage_project_untitled">Untitled recording</string>
-    <string name="about_name">Cap for Android</string>
     <string name="delete_account_error_detail">Couldn\'t send your request. %1$s</string>
 </resources>

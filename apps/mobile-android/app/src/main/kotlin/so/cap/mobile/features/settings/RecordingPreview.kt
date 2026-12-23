@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.toOffset
@@ -63,16 +64,18 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.rememberCapHaptics
 
+data class CameraLook(val spot: BubbleSpot, val round: Boolean)
+
 class PreviewPerson(val name: String, val imageUrl: String?)
 
 @Composable
 internal fun RecordingPreview(
     defaults: RecordingDefaults,
     framesPerSecond: Int,
-    spot: BubbleSpot?,
+    camera: CameraLook?,
     person: PreviewPerson,
     screen: ScreenSize,
-    onSpot: (BubbleSpot) -> Unit,
+    onCamera: (CameraLook) -> Unit,
 ) {
     val context = LocalContext.current
     val bytes = screenBytesPerMinute(screen, defaults.quality, framesPerSecond)
@@ -83,7 +86,7 @@ internal fun RecordingPreview(
         horizontalArrangement = Arrangement.spacedBy(24.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PreviewPhone(spot, defaults.cameraOn, person, screen, onSpot)
+        PreviewPhone(camera, defaults.cameraOn, person, screen, onCamera)
         Column(Modifier.weight(1f)) {
             Text(
                 Formatter.formatShortFileSize(context, bytes),
@@ -110,11 +113,11 @@ internal fun RecordingPreview(
 
 @Composable
 private fun PreviewPhone(
-    spot: BubbleSpot?,
+    camera: CameraLook?,
     cameraOn: Boolean,
     person: PreviewPerson,
     screen: ScreenSize,
-    onSpot: (BubbleSpot) -> Unit,
+    onCamera: (CameraLook) -> Unit,
 ) {
     val colors = CapTheme.colors
     val shape = RoundedCornerShape(16.dp)
@@ -151,9 +154,10 @@ private fun PreviewPhone(
                 )
             }
     ) {
-        if (spot != null && size != IntSize.Zero) {
+        if (camera != null && size != IntSize.Zero) {
             PreviewBubble(
-                spot = spot,
+                spot = camera.spot,
+                round = camera.round,
                 visible = cameraOn,
                 person = person,
                 area =
@@ -164,7 +168,7 @@ private fun PreviewPhone(
                         bottom = (size.height * 0.97f).roundToInt(),
                         density = size.width / phoneWidth.toDouble(),
                     ),
-                onSpot = onSpot,
+                onSpot = { onCamera(camera.copy(spot = it)) },
             )
         }
     }
@@ -173,6 +177,7 @@ private fun PreviewPhone(
 @Composable
 private fun PreviewBubble(
     spot: BubbleSpot,
+    round: Boolean,
     visible: Boolean,
     person: PreviewPerson,
     area: OverlayArea,
@@ -190,6 +195,8 @@ private fun PreviewBubble(
     val save by rememberUpdatedState(onSpot)
     val shown by animateFloatAsState(if (visible) 1f else 0f, CapMotion.snappy())
     val diameter by animateFloatAsState(placed.size.toFloat(), CapMotion.snappy())
+    val corner by animateFloatAsState(if (round) CIRCLE else ROUNDED, CapMotion.smooth())
+    val shape = RoundedCornerShape(percent = (corner * 100).roundToInt())
     LaunchedEffect(placed, dragging) {
         if (!dragging) position.animateTo(IntOffset(placed.x, placed.y), CapMotion.smooth())
     }
@@ -207,11 +214,19 @@ private fun PreviewBubble(
                 if (!visible) Modifier
                 else
                     Modifier.pointerInput(Unit) {
-                        val drop = {
+                        val tracker = VelocityTracker()
+                        val drop = { speed: Velocity ->
                             val last = position.value
                             val size = BubbleLayout.place(currentSpot, currentArea).size
                             val next =
-                                BubbleLayout.snap(last.x, last.y, size, currentArea)
+                                BubbleLayout.land(
+                                        last.x.toDouble(),
+                                        last.y.toDouble(),
+                                        size.toDouble(),
+                                        speed.x.toDouble(),
+                                        speed.y.toDouble(),
+                                        currentArea,
+                                    )
                                     .copy(size = currentSpot.size)
                             if (next.side != currentSpot.side) haptics.detent() else haptics.tick()
                             save(next)
@@ -221,11 +236,13 @@ private fun PreviewBubble(
                         detectDragGestures(
                             onDragStart = {
                                 held = position.value.toOffset()
+                                tracker.resetTracking()
                                 dragging = true
                             },
-                            onDragEnd = drop,
-                            onDragCancel = drop,
+                            onDragEnd = { drop(tracker.calculateVelocity()) },
+                            onDragCancel = { drop(Velocity.Zero) },
                         ) { change, amount ->
+                            tracker.addPosition(change.uptimeMillis, held)
                             change.consume()
                             val room = currentArea
                             val edge = BubbleLayout.place(currentSpot, room).size
@@ -245,8 +262,8 @@ private fun PreviewBubble(
                         }
                     }
             )
-            .clip(CircleShape)
-            .border(1.5.dp, CapTheme.colors.canvas, CircleShape),
+            .clip(shape)
+            .border(1.5.dp, CapTheme.colors.canvas, shape),
         contentAlignment = Alignment.Center,
     ) {
         Avatar(
@@ -254,6 +271,10 @@ private fun PreviewBubble(
             person.imageUrl,
             Modifier.fillMaxSize(),
             size = with(inPixels) { diameter.toDp() },
+            shape = shape,
         )
     }
 }
+
+private const val CIRCLE = 0.5f
+private const val ROUNDED = 0.26f

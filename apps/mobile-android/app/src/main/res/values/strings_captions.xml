@@ -13,7 +13,7 @@
     <string name="captions_listening">Finding pauses…</string>
     <string name="captions_transcribing">Transcribing on this device, %1$d%%</string>
     <string name="captions_notification_title">Transcribing your recording</string>
-    <string name="notification_channel_transcription">Transcription</string>
+    <string name="notification_channel_transcription">Captions</string>
     <string name="captions_cancel">Cancel</string>
     <string name="captions_try_again">Try again</string>
     <string name="captions_model_needed">English speech model, %1$s. Your audio stays on this device.</string>

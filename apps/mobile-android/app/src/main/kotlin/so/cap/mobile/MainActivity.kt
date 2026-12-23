@@ -16,8 +16,6 @@ import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsService
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.EaseInOut
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -71,6 +69,7 @@ import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.UploadCenter
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
@@ -295,8 +294,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val PHASE_FADE_MILLIS = 300
-
 @Composable
 internal fun SystemBarIcons(
     darkStatusBar: Boolean = CapTheme.isDark,
@@ -308,6 +305,8 @@ internal fun SystemBarIcons(
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         insets.isAppearanceLightStatusBars = !darkStatusBar
         insets.isAppearanceLightNavigationBars = !darkNavigationBar
+    }
+    LaunchedEffect(window, canvas) {
         window.setBackgroundDrawable(canvas.toDrawable())
         window.isNavigationBarContrastEnforced = false
     }
@@ -355,8 +354,7 @@ private fun Root(
     AnimatedContent(
         targetState = phase,
         transitionSpec = {
-            fadeIn(tween(PHASE_FADE_MILLIS, easing = EaseInOut)) togetherWith
-                fadeOut(tween(PHASE_FADE_MILLIS, easing = EaseInOut))
+            fadeIn(CapMotion.gentle()) togetherWith fadeOut(CapMotion.fade())
         },
         contentKey = { (it as? Phase.SignedIn)?.credentials?.apiKey },
     ) { current ->

@@ -265,10 +265,15 @@ class Notifications(
                 else -> CapIcons.Upload
             }
         val name = title.ifEmpty { context.getString(R.string.app_name) }
+        val done = state.phase == LivePhase.Done
         val builder =
-            builder(channel, name, state.capId?.let(CapId::parse)?.let(::capLink))
+            builder(
+                    channel,
+                    if (done) line else name,
+                    state.capId?.let(CapId::parse)?.let(::capLink),
+                )
                 .setSmallIcon(icon)
-                .setContentText(line)
+                .setContentText(if (done) name else line)
                 .setCategory(
                     if (state.isActive) Notification.CATEGORY_PROGRESS
                     else Notification.CATEGORY_STATUS

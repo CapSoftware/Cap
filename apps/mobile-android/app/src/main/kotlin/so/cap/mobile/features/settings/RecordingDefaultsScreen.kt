@@ -1,8 +1,5 @@
 package so.cap.mobile.features.settings
 
-import android.content.Context
-import android.content.Intent
-import android.provider.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -11,10 +8,9 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -38,10 +34,10 @@ fun RecordingDefaultsScreen(
 ) {
     val scope = rememberCoroutineScope()
     val stored: RecordingDefaults? by settings.recordingDefaults.collectAsState(initial = null)
-    var spot by remember { mutableStateOf<BubbleSpot?>(null) }
-    LifecycleResumeEffect(capture) {
-        scope.launch { spot = capture.bubble() }
-        onPauseOrDispose {}
+    var bubble by remember { mutableStateOf<CameraLook?>(null) }
+    LifecycleStartEffect(capture) {
+        scope.launch { bubble = CameraLook(capture.bubble(), capture.bubbleRound()) }
+        onStopOrDispose {}
     }
     val rates by
         produceState<Map<Int, Int?>?>(null) {
@@ -58,9 +54,9 @@ fun RecordingDefaultsScreen(
         }
     val window = LocalWindowInfo.current.containerSize
     val screen = ScreenSize(window.width.coerceAtLeast(2), window.height.coerceAtLeast(2))
-    val place = { next: BubbleSpot ->
-        spot = next
-        scope.launch { capture.setBubble(next) }
+    val place = { next: CameraLook ->
+        bubble = next
+        scope.launch { capture.setBubble(next.spot, next.round) }
         Unit
     }
     SettingsPage(stringResource(R.string.settings_recording), onBack) {
@@ -69,10 +65,10 @@ fun RecordingDefaultsScreen(
         RecordingPreview(
             defaults = defaults,
             framesPerSecond = defaults.framesPerSecond,
-            spot = spot,
+            camera = bubble,
             person = PreviewPerson(user?.displayName.orEmpty(), user?.imageUrl),
             screen = screen,
-            onSpot = place,
+            onCamera = place,
         )
         SettingsGroup(stringResource(R.string.recording_group_picture)) {
             RecordingChoices(
@@ -105,7 +101,11 @@ fun RecordingDefaultsScreen(
                 checked = defaults.cameraOn,
                 onChange = settings::setRecordingCameraOn,
             )
-            CameraChoices(spot ?: BubbleSpot.DEFAULT, defaults.cameraOn && spot != null, place)
+            CameraChoices(
+                bubble ?: CameraLook(BubbleSpot.DEFAULT, round = true),
+                defaults.cameraOn && bubble != null,
+                place,
+            )
         }
         SettingsGroup(
             stringResource(R.string.recording_group_during),
@@ -174,23 +174,41 @@ internal fun RecordingChoices(
 private enum class CameraSize(val points: Double, val label: Int) {
     Small(84.0, R.string.recording_camera_small),
     Medium(BubbleSpot.DEFAULT.size, R.string.recording_camera_medium),
-    Large(168.0, R.string.recording_camera_large),
+    Large(BubbleSpot.LARGE, R.string.recording_camera_large),
+}
+
+private enum class CameraCorner(val side: OverlaySide, val along: Double, val label: Int) {
+    TopLeft(OverlaySide.LEFT, 0.0, R.string.recording_camera_top_left),
+    TopRight(OverlaySide.RIGHT, 0.0, R.string.recording_camera_top_right),
+    BottomLeft(OverlaySide.LEFT, 1.0, R.string.recording_camera_bottom_left),
+    BottomRight(OverlaySide.RIGHT, 1.0, R.string.recording_camera_bottom_right),
 }
 
 @Composable
-private fun CameraChoices(spot: BubbleSpot, enabled: Boolean, onSpot: (BubbleSpot) -> Unit) {
+private fun CameraChoices(camera: CameraLook, enabled: Boolean, onCamera: (CameraLook) -> Unit) {
+    val spot = camera.spot
     SettingsChoice(
-        title = stringResource(R.string.recording_camera_side),
-        options = OverlaySide.entries,
-        selected = spot.side,
+        title = stringResource(R.string.recording_camera_corner),
+        options = CameraCorner.entries,
+        selected =
+            CameraCorner.entries.first {
+                it.side == spot.side && (it.along == 0.0) == (spot.along < 0.5)
+            },
+        label = { stringResource(it.label) },
+        rowEnabled = enabled,
+        onSelect = { onCamera(camera.copy(spot = spot.copy(side = it.side, along = it.along))) },
+    )
+    SettingsChoice(
+        title = stringResource(R.string.recording_camera_shape),
+        options = listOf(true, false),
+        selected = camera.round,
         label = {
             stringResource(
-                if (it == OverlaySide.LEFT) R.string.recording_camera_left
-                else R.string.recording_camera_right
+                if (it) R.string.recording_camera_round else R.string.recording_camera_square
             )
         },
         rowEnabled = enabled,
-        onSelect = { onSpot(spot.copy(side = it)) },
+        onSelect = { onCamera(camera.copy(round = it)) },
     )
     SettingsChoice(
         title = stringResource(R.string.recording_camera_size),
@@ -198,52 +216,6 @@ private fun CameraChoices(spot: BubbleSpot, enabled: Boolean, onSpot: (BubbleSpo
         selected = CameraSize.entries.minBy { abs(it.points - spot.size) },
         label = { stringResource(it.label) },
         rowEnabled = enabled,
-        onSelect = { onSpot(spot.copy(size = it.points)) },
+        onSelect = { onCamera(camera.copy(spot = spot.copy(size = it.points))) },
     )
 }
-
-@Composable
-private fun ShowTaps() {
-    val context = LocalContext.current
-    var shown by remember { mutableStateOf(showsTaps(context)) }
-    var unlocked by remember { mutableStateOf(developerOptions(context)) }
-    LifecycleResumeEffect(Unit) {
-        shown = showsTaps(context)
-        unlocked = developerOptions(context)
-        onPauseOrDispose {}
-    }
-    SettingsRow(
-        title = stringResource(R.string.recording_show_taps),
-        detail =
-            stringResource(
-                if (unlocked) R.string.recording_show_taps_detail
-                else R.string.recording_show_taps_locked
-            ),
-        value =
-            shown?.let { stringResource(if (it) R.string.settings_on else R.string.settings_off) },
-        leavesApp = true,
-    ) {
-        openSystemSettings(context) {
-            it.startActivity(
-                Intent(
-                    if (unlocked) Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
-                    else Settings.ACTION_DEVICE_INFO_SETTINGS
-                )
-            )
-        }
-    }
-}
-
-private fun showsTaps(context: Context): Boolean? =
-    try {
-        Settings.System.getInt(context.contentResolver, "show_touches", 0) == 1
-    } catch (_: SecurityException) {
-        null
-    }
-
-private fun developerOptions(context: Context): Boolean =
-    Settings.Global.getInt(
-        context.contentResolver,
-        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
-        0,
-    ) == 1

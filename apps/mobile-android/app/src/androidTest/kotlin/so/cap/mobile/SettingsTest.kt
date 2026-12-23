@@ -393,7 +393,7 @@ class SettingsTest {
 
         relaunch()
         openSettings()
-        compose.onNode(hasText("Recording") and hasText("${quality}p, 30 fps")).scrollToAndClick()
+        compose.onNode(hasText("Recording") and hasText("${quality}p")).scrollToAndClick()
         compose
             .onNode(hasText("Quality") and hasText("${quality}p"))
             .performScrollTo()
@@ -404,7 +404,7 @@ class SettingsTest {
             .assertIsDisplayed()
         switch("Camera").assertIsOff()
         switch("Microphone").assertIsOff()
-        row("Camera side").assertIsNotEnabled()
+        row("Camera corner").assertIsNotEnabled()
     }
 
     @Test

@@ -21,10 +21,10 @@ fun AboutScreen(version: AppVersion, onLicences: () -> Unit, onBack: (() -> Unit
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
     SettingsPage(stringResource(R.string.about_title), onBack) {
-        SettingsLead(
-            stringResource(R.string.about_name),
-            stringResource(R.string.about_version, version.name, version.build),
-        )
+        SettingsNote(stringResource(R.string.about_version, version.name, version.build))
+        SettingsGroup(stringResource(R.string.about_group_new)) {
+            whatsNew.forEach { SettingsRow(stringResource(it)) }
+        }
         SettingsGroup(stringResource(R.string.about_group_app)) {
             SettingsRow(stringResource(R.string.about_permissions), leavesApp = true) {
                 openSystemSettings(context, ::openAppSettings)
@@ -44,6 +44,14 @@ fun AboutScreen(version: AppVersion, onLicences: () -> Unit, onBack: (() -> Unit
         }
     }
 }
+
+private val whatsNew =
+    listOf(
+        R.string.about_new_draw,
+        R.string.about_new_hide,
+        R.string.about_new_share,
+        R.string.about_new_storage,
+    )
 
 private class Licence(val name: String, val terms: String, val url: String)
 

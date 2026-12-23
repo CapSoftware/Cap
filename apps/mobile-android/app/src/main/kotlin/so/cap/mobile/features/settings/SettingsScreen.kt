@@ -123,14 +123,7 @@ private fun PhoneGroup(
     SettingsGroup(stringResource(R.string.settings_group_phone)) {
         SettingsRow(
             title = stringResource(R.string.settings_recording),
-            value =
-                defaults?.let {
-                    stringResource(
-                        R.string.settings_recording_value,
-                        it.quality,
-                        it.framesPerSecond,
-                    )
-                },
+            value = defaults?.let { stringResource(R.string.recording_resolution, it.quality) },
             selected = selected == SettingsDestination.RecordingDefaults,
         ) {
             onOpen(SettingsDestination.RecordingDefaults)
