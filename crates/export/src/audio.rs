@@ -256,26 +256,49 @@ pub async fn export_audio(
         return Err(TrackExportError::Cancelled);
     }
     #[cfg(windows)]
-    let destination = {
-        // ReplaceFileW needs a verbatim path beyond MAX_PATH. Resolve only the
-        // directory so a new file works and a symlink is never followed at the leaf.
-        let name = output_path
-            .file_name()
-            .ok_or_else(|| "Missing audio file name".to_string())?;
-        let directory = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            &parent
-        };
-        directory
-            .canonicalize()
-            .map_err(|error| error.to_string())?
-            .join(name)
-    };
+    staged.publish(&windows_audio_destination(&output_path)?)?;
     #[cfg(not(windows))]
-    let destination = &output_path;
-    staged.publish(destination.as_path())?;
+    staged.publish(&output_path)?;
     Ok(output_path)
+}
+
+#[cfg(windows)]
+fn windows_audio_destination(output: &Path) -> Result<PathBuf, String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    // Only long paths need a verbatim parent for ReplaceFileW. Short paths
+    // must keep Win32 normalization of trailing dots and spaces.
+    let absolute = std::path::absolute(output).map_err(|error| error.to_string())?;
+    if absolute.as_os_str().encode_wide().count() < 260 {
+        return Ok(output.to_path_buf());
+    }
+    let name = absolute
+        .file_name()
+        .ok_or_else(|| "Missing audio file name".to_string())?;
+    let directory = absolute
+        .parent()
+        .ok_or_else(|| "Missing audio directory".to_string())?;
+    Ok(directory
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .join(name))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_audio_publication_keeps_short_path_normalization() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("take.wav.");
+    let normalized = dir.path().join("take.wav");
+    for bytes in [b"first", b"again"] {
+        let staged = TemporaryExportOutput::stage(&output).unwrap();
+        std::fs::write(staged.to_path_buf(), bytes).unwrap();
+        staged
+            .publish(&windows_audio_destination(&output).unwrap())
+            .unwrap();
+        assert_eq!(std::fs::read(&normalized).unwrap(), bytes);
+        assert_eq!(std::fs::read(&output).unwrap(), bytes);
+    }
 }
 
 enum AudioSource {
