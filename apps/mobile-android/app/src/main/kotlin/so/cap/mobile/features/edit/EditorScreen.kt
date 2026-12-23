@@ -1,15 +1,22 @@
 package so.cap.mobile.features.edit
 
-import android.view.HapticFeedbackConstants
+import android.animation.ValueAnimator
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
-import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -25,53 +32,57 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
-import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import so.cap.kit.CapFormat
+import so.cap.kit.CapSummary
+import so.cap.kit.SafeUrl
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapButtonSize
+import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapMediaTheme
+import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapTopBar
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.RemoteImage
+import so.cap.mobile.designsystem.RemoteImageRequest
+import so.cap.mobile.designsystem.capTime
+import so.cap.mobile.designsystem.rememberCapHaptics
+import so.cap.mobile.designsystem.thumbnailBucket
 import so.cap.mobile.features.cap.StageNotice
 import so.cap.mobile.features.cap.ViewerMessage
 
@@ -81,275 +92,175 @@ enum class EditorOutcome {
     Restored,
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class EditorSheet {
+    Discard,
+    Restore,
+    Facts,
+}
+
+/** [poster] stands where the video goes until its first frame is there. */
 @Composable
 fun EditorScreen(
     model: EditorModel,
-    preview: EditorPreview?,
+    preview: RemotePreview?,
     onFinished: (EditorOutcome) -> Unit,
+    poster: @Composable () -> Unit = {},
 ) {
     LaunchedEffect(model) { model.load() }
     DisposableEffect(model) { onDispose { model.close() } }
     LaunchedEffect(model, model.outcome) { model.takeOutcome()?.let(onFinished) }
-    var confirmingDiscard by rememberSaveable { mutableStateOf(false) }
-    var confirmingRestore by rememberSaveable { mutableStateOf(false) }
-    var restoring by rememberSaveable { mutableStateOf(false) }
+    var sheet by rememberSaveable { mutableStateOf<EditorSheet?>(null) }
     val cancel = {
         when (model.leaving()) {
             EditorModel.Leaving.Now -> onFinished(EditorOutcome.Cancelled)
-            EditorModel.Leaving.AskFirst -> confirmingDiscard = true
+            EditorModel.Leaving.AskFirst -> sheet = EditorSheet.Discard
             EditorModel.Leaving.NotYet -> Unit
         }
     }
     BackHandler(onBack = cancel)
-    CapTheme(darkTheme = true) {
-        var expanded by rememberSaveable { mutableStateOf(false) }
-        BackHandler(enabled = expanded) { expanded = false }
-        Column(Modifier.fillMaxSize().background(CapTheme.colors.viewer).safeDrawingPadding()) {
-            if (!expanded) {
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val compact = maxWidth < 360.dp * LocalDensity.current.fontScale
-                    CapTopBar(
-                        modifier = Modifier.heightIn(min = 68.dp),
-                        title = if (compact) null else stringResource(R.string.remote_edit_title),
-                        navigation = {
-                            TextButton(onClick = cancel, enabled = !model.isSaving) {
-                                Text(
-                                    stringResource(R.string.action_cancel),
-                                    color = CapTheme.colors.viewerFocus,
-                                    style = CapType.control,
-                                )
-                            }
-                        },
-                        actions = {
-                            if (!compact && model.phase is EditorModel.Phase.Ready)
-                                HistoryTools(model)
-                            val saveLabel = stringResource(R.string.editor_save)
-                            if (model.phase is EditorModel.Phase.Ready) {
-                                TextButton(
-                                    onClick = {
-                                        restoring = false
-                                        model.save()
-                                    },
-                                    enabled =
-                                        model.hasChanges &&
-                                            !model.isSaving &&
-                                            !model.isTrimming &&
-                                            !model.isScrubbing,
-                                    modifier =
-                                        Modifier.heightIn(min = CapTheme.touchTarget).semantics {
-                                            contentDescription = saveLabel
-                                        },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors =
-                                        ButtonDefaults.textButtonColors(
-                                            containerColor = CapTheme.colors.action,
-                                            contentColor = Color.White,
-                                            disabledContainerColor = CapTheme.colors.selectedTray,
-                                            disabledContentColor = Color.White.copy(alpha = 0.64f),
-                                        ),
-                                ) {
-                                    if (model.isSaving) {
-                                        CircularProgressIndicator(
-                                            Modifier.size(20.dp),
-                                            strokeWidth = 2.dp,
-                                        )
-                                    } else
-                                        Text(
-                                            saveLabel,
-                                            style = CapType.control,
-                                            modifier = Modifier.padding(horizontal = 8.dp),
-                                        )
-                                }
-                            }
-                        },
-                    )
-                }
-            }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                when (val phase = model.phase) {
-                    EditorModel.Phase.Loading ->
-                        ViewerMessage(
-                            CapIcons.Clock,
-                            stringResource(R.string.remote_edit_loading),
-                        ) {
-                            CircularProgressIndicator(color = CapTheme.colors.viewerFocus)
-                        }
-                    is EditorModel.Phase.Failed ->
-                        ViewerMessage(
-                            icon = CapIcons.Warning,
-                            title = stringResource(R.string.editor_open_failed),
-                            description = phase.message,
-                        ) {
-                            CapPrimaryButton(onClick = { model.load() }) {
-                                Text(stringResource(R.string.home_try_again))
-                            }
-                        }
-                    EditorModel.Phase.Ready ->
-                        EditorContent(
-                            model,
-                            preview,
-                            expanded,
-                            onExpand = { expanded = !expanded },
-                            onRestore = { confirmingRestore = true },
-                        )
-                }
+    CapMediaTheme {
+        Column(Modifier.fillMaxSize().background(CapTheme.colors.canvas).safeDrawingPadding()) {
+            TopBar(model, cancel)
+            when (val phase = model.phase) {
+                is EditorModel.Phase.Failed ->
+                    ViewerMessage(
+                        icon = CapIcons.Warning,
+                        title = stringResource(R.string.editor_open_failed),
+                        description = phase.message,
+                    ) {
+                        CapButton(stringResource(R.string.home_try_again), { model.load() })
+                    }
+                else -> Editor(model, preview, poster, onSheet = { sheet = it })
             }
         }
-        if (confirmingDiscard) {
-            AlertDialog(
-                onDismissRequest = { confirmingDiscard = false },
-                containerColor = CapTheme.colors.tray,
-                title = {
-                    Text(
-                        stringResource(R.string.editor_discard_title),
-                        style = CapType.panelHeading,
-                        color = Color.White,
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            confirmingDiscard = false
-                            onFinished(EditorOutcome.Cancelled)
-                        }
-                    ) {
-                        Text(
-                            stringResource(R.string.editor_discard),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { confirmingDiscard = false }) {
-                        Text(stringResource(R.string.editor_keep_editing))
-                    }
-                },
-            )
+        when (sheet) {
+            EditorSheet.Discard ->
+                Choice(
+                    title = stringResource(R.string.editor_discard_title),
+                    act = stringResource(R.string.editor_discard),
+                    keep = stringResource(R.string.editor_keep_editing),
+                    onAct = { onFinished(EditorOutcome.Cancelled) },
+                    onDismiss = { sheet = null },
+                )
+            EditorSheet.Restore ->
+                Choice(
+                    title = stringResource(R.string.editor_restore_title),
+                    message = stringResource(R.string.editor_restore_message),
+                    act = stringResource(R.string.editor_restore),
+                    keep = stringResource(R.string.action_cancel),
+                    onAct = { model.restoreOriginal() },
+                    onDismiss = { sheet = null },
+                    style = CapButtonStyle.Primary,
+                )
+            EditorSheet.Facts -> Facts(model, { sheet = EditorSheet.Restore }, { sheet = null })
+            null -> Unit
         }
-        if (confirmingRestore) {
-            AlertDialog(
-                onDismissRequest = { confirmingRestore = false },
-                containerColor = CapTheme.colors.tray,
-                title = {
-                    Text(
-                        stringResource(R.string.editor_restore_title),
-                        style = CapType.panelHeading,
-                        color = Color.White,
-                    )
-                },
-                text = { Text(stringResource(R.string.editor_restore_message)) },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            confirmingRestore = false
-                            restoring = true
-                            model.restoreOriginal()
-                        }
-                    ) {
-                        Text(
-                            stringResource(R.string.editor_restore),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { confirmingRestore = false }) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                },
+    }
+}
+
+/** The Cap's own picture, the size the video will be, until its first frame is there. */
+@Composable
+fun EditorPoster(cap: CapSummary) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val width = with(LocalDensity.current) { maxWidth.toPx() }
+        val request =
+            SafeUrl.media(cap.thumbnailUrl, LocalCapEnvironment.current)?.let { url ->
+                RemoteImageRequest(
+                    url,
+                    cap.thumbnailCacheKey
+                        ?: "cap-thumbnail:${cap.id}:${cap.updatedAt.toEpochMilli()}",
+                    thumbnailBucket(width),
+                )
+            }
+        RemoteImage(request, Modifier.fillMaxSize()) {}
+    }
+}
+
+@Composable
+private fun TopBar(model: EditorModel, onCancel: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val roomy = maxWidth >= 380.dp * LocalDensity.current.fontScale
+        val steady = !model.isSaving && !model.isTrimming && !model.isScrubbing
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 4.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CapIconButton(
+                CapIcons.Close,
+                stringResource(R.string.action_cancel),
+                onCancel,
+                enabled = !model.isSaving,
             )
-        }
-        model.errorMessage?.let { message ->
-            AlertDialog(
-                onDismissRequest = { model.errorMessage = null },
-                containerColor = CapTheme.colors.tray,
-                title = {
-                    Text(
-                        stringResource(R.string.editor_save_failed),
-                        style = CapType.panelHeading,
-                        color = Color.White,
-                    )
-                },
-                text = { Text(message, style = CapType.bodyText) },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            model.errorMessage = null
-                            if (restoring) confirmingRestore = true else model.save()
-                        }
-                    ) {
-                        Text(stringResource(R.string.home_try_again))
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { model.errorMessage = null }) {
-                        Text(stringResource(R.string.editor_keep_editing))
-                    }
-                },
+            Text(
+                if (roomy) stringResource(R.string.remote_edit_title) else "",
+                Modifier.weight(1f).padding(horizontal = 4.dp).semantics { heading() },
+                style = CapType.heading,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            CapIconButton(
+                CapIcons.Undo,
+                stringResource(R.string.editor_undo),
+                model::undo,
+                enabled = steady && model.canUndo,
+            )
+            CapIconButton(
+                CapIcons.Redo,
+                stringResource(R.string.editor_redo),
+                model::redo,
+                enabled = steady && model.canRedo,
+            )
+            CapButton(
+                stringResource(R.string.editor_save),
+                { model.save() },
+                Modifier.padding(start = 8.dp),
+                size = CapButtonSize.Medium,
+                enabled =
+                    steady && model.hasChanges && model.problem != EditorModel.Problem.Changed,
+                loading = model.isSaving,
             )
         }
     }
 }
 
-@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun EditorContent(
+private fun Editor(
     model: EditorModel,
-    preview: EditorPreview?,
-    expanded: Boolean,
-    onExpand: () -> Unit,
-    onRestore: () -> Unit,
+    preview: RemotePreview?,
+    poster: @Composable () -> Unit,
+    onSheet: (EditorSheet) -> Unit,
 ) {
-    val view = LocalView.current
-    val clips = model.timeline.clips.size
-    var shownClips by remember { mutableIntStateOf(clips) }
-    LaunchedEffect(clips) {
-        if (clips != shownClips) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-        shownClips = clips
-    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val compact = maxWidth < 360.dp * LocalDensity.current.fontScale
-        val short = !expanded && maxWidth > maxHeight && maxHeight < 440.dp
-        val controlsHeight = maxHeight * 0.75f
+        val sideways = maxWidth > maxHeight && maxHeight < 440.dp
+        val tallest = maxHeight * 0.75f
         val controls: @Composable (Modifier) -> Unit = { modifier ->
-            Column(modifier.verticalScroll(rememberScrollState())) {
-                if (!expanded && compact) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        HistoryTools(model)
-                    }
-                }
-                Transport(model, expanded, onExpand)
-                if (!expanded) {
-                    Column(
-                        Modifier.align(Alignment.CenterHorizontally)
-                            .widthIn(max = 440.dp)
-                            .fillMaxWidth()
-                    ) {
-                        EditorTimeline(
-                            model,
-                            preview?.filmstrip,
-                            preview?.videoAspect ?: (9f / 16f),
-                            Modifier.padding(horizontal = CapTheme.compactMargin),
-                            enabled = !model.isSaving,
-                        )
-                        ClipTools(model, onRestore)
-                    }
-                }
+            Column(
+                modifier.verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Transport(model)
+                CutTimeline(
+                    model,
+                    preview?.film,
+                    preview?.sound,
+                    preview?.opening,
+                    preview?.aspect ?: (16f / 9f),
+                    enabled = !model.isSaving && model.phase == EditorModel.Phase.Ready,
+                    reducedMotion = remember { !ValueAnimator.areAnimatorsEnabled() },
+                )
+                Tools(model)
+                Consequences(model, onSheet)
             }
         }
-        if (short) {
+        if (sideways) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                EditPreview(model, preview, Modifier.weight(1f).fillMaxHeight())
+                Picture(model, preview, poster, Modifier.weight(1f).fillMaxHeight())
                 controls(Modifier.weight(1f))
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                EditPreview(model, preview, Modifier.weight(1f).fillMaxWidth())
-                controls(Modifier.fillMaxWidth().heightIn(max = controlsHeight))
+                Picture(model, preview, poster, Modifier.weight(1f).fillMaxWidth())
+                controls(Modifier.fillMaxWidth().heightIn(max = tallest))
             }
         }
     }
@@ -357,146 +268,387 @@ private fun EditorContent(
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun EditPreview(model: EditorModel, preview: EditorPreview?, modifier: Modifier) {
-    Box(modifier, contentAlignment = Alignment.Center) {
-        if (preview != null) {
-            Box(
-                Modifier.fillMaxSize().clearAndSetSemantics { testTag = "editor-preview" },
-                contentAlignment = Alignment.Center,
-            ) {
-                PlayerSurface(
-                    player = preview.player,
-                    modifier = Modifier.aspectRatio(preview.videoAspect),
-                )
-                if (model.showsSource) {
-                    PlayerSurface(
-                        player = preview.sourcePlayer,
-                        modifier = Modifier.aspectRatio(preview.videoAspect),
-                        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                    )
-                }
+private fun Picture(
+    model: EditorModel,
+    preview: RemotePreview?,
+    poster: @Composable () -> Unit,
+    modifier: Modifier,
+) {
+    Box(
+        modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = !model.previewUnavailable && !model.isSaving,
+                onClick = model::togglePlay,
+            )
+            .clearAndSetSemantics { testTag = "editor-preview" },
+        contentAlignment = Alignment.Center,
+    ) {
+        val still = preview?.still
+        Box(Modifier.aspectRatio(preview?.aspect ?: (16f / 9f))) {
+            preview?.player?.let { PlayerSurface(it, Modifier.fillMaxSize()) }
+            if (still != null) {
+                Image(still, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+            } else if (preview?.opening == null) {
+                poster()
             }
         }
-        if (model.previewUnavailable) {
+    }
+    if (model.previewUnavailable) {
+        Box(modifier, contentAlignment = Alignment.Center) {
             StageNotice(CapIcons.PlayOff, stringResource(R.string.cap_playback_failed))
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Transport(model: EditorModel, expanded: Boolean, onExpand: () -> Unit) {
-    val length = CapFormat.timestamp(model.displayedTimeline.outputDuration)
-    val lengthLabel = stringResource(R.string.editor_length_label, length)
+private fun Transport(model: EditorModel) {
+    val steady = !model.isSaving && !model.isTrimming && model.phase == EditorModel.Phase.Ready
+    val end = model.displayedTimeline.outputDuration
+    val lengthLabel = stringResource(R.string.editor_length_label, CapFormat.timestamp(end))
+    val haptics = rememberCapHaptics()
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin, vertical = 10.dp),
+        Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        CapIconButton(
-            if (model.isPlaying) CapIcons.Pause else CapIcons.Play,
-            stringResource(if (model.isPlaying) R.string.player_pause else R.string.player_play),
-            onClick = model::togglePlay,
-            enabled = !model.previewUnavailable && !model.isSaving && !model.isTrimming,
-            modifier = Modifier.clip(CircleShape).background(Color.White),
-            tint = CapTheme.colors.viewer,
+        Text(
+            capTime(CapFormat.timestamp(model.outputTime.coerceIn(0.0, end))),
+            Modifier.weight(1f),
+            style = CapType.clock,
         )
-        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                CapFormat.timestamp(model.outputTime),
-                style = CapType.mediaTime,
-                color = Color.White,
-                modifier = Modifier.align(Alignment.CenterVertically),
-            )
-            Text(
-                "/ $length",
-                color = Color.White.copy(alpha = 0.76f),
-                style = CapType.bodyText.monospacedDigit(),
-                modifier =
-                    Modifier.align(Alignment.CenterVertically).clearAndSetSemantics {
-                        contentDescription = lengthLabel
-                    },
+        for (forward in listOf(false, true)) {
+            if (forward) {
+                CapIconButton(
+                    if (model.isPlaying) CapIcons.Pause else CapIcons.Play,
+                    stringResource(
+                        if (model.isPlaying) R.string.player_pause else R.string.player_play
+                    ),
+                    model::togglePlay,
+                    Modifier.size(56.dp).background(CapTheme.colors.quietFill, CircleShape),
+                    enabled = steady && !model.previewUnavailable,
+                )
+            }
+            CapIconButton(
+                if (forward) CapIcons.ChevronRight else CapIcons.ChevronLeft,
+                stringResource(
+                    if (forward) R.string.remote_edit_next else R.string.remote_edit_previous
+                ),
+                {
+                    haptics.detent()
+                    model.edge(forward)?.let(model::seek)
+                },
+                enabled = steady && model.edge(forward) != null,
             )
         }
-        CapIconButton(
-            if (expanded) CapIcons.Close else CapIcons.Fullscreen,
-            stringResource(
-                if (expanded) R.string.player_close_fullscreen else R.string.player_fullscreen
-            ),
-            onClick = onExpand,
-            enabled = expanded || !model.previewUnavailable,
-            tint = Color.White,
+        Text(
+            capTime(CapFormat.timestamp(end)),
+            Modifier.weight(1f).clearAndSetSemantics { contentDescription = lengthLabel },
+            style = CapType.clock,
+            color = CapTheme.colors.onCanvasSecondary,
+            textAlign = TextAlign.End,
         )
     }
 }
 
-@Composable
-private fun HistoryTools(model: EditorModel) {
-    val enabled = !model.isSaving && !model.isTrimming && !model.isScrubbing
-    CapIconButton(
-        CapIcons.Undo,
-        stringResource(R.string.editor_undo),
-        model::undo,
-        enabled = enabled && model.canUndo,
-        tint = Color.White,
-    )
-    CapIconButton(
-        CapIcons.Redo,
-        stringResource(R.string.editor_redo),
-        model::redo,
-        enabled = enabled && model.canRedo,
-        tint = Color.White,
-    )
+private enum class ToolSet {
+    Playhead,
+    Part,
+    Cut,
 }
 
+/** What can be done where the hand is, or to the one thing that is picked out. */
 @Composable
-private fun ClipTools(model: EditorModel, onRestore: () -> Unit) {
-    val enabled = !model.isSaving && !model.isScrubbing && !model.isTrimming
-    Row(Modifier.fillMaxWidth().background(CapTheme.colors.tray).padding(vertical = 6.dp)) {
-        ToolButton(
-            R.string.editor_split,
-            CapIcons.Cut,
-            enabled && model.canSplit,
-            model::split,
-        )
-        ToolButton(
-            R.string.editor_delete,
-            CapIcons.Delete,
-            enabled && model.canDelete,
-            model::deleteSelected,
-        )
-        if (model.state.hasEdits) {
-            ToolButton(R.string.editor_restore, CapIcons.History, enabled, onRestore)
+private fun Tools(model: EditorModel) {
+    val steady = !model.isSaving && !model.isTrimming && model.phase == EditorModel.Phase.Ready
+    val tools =
+        when (model.selection) {
+            is EditorModel.Selection.Part -> ToolSet.Part
+            is EditorModel.Selection.Cut -> ToolSet.Cut
+            null -> ToolSet.Playhead
+        }
+    val haptics = rememberCapHaptics()
+    fun acting(act: () -> Unit) = {
+        haptics.confirm()
+        act()
+    }
+    AnimatedContent(
+        tools,
+        Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+        transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
+        label = "tools",
+    ) { shown ->
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            when (shown) {
+                ToolSet.Playhead -> {
+                    Tool(
+                        stringResource(R.string.remote_edit_start_here),
+                        CapIcons.CutStart,
+                        steady && model.canStartHere,
+                        acting(model::startHere),
+                    )
+                    Tool(
+                        stringResource(R.string.editor_split),
+                        CapIcons.Split,
+                        steady && model.canSplit,
+                        acting(model::split),
+                    )
+                    Tool(
+                        stringResource(R.string.remote_edit_end_here),
+                        CapIcons.CutEnd,
+                        steady && model.canEndHere,
+                        acting(model::endHere),
+                    )
+                }
+                ToolSet.Part -> {
+                    Tool(
+                        stringResource(R.string.remote_edit_remove),
+                        CapIcons.Delete,
+                        steady && model.canRemove,
+                        acting(model::removeSelected),
+                    )
+                    Tool(
+                        stringResource(R.string.editor_split),
+                        CapIcons.Split,
+                        steady && model.canSplit,
+                        acting(model::split),
+                    )
+                    Tool(
+                        stringResource(R.string.action_done),
+                        CapIcons.Check,
+                        steady,
+                    ) {
+                        model.select(null as Int?)
+                    }
+                }
+                ToolSet.Cut -> {
+                    Tool(
+                        stringResource(R.string.remote_edit_bring_back),
+                        CapIcons.Undo,
+                        steady,
+                        acting(model::bringBack),
+                    )
+                    Tool(stringResource(R.string.action_done), CapIcons.Check, steady) {
+                        model.select(null as Int?)
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun RowScope.ToolButton(
-    @StringRes label: Int,
+private fun RowScope.Tool(
+    label: String,
     @DrawableRes icon: Int,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val description = stringResource(label)
+    val colors = CapTheme.colors
+    val ink = if (enabled) colors.onCanvas else colors.onCanvasSecondary.copy(alpha = 0.55f)
     Column(
         Modifier.weight(1f)
-            .heightIn(min = 64.dp)
-            .alpha(if (enabled) 1f else 0.45f)
-            .clip(RoundedCornerShape(12.dp))
+            .widthIn(max = 160.dp)
+            .heightIn(min = 60.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description }
             .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
-        Icon(painterResource(icon), null, tint = Color.White, modifier = Modifier.size(22.dp))
-        Text(
-            description,
-            style = CapType.secondary,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.clearAndSetSemantics {},
+        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = ink)
+        Text(label, style = CapType.secondary, color = ink, textAlign = TextAlign.Center)
+    }
+}
+
+/** One line that always says what saving will do, or why it didn't. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Consequences(model: EditorModel, onSheet: (EditorSheet) -> Unit) {
+    val problem = model.problem
+    Box(
+        Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(horizontal = CapTheme.compactMargin),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            problem != null -> ProblemLine(model, problem)
+            !model.hasChanges ->
+                FlowRow(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(
+                            when {
+                                model.timeline.clips.size < 2 -> R.string.remote_edit_hint
+                                model.selection == null -> R.string.remote_edit_hint_split
+                                else -> R.string.remote_edit_hint_part
+                            }
+                        ),
+                        style = CapType.secondary,
+                        color = CapTheme.colors.onCanvasSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (model.state.hasEdits) {
+                        CapButton(
+                            stringResource(R.string.editor_restore),
+                            { onSheet(EditorSheet.Restore) },
+                            style = CapButtonStyle.Plain,
+                            size = CapButtonSize.Medium,
+                            enabled = !model.isSaving,
+                        )
+                    }
+                }
+            else ->
+                CapButton(
+                    { onSheet(EditorSheet.Facts) },
+                    style = CapButtonStyle.Plain,
+                    size = CapButtonSize.Medium,
+                    enabled = !model.isSaving,
+                ) {
+                    val removed =
+                        model.displayedTimeline.sourceDuration -
+                            model.displayedTimeline.outputDuration
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            stringResource(R.string.remote_edit_shorter, length(removed)) +
+                                " · " +
+                                stringResource(R.string.remote_edit_same_link),
+                            textAlign = TextAlign.Center,
+                        )
+                        AnimatedVisibility(model.lostMoments > 0) {
+                            Text(
+                                pluralStringResource(
+                                    R.plurals.remote_edit_lost,
+                                    model.lostMoments.coerceAtLeast(1),
+                                    model.lostMoments.coerceAtLeast(1),
+                                ),
+                                style = CapType.secondary,
+                                color = CapTheme.colors.onCanvasSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    Icon(painterResource(CapIcons.Info), null, Modifier.size(18.dp))
+                }
+        }
+    }
+}
+
+@Composable
+private fun ProblemLine(model: EditorModel, problem: EditorModel.Problem) {
+    Row(
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painterResource(
+                if (problem == EditorModel.Problem.Offline) CapIcons.Offline else CapIcons.Warning
+            ),
+            null,
+            Modifier.size(20.dp),
+            tint = CapTheme.colors.warning,
         )
+        Text(
+            stringResource(problem.message),
+            Modifier.weight(1f, fill = false),
+            style = CapType.secondary,
+        )
+        if (problem == EditorModel.Problem.Changed) {
+            CapButton(
+                stringResource(R.string.remote_edit_start_over),
+                { model.startOver() },
+                style = CapButtonStyle.Quiet,
+                size = CapButtonSize.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Choice(
+    title: String,
+    act: String,
+    keep: String,
+    onAct: () -> Unit,
+    onDismiss: () -> Unit,
+    message: String? = null,
+    style: CapButtonStyle = CapButtonStyle.Destructive,
+) {
+    CapSheet(onDismiss, title = title, closeLabel = null) {
+        if (message != null) {
+            Text(message, style = CapType.bodyText, color = CapTheme.colors.onCanvasSecondary)
+        }
+        CapButton(
+            act,
+            { close(onAct) },
+            Modifier.fillMaxWidth().padding(top = 16.dp),
+            style = style,
+        )
+        CapButton(
+            keep,
+            { close() },
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            style = CapButtonStyle.Plain,
+        )
+    }
+}
+
+@Composable
+private fun Facts(model: EditorModel, onRestore: () -> Unit, onDismiss: () -> Unit) {
+    CapSheet(onDismiss, title = stringResource(R.string.remote_edit_facts)) {
+        Fact(
+            CapIcons.Link,
+            stringResource(R.string.remote_edit_fact_link),
+            stringResource(R.string.remote_edit_fact_link_body),
+        )
+        Fact(
+            CapIcons.Clock,
+            stringResource(R.string.remote_edit_fact_wait),
+            stringResource(R.string.remote_edit_fact_wait_body),
+        )
+        val lost = model.lostMoments
+        Fact(
+            CapIcons.Comment,
+            if (lost == 0) stringResource(R.string.remote_edit_fact_comments)
+            else pluralStringResource(R.plurals.remote_edit_lost, lost, lost),
+            stringResource(R.string.remote_edit_fact_comments_body),
+        )
+        Fact(
+            CapIcons.Transcript,
+            stringResource(R.string.remote_edit_fact_words),
+            stringResource(R.string.remote_edit_fact_words_body),
+        )
+        Fact(
+            CapIcons.History,
+            stringResource(R.string.remote_edit_fact_original),
+            stringResource(R.string.remote_edit_fact_original_body),
+        )
+        if (model.state.hasEdits) {
+            CapButton(
+                stringResource(R.string.editor_restore),
+                { close(onRestore) },
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                style = CapButtonStyle.Plain,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.Fact(@DrawableRes icon: Int, title: String, body: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp).semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = CapTheme.colors.link)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = CapType.rowTitle)
+            Text(body, style = CapType.secondary, color = CapTheme.colors.onCanvasSecondary)
+        }
     }
 }

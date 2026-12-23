@@ -146,52 +146,162 @@ class LibraryModelTest {
         assertTrue(model.folders.isEmpty())
     }
 
-    @Test
-    fun sortsOnlyWhenTheWholeCollectionIsLoaded() = runBlocking {
-        val model = model {
-            if (listRequests() == 1) {
-                json(
-                    Samples.page(
-                        listOf(
-                            Samples.cap("z"),
-                            Samples.cap("a"),
-                            Samples.cap("m"),
-                        ),
-                        hasMore = true,
-                    )
-                )
-            } else {
-                page("z", "a", "m")
-            }
-        }
-        model.loadIfNeeded().join()
-
-        assertEquals(listOf(LibrarySort.NEWEST), model.availableSorts)
-        assertEquals(false, model.selectSort(LibrarySort.NAME))
-
-        model.loadMoreIfNeeded(model.caps.last())?.join()
-        assertEquals(LibrarySort.entries, model.availableSorts)
-        assertEquals(true, model.selectSort(LibrarySort.NAME))
-        assertEquals(listOf("a", "m", "z"), model.ids)
+    private fun threePages(request: RecordedRequest): Reply {
+        val number = pageNumber(request)
+        return pageOf(
+            (number - 1) * 30 + 1..minOf(number * 30, 75),
+            page = number,
+            total = 75,
+            hasMore = number < 3,
+        )
     }
 
     @Test
-    fun refreshingAnIncompleteCollectionReturnsToNewestOrder() = runBlocking {
+    fun sortingLoadsTheRestOfTheCollectionFirst() = runBlocking {
+        val model = model(handler = ::threePages)
+        model.loadIfNeeded().join()
+
+        checkNotNull(model.selectSort(LibrarySort.NAME)).join()
+
+        assertEquals(listOf(1, 2, 3), checkNotNull(server).requests.map(::pageNumber))
+        assertEquals(ids(1..75).sorted(), model.ids)
+        assertEquals(LibrarySort.NAME, model.sort)
+        assertNull(model.sorting)
+    }
+
+    @Test
+    fun aSortThatCannotLoadTheRestSaysSoAndKeepsTheOrder() = runBlocking {
         val model = model { request ->
-            if (pageNumber(request) == 1) {
-                pageOf(1..30, page = 1, total = 45, hasMore = true)
+            if (pageNumber(request) < 3) threePages(request) else json("{}", status = 500)
+        }
+        model.loadIfNeeded().join()
+
+        checkNotNull(model.selectSort(LibrarySort.NAME)).join()
+
+        assertEquals(LibrarySort.NEWEST, model.sort)
+        assertNull(model.sorting)
+        assertEquals(CapApiError.Server(500).description, toasts.current.value?.message)
+    }
+
+    @Test
+    fun aCollectionTooLargeToLoadAtOnceOnlyOffersNewestFirst() = runBlocking {
+        val model = model { pageOf(1..30, page = 1, total = 601, hasMore = true) }
+        model.loadIfNeeded().join()
+
+        assertEquals(listOf(LibrarySort.NEWEST), model.availableSorts)
+        assertNull(model.selectSort(LibrarySort.NAME))
+    }
+
+    @Test
+    fun refreshingKeepsEveryLoadedCapAndTheirOrder() = runBlocking {
+        val model = model(handler = ::threePages)
+        model.loadIfNeeded().join()
+        checkNotNull(model.selectSort(LibrarySort.OLDEST)).join()
+        val before = model.ids
+
+        model.refresh().join()
+
+        assertEquals(LibrarySort.OLDEST, model.sort)
+        assertEquals(before, model.ids)
+        assertEquals(listOf(1, 2, 3, 1, 2, 3), checkNotNull(server).requests.map(::pageNumber))
+    }
+
+    @Test
+    fun comingBackKeepsThePagesBelowTheFirstOne() = runBlocking {
+        var added = false
+        val model = model { request ->
+            if (added && pageNumber(request) == 1) {
+                pageOf(1..29, page = 1, total = 76, hasMore = true, extra = listOf("new"))
             } else {
-                pageOf(31..45, page = 2, total = 45, hasMore = false)
+                threePages(request)
             }
         }
         model.loadIfNeeded().join()
         checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
-        assertEquals(true, model.selectSort(LibrarySort.OLDEST))
+        added = true
+        clock.advance(LibraryModel.REFRESH_AFTER)
 
-        model.refresh().join()
+        model.loadIfNeeded().join()
 
-        assertEquals(LibrarySort.NEWEST, model.sort)
-        assertEquals(ids(1..30), model.ids)
+        assertEquals(listOf("new") + ids(1..60), model.ids.sortedBy { it != "new" })
+        assertEquals(76, model.total)
+        assertTrue(model.hasMore)
+        assertEquals(listOf(1, 2, 1), checkNotNull(server).requests.map(::pageNumber))
+    }
+
+    @Test
+    fun comingBackAfterACapWasDeletedElsewhereLoadsTheSamePagesAgain() = runBlocking {
+        var deleted = false
+        val model = model { request ->
+            when {
+                !deleted -> threePages(request)
+                pageNumber(request) == 1 -> pageOf(2..31, page = 1, total = 74, hasMore = true)
+                else -> pageOf(32..61, page = 2, total = 74, hasMore = true)
+            }
+        }
+        model.loadIfNeeded().join()
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+        deleted = true
+        clock.advance(LibraryModel.REFRESH_AFTER)
+
+        model.loadIfNeeded().join()
+
+        assertEquals(ids(2..61), model.ids)
+        assertEquals(listOf(1, 2, 1, 2), checkNotNull(server).requests.map(::pageNumber))
+    }
+
+    @Test
+    fun afterACapIsDeletedTheNextPageDoesNotSkipOne() = runBlocking {
+        var deleted = false
+        val model = model { request ->
+            if (deleted) pageOf(2..31, page = 1, total = 44, hasMore = true)
+            else pageOf(1..30, page = 1, total = 45, hasMore = true)
+        }
+        model.loadIfNeeded().join()
+        model.remove("c1")
+        deleted = true
+
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+
+        assertEquals(ids(2..31), model.ids)
+        assertTrue(model.hasMore)
+    }
+
+    @Test
+    fun aPrefetchedFolderIsQuietAndReadyToOpen() = runBlocking {
+        val key = root.copy(folderId = "folder_launch")
+        val model = model(key) { processingPage("a", "b") }
+
+        checkNotNull(model.prefetch(expected = 2)).join()
+
+        assertEquals(listOf("a", "b"), model.ids)
+        assertFalse(model.isPolling)
+        assertNull(model.prefetch(expected = 2))
+        model.loadIfNeeded().join()
+        assertEquals(1, listRequests())
+        assertTrue(model.isPolling)
+    }
+
+    @Test
+    fun aPrefetchTrustsASavedPageOfTheSameSize() = runBlocking {
+        val key = root.copy(folderId = "folder_launch")
+        remember("a", "b", key = key)
+        val model = model(key) { page("fresh") }
+
+        checkNotNull(model.prefetch(expected = 2)).join()
+
+        assertEquals(listOf("a", "b"), model.ids)
+        assertEquals(0, listRequests())
+    }
+
+    @Test
+    fun aPrefetchThatFailsSaysNothing() = runBlocking {
+        val model = model(root.copy(folderId = "folder_launch")) { json("{}", status = 500) }
+
+        checkNotNull(model.prefetch(expected = 2)).join()
+
+        assertEquals(Status.Idle, model.status)
+        assertNull(toasts.current.value)
     }
 
     @Test
@@ -431,7 +541,7 @@ class LibraryModelTest {
         request.path.substringAfter("page=").substringBefore('&').toInt()
 
     @Test
-    fun reachingTheLastSixCapsLoadsTheNextPage() = runBlocking {
+    fun theNextPageLoadsWellBeforeTheEnd() = runBlocking {
         val model = model { request ->
             if (pageNumber(request) == 1) {
                 pageOf(1..30, page = 1, total = 45, hasMore = true)
@@ -442,10 +552,10 @@ class LibraryModelTest {
         model.loadIfNeeded().join()
         assertTrue(model.hasMore)
 
-        assertNull(model.loadMoreIfNeeded(model.caps[23]))
+        assertNull(model.loadMoreIfNeeded(model.caps[11]))
         assertEquals(1, listRequests())
 
-        checkNotNull(model.loadMoreIfNeeded(model.caps[24])).join()
+        checkNotNull(model.loadMoreIfNeeded(model.caps[12])).join()
 
         assertEquals("/api/mobile/caps?page=2&limit=30", checkNotNull(server).requests.last().path)
         assertEquals(ids(1..45), model.ids)
@@ -508,23 +618,20 @@ class LibraryModelTest {
     }
 
     @Test
-    fun aRefreshStartsThePagingAgain() = runBlocking {
+    fun aRefreshLoadsThePagesThatWereLoadedAndPagingGoesOn() = runBlocking {
         val model = model { request ->
-            if (pageNumber(request) == 1) {
-                pageOf(1..30, page = 1, total = 90, hasMore = true)
-            } else {
-                pageOf(31..60, page = 2, total = 90, hasMore = true)
-            }
+            val number = pageNumber(request)
+            pageOf((number - 1) * 30 + 1..number * 30, number, total = 90, hasMore = number < 3)
         }
         model.loadIfNeeded().join()
         checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
 
         model.refresh().join()
-        assertEquals(ids(1..30), model.ids)
+        assertEquals(ids(1..60), model.ids)
         checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
 
-        assertEquals(listOf(1, 2, 1, 2), checkNotNull(server).requests.map(::pageNumber))
-        assertEquals(ids(1..60), model.ids)
+        assertEquals(listOf(1, 2, 1, 2, 3), checkNotNull(server).requests.map(::pageNumber))
+        assertEquals(ids(1..90), model.ids)
     }
 
     @Test

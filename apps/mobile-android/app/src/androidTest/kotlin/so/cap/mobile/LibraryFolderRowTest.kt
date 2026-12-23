@@ -42,13 +42,11 @@ class LibraryFolderRowTest {
     fun theRoundedFolderShowsItsKeyboardOutlineButNotOnPress() {
         lateinit var inputMode: InputModeManager
         var canvas = 0
-        var panel = 0
         var focus = 0
         compose.setContent {
             inputMode = LocalInputModeManager.current
             CapTheme(darkTheme = true) {
                 canvas = CapTheme.colors.canvas.toArgb()
-                panel = CapTheme.colors.panel.toArgb()
                 focus = CapTheme.colors.focus.toArgb()
                 Column {
                     Box(
@@ -89,7 +87,7 @@ class LibraryFolderRowTest {
                 canvas,
                 image.getPixel(left + cornerInset, top + cornerInset),
             )
-            assertEquals("Panel", panel, image.getPixel(centreX, top + 1))
+            assertEquals("No card behind the row", canvas, image.getPixel(centreX, top + 1))
         }
 
         row.assertIsNotFocused()

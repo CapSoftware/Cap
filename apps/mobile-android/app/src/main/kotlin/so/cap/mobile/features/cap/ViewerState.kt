@@ -44,8 +44,6 @@ internal class ViewerState(private val scope: CoroutineScope) {
 
     var controlsAlpha by mutableFloatStateOf(0f)
 
-    var feedAtTop by mutableStateOf(true)
-
     val isOpen: Boolean by derivedStateOf { shrunk == 0f }
     val isStrip: Boolean by derivedStateOf { shrunk > 0.5f }
     val showsStrip: Boolean by derivedStateOf { shrunk > 0f && !isFull }
@@ -76,6 +74,12 @@ internal class ViewerState(private val scope: CoroutineScope) {
                 else -> 0f
             }
         settle(target, velocity)
+    }
+
+    /** A screen reader or a mouse wheel scrolls like a finger but never lets go with a fling. */
+    fun rest(moved: Boolean) {
+        if (shrunk <= 0f || shrunk >= 1f || shrinking?.isActive == true) return
+        if (moved) shrink() else release(0f)
     }
 
     private fun settle(target: Float, velocity: Float = 0f) {

@@ -28,12 +28,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.semantics
@@ -61,6 +61,7 @@ import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.Phase
+import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.ScreenshotProjects
@@ -139,6 +140,8 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var pictureInPicture: PictureInPicture
 
+    internal val launchMark = LaunchMark()
+
     private var browserClosed = false
 
     private val authTab =
@@ -157,7 +160,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val launchMark = LaunchMark()
         if (savedInstanceState == null) launchMark.attach(this)
         followAppearance()
         val pictureInPicture = PictureInPicture(this)
@@ -209,6 +211,7 @@ class MainActivity : ComponentActivity() {
                             services.screenshotProjects,
                             services.media,
                             services.speechModels,
+                            services.storage,
                             services.settings,
                             services.firstRun,
                             ::signInWith,
@@ -324,7 +327,8 @@ internal fun SystemBarIcons(
 ) {
     val window = LocalActivity.current?.window ?: return
     val canvas = CapTheme.colors.canvas.toArgb()
-    SideEffect {
+    val configuration = LocalConfiguration.current
+    LaunchedEffect(window, configuration, darkStatusBar, darkNavigationBar) {
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         insets.isAppearanceLightStatusBars = !darkStatusBar
         insets.isAppearanceLightNavigationBars = !darkNavigationBar
@@ -370,6 +374,7 @@ private fun Root(
     screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     speechModels: SpeechModels,
+    storage: PhoneStorage,
     settings: so.cap.mobile.app.SettingsPreferences,
     firstRun: so.cap.mobile.app.FirstRunPreferences,
     onProvider: (String) -> Unit,
@@ -413,6 +418,7 @@ private fun Root(
                                 screenshotProjects = screenshotProjects,
                                 mediaClient = mediaClient,
                                 speechModels = speechModels,
+                                storage = storage,
                             )
                         }
                     }

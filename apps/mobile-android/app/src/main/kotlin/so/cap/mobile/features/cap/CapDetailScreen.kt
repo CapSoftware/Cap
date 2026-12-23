@@ -298,24 +298,27 @@ private fun Talk(
 }
 
 /**
- * The list is as tall as it needs to be under the strip. A finger shrinks the video before the list
- * moves, but a screen reader, a key or a jump to a comment moves the list alone.
+ * A finger shrinks the video before the list moves, but a screen reader, a key or a jump to a
+ * comment can move the list alone.
  */
 @Composable
 private fun ScrolledEffect(list: LazyListState, viewer: ViewerState) {
     LaunchedEffect(list, viewer) {
         var before = Long.MAX_VALUE
-        snapshotFlow {
-            (list.firstVisibleItemIndex.toLong() shl Int.SIZE_BITS) +
-                list.firstVisibleItemScrollOffset
-        }
+        snapshotFlow { list.place }
             .collect { now ->
-                viewer.feedAtTop = now == 0L
                 if (now > before && viewer.isOpen) viewer.shrink()
                 before = now
             }
     }
+    LaunchedEffect(list, viewer) {
+        snapshotFlow { list.isScrollInProgress }
+            .collect { scrolling -> if (!scrolling) viewer.rest(moved = list.place > 0) }
+    }
 }
+
+private val LazyListState.place: Long
+    get() = (firstVisibleItemIndex.toLong() shl Int.SIZE_BITS) + firstVisibleItemScrollOffset
 
 @Composable
 private fun ViewerStrip(

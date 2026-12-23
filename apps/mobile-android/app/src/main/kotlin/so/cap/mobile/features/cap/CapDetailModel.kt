@@ -54,6 +54,7 @@ import so.cap.kit.TimelineMarker
 import so.cap.kit.TranscriptCue
 import so.cap.kit.TranscriptText
 import so.cap.kit.TranscriptionStatus
+import so.cap.kit.UploadProgress
 import so.cap.kit.WebVtt
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
@@ -275,6 +276,12 @@ class CapDetailModel(
         val current = detail ?: return
         edits.recordCapEdit()
         content = Content.Loaded(current.copy(cap = change(current.cap)))
+    }
+
+    /** An edit being saved from this phone, which the page doesn't have to ask the server about. */
+    internal fun showProgress(upload: UploadProgress) {
+        val current = detail ?: return
+        content = Content.Loaded(current.copy(cap = current.cap.copy(upload = upload)))
     }
 
     val isOwner: Boolean
