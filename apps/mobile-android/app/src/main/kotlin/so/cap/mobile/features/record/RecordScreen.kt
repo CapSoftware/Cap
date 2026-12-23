@@ -256,6 +256,7 @@ internal fun RecordScreen(
         if (captureMode != CaptureMode.STUDIO) return@LaunchedEffect
         lastProject = withContext(Dispatchers.IO) { studioProjects.all().firstOrNull()?.id }
     }
+    val lastScreenshot = rememberLastScreenshot(screenshotProjects)
     val model =
         remember(defaults, selection) {
             RecordModel(
@@ -801,6 +802,7 @@ internal fun RecordScreen(
                 screenshot =
                     ScreenshotControls(
                         busy = importing || screenshot != ScreenshotState.Idle,
+                        last = lastScreenshot,
                         wholePage = wholePage,
                         onWholePage = { wholePage = it },
                         onCapture = { screenshotConsent.launch(Unit) },
@@ -811,6 +813,7 @@ internal fun RecordScreen(
                                 )
                             )
                         },
+                        onResume = onOpenScreenshot,
                     ),
                 overlay =
                     OverlayControls(
