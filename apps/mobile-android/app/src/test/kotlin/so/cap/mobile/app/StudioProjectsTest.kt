@@ -124,7 +124,7 @@ class StudioProjectsTest {
                 while (!deleted.get()) {
                     try {
                         projects.saveSpeech(id, analysis)
-                        projects.markTranscribing(id)
+                        projects.markTranscribing(id, from = 0.0)
                     } catch (_: IOException) {
                         break
                     }
