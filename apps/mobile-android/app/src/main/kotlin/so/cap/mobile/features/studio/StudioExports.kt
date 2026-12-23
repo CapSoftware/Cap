@@ -23,6 +23,7 @@ import so.cap.kit.CaptionTrack
 import so.cap.kit.RemainingTime
 import so.cap.kit.SocialAspect
 import so.cap.kit.StudioProject
+import so.cap.kit.fixedWith
 import so.cap.mobile.R
 import so.cap.mobile.app.Notifications
 import so.cap.mobile.app.StudioProjects
@@ -196,7 +197,7 @@ class StudioExports(
             .takeIf { it.captions.enabled }
             ?.let { projects.speech(it.id)?.transcript?.words }
             ?.takeIf { it.isNotEmpty() }
-            ?.let { CaptionTrack(it, project.timeline) }
+            ?.let { CaptionTrack(it.fixedWith(project.wordFixes), project.timeline) }
 
     /** While its editor is on screen an export needs no notification when it ends. */
     fun watch(id: String) {
