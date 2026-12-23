@@ -2611,6 +2611,8 @@ pub enum TimelineFrameMapping<'a> {
 #[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece_text: Option<String>,
     pub start: f64,
     pub end: f64,
     pub text: String,

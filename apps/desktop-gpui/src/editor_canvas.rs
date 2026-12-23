@@ -2906,6 +2906,7 @@ mod tests {
             .caption_segments
             .push(cap_project::CaptionTrackSegment {
                 id: "a".into(),
+                piece_text: None,
                 start: 0.,
                 end: 2.,
                 text: "Hi".into(),
@@ -2956,6 +2957,7 @@ mod tests {
         project.timeline.as_mut().unwrap().caption_segments.push(
             cap_project::CaptionTrackSegment {
                 id: "a".into(),
+                piece_text: None,
                 start: 0.,
                 end: 2.,
                 text: "Hi".into(),

@@ -477,6 +477,50 @@ fn map_captions_to_edited_timeline(
     result
 }
 
+/// `syncCaptionWordsWithText` (`captions.ts:593-632`): keep word timings when
+/// only spellings changed, otherwise spread the tokens evenly.
+pub fn sync_caption_words_with_text(
+    text: &str,
+    existing: &[CaptionWord],
+    start: f64,
+    end: f64,
+) -> Vec<CaptionWord> {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    if existing.len() == tokens.len() {
+        return existing
+            .iter()
+            .zip(&tokens)
+            .map(|(word, token)| CaptionWord {
+                text: (*token).to_string(),
+                start: word.start,
+                end: word.end,
+            })
+            .collect();
+    }
+    let duration = (end - start).max(0.);
+    let step = duration / tokens.len() as f64;
+    tokens
+        .iter()
+        .enumerate()
+        .map(|(index, token)| {
+            let word_start = start + step * index as f64;
+            let word_end = if index == tokens.len() - 1 {
+                end
+            } else {
+                start + step * (index + 1) as f64
+            };
+            CaptionWord {
+                text: (*token).to_string(),
+                start: word_start as f32,
+                end: word_end as f32,
+            }
+        })
+        .collect()
+}
+
 pub fn derive_caption_track_segments(
     source_segments: &[CaptionSegment],
     timeline: &TimelineConfiguration,
@@ -505,16 +549,28 @@ pub fn derive_caption_track_segments(
 
     let mut mapped =
         map_captions_to_edited_timeline(source_segments, timeline, recording_durations);
+    let edits: HashMap<_, _> = timeline
+        .caption_segments
+        .iter()
+        .filter_map(|track| Some((track.id.as_str(), track.piece_text.as_ref()?)))
+        .collect();
     mapped.sort_by(|a, b| a.start.total_cmp(&b.start));
 
     mapped
         .into_iter()
-        .map(|segment| {
+        .map(|mut segment| {
+            let piece_text = edits.get(segment.id.as_str()).copied().cloned();
+            if let Some(text) = &piece_text {
+                segment.words =
+                    sync_caption_words_with_text(text, &segment.words, segment.start, segment.end);
+                segment.text.clone_from(text);
+            }
             let overrides = overrides_by_source_id
                 .as_ref()
                 .and_then(|by_id| by_id.get(source_caption_id(&segment.id)));
             CaptionTrackSegment {
                 id: segment.id,
+                piece_text,
                 start: segment.start,
                 end: segment.end,
                 text: segment.text,

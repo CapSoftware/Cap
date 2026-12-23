@@ -3198,49 +3198,7 @@ fn map_edited_time_to_piece(
     best.map(|(_, hit)| hit)
 }
 
-/// `syncCaptionWordsWithText` (`captions.ts:593-632`): keep word timings when
-/// only spellings changed, otherwise spread the tokens evenly.
-pub fn sync_caption_words_with_text(
-    text: &str,
-    existing: &[CaptionWord],
-    start: f64,
-    end: f64,
-) -> Vec<CaptionWord> {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    if tokens.is_empty() {
-        return Vec::new();
-    }
-    if existing.len() == tokens.len() {
-        return existing
-            .iter()
-            .zip(&tokens)
-            .map(|(word, token)| CaptionWord {
-                text: (*token).to_string(),
-                start: word.start,
-                end: word.end,
-            })
-            .collect();
-    }
-    let duration = (end - start).max(0.);
-    let step = duration / tokens.len() as f64;
-    tokens
-        .iter()
-        .enumerate()
-        .map(|(index, token)| {
-            let word_start = start + step * index as f64;
-            let word_end = if index == tokens.len() - 1 {
-                end
-            } else {
-                start + step * (index + 1) as f64
-            };
-            CaptionWord {
-                text: (*token).to_string(),
-                start: word_start as f32,
-                end: word_end as f32,
-            }
-        })
-        .collect()
-}
+pub use cap_project::sync_caption_words_with_text;
 
 /// `effective_to_output` / `effective_to_output_end` in caption projection:
 /// where gapless time `effective` lands in output time once fullscreen text
@@ -3342,69 +3300,6 @@ pub fn tied_caption_window(
     caption_piece(timeline, recording_durations, caption, &item.id).map(|(window, _)| window)
 }
 
-fn replace_piece_text(source: &mut CaptionSegment, mapping: &SourceToEditedMapping, text: &str) {
-    let first = f32_at_or_after(mapping.source_start);
-    let last = f32_at_or_before(mapping.source_end);
-    let mut visible = Vec::new();
-    let mut indices = Vec::new();
-    for (index, word) in source.words.iter().enumerate() {
-        let start = first.max(word.start);
-        let end = last
-            .min(word.end)
-            .min(word.start + MAX_CAPTION_WORD_DURATION);
-        if start < end {
-            indices.push(index);
-            visible.push(CaptionWord {
-                text: word.text.clone(),
-                start,
-                end,
-            });
-        }
-    }
-    let Some(&first_index) = indices.first() else {
-        return;
-    };
-    let start = visible
-        .iter()
-        .map(|word| word.start)
-        .fold(f32::INFINITY, f32::min);
-    let end = visible
-        .iter()
-        .map(|word| word.end)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let replacements =
-        sync_caption_words_with_text(text, &visible, f64::from(start), f64::from(end));
-    let same_count = replacements.len() == indices.len();
-    for (position, index) in indices.into_iter().enumerate().rev() {
-        let word = &source.words[index];
-        if same_count && replacements[position].text == word.text {
-            continue;
-        }
-        let mut pieces = Vec::new();
-        if f64::from(word.start) < mapping.source_start {
-            pieces.push(CaptionWord {
-                end: f32_at_or_before(mapping.source_start),
-                ..word.clone()
-            });
-        }
-        if same_count {
-            pieces.push(replacements[position].clone());
-        } else if index == first_index {
-            pieces.extend_from_slice(&replacements);
-        }
-        let end = word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
-        if f64::from(end) > mapping.source_end {
-            pieces.push(CaptionWord {
-                start: f32_at_or_after(mapping.source_end),
-                end,
-                ..word.clone()
-            });
-        }
-        source.words.splice(index..=index, pieces);
-    }
-    source.text = caption_text_from_words(&source.words);
-}
-
 /// `updateSelectedCaption`'s source write-through (`CaptionsTab.tsx:257-315`):
 /// after a track segment's start/end/text was edited in output time, route
 /// the timing and content back onto the source-time caption master so the
@@ -3444,11 +3339,14 @@ pub fn write_caption_edit_to_source(
         return;
     };
 
-    let split_transcript = !source.words.is_empty() && track_id != source_id;
-    if split_transcript && track_text != caption_text_from_words(&track_segment.words) {
-        if let Some((_, piece)) = caption_piece(timeline, recording_durations, source, &track_id) {
-            let mappings = build_source_to_edited_mappings(timeline, recording_durations);
-            replace_piece_text(source, &mappings[piece], &track_text);
+    if !source.words.is_empty() && track_id != source_id {
+        if track_text != caption_text_from_words(&track_segment.words) {
+            // Two pieces can show the very same source word. Editing its source
+            // would change both captions and split the transcript's cut target.
+            let piece = &mut project.timeline.as_mut().unwrap().caption_segments[index];
+            piece.words =
+                sync_caption_words_with_text(&track_text, &piece.words, track_start, track_end);
+            piece.piece_text = Some(track_text);
         }
         return;
     }
@@ -3516,9 +3414,6 @@ pub fn write_caption_edit_to_source(
                 recording_durations,
             );
         }
-    }
-    if split_transcript {
-        return;
     }
     source.text = track_text;
     if !is_manual_caption(source) {
@@ -4208,6 +4103,52 @@ mod tests {
     }
 
     #[test]
+    fn editing_shared_transcript_words_only_changes_the_selected_display_piece() {
+        for next in [4., 6.] {
+            let mut project =
+                cut_caption_project(&[(0., 5., 1.), (next, 10., 1.)], &[("shared", 4.5, 6.5)]);
+            let transcript = serde_json::to_value(&project.captions).unwrap();
+            let before = shown_pieces(&project);
+            edit_caption_piece(&mut project, 0, |piece| piece.text = "renamed".into());
+            let mut reopened: ProjectConfiguration =
+                serde_json::from_value(serde_json::to_value(project).unwrap()).unwrap();
+            cap_project::synchronize_captions(&mut reopened, &[10.]);
+            let after = shown_pieces(&reopened);
+            assert_eq!(after[0].0, "renamed");
+            assert_eq!(after[1], before[1]);
+            assert_eq!(
+                serde_json::to_value(&reopened.captions).unwrap(),
+                transcript
+            );
+        }
+    }
+
+    #[test]
+    fn fractional_piece_end_does_not_duplicate_an_edited_word() {
+        let mut project = cut_caption_project(
+            &[(0., 5.0000001, 1.), (6., 10., 1.)],
+            &[("one", 1., 2.), ("edge", 5., 5.5), ("two", 7., 8.)],
+        );
+        edit_caption_piece(&mut project, 0, |piece| piece.text = "one Edge".into());
+        assert_eq!(shown_pieces(&project)[0].0, "one Edge");
+    }
+
+    #[test]
+    fn extending_a_piece_into_a_held_tail_does_not_tie_the_source() {
+        let mut project = cut_caption_project(
+            &[(0., 12., 1.), (0., 10., 1.)],
+            &[("one", 8., 9.), ("two", 15., 16.)],
+        );
+        project.timeline.as_mut().unwrap().segments[1].recording_clip = 1;
+        cap_project::synchronize_captions(&mut project, &[10., 10.]);
+        project.timeline.as_mut().unwrap().caption_segments[0].end = 11.;
+        write_caption_edit_to_source(&mut project, 0, &[10., 10.]);
+        cap_project::synchronize_captions(&mut project, &[10., 10.]);
+        assert_eq!(project.captions.unwrap().segments[0].recording_clip, None);
+        assert_eq!(project.timeline.unwrap().caption_segments[1].text, "two");
+    }
+
+    #[test]
     fn retyping_a_piece_keeps_its_shared_word_in_the_other_piece() {
         let mut project = cut_caption_project(
             &[(0.0, 5.0, 1.0), (6.0, 10.0, 1.0)],
@@ -4301,7 +4242,7 @@ mod tests {
         assert_eq!(after[0].3, before[0].3);
         assert_eq!(after[1], before[1]);
         let source = &project.captions.as_ref().unwrap().segments[0];
-        assert_eq!(source.text, "Late-first second-clip early-last");
+        assert_eq!(source.text, "late-first second-clip early-last");
     }
 
     fn word_timings(words: &[CaptionWord]) -> Vec<(f32, f32)> {

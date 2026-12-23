@@ -204,6 +204,7 @@ fn seed_caption_fields(
     timeline.caption_segments = (0..SEEDED_CAPTION_SEGMENTS)
         .map(|index| cap_project::CaptionTrackSegment {
             id: format!("bench-{index}"),
+            piece_text: None,
             start: index as f64 * step,
             end: (index as f64 + 0.8) * step,
             text: format!("Caption line {index} with a handful of words"),

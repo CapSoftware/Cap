@@ -5092,6 +5092,7 @@ impl EditorWindow {
                 let word_step = caption_step * 0.08;
                 cap_project::CaptionTrackSegment {
                     id: format!("bench-caption-{index}"),
+                    piece_text: None,
                     start,
                     end: start + caption_step * 0.8,
                     text: format!("Caption line {index} with a handful of words"),
@@ -18162,6 +18163,7 @@ mod tests {
         ];
         let track = cap_project::CaptionTrackSegment {
             id: "spoken".into(),
+            piece_text: None,
             start: 1.0,
             end: 4.0,
             text: "hello world".into(),
