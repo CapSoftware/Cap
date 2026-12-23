@@ -410,7 +410,8 @@ impl RefreshPacer {
     /// Takes the refresh rate of every display the target can be on, and is
     /// `None` when one of them is unknown.
     fn new(fps: u32, refresh_rates: &[f64]) -> Option<Self> {
-        if refresh_rates.is_empty() || refresh_rates.iter().any(|hz| !hz.is_finite() || *hz <= 0.0)
+        // Windows reports 0 or 1 for a display on its default rate.
+        if refresh_rates.is_empty() || refresh_rates.iter().any(|hz| !hz.is_finite() || *hz <= 1.0)
         {
             return None;
         }
@@ -446,6 +447,10 @@ impl RefreshPacer {
         Duration::from_nanos(self.interval as u64 * 100)
     }
 
+    fn half_refresh(&self) -> i64 {
+        (self.refresh_interval / 2.0) as i64
+    }
+
     /// Half a refresh short of the one nearest a slot `until_due` away.
     fn wait(&self, until_due: i64) -> i64 {
         let refreshes = (until_due as f64 / self.refresh_interval).round();
@@ -453,15 +458,14 @@ impl RefreshPacer {
     }
 
     fn pace(&mut self, time: i64) -> scap_direct3d::Pace {
-        let refused = scap_direct3d::Pace {
-            keep: false,
+        let unpaced = |keep| scap_direct3d::Pace {
+            keep,
             min_update_interval: None,
         };
         let last = self.last.replace(time);
-        // A fullscreen app can flip twice in one refresh. Windows delivers
-        // both pictures, with that refresh's time on each.
+        // See `recorded_time`. It shares the slot of the first.
         if last == Some(time) {
-            return refused;
+            return unpaced(true);
         }
         // The first frame, one that ends a still stretch and one from a clock
         // that went back start the slots again.
@@ -471,7 +475,7 @@ impl RefreshPacer {
             .unwrap_or(time);
         // Frames only get this far ahead when Windows ignores the interval.
         if slot - time > self.frame_interval * 3 / 2 {
-            return refused;
+            return unpaced(false);
         }
         let due = slot + self.frame_interval;
         self.due = Some(due);
@@ -486,6 +490,17 @@ impl RefreshPacer {
             min_update_interval: changed
                 .then_some(windows::Foundation::TimeSpan { Duration: interval }),
         }
+    }
+}
+
+/// A fullscreen app can flip twice in one refresh, and Windows then delivers
+/// both pictures with that refresh's time. The second goes half a refresh on,
+/// where no other frame can be.
+fn recorded_time(time: i64, last: &mut Option<i64>, half_refresh: i64) -> i64 {
+    if last.replace(time) == Some(time) {
+        time + half_refresh
+    } else {
+        time
     }
 }
 
@@ -924,7 +939,6 @@ fn create_d3d_capturer(
         params.settings.clone(),
         params
             .pacer
-            .filter(|_| params.cadence_interval_hns.is_some())
             .map(|mut pacer| {
                 let video_decimated_counter = params.video_decimated_counter.clone();
                 move |capture_time: windows::Foundation::TimeSpan| {
@@ -947,6 +961,8 @@ fn create_d3d_capturer(
                 .cadence_interval_hns
                 .filter(|_| params.pacer.is_none())
                 .map(FrameCadenceGate::new);
+            let half_refresh = params.pacer.map_or(0, |pacer| pacer.half_refresh());
+            let mut last_time = None;
             let mut tx = params.video_tx.clone();
             let expected_width = params.expected_width;
             let expected_height = params.expected_height;
@@ -970,7 +986,11 @@ fn create_d3d_capturer(
                 }
 
                 let timestamp = Timestamp::PerformanceCounter(
-                    PerformanceCounterTimestamp::from_100ns(capture_time.Duration),
+                    PerformanceCounterTimestamp::from_100ns(recorded_time(
+                        capture_time.Duration,
+                        &mut last_time,
+                        half_refresh,
+                    )),
                 );
 
                 let frame_width = frame.width();
@@ -2538,18 +2558,15 @@ mod update_interval_tests {
     }
 
     #[test]
-    fn a_second_picture_of_one_refresh_is_not_recorded() {
-        let mut pacer = RefreshPacer::new(60, &[144.0]).unwrap();
-        let first = pacer.pace(1_000_000);
-        assert!(first.keep);
-        assert_eq!(
-            pacer.pace(1_000_000),
-            scap_direct3d::Pace {
-                keep: false,
-                min_update_interval: None
-            }
-        );
-        assert!(pacer.pace(1_138_889).keep);
+    fn a_second_picture_of_one_refresh_is_recorded_between_it_and_the_next() {
+        let mut pacer = RefreshPacer::new(120, &[144.0]).unwrap();
+        let mut last = None;
+        let mut times = Vec::new();
+        for time in [1_000_000, 1_000_000, 1_069_444, 1_138_889] {
+            assert!(pacer.pace(time).keep);
+            times.push(recorded_time(time, &mut last, pacer.half_refresh()));
+        }
+        assert_eq!(times, [1_000_000, 1_034_722, 1_069_444, 1_138_889]);
     }
 
     #[test]
@@ -2563,7 +2580,7 @@ mod update_interval_tests {
     #[test]
     fn an_unknown_refresh_has_no_pacing() {
         assert!(RefreshPacer::new(30, &[]).is_none());
-        for refresh_hz in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        for refresh_hz in [0.0, 1.0, -1.0, f64::NAN, f64::INFINITY] {
             assert!(RefreshPacer::new(30, &[refresh_hz]).is_none());
             assert!(RefreshPacer::new(30, &[60.0, refresh_hz]).is_none());
         }
