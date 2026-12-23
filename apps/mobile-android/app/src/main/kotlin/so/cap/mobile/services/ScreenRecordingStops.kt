@@ -16,6 +16,7 @@ import so.cap.kit.CapId
 import so.cap.kit.PlanStatus
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
+import so.cap.media.SegmentWriterException
 
 enum class ScreenRecordingStop {
     APP,
@@ -24,8 +25,23 @@ enum class ScreenRecordingStop {
     SYSTEM,
     LOCKED,
     LIMIT,
+    NO_SPACE,
     FAILED,
 }
+
+internal fun ScreenRecordingStop.end(failure: SegmentWriterException.Reason?): RecordingEnd =
+    when (this) {
+        ScreenRecordingStop.APP,
+        ScreenRecordingStop.NOTIFICATION,
+        ScreenRecordingStop.OVERLAY -> RecordingEnd.STOPPED
+        ScreenRecordingStop.SYSTEM -> RecordingEnd.CAPTURE_REVOKED
+        ScreenRecordingStop.LOCKED -> RecordingEnd.PHONE_LOCKED
+        ScreenRecordingStop.LIMIT -> RecordingEnd.TIME_LIMIT
+        ScreenRecordingStop.NO_SPACE -> RecordingEnd.NO_SPACE
+        ScreenRecordingStop.FAILED ->
+            if (failure == SegmentWriterException.Reason.WRITE_FAILED) RecordingEnd.WRITE_FAILED
+            else RecordingEnd.ENCODER_FAILED
+    }
 
 class ScreenRecordingStops(
     private val scope: CoroutineScope,
