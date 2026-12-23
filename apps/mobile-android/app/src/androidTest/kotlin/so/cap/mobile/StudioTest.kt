@@ -134,6 +134,12 @@ class StudioTest {
                         "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
                     )
             )
+        compose.waitUntil(WAIT_MILLIS) {
+            compose
+                .onAllNodes(hasContentDescription("Studio Mode"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         compose.onNode(hasContentDescription("Studio Mode")).performClick()
     }
 
