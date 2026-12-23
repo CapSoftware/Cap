@@ -46,7 +46,6 @@
     <string name="recorder_discard_title">Discard this recording?</string>
     <string name="recorder_discard_message">It will be deleted and its link will stop working.</string>
     <string name="recorder_discard">Discard</string>
-    <string name="recorder_keep">Keep recording</string>
     <string name="overlay_bubble">Camera bubble. Drag to move, pinch or double-tap to resize, tap to change shape.</string>
     <string name="overlay_pause">Pause recording</string>
     <string name="overlay_resume">Resume recording</string>

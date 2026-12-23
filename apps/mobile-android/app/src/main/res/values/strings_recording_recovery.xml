@@ -8,7 +8,6 @@
     <string name="failed_uploads_title">Failed uploads</string>
     <string name="recording_recovered">Cap closed while you were recording. This much was saved.</string>
     <string name="failed_recording">Recording</string>
-    <string name="failed_recording_duration">%1$s · %2$s</string>
     <string name="discard_failed_recording">Discard recording</string>
-    <string name="discard_failed_warning">This deletes the recording from this device and cancels the upload. You can’t undo this.</string>
+    <string name="discard_failed_warning">It will be deleted from this phone, the only place it is saved.</string>
 </resources>

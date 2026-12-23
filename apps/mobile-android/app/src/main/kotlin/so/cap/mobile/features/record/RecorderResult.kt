@@ -135,13 +135,9 @@ internal fun rememberResult(
     var discarding by rememberSaveable(item.jobId) { mutableStateOf(false) }
     if (discarding) {
         DiscardRecordingSheet(
-            recordingLabel(item),
             stringResource(R.string.discard_failed_warning),
             onDismiss = { discarding = false },
-            onDiscard = {
-                discarding = false
-                onDiscard(item.jobId)
-            },
+            onDiscard = { onDiscard(item.jobId) },
         )
     }
     val share = stringResource(R.string.after_share_link)

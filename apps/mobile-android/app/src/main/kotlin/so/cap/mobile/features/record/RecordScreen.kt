@@ -767,13 +767,9 @@ internal fun RecordScreen(
     RecorderNight(recorderDark, still, { motion.space?.seat?.center?.plus(motion.origin) }) {
         if (confirmingDiscard) {
             DiscardRecordingSheet(
-                label = null,
-                warning = stringResource(R.string.recorder_discard_message),
+                stringResource(R.string.recorder_discard_message),
                 onDismiss = { confirmingDiscard = false },
-                onDiscard = {
-                    confirmingDiscard = false
-                    model.discard()
-                },
+                onDiscard = { model.discard() },
             )
         }
         Box(

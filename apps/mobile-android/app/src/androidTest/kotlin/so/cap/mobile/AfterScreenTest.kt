@@ -143,10 +143,10 @@ class AfterScreenTest {
         compose.onNode(hasTestTag("failedRecordings")).performClick()
         compose.onNode(hasText("0:02")).performScrollTo().performClick()
         compose.onNode(hasTestTag("afterDiscard")).performScrollTo().performClick()
-        compose.onNode(hasTestTag("keepRecording")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("confirm-leave")).performScrollTo().performClick()
         assertEquals(RecordingJob.Phase.FAILED, app.services.recordingUploads.job(id)?.phase)
         compose.onNode(hasTestTag("afterDiscard")).performScrollTo().performClick()
-        compose.onNode(hasTestTag("confirmDiscardRecording")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("confirm-act")).performScrollTo().performClick()
         compose.waitUntil(UI_TIMEOUT) {
             compose.onAllNodes(hasTestTag("afterClose")).fetchSemanticsNodes().isEmpty()
         }
