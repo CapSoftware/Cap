@@ -58,7 +58,11 @@ class VideoEncoderTest {
                 2f,
                 Handler(thread.looper),
                 onParameters = { sps, pps -> parameters += sps to pps },
-                onSample = { data, timeUs, sync -> samples += Sample(data, timeUs, sync) },
+                onSample = { data, timeUs, sync ->
+                    val sample = SampleBuffer().apply { put(data) }
+                    val size = H264.lengthPrefix(sample, 0)
+                    samples += Sample(sample.bytes.copyOf(size), timeUs, sync)
+                },
                 onEnd = { ended.complete(Unit) },
                 onError = ended::completeExceptionally,
             )

@@ -51,6 +51,7 @@ import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploads
+import so.cap.media.SegmentFolder
 import so.cap.media.SegmentTrack
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
@@ -154,7 +155,7 @@ class PatternRecorderModel : ViewModel() {
             val writer =
                 try {
                     SegmentWriter(
-                        uploads.directory(job.id),
+                        SegmentFolder(uploads.directory(job.id)),
                         VideoFormat(WIDTH, HEIGHT, FPS, VideoFormat.CAMERA_BITRATE),
                         audio = true,
                         onSegment = { segment ->
