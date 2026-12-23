@@ -181,7 +181,7 @@ internal fun LeadPlaceholder(size: TextUnit) {
     val loading = stringResource(R.string.analytics_loading)
     val density = LocalDensity.current
     val (number, caption, detail) =
-        with(density) { Triple((size * 1.12f).toDp(), 25.sp.toDp(), 23.sp.toDp()) }
+        with(density) { Triple((size * 1.04f).toDp(), 25.sp.toDp(), 23.sp.toDp()) }
     Column(Modifier.padding(top = 12.dp).semantics { contentDescription = loading }.shimmering()) {
         Box(Modifier.height(number), contentAlignment = Alignment.CenterStart) {
             SkeletonBlock(Modifier.size(150.dp, number * 0.66f))

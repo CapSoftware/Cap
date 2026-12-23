@@ -234,7 +234,7 @@ private fun Lead(
 ) {
     val shown = model.shown
     val failure = model.state as? State.Failed
-    val numbers = 12.dp + with(LocalDensity.current) { (size * 1.12f).toDp() + 48.sp.toDp() }
+    val numbers = 12.dp + with(LocalDensity.current) { (size * 1.04f).toDp() + 48.sp.toDp() }
     when {
         failure != null -> {
             Box(Modifier.heightIn(min = numbers)) {

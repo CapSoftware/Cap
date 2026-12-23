@@ -102,6 +102,7 @@ internal class TrendChartState(private val scope: CoroutineScope) {
 
     private var isPinned = false
     private var morph: Job? = null
+    private var settling: Job? = null
 
     fun show(next: TrendFrame) {
         if (next === frame) return
@@ -113,6 +114,7 @@ internal class TrendChartState(private val scope: CoroutineScope) {
         shape.retarget(next.scene)
         progress = 0f
         morph?.cancel()
+        settling?.cancel()
         morph = scope.launch {
             val pinched = zoom
             animate(0f, 1f, animationSpec = CapMotion.smooth()) { value, _ ->
@@ -161,7 +163,9 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     }
 
     fun settlePinch() {
-        scope.launch {
+        if (morph?.isActive == true) return
+        settling?.cancel()
+        settling = scope.launch {
             animate(zoom, 1f, animationSpec = CapMotion.snappy()) { value, _ -> zoom = value }
         }
     }
@@ -384,15 +388,12 @@ private suspend fun AwaitPointerEventScope.trackTouch(
                 touch == Touch.Holding -> onHold(pressed.first().position.x)
                 touch == Touch.Pinching && pressed.size >= 2 ->
                     if (onPinch(spread(pressed) / spread)) touch = Touch.Spent
-                touch == Touch.Pinching -> {
-                    touch = Touch.Spent
-                    onPinchEnd()
-                }
+                touch == Touch.Pinching -> touch = Touch.Spent
             }
         }
     } finally {
         if (touch == Touch.Holding) onRelease()
-        if (touch == Touch.Pinching) onPinchEnd()
+        if (touch == Touch.Pinching || touch == Touch.Spent) onPinchEnd()
     }
 }
 
