@@ -1,5 +1,6 @@
 package so.cap.mobile.services.capture
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -36,7 +37,9 @@ internal fun overlayContext(context: Context): Context? {
 }
 
 /** Compose in a window over other apps, with the lifecycle an activity would otherwise give it. */
-internal class OverlayWindow(
+// Every place is measured from the right edge of the screen, whichever way text runs.
+@SuppressLint("RtlHardcoded")
+internal class ComposeOverlay(
     context: Context,
     title: String,
     frame: (Context) -> FrameLayout = ::FrameLayout,

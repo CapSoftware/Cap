@@ -77,7 +77,7 @@ internal class LongScreenshot(
     private var colour = Argb.WHITE
     private val control =
         overlayContext(context)?.let { overlay ->
-            OverlayWindow(overlay, TITLE) {
+            ComposeOverlay(overlay, TITLE) {
                     val chosen by appearance.collectAsState(Appearance.System)
                     val dark =
                         when (chosen) {

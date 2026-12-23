@@ -283,7 +283,7 @@ class CaptureCards(
         private lateinit var haptics: CapHaptics
 
         private val card =
-            OverlayWindow(overlay, TITLE, frame = { CardFrame(it, this) }) {
+            ComposeOverlay(overlay, TITLE, frame = { CardFrame(it, this) }) {
                 Themed {
                     CaptureCard(
                         state,
@@ -303,7 +303,7 @@ class CaptureCards(
             state.picture
                 ?.takeIf { moves && state.length == null }
                 ?.let { picture ->
-                    OverlayWindow(overlay, STAGE_TITLE) {
+                    ComposeOverlay(overlay, STAGE_TITLE) {
                             CaptureStage(picture, { state.spot }, ::landed)
                         }
                         .apply {
