@@ -314,8 +314,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val PHASE_FADE_MILLIS = 300
-
 @Composable
 internal fun SystemBarIcons(
     darkStatusBar: Boolean = CapTheme.isDark,
@@ -327,6 +325,8 @@ internal fun SystemBarIcons(
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         insets.isAppearanceLightStatusBars = !darkStatusBar
         insets.isAppearanceLightNavigationBars = !darkNavigationBar
+    }
+    LaunchedEffect(window, canvas) {
         window.setBackgroundDrawable(canvas.toDrawable())
         window.isNavigationBarContrastEnforced = false
     }
@@ -350,6 +350,8 @@ private fun OrientationPolicy(activity: Activity) {
 internal fun allowsRotation(widthDp: Float, heightDp: Float): Boolean =
     maxOf(widthDp, heightDp) >= WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND &&
         minOf(widthDp, heightDp) >= WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND
+
+private const val PHASE_FADE_MILLIS = 300
 
 @Composable
 private fun Root(

@@ -365,6 +365,7 @@ internal fun RecordScreen(
     }
     if (overlaySheet) {
         OverlaySheet(
+            studio = overlayFor == CaptureMode.STUDIO,
             onAllow = { overlayFlow?.allow()?.let(::proceed) },
             onNotNow = {
                 capture.setOverlayDeclined(true)

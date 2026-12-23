@@ -12,15 +12,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import java.text.BreakIterator
 import kotlin.math.roundToInt
@@ -38,7 +35,7 @@ fun Avatar(name: String, imageUrl: String?, modifier: Modifier = Modifier, size:
             )
         }
     val initials = initials(name)
-    val blue = CapTheme.colors.blue
+    val dark = CapTheme.isDark
     RemoteImage(
         request = request,
         modifier =
@@ -54,9 +51,7 @@ fun Avatar(name: String, imageUrl: String?, modifier: Modifier = Modifier, size:
     ) {
         Box(
             modifier =
-                Modifier.background(
-                    Brush.verticalGradient(listOf(lerp(blue, Color.White, 0.18f), blue))
-                ),
+                Modifier.background(if (dark) CapTheme.colors.selectedTray else Color(0xFFDFE9FD)),
             contentAlignment = Alignment.Center,
         ) {
             if (initials.isEmpty()) {
@@ -64,16 +59,16 @@ fun Avatar(name: String, imageUrl: String?, modifier: Modifier = Modifier, size:
                     painter = painterResource(CapIcons.Person),
                     contentDescription = null,
                     modifier = Modifier.size(size * 0.55f),
-                    tint = Color.White.copy(alpha = 0.9f),
+                    tint = CapTheme.colors.link,
                 )
             } else {
                 Text(
                     text = initials,
-                    color = Color.White,
+                    color = CapTheme.colors.link,
                     style =
-                        TextStyle(
-                            fontSize = with(density) { (size * 0.4f).toSp() },
-                            fontWeight = FontWeight.Medium,
+                        CapType.label.copy(
+                            fontSize = with(density) { (size * 0.38f).toSp() },
+                            lineHeight = TextUnit.Unspecified,
                         ),
                 )
             }

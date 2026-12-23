@@ -35,10 +35,18 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.permissions.PermissionContextSheet
 
 @Composable
-fun OverlaySheet(onAllow: () -> Unit, onNotNow: () -> Unit, onDismiss: () -> Unit) {
+fun OverlaySheet(
+    studio: Boolean,
+    onAllow: () -> Unit,
+    onNotNow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     PermissionContextSheet(
         title = stringResource(R.string.overlay_sheet_title),
-        detail = stringResource(R.string.overlay_sheet_message),
+        detail =
+            stringResource(
+                if (studio) R.string.overlay_sheet_studio else R.string.overlay_sheet_message
+            ),
         action = stringResource(R.string.overlay_sheet_allow),
         onAllow = onAllow,
         onNotNow = onNotNow,

@@ -27,7 +27,14 @@ class FirstRunPreferences(context: Context) {
         preferences.edit { putString("$PERMISSION_MEMORY.$permission", memory.name) }
     }
 
+    fun tileSettled(): Boolean = preferences.getBoolean(TILE_SETTLED, false)
+
+    fun settleTile() {
+        preferences.edit { putBoolean(TILE_SETTLED, true) }
+    }
+
     private companion object {
+        const val TILE_SETTLED = "tile-settled"
         const val COMPLETED = "completed"
         const val PERMISSION_MEMORY = "permission-memory"
     }
