@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
@@ -186,7 +187,7 @@ internal fun PlayerOverlay(
                 if (full) Box(Modifier.fillMaxSize().background(FullShade))
                 else Box(Modifier.fillMaxSize().shadePicture(aspect, Shade))
                 PlayButton(player, Modifier.align(Alignment.Center), enabled = visible)
-                if (full) FullscreenBar(player, title)
+                if (full) FullscreenBar(title) { player.isFullscreen = false }
                 Row(
                     Modifier.align(if (full) Alignment.BottomCenter else Alignment.TopCenter)
                         .fillMaxWidth()
@@ -230,6 +231,27 @@ internal fun PlayerOverlay(
         ResumedChip(player, Modifier.align(Alignment.TopStart))
     }
     if (options) PlaybackOptions(player, hasCaptions) { options = false }
+}
+
+@Composable
+internal fun PictureBar(picture: PictureView, viewer: ViewerState, title: String) {
+    val pinned = rememberTouchExploration()
+    val visible = viewer.isFull && (picture.showsBar || pinned)
+    val alpha =
+        animateFloatAsState(
+            if (visible) 1f else 0f,
+            if (visible) CapMotion.snappy() else CapMotion.fade(),
+        )
+    val shows by remember { derivedStateOf { alpha.value > 0.01f } }
+    if (!shows || !viewer.isFull) return
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer { this.alpha = alpha.value * viewer.fullness }
+            .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})
+    ) {
+        Box(Modifier.fillMaxWidth().height(144.dp).background(BarShade))
+        FullscreenBar(title) { viewer.isReading = false }
+    }
 }
 
 // Shades the video and not the page beside a tall one.
@@ -301,7 +323,7 @@ internal fun Waiting(modifier: Modifier) {
 }
 
 @Composable
-private fun BoxScope.FullscreenBar(player: CapPlayer, title: String) {
+private fun BoxScope.FullscreenBar(title: String, onClose: () -> Unit) {
     Row(
         Modifier.align(Alignment.TopStart).fillMaxWidth().fullInsets().padding(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -309,7 +331,7 @@ private fun BoxScope.FullscreenBar(player: CapPlayer, title: String) {
         CapIconButton(
             CapIcons.Back,
             stringResource(R.string.player_close_fullscreen),
-            onClick = { player.isFullscreen = false },
+            onClick = onClose,
             tint = Color.White,
         )
         Text(
@@ -590,6 +612,12 @@ private val Shade =
         0f to Color.Black.copy(alpha = 0.6f),
         0.5f to Color.Black.copy(alpha = 0.16f),
         1f to Color.Black.copy(alpha = 0.16f),
+    )
+private val BarShade =
+    Brush.verticalGradient(
+        0f to Color.Black.copy(alpha = 0.72f),
+        0.45f to Color.Black.copy(alpha = 0.5f),
+        1f to Color.Transparent,
     )
 private val EndShade = SolidColor(Color.Black.copy(alpha = 0.5f))
 private val FullShade =

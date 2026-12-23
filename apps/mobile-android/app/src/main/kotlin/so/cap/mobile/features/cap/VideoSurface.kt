@@ -62,6 +62,9 @@ internal fun VideoSurface(player: CapPlayer, modifier: Modifier = Modifier) {
                     holder.addCallback(ShowsVideo(this, player.screen))
                 }
             },
+            // One size for good. The system then only has to scale it, in the frame the page is in.
+            // A new size would reach the screen before the page does, as a black flash.
+            update = { it.holder.setFixedSize(widthOf(player.videoAspect), SCREEN_HEIGHT) },
             modifier =
                 modifier
                     .fillMaxSize()
@@ -82,6 +85,10 @@ internal fun VideoSurface(player: CapPlayer, modifier: Modifier = Modifier) {
         )
     }
 }
+
+private fun widthOf(aspect: Float): Int = (SCREEN_HEIGHT * aspect).roundToInt()
+
+private const val SCREEN_HEIGHT = 1080
 
 private class ShowsVideo(private val view: SurfaceView, private val screen: VideoScreen) :
     SurfaceHolder.Callback {

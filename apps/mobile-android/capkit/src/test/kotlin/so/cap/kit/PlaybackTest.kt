@@ -130,4 +130,27 @@ class PlaybackTest {
         assertEquals(-100f, zoom.x)
         assertEquals(-50f, zoom.y)
     }
+
+    private val page = PictureFrame(400f, 800f, 0.1f, isPage = true)
+
+    @Test
+    fun aPageFillsTheWidthAndStopsAtItsTopAndItsEnd() {
+        assertEquals(400f, page.pictureWidth)
+        assertEquals(4000f, page.pictureHeight)
+        assertEquals(0f, PictureZoom(1f, 0f, 90f).within(page).y)
+        assertEquals(-3200f, PictureZoom(1f, 0f, -9_000f).within(page).y)
+    }
+
+    @Test
+    fun aPageKeepsItsPlaceWhenItIsMadeSmallAgain() {
+        assertEquals(PictureZoom(y = -500f), PictureZoom(2f, 40f, -1_000f).whole(page))
+        assertEquals(-3200f, PictureZoom(1.02f, 0f, -3_280f).settled(page).y, 0.01f)
+        assertEquals(PictureZoom(), PictureZoom(2f, 40f, 40f).whole(phone))
+    }
+
+    @Test
+    fun onlyAPictureThinnerThanAPhoneIsAPage() {
+        assertEquals(true, PictureFrame.isPage(1080f / 7874f))
+        assertEquals(false, PictureFrame.isPage(1080f / 2520f))
+    }
 }

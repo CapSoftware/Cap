@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,7 +76,17 @@ internal fun CapMoreActions(
                 onDismiss = { sharing = false },
             )
         }
+        if (dialog == DetailDialog.Rename && player != null) PausedMeanwhile(player)
         dialog?.let { DetailDialogs(it, model, detail.cap) { dialog = null } }
+    }
+}
+
+@Composable
+private fun PausedMeanwhile(player: CapPlayer) {
+    DisposableEffect(player) {
+        val wasPlaying = player.wantsToPlay && !player.hasEnded
+        if (wasPlaying) player.player.pause()
+        onDispose { if (wasPlaying) player.player.play() }
     }
 }
 

@@ -1,5 +1,6 @@
 package so.cap.mobile.features.cap
 
+import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -17,9 +18,13 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import coil3.Image as LoadedImage
 import coil3.ImageLoader
 import coil3.compose.asPainter
+import coil3.disk.DiskCache
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.size.Scale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.mobile.designsystem.CapTheme
@@ -47,9 +52,7 @@ internal fun rememberPoster(cap: CapSummary?): Poster {
     val loader = LocalImageLoader.current
     val context = LocalContext.current
     val width = LocalWindowInfo.current.containerSize.width
-    val key = cap?.let {
-        it.thumbnailCacheKey ?: "cap-thumbnail:${it.id}:${it.updatedAt.toEpochMilli()}"
-    }
+    val key = cap?.pictureKey
     val url = SafeUrl.media(cap?.thumbnailUrl, LocalCapEnvironment.current)
     val poster = remember(cap?.id) { Poster(key?.let { loader?.drawn(it) }) }
     LaunchedEffect(poster, loader, url, key, width) {
@@ -63,7 +66,7 @@ internal fun rememberPoster(cap: CapSummary?): Poster {
                 ImageRequest.Builder(context)
                     .data(url)
                     .memoryCacheKey("$key@$size")
-                    .diskCacheKey("$key@$size")
+                    .diskCacheKey(key)
                     .size(size)
                     .scale(Scale.FIT)
                     .build()
@@ -73,6 +76,31 @@ internal fun rememberPoster(cap: CapSummary?): Poster {
     }
     return poster
 }
+
+internal val CapSummary.pictureKey: String
+    get() = thumbnailCacheKey ?: "cap-thumbnail:$id:${updatedAt.toEpochMilli()}"
+
+/** The picture as it was uploaded. The server gives a screenshot out in full as its thumbnail. */
+internal suspend fun ImageLoader.original(
+    context: Context,
+    url: String,
+    key: String,
+): DiskCache.Snapshot? =
+    withContext(Dispatchers.IO) {
+        val disk = diskCache ?: return@withContext null
+        disk.openSnapshot(key)?.let {
+            return@withContext it
+        }
+        execute(
+            ImageRequest.Builder(context)
+                .data(url)
+                .diskCacheKey(key)
+                .memoryCachePolicy(CachePolicy.DISABLED)
+                .size(1)
+                .build()
+        )
+        disk.openSnapshot(key)
+    }
 
 private fun ImageLoader.drawn(key: String): LoadedImage? {
     val memory = memoryCache ?: return null
