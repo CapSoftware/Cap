@@ -36,13 +36,17 @@ import so.cap.kit.UploadEngine
 import so.cap.mobile.R
 import so.cap.mobile.features.cap.PlaybackService
 import so.cap.mobile.features.cap.WatchedCache
+import so.cap.mobile.features.permissions.RuntimeAppPermission
+import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.studio.StudioExports
 import so.cap.mobile.services.RecorderWidgetProvider
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
+import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioExportWorker
 import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.StudioRecordingState
 import so.cap.mobile.services.TranscriptionWorker
 import so.cap.mobile.services.UploadWorker
 import so.cap.mobile.services.WidgetPreview
@@ -240,6 +244,19 @@ class AppServices(
             RecorderWidgetProvider.redraw(context, this@AppServices)
             widgetPreview.keepUp()
         }
+    }
+
+    // What finished while Cap was away opens by itself the next time Cap does, unless someone has
+    // asked for something else since. A recording then waits in the library; a screenshot only in
+    // its notice, so without one it still opens.
+    fun putAwayFinished() {
+        recordingCoordinator.dismissAfter()
+        (StudioRecordingService.current.value as? StudioRecordingState.Saved)?.let {
+            StudioRecordingService.opened(it.projectId)
+        }
+        (ScreenshotService.current.value as? ScreenshotState.Captured)
+            ?.takeIf { RuntimeAppPermission.Notifications.granted(context) }
+            ?.let { ScreenshotService.opened(it.id) }
     }
 
     suspend fun refreshLatestCaps() {
