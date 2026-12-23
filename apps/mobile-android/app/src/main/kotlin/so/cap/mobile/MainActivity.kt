@@ -160,10 +160,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Only the sign-in screen has the lockup it flies to. Home would wait for one in vain.
-        if (savedInstanceState == null && services.vault.credentials == null) {
-            launchMark.attach(this)
-        }
+        if (savedInstanceState == null) launchMark.attach(this)
         followAppearance()
         val pictureInPicture = PictureInPicture(this)
         this.pictureInPicture = pictureInPicture
