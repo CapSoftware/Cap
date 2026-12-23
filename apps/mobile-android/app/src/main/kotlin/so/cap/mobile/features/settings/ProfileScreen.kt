@@ -36,7 +36,7 @@ fun ProfileScreen(session: SessionModel, onDelete: () -> Unit, onBack: (() -> Un
             val invalid = stringResource(R.string.profile_name_invalid)
             val photoChanged = stringResource(R.string.profile_photo_updated)
             val photoRemoved = stringResource(R.string.profile_photo_removed)
-            val save = {
+            val save: () -> Unit = {
                 if (ProfileModel.isValidFirstName(first.text.toString())) {
                     model.save(first.text.toString(), last.text.toString(), changed, undo)
                 } else {

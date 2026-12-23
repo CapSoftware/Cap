@@ -139,8 +139,8 @@
     <string name="captions_language">Language</string>
     <string name="captions_language_value">English</string>
     <string name="captions_accuracy">Accuracy</string>
-    <string name="captions_accuracy_base">Standard, finds ums and ahs</string>
-    <string name="captions_accuracy_tiny">Lighter, to suit this phone\'s memory</string>
+    <string name="captions_accuracy_base">Standard</string>
+    <string name="captions_accuracy_tiny">Lighter, to suit this phone</string>
     <string name="captions_download_size">Download %1$s</string>
     <string name="captions_group_download">Downloading</string>
     <string name="captions_summary_absent">Not downloaded</string>

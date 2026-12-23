@@ -74,9 +74,12 @@ fun DeleteAccountScreen(
                     )
                 }
         }
-        SettingsGroup(note = model.error?.let { failure ->
-            stringResource(R.string.delete_account_error_detail, failure)
-        }) {
+        SettingsGroup(
+            note =
+                model.error?.let { failure ->
+                    stringResource(R.string.delete_account_error_detail, failure)
+                }
+        ) {
             SettingsText(
                 title = stringResource(R.string.delete_account_placeholder, CONFIRMATION),
                 state = confirmation,
@@ -109,12 +112,8 @@ fun DeleteAccountScreen(
             SettingsNote(stringResource(R.string.delete_account_confirm_message, account.email))
             SettingsSheetActions(
                 keep = stringResource(R.string.delete_account_keep),
-                onKeep = { confirming = false },
                 act = stringResource(R.string.delete_account_confirm),
-                onAct = {
-                    confirming = false
-                    model.delete(onSignOut)
-                },
+                onAct = { model.delete(onSignOut) },
             )
         }
     }

@@ -34,8 +34,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.DEFAULT_ARGS_KEY
@@ -58,6 +60,7 @@ import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.Phase
+import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.ScreenshotProjects
@@ -293,10 +296,13 @@ internal fun SystemBarIcons(
     darkNavigationBar: Boolean = CapTheme.isDark,
 ) {
     val window = LocalActivity.current?.window ?: return
+    val canvas = CapTheme.colors.canvas.toArgb()
     SideEffect {
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         insets.isAppearanceLightStatusBars = !darkStatusBar
         insets.isAppearanceLightNavigationBars = !darkNavigationBar
+        window.setBackgroundDrawable(canvas.toDrawable())
+        window.isNavigationBarContrastEnforced = false
     }
 }
 

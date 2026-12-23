@@ -98,10 +98,7 @@ fun SettingsScreen(
         SignOutSheet(
             use = use,
             onStay = { confirmSignOut = false },
-            onSignOut = {
-                confirmSignOut = false
-                onSignOut()
-            },
+            onSignOut = onSignOut,
         )
     }
 }
@@ -128,7 +125,11 @@ private fun PhoneGroup(
             title = stringResource(R.string.settings_recording),
             value =
                 defaults?.let {
-                    stringResource(R.string.settings_recording_value, it.quality, it.framesPerSecond)
+                    stringResource(
+                        R.string.settings_recording_value,
+                        it.quality,
+                        it.framesPerSecond,
+                    )
                 },
             selected = selected == SettingsDestination.RecordingDefaults,
         ) {
@@ -190,7 +191,8 @@ private fun CapGroup(
         SettingsRow(
             title = stringResource(R.string.settings_about),
             value = version.name,
-            selected = selected == SettingsDestination.About || selected == SettingsDestination.Licences,
+            selected =
+                selected == SettingsDestination.About || selected == SettingsDestination.Licences,
         ) {
             onOpen(SettingsDestination.About)
         }
@@ -288,7 +290,6 @@ private fun SignOutSheet(use: StorageUse?, onStay: () -> Unit, onSignOut: () -> 
         )
         SettingsSheetActions(
             keep = stringResource(R.string.settings_stay),
-            onKeep = onStay,
             act = stringResource(R.string.settings_sign_out),
             onAct = onSignOut,
         )

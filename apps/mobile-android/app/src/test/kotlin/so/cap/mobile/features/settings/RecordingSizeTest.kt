@@ -21,7 +21,9 @@ class RecordingSizeTest {
     @Test
     fun aHigherQualityNeverLooksSmaller() {
         val sizes =
-            RecordingDefaults.QUALITIES.map { screenBytesPerMinute(phone, it, framesPerSecond = 30) }
+            RecordingDefaults.QUALITIES.map {
+                screenBytesPerMinute(phone, it, framesPerSecond = 30)
+            }
         assertEquals(sizes.sorted(), sizes)
         assertTrue(sizes.first() < sizes.last())
     }

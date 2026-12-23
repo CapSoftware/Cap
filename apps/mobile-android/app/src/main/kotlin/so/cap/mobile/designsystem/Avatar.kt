@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import java.text.BreakIterator
 import kotlin.math.roundToInt
 import so.cap.kit.SafeUrl
-import so.cap.mobile.R
 
 @Composable
 fun Avatar(name: String, imageUrl: String?, modifier: Modifier = Modifier, size: Dp = 36.dp) {
@@ -62,7 +61,7 @@ fun Avatar(name: String, imageUrl: String?, modifier: Modifier = Modifier, size:
         ) {
             if (initials.isEmpty()) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_person),
+                    painter = painterResource(CapIcons.Person),
                     contentDescription = null,
                     modifier = Modifier.size(size * 0.55f),
                     tint = Color.White.copy(alpha = 0.9f),
@@ -74,7 +73,7 @@ fun Avatar(name: String, imageUrl: String?, modifier: Modifier = Modifier, size:
                     style =
                         TextStyle(
                             fontSize = with(density) { (size * 0.4f).toSp() },
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                         ),
                 )
             }

@@ -42,12 +42,11 @@ class PhoneStorageTest {
         )
     }
 
-    private fun write(file: File, bytes: Int, age: Long = 2 * hour): File =
-        file.apply {
-            parentFile?.mkdirs()
-            writeBytes(ByteArray(bytes))
-            setLastModified(today - age)
-        }
+    private fun write(file: File, bytes: Int, age: Long = 2 * hour): File = file.apply {
+        parentFile?.mkdirs()
+        writeBytes(ByteArray(bytes))
+        setLastModified(today - age)
+    }
 
     private fun project(bytes: Int, createdAt: Long): String {
         val id = projects.create()

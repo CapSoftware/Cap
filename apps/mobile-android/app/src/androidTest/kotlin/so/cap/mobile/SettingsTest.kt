@@ -11,17 +11,17 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.isPopup
-import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -252,7 +252,9 @@ class SettingsTest {
     fun notificationSwitchesSaveAndStayAfterARelaunch() {
         launch()
         openNotifications()
-        row(app.getString(R.string.notification_channel_uploads)).performScrollTo().assertIsEnabled()
+        row(app.getString(R.string.notification_channel_uploads))
+            .performScrollTo()
+            .assertIsEnabled()
         switch("Views by people signed in").assertIsOn()
         switch("Reactions").assertIsOn()
 
@@ -391,9 +393,7 @@ class SettingsTest {
 
         relaunch()
         openSettings()
-        compose
-            .onNode(hasText("Recording") and hasText("${quality}p, 30 fps"))
-            .scrollToAndClick()
+        compose.onNode(hasText("Recording") and hasText("${quality}p, 30 fps")).scrollToAndClick()
         compose
             .onNode(hasText("Quality") and hasText("${quality}p"))
             .performScrollTo()
@@ -515,5 +515,4 @@ class SettingsTest {
         await { !old.exists() }
         compose.onNode(hasText("cleared", substring = true)).assertExists()
     }
-
 }

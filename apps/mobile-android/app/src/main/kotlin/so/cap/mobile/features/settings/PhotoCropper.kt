@@ -121,8 +121,7 @@ internal fun PhotoCropperContent(
 ) {
     val scope = rememberCoroutineScope()
     var shown by remember(photo) { mutableStateOf(photo) }
-    var crop by
-        remember(photo) { mutableStateOf(photo?.let { PhotoCrop(it.width, it.height) }) }
+    var crop by remember(photo) { mutableStateOf(photo?.let { PhotoCrop(it.width, it.height) }) }
     var working by remember(photo) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -250,8 +249,7 @@ private fun CropStage(
                 IntSize((crop.width * scale).roundToInt(), (crop.height * scale).roundToInt()),
             filterQuality = FilterQuality.Medium,
         )
-        val window =
-            Rect(Offset(center.x - frame / 2, center.y - frame / 2), Size(frame, frame))
+        val window = Rect(Offset(center.x - frame / 2, center.y - frame / 2), Size(frame, frame))
         val corner = CornerRadius(if (round) frame / 2 else frame * ICON_ROUNDING)
         shade.rewind()
         shade.fillType = PathFillType.EvenOdd

@@ -76,7 +76,7 @@ internal fun RecordingPreview(
     val bytes = screenBytesPerMinute(screen, defaults.quality, framesPerSecond)
     Row(
         Modifier.fillMaxWidth()
-            .background(CapTheme.colors.panel, RoundedCornerShape(CapTheme.systemCardRadius))
+            .background(CapTheme.colors.panel, RoundedCornerShape(CapTheme.groupRadius))
             .padding(start = 24.dp, end = 20.dp, top = 24.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(24.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -207,8 +207,7 @@ private fun PreviewBubble(
                     Modifier.pointerInput(Unit) {
                         val drop = {
                             val last = position.value
-                            val size =
-                                BubbleLayout.place(currentSpot, currentArea).size
+                            val size = BubbleLayout.place(currentSpot, currentArea).size
                             val next =
                                 BubbleLayout.snap(last.x, last.y, size, currentArea)
                                     .copy(size = currentSpot.size)

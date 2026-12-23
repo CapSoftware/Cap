@@ -23,11 +23,11 @@ import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
 import so.cap.media.CameraCapture.Facing
 import so.cap.media.SegmentWriterException
-import so.cap.mobile.R
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.Toast
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.services.ScreenRecordingState
 
 sealed interface RecordPhase {
@@ -161,7 +161,7 @@ class RecordModel(
         cameraAudioAvailable = false
         session.toasts.show(
             "Microphone unavailable. Recording video without sound.",
-            R.drawable.ic_warning,
+            CapIcons.Warning,
             Toast.Style.Error,
         )
     }
@@ -297,7 +297,7 @@ class RecordModel(
             if (session.isPro) return@launch
             session.toasts.show(
                 "Stopped at 5 minutes, the free plan limit. Cap Pro has no limit.",
-                R.drawable.ic_schedule,
+                CapIcons.Clock,
                 Toast.Style.Info,
             )
             stop()
@@ -339,7 +339,7 @@ class RecordModel(
             RecordingUploads.markActive(jobId, false)
             session.toasts.show(
                 "Recording was too short",
-                R.drawable.ic_radio_button_checked,
+                CapIcons.Record,
                 Toast.Style.Info,
             )
             throwAway(jobId)
@@ -350,7 +350,7 @@ class RecordModel(
         if (failure?.reason == SegmentWriterException.Reason.UNFINISHED) {
             session.toasts.show(
                 "Couldn't finish saving, ${duration.toInt()} s kept",
-                R.drawable.ic_warning,
+                CapIcons.Warning,
                 Toast.Style.Error,
             )
         }
@@ -363,13 +363,13 @@ class RecordModel(
 
     fun recordingFailed(message: String) {
         if (jobId == null) return
-        session.toasts.show(message, R.drawable.ic_warning, Toast.Style.Error)
+        session.toasts.show(message, CapIcons.Warning, Toast.Style.Error)
         stop()
     }
 
     fun recordingCouldNotStart(message: String) {
         val jobId = jobId ?: return
-        session.toasts.show(message, R.drawable.ic_warning, Toast.Style.Error)
+        session.toasts.show(message, CapIcons.Warning, Toast.Style.Error)
         limitJob?.cancel()
         RecordingUploads.markActive(jobId, false)
         throwAway(jobId)

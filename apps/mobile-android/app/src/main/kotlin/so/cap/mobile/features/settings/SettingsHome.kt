@@ -68,7 +68,7 @@ fun SettingsHome(
         ) {
             mutableStateListOf(SettingsDestination.Profile)
         }
-    val open = { destination: SettingsDestination ->
+    val open: (SettingsDestination) -> Unit = { destination ->
         if (destination == SettingsDestination.Analytics) onOpen(destination)
         else {
             path.clear()

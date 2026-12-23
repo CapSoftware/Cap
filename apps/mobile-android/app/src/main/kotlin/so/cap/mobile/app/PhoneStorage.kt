@@ -70,14 +70,14 @@ class PhoneStorage(
                     .sortedByDescending { it.bytes }
             val unsent = folders.unsent.sumOf { it.size() }
             StorageUse(
-                projects = finished,
-                unfinishedBytes = folders.studio.size() - finished.sumOf { it.bytes },
-                unsentCount = unsentCount(),
-                unsentBytes = unsent,
-                screenshotBytes = folders.screenshots.size(),
-                speechBytes = folders.speech.size(),
-                temporaryBytes = folders.images.size() + stale().sumOf { it.length() },
-                freeBytes = folders.studio.nearest().usableSpace,
+                    projects = finished,
+                    unfinishedBytes = folders.studio.size() - finished.sumOf { it.bytes },
+                    unsentCount = unsentCount(),
+                    unsentBytes = unsent,
+                    screenshotBytes = folders.screenshots.size(),
+                    speechBytes = folders.speech.size(),
+                    temporaryBytes = folders.images.size() + stale().sumOf { it.length() },
+                    freeBytes = folders.studio.nearest().usableSpace,
                 )
                 .also { measured.value = it }
         }
@@ -107,7 +107,8 @@ class PhoneStorage(
 
     private fun File.size(): Long = walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
-    private fun File.nearest(): File = generateSequence(this) { it.parentFile }.first { it.exists() }
+    private fun File.nearest(): File =
+        generateSequence(this) { it.parentFile }.first { it.exists() }
 
     private companion object {
         const val IN_USE_MILLIS = 60 * 60 * 1000L

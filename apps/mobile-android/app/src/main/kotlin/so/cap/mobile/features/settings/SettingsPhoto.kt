@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.CapMenu
+import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -57,7 +59,7 @@ internal fun SettingsPhoto(
     val choose = {
         picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
-    val strength by animateFloatAsState(if (working) 0.6f else 1f, CapMotion.snappy())
+    val strength by animateFloatAsState(if (working) 0.6f else 1f, CapMotion.fade())
     Box(
         Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 20.dp),
         contentAlignment = Alignment.Center,
@@ -83,15 +85,21 @@ internal fun SettingsPhoto(
             }
             Text(label, color = CapTheme.colors.link, style = CapType.control)
         }
-        SettingsMenu(choosing, { choosing = false }) {
-            SettingsMenuItem(stringResource(R.string.photo_choose)) {
-                choosing = false
-                choose()
-            }
-            SettingsMenuItem(stringResource(R.string.photo_remove), destructive = true) {
-                choosing = false
-                onRemove()
-            }
+        CapMenu(choosing, { choosing = false }) {
+            CapMenuItem(
+                stringResource(R.string.photo_choose),
+                {
+                    choosing = false
+                    choose()
+                },
+            )
+            CapMenuItem(
+                stringResource(R.string.photo_remove),
+                {
+                    choosing = false
+                    onRemove()
+                },
+            )
         }
     }
     picked?.let { uri ->

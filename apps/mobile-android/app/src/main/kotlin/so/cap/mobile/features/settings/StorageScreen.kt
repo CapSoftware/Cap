@@ -35,7 +35,9 @@ import so.cap.mobile.app.StorageUse
 import so.cap.mobile.app.StoredProject
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
 
 @Composable
 fun StorageScreen(
@@ -106,6 +108,7 @@ internal fun StorageContent(
         SettingsLead(
             fileSize(use.totalBytes),
             stringResource(R.string.storage_free, fileSize(use.freeBytes)),
+            CapType.metric,
         )
         StorageBar(use)
         SettingsGroup(note = stringResource(R.string.storage_temporary_note)) {
@@ -156,12 +159,8 @@ internal fun StorageContent(
             )
             SettingsSheetActions(
                 keep = stringResource(R.string.storage_project_keep),
-                onKeep = { deleting = null },
                 act = stringResource(R.string.storage_project_delete),
-                onAct = {
-                    deleting = null
-                    onDeleteProject(project)
-                },
+                onAct = { onDeleteProject(project) },
             )
         }
     }
@@ -196,17 +195,20 @@ private fun Projects(
                             CapFormat.duration(project.seconds).orEmpty(),
                         ),
                 ) { close ->
-                    SettingsMenuItem(stringResource(R.string.storage_project_open)) {
-                        close()
-                        onOpen(project.id)
-                    }
-                    SettingsMenuItem(
+                    CapMenuItem(
+                        stringResource(R.string.storage_project_open),
+                        {
+                            close()
+                            onOpen(project.id)
+                        },
+                    )
+                    CapMenuItem(
                         stringResource(R.string.storage_project_delete),
-                        destructive = true,
-                    ) {
-                        close()
-                        onDelete(project)
-                    }
+                        {
+                            close()
+                            onDelete(project)
+                        },
+                    )
                 }
             }
         }

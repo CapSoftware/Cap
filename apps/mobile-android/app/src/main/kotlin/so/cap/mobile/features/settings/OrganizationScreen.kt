@@ -112,8 +112,7 @@ private fun OrganizationForm(
             SettingsFact(stringResource(R.string.organisation_name), current.name)
             SettingsFact(
                 stringResource(R.string.organisation_email),
-                current.allowedEmailDomain
-                    ?: stringResource(R.string.organisation_unrestricted),
+                current.allowedEmailDomain ?: stringResource(R.string.organisation_unrestricted),
             )
             SettingsFact(stringResource(R.string.organisation_domain), domain, domainState)
         }

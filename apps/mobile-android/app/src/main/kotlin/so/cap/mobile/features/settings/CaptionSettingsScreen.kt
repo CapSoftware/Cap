@@ -16,6 +16,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import so.cap.kit.ModelFailure
+import so.cap.kit.SpeechCatalogue
 import so.cap.mobile.R
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
@@ -35,7 +36,7 @@ fun CaptionSettingsScreen(models: SpeechModels, onBack: (() -> Unit)?) {
         status = current,
         mobileData = allowed,
         size = models.model.bytes,
-        findsFillers = models.findsFillers,
+        lighter = models.model == SpeechCatalogue.TINY_EN,
         onDownload = { models.download() },
         onCancel = models::cancel,
         onDelete = { models.delete() },
@@ -52,7 +53,7 @@ fun CaptionSettingsContent(
     status: SpeechModelStatus,
     mobileData: Boolean,
     size: Long,
-    findsFillers: Boolean,
+    lighter: Boolean,
     onDownload: suspend () -> Unit,
     onCancel: () -> Unit,
     onDelete: suspend () -> Unit,
@@ -99,8 +100,7 @@ fun CaptionSettingsContent(
                     when (status) {
                         SpeechModelStatus.Ready ->
                             stringResource(R.string.settings_captions_model_ready)
-                        SpeechModelStatus.Waiting ->
-                            stringResource(R.string.captions_model_waiting)
+                        SpeechModelStatus.Waiting -> stringResource(R.string.captions_model_waiting)
                         is SpeechModelStatus.Downloading ->
                             if (status.received > 0)
                                 stringResource(
@@ -110,8 +110,7 @@ fun CaptionSettingsContent(
                             else stringResource(R.string.settings_captions_starting)
                         is SpeechModelStatus.Failed ->
                             stringResource(R.string.settings_captions_model_failed)
-                        SpeechModelStatus.Absent ->
-                            stringResource(R.string.captions_summary_absent)
+                        SpeechModelStatus.Absent -> stringResource(R.string.captions_summary_absent)
                         SpeechModelStatus.Unsupported ->
                             stringResource(R.string.captions_summary_unsupported)
                     },
@@ -138,8 +137,8 @@ fun CaptionSettingsContent(
                 stringResource(R.string.captions_accuracy),
                 detail =
                     stringResource(
-                        if (findsFillers) R.string.captions_accuracy_base
-                        else R.string.captions_accuracy_tiny
+                        if (lighter) R.string.captions_accuracy_tiny
+                        else R.string.captions_accuracy_base
                     ),
                 value = fileSize(size),
             )

@@ -31,7 +31,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -54,6 +53,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import so.cap.mobile.R
@@ -68,6 +68,7 @@ import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapScreen
 import so.cap.mobile.designsystem.CapSheet
+import so.cap.mobile.designsystem.CapSheetScope
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapSwitchRow
 import so.cap.mobile.designsystem.CapTheme
@@ -120,7 +121,7 @@ internal fun SettingsPage(
                 Column(
                     Modifier.widthIn(max = 640.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = SettingsInset),
+                        .padding(horizontal = CapTheme.compactMargin),
                     verticalArrangement = Arrangement.spacedBy(28.dp),
                     content = content,
                 )
@@ -201,7 +202,7 @@ internal fun SettingsAction(
             color =
                 when {
                     !enabled -> colors.onCanvasSecondary
-                    destructive -> MaterialTheme.colorScheme.error
+                    destructive -> colors.onCanvas
                     else -> colors.link
                 },
         )
@@ -303,37 +304,7 @@ internal fun SettingsActionsRow(
                 )
             },
         )
-        Box { SettingsMenu(open, { open = false }) { items { open = false } } }
-    }
-}
-
-@Composable
-internal fun SettingsMenu(
-    open: Boolean,
-    onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    CapMenu(open, onDismiss, content = content)
-}
-
-@Composable
-internal fun SettingsMenuItem(
-    text: String,
-    destructive: Boolean = false,
-    onClick: () -> Unit,
-) {
-    if (!destructive) {
-        CapMenuItem(text, onClick)
-        return
-    }
-    Row(
-        Modifier.fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .defaultMinSize(minHeight = CapTheme.touchTarget)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text, color = MaterialTheme.colorScheme.error, style = CapType.control)
+        Box { CapMenu(open, { open = false }) { items { open = false } } }
     }
 }
 
@@ -426,12 +397,16 @@ internal fun SettingsNote(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun SettingsLead(title: String, detail: String) {
+internal fun SettingsLead(
+    title: String,
+    detail: String,
+    style: TextStyle = CapType.panelHeading,
+) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = SettingsInset),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(title, style = CapType.mediaTime, color = CapTheme.colors.onCanvas)
+        Text(title, style = style, color = CapTheme.colors.onCanvas)
         SettingsNote(detail)
     }
 }
@@ -440,23 +415,22 @@ internal fun SettingsLead(title: String, detail: String) {
 internal fun SettingsSheet(
     title: String,
     onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable CapSheetScope.() -> Unit,
 ) {
-    CapSheet(onDismiss, title, closeLabel = null) {
-        Column(verticalArrangement = Arrangement.spacedBy(24.dp), content = content)
-    }
+    CapSheet(onDismiss, title = title, closeLabel = null, content = content)
 }
 
 @Composable
-internal fun SettingsSheetActions(
-    keep: String,
-    onKeep: () -> Unit,
-    act: String,
-    onAct: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        CapButton(keep, onKeep, Modifier.fillMaxWidth())
-        CapButton(act, onAct, Modifier.fillMaxWidth(), style = CapButtonStyle.Destructive)
+internal fun CapSheetScope.SettingsSheetActions(keep: String, act: String, onAct: () -> Unit) {
+    val sheet = this
+    Column(Modifier.padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        CapButton(keep, { sheet.close() }, Modifier.fillMaxWidth(), style = CapButtonStyle.Quiet)
+        CapButton(
+            act,
+            { sheet.close(onAct) },
+            Modifier.fillMaxWidth(),
+            style = CapButtonStyle.Destructive,
+        )
     }
 }
 
