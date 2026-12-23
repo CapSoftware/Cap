@@ -6,6 +6,7 @@ import {
 	findActiveTranscriptWordIndex,
 	getDeletedTranscriptWordIds,
 	groupEditTranscriptWords,
+	intersectCutRangesWithKeepRanges,
 	isFillerWord,
 	normalizeTranscriptSelection,
 	parseEditTranscript,
@@ -546,5 +547,32 @@ describe("editTranscriptWordsToCaptionVtt", () => {
 
 	it("returns a header-only VTT when there are no words", () => {
 		expect(editTranscriptWordsToCaptionVtt([])).toBe("WEBVTT\n\n");
+	});
+});
+
+describe("intersectCutRangesWithKeepRanges", () => {
+	it("keeps the remaining filler portion when an adjacent filler was already cut", () => {
+		const transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "um", start: 1_000, end: 1_500 },
+					{ text: "uh", start: 1_550, end: 1_750 },
+					{ text: "Next", start: 2_000, end: 2_200 },
+				],
+			},
+			3_000,
+		);
+		const plan = planFillerCuts(transcript.words, transcript.durationMs);
+		const keepRanges = [
+			{ start: 0, end: 0.92 },
+			{ start: 1.525, end: 3 },
+		];
+
+		expect(plan.ranges).toEqual([
+			{ startMs: 920, endMs: 1_830, safe: true, reason: null },
+		]);
+		expect(intersectCutRangesWithKeepRanges(plan.ranges, keepRanges)).toEqual([
+			{ startMs: 1_525, endMs: 1_830 },
+		]);
 	});
 });

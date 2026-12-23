@@ -659,6 +659,30 @@ export function planFillerCuts(
 	};
 }
 
+export function intersectCutRangesWithKeepRanges(
+	ranges: readonly { startMs: number; endMs: number }[],
+	keepRanges: readonly VideoEditRange[],
+): { startMs: number; endMs: number }[] {
+	const active: { startMs: number; endMs: number }[] = [];
+
+	for (const range of ranges) {
+		for (const keepRange of keepRanges) {
+			const keepStartMs = Math.round(keepRange.start * 1000);
+			const keepEndMs = Math.round(keepRange.end * 1000);
+			if (keepEndMs <= range.startMs) continue;
+			if (keepStartMs >= range.endMs) break;
+
+			const startMs = Math.max(range.startMs, keepStartMs);
+			const endMs = Math.min(range.endMs, keepEndMs);
+			if (endMs > startMs) {
+				active.push({ startMs, endMs });
+			}
+		}
+	}
+
+	return active;
+}
+
 export function getDeletedTranscriptWordIds(
 	words: readonly EditTranscriptWord[],
 	keepRanges: readonly VideoEditRange[],
