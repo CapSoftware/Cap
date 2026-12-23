@@ -69,8 +69,9 @@ class ImageRequestInterceptor(
     }
 }
 
-fun imageHttpClient(interceptor: ImageRequestInterceptor): OkHttpClient =
-    OkHttpClient.Builder()
+fun imageHttpClient(http: OkHttpClient, interceptor: ImageRequestInterceptor): OkHttpClient =
+    http
+        .newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 8 })
@@ -86,9 +87,13 @@ fun imageDiskCache(context: Context): DiskCache =
         .maxSizeBytes(150L * 1024 * 1024)
         .build()
 
-fun imageLoader(context: Context, client: OkHttpClient, diskCache: DiskCache): ImageLoader =
+fun imageLoader(
+    context: Context,
+    client: Lazy<OkHttpClient>,
+    diskCache: DiskCache,
+): ImageLoader =
     ImageLoader.Builder(context)
-        .components { add(OkHttpNetworkFetcherFactory(callFactory = { client })) }
+        .components { add(OkHttpNetworkFetcherFactory(callFactory = client::value)) }
         .memoryCache { MemoryCache.Builder().maxSizeBytes(96L * 1024 * 1024).build() }
         .diskCache(diskCache)
         .build()

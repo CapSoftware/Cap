@@ -46,6 +46,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.awaitCancellation
+import okhttp3.OkHttpClient
 import so.cap.kit.AnalyticsBreakdowns
 import so.cap.kit.AnalyticsCounts
 import so.cap.kit.AnalyticsData
@@ -119,7 +120,12 @@ class GalleryActivity : ComponentActivity() {
         val images =
             imageLoader(
                 this,
-                imageHttpClient(ImageRequestInterceptor(environment) { emptyMap() }),
+                lazy {
+                    imageHttpClient(
+                        OkHttpClient(),
+                        ImageRequestInterceptor(environment) { emptyMap() },
+                    )
+                },
                 (application as CapApplication).services.imageCache,
             )
         setContent {
@@ -207,6 +213,21 @@ enum class GallerySection(
         },
     ),
     StudioDone("Studio done", true, { StudioDoneSample() }),
+    StudioExportFailed(
+        "Studio export failed",
+        true,
+        { StudioExportFailedSample() },
+    ),
+    StudioLink(
+        "Studio link",
+        true,
+        { StudioLinkSample() },
+    ),
+    StudioLinkStopped(
+        "Studio link stopped",
+        true,
+        { StudioLinkStoppedSample() },
+    ),
     ScreenshotEditor(
         "Screenshot editor",
         true,
@@ -305,10 +326,15 @@ enum class GallerySection(
         true,
         { StudioCaptionsTranscribingSample() },
     ),
-    StudioCaptionsSmallPhone(
-        "Studio editor, captions on a small phone",
+    StudioCaptionsFirstTime(
+        "Studio editor, first captions",
         true,
-        { StudioCaptionsSmallPhoneSample() },
+        { StudioCaptionsFirstTimeSample() },
+    ),
+    StudioCaptionsFetching(
+        "Studio editor, fetching the speech model",
+        true,
+        { StudioCaptionsFetchingSample() },
     ),
     StudioWords("Studio editor, words", true, { StudioWordsSample() }),
     StudioWordsUnread("Studio editor, words not read yet", true, { StudioWordsUnreadSample() }),

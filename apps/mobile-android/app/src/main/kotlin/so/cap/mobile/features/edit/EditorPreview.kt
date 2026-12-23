@@ -19,6 +19,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -89,6 +90,16 @@ class EditorPreview(
 
     var cameraShown by mutableStateOf(true)
         private set
+
+    /** Told once per start, when a frame that plays has reached its surface. */
+    var onScreenDrawn: () -> Unit = {}
+    var onCameraDrawn: () -> Unit = {}
+
+    val plays: Boolean
+        get() =
+            player.playWhenReady &&
+                player.playbackState != Player.STATE_IDLE &&
+                player.playbackState != Player.STATE_ENDED
 
     private var cameraClips = emptyList<CameraClip>()
 
@@ -267,9 +278,23 @@ class EditorPreview(
     }
 
     override fun play() {
+        awaitFrame(player) { onScreenDrawn() }
+        cameraPlayer?.let { camera -> awaitFrame(camera) { onCameraDrawn() } }
         player.play()
         val position = cameraPosition(player.currentMediaItemIndex, player.currentPosition)
         if (cameraShown && position >= 0) cameraPlayer?.play()
+    }
+
+    private fun awaitFrame(player: ExoPlayer, drawn: () -> Unit) {
+        val seen = AtomicBoolean()
+        player.setVideoFrameMetadataListener { _, releaseTimeNs, _, _ ->
+            if (seen.getAndSet(true)) return@setVideoFrameMetadataListener
+            val wait = (releaseTimeNs - System.nanoTime()) / NANOS_PER_MILLI
+            scope.launch {
+                delay(wait.coerceIn(0, LONGEST_RELEASE_MILLIS) + TICK_MILLIS)
+                if (plays) drawn()
+            }
+        }
     }
 
     override fun pause() {
@@ -310,6 +335,8 @@ class EditorPreview(
 
     private companion object {
         const val TICK_MILLIS = 33L
+        const val NANOS_PER_MILLI = 1_000_000L
+        const val LONGEST_RELEASE_MILLIS = 100L
         const val CAMERA_DRIFT_MILLIS = 120L
         const val MIN_ASPECT = 0.4f
         const val MAX_ASPECT = 2.4f

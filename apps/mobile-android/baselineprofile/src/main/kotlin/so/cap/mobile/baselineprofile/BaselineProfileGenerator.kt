@@ -6,13 +6,13 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.mobile.baselineprofile.Journeys.awaitLibrary
-import so.cap.mobile.baselineprofile.Journeys.back
 import so.cap.mobile.baselineprofile.Journeys.freshHome
+import so.cap.mobile.baselineprofile.Journeys.openFirstCap
 import so.cap.mobile.baselineprofile.Journeys.openSettings
 import so.cap.mobile.baselineprofile.Journeys.openStudioMode
+import so.cap.mobile.baselineprofile.Journeys.returnHome
 import so.cap.mobile.baselineprofile.Journeys.scrollLibrary
 import so.cap.mobile.baselineprofile.Journeys.switchModes
-import so.cap.mobile.baselineprofile.Journeys.tapFirstCap
 import so.cap.mobile.baselineprofile.Journeys.tapLibrary
 import so.cap.mobile.baselineprofile.Journeys.tapResume
 
@@ -32,18 +32,16 @@ class BaselineProfileGenerator {
             tapLibrary()
             awaitLibrary()
             scrollLibrary()
-            back()
+            returnHome()
             tapLibrary()
             awaitLibrary()
-            tapFirstCap()
-            device.waitForIdle()
-            back()
-            back()
+            openFirstCap()
+            returnHome()
             openSettings()
-            back()
+            returnHome()
             openStudioMode()
             tapResume()
             device.waitForIdle()
-            back()
+            returnHome()
         }
 }
