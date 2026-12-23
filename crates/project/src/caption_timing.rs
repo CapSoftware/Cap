@@ -69,6 +69,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
 }
 
 struct SourceToEditedMapping {
+    clip_index: usize,
     source_start: f64,
     source_end: f64,
     edited_start: f64,
@@ -106,12 +107,14 @@ fn build_source_to_edited_mappings(
         .segments
         .iter()
         .zip(edited_offsets)
-        .map(|(segment, edited_start)| {
+        .enumerate()
+        .map(|(clip_index, (segment, edited_start))| {
             let recording_offset = recording_offsets
                 .get(segment.recording_clip as usize)
                 .copied()
                 .unwrap_or(0.0);
             SourceToEditedMapping {
+                clip_index,
                 source_start: recording_offset + segment.start,
                 source_end: recording_offset + segment.end,
                 edited_start,
@@ -277,6 +280,7 @@ fn effective_to_output_end(holds: &[(f64, f64)], effective: f64) -> f64 {
 }
 
 struct MappedCaption {
+    clip_index: usize,
     clip_window: Option<(f64, f64)>,
     id: String,
     start: f64,
@@ -295,6 +299,7 @@ fn map_captions_to_edited_timeline(
             .iter()
             .map(clamp_caption_segment_words)
             .map(|segment| MappedCaption {
+                clip_index: 0,
                 clip_window: None,
                 id: segment.id,
                 start: f64::from(segment.start),
@@ -445,6 +450,7 @@ fn map_captions_to_edited_timeline(
                     .last()
                     .map_or(f64::from(caption.end), |word| f64::from(word.end));
                 result.push(MappedCaption {
+                    clip_index: mapping.clip_index,
                     clip_window: caption
                         .recording_clip
                         .map(|_| hold_adjusted(mapping.edited_start, mapping.edited_end())),
@@ -464,6 +470,7 @@ fn map_captions_to_edited_timeline(
                 };
                 let (start, end) = hold_adjusted(start, end);
                 result.push(MappedCaption {
+                    clip_index: mapping.clip_index,
                     clip_window: None,
                     id: String::new(),
                     start,
@@ -505,7 +512,7 @@ impl ProjectConfiguration {
         if source.words.is_empty() || !captions.source_timed {
             return false;
         }
-        let Some(base) = map_captions_to_edited_timeline(
+        let Some(mut base) = map_captions_to_edited_timeline(
             std::slice::from_ref(source),
             timeline,
             recording_durations,
@@ -514,14 +521,30 @@ impl ProjectConfiguration {
         .find(|p| p.id == track.id) else {
             return false;
         };
-        let offsets = [track.start - base.start, track.end - base.end];
-        timeline.caption_segments[index].display_offsets = (offsets != [0., 0.]).then_some(offsets);
+        let (start, end) = (base.start, base.end);
+        let previous_right = track.display_offsets.map_or(0., |offset| offset.right);
+        let keep_end = track.end == end + previous_right;
+        base.apply_display_offsets(
+            [track.start - start, track.end - end],
+            timeline.duration(),
+            keep_end,
+        );
+        let track = &mut timeline.caption_segments[index];
+        track.start = base.start;
+        track.end = base.end;
+        track.words = base.words;
+        track.display_offsets =
+            (start != base.start || end != base.end).then_some(crate::CaptionDisplayOffsets {
+                clip_index: base.clip_index,
+                left: base.start - start,
+                right: base.end - end,
+            });
         true
     }
 }
 
 impl MappedCaption {
-    fn apply_display_offsets(&mut self, [left, right]: [f64; 2], duration: f64) {
+    fn apply_display_offsets(&mut self, [left, right]: [f64; 2], duration: f64, keep_end: bool) {
         let (lo, hi) = self.clip_window.unwrap_or((0., duration));
         let mut start = (self.start + left).max(lo);
         let mut end = (self.end + right).min(hi);
@@ -538,7 +561,7 @@ impl MappedCaption {
             if longest > 0.0 {
                 let limit =
                     span * f64::from(MAX_CAPTION_WORD_DURATION.max(longest)) / f64::from(longest);
-                if right == 0.0 {
+                if keep_end {
                     start = start.max(end - limit);
                 } else {
                     end = end.min(start + limit);
@@ -587,13 +610,21 @@ pub fn derive_caption_track_segments(
     let offsets: HashMap<_, _> = timeline
         .caption_segments
         .iter()
-        .filter_map(|track| Some((track.id.as_str(), track.display_offsets?)))
+        .filter_map(|track| {
+            let offset = track.display_offsets?;
+            Some(((source_caption_id(&track.id), offset.clip_index), offset))
+        })
         .collect();
     if !offsets.is_empty() {
         let duration = timeline.duration();
         for segment in &mut mapped {
-            if let Some(offset) = offsets.get(segment.id.as_str()) {
-                segment.apply_display_offsets(*offset, duration);
+            if let Some(offset) = offsets.get(&(source_caption_id(&segment.id), segment.clip_index))
+            {
+                segment.apply_display_offsets(
+                    [offset.left, offset.right],
+                    duration,
+                    offset.right == 0.,
+                );
             }
         }
     }
@@ -606,7 +637,9 @@ pub fn derive_caption_track_segments(
                 .as_ref()
                 .and_then(|by_id| by_id.get(source_caption_id(&segment.id)));
             CaptionTrackSegment {
-                display_offsets: offsets.get(segment.id.as_str()).copied(),
+                display_offsets: offsets
+                    .get(&(source_caption_id(&segment.id), segment.clip_index))
+                    .copied(),
                 id: segment.id,
                 start: segment.start,
                 end: segment.end,
@@ -810,6 +843,23 @@ mod tests {
             })).unwrap()),
             captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resizing_a_moved_caption_keeps_the_opposite_edge_and_clamps_repeat_edits() {
+        let mut project = project(true, 1., 2.);
+        synchronize_captions(&mut project, &[10.]);
+        for (start, end, expected) in [(2., 3., (2., 3.)), (0., 3., (0.5, 3.)), (0., 3., (0.5, 3.))]
+        {
+            let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+            (track.start, track.end) = (start, end);
+            assert!(project.save_caption_display_timing(0, &[10.]));
+            let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), expected);
+            synchronize_captions(&mut project, &[10.]);
+            let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), expected);
         }
     }
 

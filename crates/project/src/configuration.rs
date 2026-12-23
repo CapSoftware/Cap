@@ -2607,11 +2607,25 @@ pub enum TimelineFrameMapping<'a> {
     },
 }
 
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionDisplayOffsets {
+    pub clip_index: usize,
+    pub left: f64,
+    pub right: f64,
+}
+
+impl CaptionDisplayOffsets {
+    pub fn at(self, fraction: f64) -> f64 {
+        self.left + (self.right - self.left) * fraction
+    }
+}
+
 #[derive(Type, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_offsets: Option<[f64; 2]>,
+    pub display_offsets: Option<CaptionDisplayOffsets>,
     pub id: String,
     pub start: f64,
     pub end: f64,
