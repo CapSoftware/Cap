@@ -94,14 +94,15 @@ internal fun CapPicture(
             }
         }
     var isMissing by remember(request) { mutableStateOf(request == null) }
+    val isBlank = isMissing && ownFrame == null
     Box(modifier.clip(PictureShape)) {
         RemoteImage(
             request,
-            Modifier.fillMaxSize().pictureProgress(progress),
+            Modifier.fillMaxSize().pictureProgress(progress.takeUnless { isBlank }),
             onError = { isMissing = true },
         ) {
             if (ownFrame == null) {
-                BlankPicture(showsDial = isMissing)
+                BlankPicture(showsDial = isMissing, progress = progress)
             } else {
                 Image(ownFrame, contentDescription = null, contentScale = ContentScale.Crop)
             }
@@ -175,11 +176,7 @@ private fun PictureLabels(cap: CapSummary, progress: CapProgress?, modifier: Mod
 // progress bar.
 @Composable
 internal fun Modifier.pictureProgress(progress: CapProgress?): Modifier {
-    val shown by
-        animateFloatAsState(
-            targetValue = progress?.fraction?.coerceIn(0f, 1f) ?: 1f,
-            animationSpec = CapMotion.gentle(),
-        )
+    val shown by shownFraction(progress)
     if (progress == null) return this
     return drawWithContent {
         drawContent()
@@ -189,15 +186,32 @@ internal fun Modifier.pictureProgress(progress: CapProgress?): Modifier {
 }
 
 @Composable
-internal fun BlankPicture(modifier: Modifier = Modifier, showsDial: Boolean = true) {
+private fun shownFraction(progress: CapProgress?) =
+    animateFloatAsState(
+        targetValue = progress?.fraction?.coerceIn(0f, 1f) ?: 1f,
+        animationSpec = CapMotion.gentle(),
+    )
+
+// With no picture to uncover, the minutes of the dial fill instead.
+@Composable
+internal fun BlankPicture(
+    modifier: Modifier = Modifier,
+    showsDial: Boolean = true,
+    progress: CapProgress? = null,
+) {
     val ink = CapTheme.colors.mutedControl
+    val done = CapTheme.colors.blue
+    val shown by shownFraction(progress)
     Box(
         modifier
             .background(CapTheme.colors.panel)
             .then(
                 if (showsDial) {
                     Modifier.drawBehind {
-                        drawMinuteDial(center, radius = size.minDimension * 0.3f, color = ink)
+                        val filled = if (progress?.fraction == null) 0f else shown * 60
+                        drawMinuteDial(center, radius = size.minDimension * 0.3f) { minute ->
+                            if (minute < filled) done else ink
+                        }
                     }
                 } else {
                     Modifier
@@ -209,9 +223,8 @@ internal fun BlankPicture(modifier: Modifier = Modifier, showsDial: Boolean = tr
 internal fun DrawScope.drawMinuteDial(
     center: Offset,
     radius: Float,
-    color: Color,
     minutes: Int = 60,
-    alpha: (minute: Int) -> Float = { 1f },
+    color: (minute: Int) -> Color,
 ) {
     val stroke = 1.5.dp.toPx().coerceAtMost(radius / 12)
     repeat(minutes) { minute ->
@@ -220,12 +233,11 @@ internal fun DrawScope.drawMinuteDial(
         val x = cos(angle).toFloat()
         val y = sin(angle).toFloat()
         drawLine(
-            color = color,
+            color = color(minute),
             start = center + Offset(x * (radius - length), y * (radius - length)),
             end = center + Offset(x * radius, y * radius),
             strokeWidth = stroke,
             cap = StrokeCap.Round,
-            alpha = alpha(minute),
         )
     }
 }

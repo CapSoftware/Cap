@@ -89,6 +89,9 @@ internal class TrendFormat(
             else -> text(R.string.analytics_on, fullDay.format(point.at))
         }
 
+    val allTime: String
+        get() = text(R.string.analytics_all_time)
+
     fun period(range: AnalyticsRange, trend: Trend): String =
         when (range) {
             AnalyticsRange.DAY -> text(R.string.analytics_in_day)
@@ -97,7 +100,7 @@ internal class TrendFormat(
             AnalyticsRange.LIFETIME ->
                 trend.points.firstOrNull()?.let {
                     text(R.string.analytics_since, dayAndYear.format(it.start))
-                } ?: text(R.string.analytics_all_time)
+                } ?: allTime
         }
 
     fun caption(metric: AnalyticsMetric, count: Int, moment: String): String =

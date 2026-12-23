@@ -1,8 +1,13 @@
 package so.cap.mobile.features.analytics
 
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import java.time.Duration
 import java.time.Instant
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -10,6 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.rules.Timeout
 import so.cap.kit.AnalyticsData
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.AnalyticsSnapshot
@@ -28,6 +34,7 @@ import so.cap.mobile.app.Samples
 import so.cap.mobile.features.analytics.AnalyticsModel.State
 
 class AnalyticsModelTest {
+    @get:Rule val limit: Timeout = Timeout.seconds(60)
     @get:Rule val folder = TemporaryFolder()
 
     private val clock = ModelClock()
@@ -243,16 +250,42 @@ class AnalyticsModelTest {
         assertEquals("space_design", model.spaceId)
     }
 
+    private fun cap(id: String) = AnalyticsScope.Cap(checkNotNull(CapId.parse(id)), "Walkthrough")
+
     @Test
-    fun aCapsAnalyticsAreAskedForByIdAndNeverCached() = runBlocking {
-        val id = checkNotNull(CapId.parse("cap_a"))
-        val model = model(AnalyticsScope.Cap(id, "Walkthrough")) { available(9) }
+    fun aCapsLastNumbersAreThereWhenTheServerIsNot() = runBlocking {
+        var reply = available(9)
+        val online = model(cap("cap_a")) { reply }
+        online.load()?.join()
+        assertTrue("/api/mobile/caps/cap_a/analytics?range=7d" in requests)
 
-        model.load()?.join()
+        reply = json("{}", status = 503)
+        now = now.plus(Duration.ofHours(3))
+        val later = model(cap("cap_a")) { reply }
+        later.load()?.join()
 
-        assertEquals("/api/mobile/caps/cap_a/analytics?range=7d", requests.first())
-        assertEquals(9, model.views)
-        assertTrue(folder.root.walk().none { it.isFile })
+        assertEquals(9, later.shown?.snapshot?.data?.counts?.views)
+        assertEquals(now.minus(Duration.ofHours(3)), later.shown?.snapshot?.fetchedAt)
+        assertEquals(CapApiError.Server(503), later.problem)
+
+        val other = model(cap("cap_b")) { reply }
+        other.load()?.join()
+        assertNull(other.shown)
+    }
+
+    @Test
+    fun onlyTheCapsLookedAtLastAreKept() = runBlocking {
+        val caps = List(AnalyticsModel.KEPT_CAPS + 1) { "cap_$it" }
+        for (id in caps) {
+            val model = model(cap(id)) { available(9) }
+            model.load()?.join()
+            server?.close()
+        }
+
+        fun files(id: String) = folder.root.walk().count { "-$id-" in it.name }
+        assertEquals(0, files(caps.first()))
+        assertTrue(files(caps[1]) > 0)
+        assertTrue(files(caps.last()) > 0)
     }
 
     @Test
@@ -263,8 +296,11 @@ class AnalyticsModelTest {
                 ?: available(7)
         }
 
-        model.load()?.join()
-        held.values.forEach { it.arrived.await() }
+        val week = checkNotNull(model.load())
+        held.getValue("30d").arrived.await()
+        model.waitFor(AnalyticsRange.WEEK)
+        week.outwait()
+        held.getValue("24h").arrived.await()
         model.select(AnalyticsRange.MONTH)
         val month = checkNotNull(model.load())
         held.values.forEach { it.release.complete(Unit) }
@@ -274,13 +310,85 @@ class AnalyticsModelTest {
         assertEquals(1, requests.count { "range=30d" in it })
     }
 
+    private suspend fun AnalyticsModel.waitFor(range: AnalyticsRange) {
+        val observer = Snapshot.registerGlobalWriteObserver { Snapshot.sendApplyNotifications() }
+        try {
+            snapshotFlow { loaded(range) }.first { it != null }
+        } finally {
+            observer.dispose()
+        }
+    }
+
+    private suspend fun Job.outwait() {
+        while (isActive) {
+            clock.advance(AnalyticsModel.COMPARISON_PATIENCE)
+            yield()
+        }
+    }
+
+    @Test
+    fun aRangeAppearsOnceWithWhatItIsComparedWith() = runBlocking {
+        val lifetime = HeldReply(available(90))
+        val model = model { request ->
+            when {
+                "range=lifetime" in request.path -> lifetime.answer()
+                "range=30d" in request.path -> available(30)
+                else -> available(7)
+            }
+        }
+        model.load()?.join()
+        assertEquals(30, model.shown?.wider?.data?.counts?.views)
+
+        model.select(AnalyticsRange.MONTH)
+        val load = checkNotNull(model.load())
+        lifetime.arrived.await()
+        assertEquals(AnalyticsRange.WEEK, model.shown?.range)
+
+        lifetime.release.complete(Unit)
+        load.join()
+        assertEquals(AnalyticsRange.MONTH, model.shown?.range)
+        assertEquals(90, model.shown?.wider?.data?.counts?.views)
+
+        model.select(AnalyticsRange.WEEK)
+        assertEquals(AnalyticsRange.WEEK, model.shown?.range)
+        assertEquals(30, model.shown?.wider?.data?.counts?.views)
+    }
+
+    @Test
+    fun aSlowComparisonIsLeftOutAndDoesNotTurnUpLater() = runBlocking {
+        val lifetime = HeldReply(available(90))
+        val model = model { request ->
+            when {
+                "range=lifetime" in request.path -> lifetime.answer()
+                "range=30d" in request.path -> available(30)
+                else -> available(7)
+            }
+        }
+        model.load()?.join()
+
+        model.select(AnalyticsRange.MONTH)
+        val load = checkNotNull(model.load())
+        lifetime.arrived.await()
+        model.waitFor(AnalyticsRange.MONTH)
+        load.outwait()
+        val shown = checkNotNull(model.shown)
+        assertEquals(AnalyticsRange.MONTH, shown.range)
+        assertNull(shown.wider)
+
+        lifetime.release.complete(Unit)
+        model.waitFor(AnalyticsRange.LIFETIME)
+        assertEquals(shown, model.shown)
+    }
+
     @Test
     fun aRangeThatIsStillLoadingLeavesTheLastOneUp() = runBlocking {
         val held = HeldReply(available(30))
         val model = model { request ->
             if ("range=30d" in request.path) held.answer() else available(7)
         }
-        model.load()?.join()
+        val week = checkNotNull(model.load())
+        model.waitFor(AnalyticsRange.WEEK)
+        week.outwait()
 
         model.select(AnalyticsRange.MONTH)
         val load = checkNotNull(model.load())
