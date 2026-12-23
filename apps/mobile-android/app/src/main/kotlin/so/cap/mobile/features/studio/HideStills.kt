@@ -32,6 +32,7 @@ class StillFrame(val image: ImageBitmap, val time: Double)
  * The paused picture with its private areas covered by the same shader the export uses. [shown]
  * only ever holds a covered picture: while a new one is being drawn the last one stays.
  */
+@OptIn(UnstableApi::class)
 class HideStills(scope: CoroutineScope) {
     var shown: ImageBitmap? by mutableStateOf(null)
         private set
