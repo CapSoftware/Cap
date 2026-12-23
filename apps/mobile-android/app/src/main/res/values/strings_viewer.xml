@@ -21,5 +21,5 @@
     <string name="viewer_processing_message">It plays here as soon as it\'s ready.</string>
     <string name="viewer_strip_time">%1$s / %2$s</string>
     <string name="viewer_upload_failed">The upload stopped</string>
-    <string name="viewer_upload_failed_message">Open Cap on the device that recorded it to finish the upload.</string>
+    <string name="viewer_upload_failed_message">It can still finish from the device that recorded it.</string>
 </resources>

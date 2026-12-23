@@ -180,8 +180,8 @@ private fun Track(
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || duration <= 0.0) return@onKeyEvent false
                 when (event.key) {
-                    Key.DirectionLeft -> player.skip(-SKIP_SECONDS)
-                    Key.DirectionRight -> player.skip(SKIP_SECONDS)
+                    Key.DirectionLeft -> player.skip(-CapPlayer.SKIP_SECONDS)
+                    Key.DirectionRight -> player.skip(CapPlayer.SKIP_SECONDS)
                     else -> return@onKeyEvent false
                 }
                 true
@@ -432,4 +432,3 @@ private fun Modifier.timelineSemantics(
     }
 }
 
-private const val SKIP_SECONDS = 10.0

@@ -27,6 +27,7 @@ import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import kotlin.math.roundToInt
 import so.cap.kit.CapDetail
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.capShared
 
 @Composable
 internal fun Stage(
@@ -52,7 +53,12 @@ internal fun Stage(
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.aspectRatio(ratio).stagePicture(viewer),
+            Modifier.then(
+                    if (viewer.showsStrip || viewer.isFull) Modifier
+                    else Modifier.capShared("cap-thumb-${model.id.rawValue}")
+                )
+                .aspectRatio(ratio)
+                .stagePicture(viewer)
         ) {
             if (player?.hasFrame != true) {
                 PosterImage(

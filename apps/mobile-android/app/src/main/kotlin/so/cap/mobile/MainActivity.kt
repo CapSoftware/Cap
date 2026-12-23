@@ -75,7 +75,6 @@ import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
-import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
@@ -201,7 +200,6 @@ class MainActivity : ComponentActivity() {
                             services.firstRun,
                             ::signInWith,
                         )
-                        pictureInPicture.player?.let { PictureInPictureContent(it) }
                     }
                 }
             }

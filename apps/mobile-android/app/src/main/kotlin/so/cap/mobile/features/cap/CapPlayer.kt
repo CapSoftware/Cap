@@ -463,6 +463,7 @@ internal constructor(
 
     companion object {
         internal const val SKIP_MILLIS = 10_000L
+        internal const val SKIP_SECONDS = SKIP_MILLIS / 1000.0
         private const val TICK_MILLIS = 250L
         private const val MIN_ASPECT = 0.3f
         private const val MAX_ASPECT = 3f
