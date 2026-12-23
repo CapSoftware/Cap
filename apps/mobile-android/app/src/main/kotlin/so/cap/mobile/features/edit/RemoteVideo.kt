@@ -16,7 +16,9 @@ import okhttp3.OkHttpClient
 import so.cap.kit.RemoteBytes
 import so.cap.mobile.features.studio.VideoSource
 
-/** One uploaded video, downloaded once and shared by the picture, the film, the sound and playback. */
+/**
+ * One uploaded video, downloaded once and shared by the picture, the film, the sound and playback.
+ */
 @OptIn(UnstableApi::class)
 internal class RemoteVideo(client: OkHttpClient, private val url: String, directory: File) :
     Closeable {

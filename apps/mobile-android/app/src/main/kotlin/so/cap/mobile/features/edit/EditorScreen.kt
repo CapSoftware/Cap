@@ -45,7 +45,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -65,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import so.cap.kit.CapFormat
+import so.cap.kit.CapSummary
+import so.cap.kit.SafeUrl
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonSize
@@ -74,11 +75,14 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapSheet
-import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.RemoteImage
+import so.cap.mobile.designsystem.RemoteImageRequest
 import so.cap.mobile.designsystem.capTime
 import so.cap.mobile.designsystem.rememberCapHaptics
+import so.cap.mobile.designsystem.thumbnailBucket
 import so.cap.mobile.features.cap.StageNotice
 import so.cap.mobile.features.cap.ViewerMessage
 
@@ -210,7 +214,8 @@ private fun TopBar(model: EditorModel, onCancel: () -> Unit) {
                 { model.save() },
                 Modifier.padding(start = 8.dp),
                 size = CapButtonSize.Medium,
-                enabled = steady && model.hasChanges && model.problem != EditorModel.Problem.Changed,
+                enabled =
+                    steady && model.hasChanges && model.problem != EditorModel.Problem.Changed,
                 loading = model.isSaving,
             )
         }
@@ -318,8 +323,7 @@ private fun Transport(model: EditorModel) {
                         if (model.isPlaying) R.string.player_pause else R.string.player_play
                     ),
                     model::togglePlay,
-                    Modifier.size(56.dp)
-                        .background(CapTheme.colors.quietFill, CircleShape),
+                    Modifier.size(56.dp).background(CapTheme.colors.quietFill, CircleShape),
                     enabled = steady && !model.previewUnavailable,
                 )
             }
@@ -463,16 +467,15 @@ private fun RowScope.Tool(
 private fun Consequences(model: EditorModel, onSheet: (EditorSheet) -> Unit) {
     val problem = model.problem
     Box(
-        Modifier.fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .padding(horizontal = CapTheme.compactMargin),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = CapTheme.compactMargin),
         contentAlignment = Alignment.Center,
     ) {
         when {
             problem != null -> ProblemLine(model, problem)
             !model.hasChanges ->
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement =
+                        Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -567,7 +570,7 @@ private fun Choice(
     onDismiss: () -> Unit,
     message: String? = null,
 ) {
-    CapSheet(onDismiss, title, closeLabel = null) {
+    CapSheet(onDismiss, title = title, closeLabel = null) {
         if (message != null) {
             Text(message, style = CapType.bodyText, color = CapTheme.colors.onCanvasSecondary)
         }
@@ -588,7 +591,7 @@ private fun Choice(
 
 @Composable
 private fun Facts(model: EditorModel, onRestore: () -> Unit, onDismiss: () -> Unit) {
-    CapSheet(onDismiss, stringResource(R.string.remote_edit_facts)) {
+    CapSheet(onDismiss, title = stringResource(R.string.remote_edit_facts)) {
         Fact(
             CapIcons.Link,
             stringResource(R.string.remote_edit_fact_link),
@@ -630,9 +633,7 @@ private fun Facts(model: EditorModel, onRestore: () -> Unit, onDismiss: () -> Un
 @Composable
 private fun ColumnScope.Fact(@DrawableRes icon: Int, title: String, body: String) {
     Row(
-        Modifier.fillMaxWidth()
-            .padding(vertical = 10.dp)
-            .semantics(mergeDescendants = true) {},
+        Modifier.fillMaxWidth().padding(vertical = 10.dp).semantics(mergeDescendants = true) {},
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Icon(painterResource(icon), null, Modifier.size(24.dp), tint = CapTheme.colors.link)

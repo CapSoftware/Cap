@@ -31,8 +31,7 @@ class EditSavesTest {
         when {
             request.path.endsWith("/edit") -> json(edit)
             request.path.contains("status") -> json(Samples.statuses("cap_a" to upload))
-            else ->
-                json("""{"cap":${Samples.cap("cap_a", title = "Fresh")},"summary":null}""")
+            else -> json("""{"cap":${Samples.cap("cap_a", title = "Fresh")},"summary":null}""")
         }
     }
     private val saves =
@@ -44,8 +43,7 @@ class EditSavesTest {
             library = change(library)
         }
 
-    @After
-    fun stopTheServer() = server.close()
+    @After fun stopTheServer() = server.close()
 
     private suspend fun settled(request: EditSaves.Request = EditSaves.Request.Cut(cut)) =
         saves.settled(id, request, before = 61.0)

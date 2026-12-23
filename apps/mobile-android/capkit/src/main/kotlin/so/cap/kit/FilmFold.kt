@@ -17,7 +17,8 @@ private constructor(
     private val handTo: Hand,
 ) {
     /** [part] is the clip it belongs to in the new version, or -1 once it is on its way out. */
-    class Piece internal constructor(
+    class Piece
+    internal constructor(
         val source: EditRange,
         val part: Int,
         internal val from: Double,

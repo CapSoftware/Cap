@@ -15,10 +15,10 @@ import so.cap.kit.EditTimeline
 import so.cap.kit.UploadPhase
 import so.cap.kit.UploadProgress
 import so.cap.kit.rendered
-import so.cap.mobile.R
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.pollWithBackoff
+import so.cap.mobile.designsystem.CapIcons
 
 /**
  * Follows edits after the editor has closed, for as long as the session lives. The server answers a
@@ -82,8 +82,7 @@ class EditSaves(
     private fun finished(id: CapId, request: Request, before: Double, state: CapEditState) {
         val done =
             when (request) {
-                is Request.Cut ->
-                    rendered(request.timeline.outputDuration, before, state.duration)
+                is Request.Cut -> rendered(request.timeline.outputDuration, before, state.duration)
                 Request.Restore -> !state.hasEdits
             }
         if (done) {
@@ -93,7 +92,7 @@ class EditSaves(
         if (request is Request.Cut) unsaved[id.rawValue] = request.timeline
         toasts.show(
             if (request == Request.Restore) RESTORE_FAILED else SAVE_FAILED,
-            R.drawable.ic_warning,
+            CapIcons.Warning,
             Toast.Style.Error,
         )
     }

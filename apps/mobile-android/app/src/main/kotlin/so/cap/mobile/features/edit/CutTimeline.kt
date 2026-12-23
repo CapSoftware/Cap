@@ -110,9 +110,15 @@ private val HandleReach = 26.dp
 private val PartGap = 2.dp
 private val BarPitch = 4.dp
 
-/** Everything the timeline draws from, kept out of composition so that moving the film only draws. */
+/**
+ * Everything the timeline draws from, kept out of composition so that moving the film only draws.
+ */
 @Stable
-private class CutFilm(val model: EditorModel, private val density: Density, val haptics: CapHaptics) {
+private class CutFilm(
+    val model: EditorModel,
+    private val density: Density,
+    val haptics: CapHaptics,
+) {
     var width by mutableDoubleStateOf(0.0)
     var tile by mutableDoubleStateOf(1.0)
     private var chosenScale by mutableDoubleStateOf(0.0)
@@ -299,7 +305,10 @@ internal fun CutTimeline(
                     drawFilm(cut, film, sound, colors)
                     drawChips(cut, measurer, timeStyle, colors)
                     drawCapHand(
-                        Offset(size.width / 2, RulerHeight.toPx() + LaneHeight.toPx() + 6.dp.toPx()),
+                        Offset(
+                            size.width / 2,
+                            RulerHeight.toPx() + LaneHeight.toPx() + 6.dp.toPx(),
+                        ),
                         LaneHeight.toPx() + 28.dp.toPx(),
                         colors.playhead,
                     )
@@ -609,9 +618,7 @@ private fun DrawScope.drawHandles(
     val frame =
         Path().apply {
             fillType = PathFillType.EvenOdd
-            addRoundRect(
-                RoundRect(left, top, right, top + height, CornerRadius(Corner.toPx()))
-            )
+            addRoundRect(RoundRect(left, top, right, top + height, CornerRadius(Corner.toPx())))
             addRoundRect(
                 RoundRect(
                     left + handle,
@@ -781,3 +788,7 @@ internal fun length(seconds: Double): String =
     else String.format(java.util.Locale.ROOT, "%.1f s", seconds)
 
 private const val MINIMUM_FLING = 160f
+
+/** What a screen reader says for a time. */
+internal fun seconds(time: Double): String =
+    String.format(java.util.Locale.ROOT, "%.3f seconds", time)

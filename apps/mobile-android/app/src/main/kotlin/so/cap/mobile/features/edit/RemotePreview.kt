@@ -250,8 +250,7 @@ class RemotePreview(
 
     override fun seek(output: Double, exact: Boolean) {
         this.output = output
-        if (playing) startAt(output)
-        else ask(timeline.sourceTime(output), moving = !exact)
+        if (playing) startAt(output) else ask(timeline.sourceTime(output), moving = !exact)
     }
 
     override fun seekSource(time: Double, exact: Boolean) = ask(time, moving = !exact)
