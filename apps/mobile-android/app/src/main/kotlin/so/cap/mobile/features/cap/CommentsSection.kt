@@ -80,6 +80,7 @@ import so.cap.kit.CommentThread
 import so.cap.mobile.R
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -113,7 +114,7 @@ internal fun LazyListScope.commentsSection(
     if (threads.isEmpty()) {
         item(key = COMMENTS_EMPTY_KEY) {
             EmptyState(
-                icon = R.drawable.ic_forum,
+                icon = CapIcons.Comment,
                 title = stringResource(R.string.comments_empty_title),
                 modifier = Modifier.padding(vertical = 12.dp),
                 description =
@@ -148,7 +149,7 @@ internal fun LazyListScope.commentsSection(
                     .build()
             copyPlainText(context, R.string.cap_link_clip_label, link.toString())
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                toasts.show(linkCopied, R.drawable.ic_link)
+                toasts.show(linkCopied, CapIcons.Link)
             }
         }
     }
@@ -162,7 +163,7 @@ internal fun CommentSort(model: CapDetailModel) {
     Box {
         IconButton(onClick = { sorting = true }, modifier = Modifier.size(CapTheme.touchTarget)) {
             Icon(
-                painterResource(R.drawable.ic_more_horiz),
+                painterResource(CapIcons.More),
                 contentDescription = sortLabel,
                 tint = CapTheme.colors.onCanvas,
             )
@@ -177,7 +178,7 @@ internal fun CommentSort(model: CapDetailModel) {
                     },
                     trailingIcon =
                         if (option == model.commentOrder) {
-                            { Icon(painterResource(R.drawable.ic_cap_check), null) }
+                            { Icon(painterResource(CapIcons.Check), null) }
                         } else null,
                 )
             }
@@ -216,14 +217,14 @@ private fun ThreadView(
                     modifier = Modifier.padding(start = 10.dp),
                 ) {
                     Icon(
-                        painterResource(R.drawable.ic_expand_more),
+                        painterResource(CapIcons.ChevronDown),
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         pluralStringResource(R.plurals.comment_show_more, hidden, hidden),
-                        style = CapType.footnote.copy(fontWeight = FontWeight.SemiBold),
+                        style = CapType.caption.copy(fontWeight = FontWeight.Medium),
                     )
                 }
             }
@@ -398,7 +399,7 @@ private fun CommentRow(
                             modifier = Modifier.size(CapTheme.touchTarget),
                         ) {
                             Icon(
-                                painterResource(R.drawable.ic_more_horiz),
+                                painterResource(CapIcons.More),
                                 stringResource(R.string.viewer_comment_actions, authorName),
                                 tint = secondary,
                             )
@@ -430,7 +431,7 @@ private fun CommentRow(
             if (canLink) {
                 DropdownMenuItem(
                     text = { Text(linkLabel) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_link), null) },
+                    leadingIcon = { Icon(painterResource(CapIcons.Link), null) },
                     onClick = {
                         menu = false
                         onCopyLink(comment.id)
@@ -439,7 +440,7 @@ private fun CommentRow(
             }
             DropdownMenuItem(
                 text = { Text(copyLabel) },
-                leadingIcon = { Icon(painterResource(R.drawable.ic_content_copy), null) },
+                leadingIcon = { Icon(painterResource(CapIcons.Copy), null) },
                 onClick = {
                     menu = false
                     copy()
@@ -448,7 +449,7 @@ private fun CommentRow(
             if (model.commentsEnabled) {
                 DropdownMenuItem(
                     text = { Text(replyLabel) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_reply), null) },
+                    leadingIcon = { Icon(painterResource(CapIcons.Reply), null) },
                     onClick = {
                         menu = false
                         model.startReply(comment)
@@ -458,7 +459,7 @@ private fun CommentRow(
             if (playLabel != null) {
                 DropdownMenuItem(
                     text = { Text(playLabel) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_play_arrow), null) },
+                    leadingIcon = { Icon(painterResource(CapIcons.Play), null) },
                     onClick = {
                         menu = false
                         play()
@@ -470,7 +471,7 @@ private fun CommentRow(
                 DropdownMenuItem(
                     text = { Text(deleteLabel, color = destructive) },
                     leadingIcon = {
-                        Icon(painterResource(R.drawable.ic_delete), null, tint = destructive)
+                        Icon(painterResource(CapIcons.Delete), null, tint = destructive)
                     },
                     onClick = {
                         menu = false

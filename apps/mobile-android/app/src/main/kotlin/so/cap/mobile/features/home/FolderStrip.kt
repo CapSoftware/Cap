@@ -35,6 +35,7 @@ import so.cap.kit.CapFormat
 import so.cap.kit.Folder
 import so.cap.kit.FolderColor
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -43,7 +44,7 @@ fun FolderColor.tint(): Color =
     when (this) {
         FolderColor.NORMAL -> MaterialTheme.colorScheme.primary
         FolderColor.BLUE -> CapTheme.colors.blue
-        FolderColor.RED -> MaterialTheme.colorScheme.error
+        FolderColor.RED -> Color(0xFFD9463E)
         FolderColor.YELLOW -> CapTheme.colors.caution
     }
 
@@ -79,7 +80,7 @@ fun FolderStrip(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_folder),
+                    painter = painterResource(CapIcons.Folder),
                     contentDescription = null,
                     modifier = Modifier.size(24.dp),
                     tint = folder.color.tint(),
@@ -89,13 +90,13 @@ fun FolderStrip(
                         text = folder.name,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = CapType.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                        style = CapType.secondary.copy(fontWeight = FontWeight.Medium),
                     )
                     Text(
                         text = count,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        style = CapType.caption,
+                        style = CapType.label,
                     )
                 }
             }
@@ -129,7 +130,7 @@ fun LibraryFolderRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                painter = painterResource(R.drawable.ic_cap_folder),
+                painter = painterResource(CapIcons.Folder),
                 contentDescription = null,
                 modifier = Modifier.size(24.dp),
                 tint = CapTheme.colors.link,
@@ -156,7 +157,7 @@ fun LibraryFolderRow(
 @Composable
 internal fun LibraryChevron() {
     Icon(
-        painterResource(R.drawable.ic_cap_chevron_right),
+        painterResource(CapIcons.ChevronRight),
         contentDescription = null,
         modifier = Modifier.size(16.dp),
         tint = CapTheme.colors.onCanvasSecondary,

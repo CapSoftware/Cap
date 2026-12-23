@@ -36,6 +36,7 @@ import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.kit.UploadPhase
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
@@ -120,7 +121,7 @@ fun CapRow(
                 } else if (SafeUrl.web(cap.shareUrl) != null) {
                     IconButton(onClick = { onAction(CapAction.CopyLink) }) {
                         Icon(
-                            painterResource(R.drawable.ic_link),
+                            painterResource(CapIcons.Link),
                             contentDescription =
                                 stringResource(R.string.library_copy_title_link, title),
                             modifier = Modifier.size(22.dp),
@@ -162,7 +163,7 @@ private fun LibraryRowThumbnail(cap: CapSummary, small: Boolean, duration: Strin
         }
         if (cap.isProtected) {
             Icon(
-                painter = painterResource(R.drawable.ic_lock),
+                painter = painterResource(CapIcons.Lock),
                 contentDescription = stringResource(R.string.thumbnail_protected),
                 modifier =
                     Modifier.align(Alignment.TopStart)

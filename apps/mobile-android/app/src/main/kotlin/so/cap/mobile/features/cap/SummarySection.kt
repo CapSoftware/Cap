@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.kit.Chapter
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
@@ -83,7 +84,7 @@ internal fun LazyListScope.summarySection(model: CapDetailModel, player: CapPlay
         item(key = SUMMARY_EMPTY_KEY) {
             val generating = model.isGeneratingSummary
             EmptyState(
-                icon = if (generating) R.drawable.ic_hourglass else R.drawable.ic_subject,
+                icon = if (generating) CapIcons.Clock else CapIcons.Transcript,
                 title =
                     stringResource(
                         if (generating) R.string.summary_generating else R.string.summary_none
@@ -118,7 +119,7 @@ internal fun summaryText(markdown: String): AnnotatedString = buildAnnotatedStri
         append(markdown, at, match.range.first)
         val (bold, italic) = match.destructured
         if (bold.isNotEmpty()) {
-            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(bold) }
+            withStyle(SpanStyle(fontWeight = FontWeight.Medium)) { append(bold) }
         } else {
             withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(italic) }
         }

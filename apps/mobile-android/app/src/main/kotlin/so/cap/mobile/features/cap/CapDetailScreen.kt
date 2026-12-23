@@ -96,6 +96,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapHairline
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapScopeSegmentedControl
 import so.cap.mobile.designsystem.CapTheme
@@ -160,7 +161,7 @@ fun CapDetailScreen(
             when (val content = model.content) {
                 Content.Loading ->
                     ViewerMessage(
-                        R.drawable.ic_link,
+                        CapIcons.Link,
                         stringResource(R.string.cap_loading),
                     ) {
                         CircularProgressIndicator(color = CapTheme.colors.viewerFocus)
@@ -180,7 +181,7 @@ fun CapDetailScreen(
                 Content.Restricted ->
                     AccessContent(
                         model,
-                        R.drawable.ic_lock,
+                        CapIcons.Lock,
                         R.string.cap_restricted_title,
                         R.string.cap_restricted_message,
                     )
@@ -188,13 +189,13 @@ fun CapDetailScreen(
                     if (content.error == CapApiError.NotFound) {
                         AccessContent(
                             model,
-                            R.drawable.ic_videocam_off,
+                            CapIcons.CameraOff,
                             R.string.cap_not_found_title,
                             R.string.cap_not_found_message,
                         )
                     } else {
                         ViewerMessage(
-                            icon = R.drawable.ic_wifi_off,
+                            icon = CapIcons.Offline,
                             title = stringResource(R.string.cap_load_failed),
                             description = content.error.description,
                             actions = {
@@ -236,14 +237,14 @@ private fun DetailTopBar(
         navigation = {
             if (showBack) {
                 CapIconButton(
-                    R.drawable.ic_arrow_back,
+                    CapIcons.Back,
                     stringResource(R.string.navigate_back),
                     onClick = onBack,
                     tint = Color.White,
                 )
             } else {
                 CapIconButton(
-                    R.drawable.ic_close,
+                    CapIcons.Close,
                     stringResource(R.string.viewer_close_detail),
                     onClick = onBack,
                     tint = Color.White,
@@ -374,7 +375,7 @@ private fun LoadedContent(
             if (offset == null) {
                 model.highlightedCommentId = null
                 if (id == model.target.commentId)
-                    session.toasts.show(missingComment, R.drawable.ic_forum)
+                    session.toasts.show(missingComment, CapIcons.Comment)
                 return@LaunchedEffect
             }
             model.section = Section.Comments
@@ -689,7 +690,7 @@ private fun ReplyContext(
                     modifier = Modifier.weight(1f),
                 )
                 CapIconButton(
-                    R.drawable.ic_cancel,
+                    CapIcons.Close,
                     stringResource(R.string.composer_cancel_reply),
                     onClick = model::cancelReply,
                     tint = Color.White,
@@ -701,7 +702,7 @@ private fun ReplyContext(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CapIconButton(
-                        if (player.isPlaying) R.drawable.ic_cap_pause else R.drawable.ic_cap_play,
+                        if (player.isPlaying) CapIcons.Pause else CapIcons.Play,
                         stringResource(
                             if (player.isPlaying) R.string.player_pause else R.string.player_play
                         ),
@@ -763,9 +764,9 @@ private fun PlaybackChrome(
                     Icon(
                         painterResource(
                             when {
-                                player.hasEnded -> R.drawable.ic_replay
-                                playing -> R.drawable.ic_cap_pause
-                                else -> R.drawable.ic_cap_play
+                                player.hasEnded -> CapIcons.Replay
+                                playing -> CapIcons.Pause
+                                else -> CapIcons.Play
                             }
                         ),
                         contentDescription =
@@ -884,7 +885,7 @@ private fun ReactionMenu(model: CapDetailModel, player: CapPlayer?, maxWidth: Dp
                 color = CapTheme.colors.link,
                 style = CapType.control,
             )
-            Icon(painterResource(R.drawable.ic_cap_chevron_down), null, tint = CapTheme.colors.link)
+            Icon(painterResource(CapIcons.ChevronDown), null, tint = CapTheme.colors.link)
         }
         DropdownMenu(
             expanded = open,
@@ -940,7 +941,7 @@ private fun SectionPicker(model: CapDetailModel, sections: List<Section>, curren
                     color = colors.link,
                     style = CapType.control,
                 )
-                Icon(painterResource(R.drawable.ic_cap_chevron_down), null, tint = colors.link)
+                Icon(painterResource(CapIcons.ChevronDown), null, tint = colors.link)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 labels.forEachIndexed { i, label ->
@@ -953,7 +954,7 @@ private fun SectionPicker(model: CapDetailModel, sections: List<Section>, curren
                         },
                         trailingIcon =
                             if (i == index) {
-                                { Icon(painterResource(R.drawable.ic_cap_check), null) }
+                                { Icon(painterResource(CapIcons.Check), null) }
                             } else null,
                     )
                 }
@@ -1002,7 +1003,7 @@ private fun PlayerStage(
             when {
                 detail.viewer.overShareLimit ->
                     StageNotice(
-                        R.drawable.ic_link,
+                        CapIcons.Link,
                         stringResource(
                             if (model.isOwner) R.string.cap_over_share_limit_owner
                             else R.string.cap_over_share_limit
@@ -1017,7 +1018,7 @@ private fun PlayerStage(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         StageNotice(
-                            R.drawable.ic_play_disabled,
+                            CapIcons.PlayOff,
                             stringResource(R.string.cap_playback_failed),
                         )
                         TextButton(
@@ -1049,7 +1050,7 @@ private fun PlayerStage(
                         showsBadges = false,
                     )
                 detail.cap.isProcessing ->
-                    StageNotice(R.drawable.ic_link, stringResource(R.string.viewer_processing))
+                    StageNotice(CapIcons.Link, stringResource(R.string.viewer_processing))
                 else -> CircularProgressIndicator(color = CapTheme.colors.viewerFocus)
             }
             BurstLayer(model, STAGE_ASPECT)
@@ -1073,7 +1074,7 @@ private fun ScreenshotPreview(detail: CapDetail) {
                     color = CapTheme.colors.viewerFocus,
                 )
             }
-        } else StageNotice(R.drawable.ic_link, stringResource(R.string.cap_load_failed))
+        } else StageNotice(CapIcons.Link, stringResource(R.string.cap_load_failed))
         return
     }
     val key = cap.thumbnailCacheKey ?: "cap-thumbnail:${cap.id}:${cap.updatedAt.toEpochMilli()}"
@@ -1170,10 +1171,7 @@ private fun CapHeader(detail: CapDetail, owned: Boolean) {
             }
             if (owned) {
                 Icon(
-                    painter =
-                        painterResource(
-                            if (cap.isPublic) R.drawable.ic_public else R.drawable.ic_lock
-                        ),
+                    painter = painterResource(if (cap.isPublic) CapIcons.Globe else CapIcons.Lock),
                     contentDescription =
                         stringResource(
                             if (cap.isPublic) R.string.cap_public else R.string.cap_private
@@ -1208,7 +1206,7 @@ private fun CapHeader(detail: CapDetail, owned: Boolean) {
             Text(
                 text = upload.statusText,
                 color = secondary,
-                style = CapType.small,
+                style = CapType.caption,
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
