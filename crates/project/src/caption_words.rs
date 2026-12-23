@@ -257,10 +257,18 @@ pub fn caption_display_segment(
             .iter()
             .map(|w| w.end)
             .fold(f32::NEG_INFINITY, f32::max);
-        if segment.words.iter().any(|w| w.start < first) {
+        if segment
+            .words
+            .iter()
+            .any(|w| w.start <= first && is_hesitation_filler(&w.text))
+        {
             start = start.max(f64::from(first));
         }
-        if segment.words.iter().any(|w| w.end > last) {
+        if segment
+            .words
+            .iter()
+            .any(|w| w.end >= last && is_hesitation_filler(&w.text))
+        {
             end = end.min(f64::from(last)).max(start);
         }
     }
@@ -546,6 +554,18 @@ mod tests {
         assert_eq!(shown.start, f64::from(1.9_f32));
         assert_eq!(shown.end, f64::from(4.4_f32));
         assert_eq!(caption_segment_effective_end(&shown), shown.end);
+    }
+
+    #[test]
+    fn fillers_tied_with_visible_edges_still_trim_caption_padding() {
+        let mut segment = track(
+            "um so uh",
+            &[("um", 1., 1.2), ("so", 1., 2.), ("uh", 1.9, 2.)],
+        );
+        segment.start = 0.;
+        segment.end = 3.;
+        let shown = caption_display_segment(&segment, true).unwrap();
+        assert_eq!((shown.start, shown.end), (1., 2.));
     }
 
     #[test]
