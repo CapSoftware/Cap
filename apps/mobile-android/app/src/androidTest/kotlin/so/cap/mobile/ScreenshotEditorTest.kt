@@ -149,28 +149,30 @@ class ScreenshotEditorTest {
     }
 
     @Test
-    fun copyAndShareAreOneTapAndTheToolsAreOneRow() = showing(widthDp = 412) {
-        compose.onNodeWithTag("screenshot-copy").assertIsDisplayed().performClick()
-        compose.onNodeWithTag("screenshot-share").assertIsDisplayed().performClick()
-        assertEquals(1 to 1, copied to shared)
-        val picture = canvas.fetchSemanticsNode().boundsInRoot
-        val tools = Tool.entries.map { tool ->
-            val node =
-                compose
-                    .onNodeWithTag("screenshot-tool-${tool.name.lowercase()}")
-                    .assertIsDisplayed()
-                    .assertHasClickAction()
-            if (tool == Tool.ARROW) node.assertIsSelected() else node.assertIsNotSelected()
-            node.fetchSemanticsNode().boundsInRoot
+    fun copyAndShareAreOneTapAndTheToolsAreOneRow() =
+        showing(widthDp = 412) {
+            compose.onNodeWithTag("screenshot-copy").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("screenshot-share").assertIsDisplayed().performClick()
+            assertEquals(1 to 1, copied to shared)
+            val picture = canvas.fetchSemanticsNode().boundsInRoot
+            val tools =
+                Tool.entries.map { tool ->
+                    val node =
+                        compose
+                            .onNodeWithTag("screenshot-tool-${tool.name.lowercase()}")
+                            .assertIsDisplayed()
+                            .assertHasClickAction()
+                    if (tool == Tool.ARROW) node.assertIsSelected() else node.assertIsNotSelected()
+                    node.fetchSemanticsNode().boundsInRoot
+                }
+            tools.zipWithNext { a, b ->
+                assertEquals(a.top, b.top, 0f)
+                assertTrue(a.right <= b.left + 1f)
+            }
+            assertTrue(tools.all { it.height >= 48f * density - 1f })
+            assertTrue(picture.bottom <= tools.first().top)
+            assertEquals(picture.width, picture.height, 2f)
         }
-        tools.zipWithNext { a, b ->
-            assertEquals(a.top, b.top, 0f)
-            assertTrue(a.right <= b.left + 1f)
-        }
-        assertTrue(tools.all { it.height >= 48f * density - 1f })
-        assertTrue(picture.bottom <= tools.first().top)
-        assertEquals(picture.width, picture.height, 2f)
-    }
 
     @Test
     fun everyToolIsReachableOnAShortNarrowScreenWithLargeText() =
@@ -214,7 +216,8 @@ class ScreenshotEditorTest {
         val centre = before.bounds.centre
 
         canvas.performTouchInput {
-            val at = Offset((centre.x / 1000 * width).toFloat(), (centre.y / 1000 * height).toFloat())
+            val at =
+                Offset((centre.x / 1000 * width).toFloat(), (centre.y / 1000 * height).toFloat())
             down(0, at)
             moveBy(0, Offset(viewConfiguration.touchSlop + 4f, 0f))
             down(1, at + Offset(0f, 120f))
@@ -394,7 +397,15 @@ class ScreenshotEditorTest {
     private fun everyMark(): List<Annotation> =
         listOf(
             Annotation("spot", AnnotationType.SPOTLIGHT, 20.0, 20.0, 360.0, 340.0),
-            Annotation("mask", AnnotationType.MASK, 40.0, 40.0, 90.0, 40.0, maskType = MaskType.PIXELATE),
+            Annotation(
+                "mask",
+                AnnotationType.MASK,
+                40.0,
+                40.0,
+                90.0,
+                40.0,
+                maskType = MaskType.PIXELATE,
+            ),
             Annotation("band", AnnotationType.HIGHLIGHT, 40.0, 100.0, 120.0, 20.0),
             Annotation("arrow", AnnotationType.ARROW, 60.0, 300.0, 140.0, -90.0),
             Annotation("box", AnnotationType.RECTANGLE, 220.0, 40.0, 90.0, 60.0, rotation = 12.0),

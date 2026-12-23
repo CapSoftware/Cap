@@ -70,7 +70,8 @@ class ScreenshotFrameControlsTest {
         capture.copy(insets = checkNotNull(capture.insets).copy(statusBarMayBeAbsent = true))
 
     private fun showingFrame(project: ScreenshotProject, test: (ScreenshotEditorModel) -> Unit) {
-        val model = ScreenshotEditorModel(
+        val model =
+            ScreenshotEditorModel(
                 project,
                 images.map,
                 onChange = {},

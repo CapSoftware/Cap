@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -34,7 +33,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +66,7 @@ import so.cap.kit.Rgb
 import so.cap.kit.Screenshots
 import so.cap.kit.coloured
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -148,8 +147,8 @@ fun ToolRow(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
 
 private fun ScreenshotEditorModel.icon(tool: Tool): Int =
     when (tool) {
-        Tool.CROP -> R.drawable.ic_crop
-        Tool.FRAME -> R.drawable.ic_frame
+        Tool.CROP -> CapIcons.Crop
+        Tool.FRAME -> CapIcons.Frame
         else -> (taste.kind(tool) ?: MarkKind.ARROW).icon
     }
 

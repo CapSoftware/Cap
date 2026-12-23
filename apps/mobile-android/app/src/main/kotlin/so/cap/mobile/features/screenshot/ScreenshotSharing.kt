@@ -14,6 +14,7 @@ import java.io.File
 import java.io.IOException
 import so.cap.mobile.R
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.CapIcons
 
 internal fun File.shared(context: Context): Uri =
     FileProvider.getUriForFile(context, context.packageName + ".files", this)
@@ -32,7 +33,7 @@ internal fun copyImage(context: Context, file: File, toasts: ToastCenter) {
             )
         )
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU)
-        toasts.show(context.getString(R.string.screenshot_copied), R.drawable.ic_copy)
+        toasts.show(context.getString(R.string.screenshot_copied), CapIcons.Copy)
 }
 
 internal fun shareImage(context: Context, file: File) {

@@ -645,9 +645,7 @@ class ScreenshotEditorModel(
         val hit =
             when {
                 touched != null -> touched
-                kind == MarkKind.TEXT ||
-                    kind == MarkKind.STEP ||
-                    kind == MarkKind.MAGNIFIER -> null
+                kind == MarkKind.TEXT || kind == MarkKind.STEP || kind == MarkKind.MAGNIFIER -> null
                 else -> project.topmost(point, reach / 2)
             }
         if (hit != null) {
@@ -821,11 +819,13 @@ class ScreenshotEditorModel(
     private fun pressCrop(point: AnnotationPoint, reach: Double): Boolean {
         val rect = project.visible
         val handle =
-            (BoxHandle.CORNERS + BoxHandle.EDGES)
-                .map { it to cropDistance(rect, it, point) }
-                .filter { it.second <= reach }
-                .minByOrNull { it.second }
-                ?.first
+            listOf(BoxHandle.CORNERS, BoxHandle.EDGES).firstNotNullOfOrNull { handles ->
+                handles
+                    .map { it to cropDistance(rect, it, point) }
+                    .filter { it.second <= reach }
+                    .minByOrNull { it.second }
+                    ?.first
+            }
         if (handle == null && (rect == project.whole || !rect.contains(point))) return false
         gesture = Gesture.Cropping(rect, handle, point)
         return true
@@ -838,14 +838,11 @@ class ScreenshotEditorModel(
     ): Double {
         val x = rect.centre.x + handle.x * rect.width / 2
         val y = rect.centre.y + handle.y * rect.height / 2
-        val along = CORNER_FIRST
         return when {
             handle.x == 0 ->
-                if (point.x in rect.x..rect.right) abs(point.y - y) * along
-                else Double.POSITIVE_INFINITY
+                if (point.x in rect.x..rect.right) abs(point.y - y) else Double.POSITIVE_INFINITY
             handle.y == 0 ->
-                if (point.y in rect.y..rect.bottom) abs(point.x - x) * along
-                else Double.POSITIVE_INFINITY
+                if (point.y in rect.y..rect.bottom) abs(point.x - x) else Double.POSITIVE_INFINITY
             else -> AnnotationPoint(x, y).distance(point)
         }
     }
@@ -855,8 +852,7 @@ class ScreenshotEditorModel(
         val handle = held.handle
         if (handle == null) {
             guides = Snap.NONE
-            val moved =
-                held.rect.shifted(point.x - held.from.x, point.y - held.from.y, whole)
+            val moved = held.rect.shifted(point.x - held.from.x, point.y - held.from.y, whole)
             draft = project.cropping(moved)
             return
         }
@@ -866,7 +862,8 @@ class ScreenshotEditorModel(
                 point.x + held.rect.centre.x + handle.x * held.rect.width / 2 - held.from.x,
                 point.y + held.rect.centre.y + handle.y * held.rect.height / 2 - held.from.y,
             )
-        val snap = if (cropRatio == null) cropLines(at, handle, reach).near(at, reach) else Snap.NONE
+        val snap =
+            if (cropRatio == null) cropLines(at, handle, reach).near(at, reach) else Snap.NONE
         guides =
             Snap(snap.dx, snap.dy, snap.x.takeIf { handle.x != 0 }, snap.y.takeIf { handle.y != 0 })
         draft =
@@ -1038,6 +1035,5 @@ class ScreenshotEditorModel(
         const val STRIP = 18.0
         const val EDGE = 8.0
         const val STEP_ASIDE = 14.0
-        const val CORNER_FIRST = 1.35
     }
 }

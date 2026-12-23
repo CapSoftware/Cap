@@ -372,10 +372,12 @@ fun ScreenshotRect.recropped(
     minimum: Double,
 ): ScreenshotRect {
     if (ratio == null) {
-        val left = if (handle.x < 0) point.x.coerceIn(within.x, right - minimum) else x
-        val top = if (handle.y < 0) point.y.coerceIn(within.y, bottom - minimum) else y
-        val far = if (handle.x > 0) point.x.coerceIn(x + minimum, within.right) else right
-        val low = if (handle.y > 0) point.y.coerceIn(y + minimum, within.bottom) else bottom
+        val narrow = min(minimum, width)
+        val short = min(minimum, height)
+        val left = if (handle.x < 0) point.x.coerceIn(within.x, right - narrow) else x
+        val top = if (handle.y < 0) point.y.coerceIn(within.y, bottom - short) else y
+        val far = if (handle.x > 0) point.x.coerceIn(x + narrow, within.right) else right
+        val low = if (handle.y > 0) point.y.coerceIn(y + short, within.bottom) else bottom
         return ScreenshotRect(left, top, far - left, low - top)
     }
     val anchor =

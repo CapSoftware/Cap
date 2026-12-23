@@ -206,7 +206,8 @@ class ScreenshotExport(
         }
     }
 
-    // Reads the original from top to bottom once. A magnifier can look at rows outside its strip, so
+    // Reads the original from top to bottom once. A magnifier can look at rows outside its strip,
+    // so
     // rows are kept for as long as a later strip may still need them.
     private inner class FullRows(file: File, private val images: ScreenshotImages) : AutoCloseable {
         private val reader =
@@ -248,8 +249,7 @@ class ScreenshotExport(
             val top = read
             read += rows
             if (!keep) return emptyList()
-            val bitmap =
-                Bitmap.createBitmap(pixels, images.width, rows, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(pixels, images.width, rows, Bitmap.Config.ARGB_8888)
             return listOf(PlacedSlice(bitmap, top, rows))
         }
 

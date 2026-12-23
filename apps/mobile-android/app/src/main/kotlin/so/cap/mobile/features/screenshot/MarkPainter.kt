@@ -128,8 +128,7 @@ class MarkPainter(
         drawPath(path, Color(mark.strokeColor.argb), style = round(width))
     }
 
-    private fun round(width: Float) =
-        Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    private fun round(width: Float) = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
     private fun DrawScope.drawBox(mark: Annotation) {
         val box = mark.bounds.toRect()
@@ -260,8 +259,7 @@ fun rimColour(ink: Rgb): Color =
 
 fun fontSize(mark: Annotation): Double = mark.strokeWidth * Screenshots.TEXT_SCALE
 
-fun wordsWidth(project: ScreenshotProject): Int =
-    max(1, (project.width * TEXT_WIDTH).roundToInt())
+fun wordsWidth(project: ScreenshotProject): Int = max(1, (project.width * TEXT_WIDTH).roundToInt())
 
 fun wordsStyle(mark: Annotation, density: Float = 1f): TextStyle =
     CapType.control.copy(

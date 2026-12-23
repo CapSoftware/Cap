@@ -67,13 +67,13 @@ fun ScreenshotStage(
     val hand = remember { Hand() }
 
     val cropping = model.tool == Tool.CROP
-    val shown by remember(cropping) {
-        derivedStateOf { if (cropping) model.project.uncropped() else model.project }
-    }
+    val shown by
+        remember(cropping) {
+            derivedStateOf { if (cropping) model.project.uncropped() else model.project }
+        }
     val settled by remember(cropping) { derivedStateOf { shown.below(model.active) } }
     val wallpaper = remember(settled.background.source) { settled.wallpaper(context) }
-    val under =
-        remember(settled, wallpaper) { ScreenshotScene(settled, images, wallpaper, text) }
+    val under = remember(settled, wallpaper) { ScreenshotScene(settled, images, wallpaper, text) }
     val content = under.content
 
     model.onFeel = { feel ->
@@ -91,10 +91,10 @@ fun ScreenshotStage(
     if (images.sample > 1) {
         LaunchedEffect(images) {
             snapshotFlow {
-                    val seen = viewport.seen()
-                    if (viewport.scale * images.sample <= 1f) emptyList()
-                    else images.slices(seen.top.toDouble(), seen.bottom.toDouble())
-                }
+                val seen = viewport.seen()
+                if (viewport.scale * images.sample <= 1f) emptyList()
+                else images.slices(seen.top.toDouble(), seen.bottom.toDouble())
+            }
                 .collect { images.sharpen(it) }
         }
     }
@@ -127,8 +127,7 @@ fun ScreenshotStage(
             val over = ScreenshotScene(shown, images, null, text)
             drawShot(viewport, over) { with(over) { drawFrom(id, model.editingText) } }
         }
-        if (cropping) CropOverlay(model, viewport)
-        else SelectionOverlay(model, viewport)
+        if (cropping) CropOverlay(model, viewport) else SelectionOverlay(model, viewport)
         if (edited != null) WordsField(model, edited, viewport)
         MarkNodes(model, images, viewport, content, hidden = cropping)
         PictureRail(viewport)
@@ -275,29 +274,28 @@ private suspend fun PointerInputScope.followHand(
                         drag =
                             if (draws && model.press(from, reach(HOLD))) Drag.Marking
                             else Drag.Viewing
-                        if (drag == Drag.Marking)
-                            model.drag(viewport.toPicture(at), reach(SNAP))
+                        if (drag == Drag.Marking) model.drag(viewport.toPicture(at), reach(SNAP))
                         finger.consume()
                     }
                 Drag.Marking -> {
                     val velocity = speed.calculateVelocity()
                     val pace = Offset(velocity.x, velocity.y).getDistance() / density
-                    val freehand =
-                        model.kind == MarkKind.PEN && model.selected == null
+                    val freehand = model.kind == MarkKind.PEN && model.selected == null
                     if (freehand) {
-                        for (past in finger.historical)
-                            model.drag(viewport.toPicture(past.position), 0.0)
+                        for (past in finger.historical) model.drag(
+                            viewport.toPicture(past.position),
+                            0.0,
+                        )
                     }
                     model.drag(viewport.toPicture(at), reach(SNAP), free = pace > FAST)
                     hand.at = at.takeIf { model.aiming && finger.type == PointerType.Touch }
                     if (pace > HURRIED) hand.steady = false
                     resting?.cancel()
                     if (!hand.steady && pace < CALM)
-                        resting =
-                            scope.launch {
-                                delay(RESTING_MILLIS)
-                                hand.steady = true
-                            }
+                        resting = scope.launch {
+                            delay(RESTING_MILLIS)
+                            hand.steady = true
+                        }
                     finger.consume()
                 }
                 Drag.Viewing -> {
@@ -305,9 +303,9 @@ private suspend fun PointerInputScope.followHand(
                     finger.consume()
                 }
                 Drag.Erasing -> {
-                    model.project
-                        .topmost(viewport.toPicture(at), reach(TAP))
-                        ?.let { model.delete(it.id) }
+                    model.project.topmost(viewport.toPicture(at), reach(TAP))?.let {
+                        model.delete(it.id)
+                    }
                     finger.consume()
                 }
                 Drag.Turning -> Unit

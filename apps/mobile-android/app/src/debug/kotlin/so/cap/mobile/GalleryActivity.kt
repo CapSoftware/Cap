@@ -46,14 +46,14 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.awaitCancellation
-import so.cap.kit.AnnotationPoint
-import so.cap.kit.LookKind
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
+import so.cap.kit.AnnotationPoint
 import so.cap.kit.CapApiError
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CapSummary
 import so.cap.kit.DeviceStyle
+import so.cap.kit.LookKind
 import so.cap.kit.SocialAspect
 import so.cap.kit.UploadPhase
 import so.cap.kit.UploadProgress

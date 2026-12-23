@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -65,9 +66,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
@@ -75,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import so.cap.kit.Annotation
 import so.cap.kit.AnnotationType
@@ -154,7 +154,8 @@ private fun ScreenshotViewport.space(mark: Annotation): Rect {
         if (mark.type.linear) listOf(mark.start, mark.middle, mark.end)
         else BoxHandle.CORNERS.map { mark.handle(it) }
     val points = corners.map { toStage(it) }
-    val ink = if (box.width == 0.0 && box.height == 0.0) 0f else (mark.strokeWidth * scale).toFloat()
+    val ink =
+        if (box.width == 0.0 && box.height == 0.0) 0f else (mark.strokeWidth * scale).toFloat()
     return Rect(
             points.minOf { it.x },
             points.minOf { it.y },
@@ -280,27 +281,22 @@ fun BoxScope.Loupe(
 @Composable
 fun WordsField(model: ScreenshotEditorModel, mark: Annotation, viewport: ScreenshotViewport) {
     val focus = remember { FocusRequester() }
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var value by
-        remember(mark.id) {
-            val text = mark.text.orEmpty()
-            mutableStateOf(TextFieldValue(text, TextRange(text.length)))
-        }
+    var layout by remember { mutableStateOf<() -> TextLayoutResult?>({ null }) }
+    val typed = remember(mark.id) { TextFieldState(mark.text.orEmpty()) }
     val ink = Color(mark.strokeColor.argb)
     val label = stringResource(R.string.screenshot_text_field)
     // Only the cursor and the selection handles read this. The words are sized in picture pixels.
     val density = (model.unit * CARET).toFloat()
-    LaunchedEffect(mark.id) { focus.requestFocus() }
+    LaunchedEffect(mark.id) {
+        focus.requestFocus()
+        snapshotFlow { typed.text.toString() }.drop(1).collect { model.type(it) }
+    }
     CompositionLocalProvider(
         LocalDensity provides Density(density),
         LocalTextSelectionColors provides TextSelectionColors(ink, ink.copy(alpha = 0.3f)),
     ) {
         BasicTextField(
-            value = value,
-            onValueChange = {
-                value = it
-                model.type(it.text)
-            },
+            state = typed,
             textStyle = wordsStyle(mark, density).copy(color = ink),
             cursorBrush = SolidColor(ink),
             onTextLayout = { layout = it },
@@ -326,7 +322,7 @@ fun WordsField(model: ScreenshotEditorModel, mark: Annotation, viewport: Screens
                     .testTag("screenshot-text-field")
                     .semantics { contentDescription = label }
                     .drawBehind {
-                        val drawn = layout ?: return@drawBehind
+                        val drawn = layout() ?: return@drawBehind
                         val rim = max(1f, (fontSize(mark) * TEXT_RIM).toFloat())
                         drawText(
                             drawn,
@@ -412,9 +408,10 @@ fun MarkNodes(
     content: Rect,
     hidden: Boolean,
 ) {
-    val marks by remember(hidden) {
-        derivedStateOf { if (hidden) emptyList() else model.project.annotations }
-    }
+    val marks by
+        remember(hidden) {
+            derivedStateOf { if (hidden) emptyList() else model.project.annotations }
+        }
     val kind = model.taste.kind(model.tool)
     val name = kind?.let { stringResource(it.label).lowercase() }
     val add = name?.let { stringResource(R.string.screenshot_add_middle, it) }
@@ -454,16 +451,15 @@ fun MarkNodes(
                     if (mark.rotation == 0.0) Size(box.width.toFloat(), box.height.toFloat())
                     else Size(turned, turned)
                 }
-        val placeables =
-            measurables.mapIndexed { index, measurable ->
-                val size = sizes[index]
-                measurable.measure(
-                    Constraints.fixed(
-                        max(least, size.width * scale).roundToInt().coerceAtMost(LARGEST),
-                        max(least, size.height * scale).roundToInt().coerceAtMost(LARGEST),
-                    )
+        val placeables = measurables.mapIndexed { index, measurable ->
+            val size = sizes[index]
+            measurable.measure(
+                Constraints.fixed(
+                    max(least, size.width * scale).roundToInt().coerceAtMost(LARGEST),
+                    max(least, size.height * scale).roundToInt().coerceAtMost(LARGEST),
                 )
-            }
+            )
+        }
         layout(constraints.maxWidth, constraints.maxHeight) {
             placeables.forEachIndexed { index, placeable ->
                 if (index == 0) {
@@ -487,7 +483,8 @@ private fun MarkNode(model: ScreenshotEditorModel, mark: Annotation) {
     val lower = name.lowercase()
     val described =
         when (mark.type) {
-            AnnotationType.TEXT -> stringResource(R.string.screenshot_mark_text, mark.text.orEmpty())
+            AnnotationType.TEXT ->
+                stringResource(R.string.screenshot_mark_text, mark.text.orEmpty())
             AnnotationType.STEP ->
                 stringResource(R.string.screenshot_mark_step, model.project.step(mark.id))
             else -> name
@@ -518,15 +515,14 @@ private fun MarkNode(model: ScreenshotEditorModel, mark: Annotation) {
                 model.select(mark.id)
                 true
             }
-            customActions =
-                actions.mapNotNull { (label, act) ->
-                    label?.let {
-                        CustomAccessibilityAction(it) {
-                            act()
-                            true
-                        }
+            customActions = actions.mapNotNull { (label, act) ->
+                label?.let {
+                    CustomAccessibilityAction(it) {
+                        act()
+                        true
                     }
                 }
+            }
         }
     )
 }

@@ -25,9 +25,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
@@ -36,9 +36,8 @@ import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
 import so.cap.kit.DeviceStyle
-import so.cap.kit.MaskType
-import so.cap.kit.Rgb
 import so.cap.kit.LookKind
+import so.cap.kit.MaskType
 import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
@@ -246,9 +245,9 @@ fun ScreenshotEditorSample(
 ) {
     val images = remember { ScreenshotImages.of(sampleScreenshotBitmap()) }
     val text = exportTextMeasurer(LocalContext.current)
+    val device = sampleDevice(DeviceStyle(cleanStatusBar = cleanStatusBar))
     val model = remember {
         val project = sampleScreenshotProject()
-        val device = sampleDevice(DeviceStyle(cleanStatusBar = cleanStatusBar))
         val background =
             ScreenshotLooks.all(project.visibleTrack, images.map.palette, device)
                 .first { it.kind == look }

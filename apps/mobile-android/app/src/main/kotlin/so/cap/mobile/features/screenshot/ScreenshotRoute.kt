@@ -50,6 +50,7 @@ import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -132,8 +133,7 @@ private class ScreenshotFiles(
         }
         val file =
             scope.async(Dispatchers.IO) {
-                val export =
-                    ScreenshotExport(context, project, images, projects.source(project.id))
+                val export = ScreenshotExport(context, project, images, projects.source(project.id))
                 val kind = if (export.fitsJpeg) format else ImageFormat.PNG
                 projects.export(project.id, kind.file).also { export.write(it, kind) }
             }
@@ -155,7 +155,7 @@ private fun ScreenshotSession(
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     fun failed(message: Int) =
-        toasts.show(resources.getString(message), R.drawable.ic_warning, Toast.Style.Error)
+        toasts.show(resources.getString(message), CapIcons.Warning, Toast.Style.Error)
     val model = remember {
         val text = exportTextMeasurer(context)
         ScreenshotEditorModel(
@@ -172,9 +172,7 @@ private fun ScreenshotSession(
             context,
             projects,
             opened.images,
-            CoroutineScope(
-                scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)
-            ),
+            CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)),
         )
     }
     var waiting by remember { mutableStateOf(false) }
@@ -226,7 +224,7 @@ private fun ScreenshotSession(
                         )
                         toasts.show(
                             resources.getString(R.string.screenshot_uploading),
-                            R.drawable.ic_upload,
+                            CapIcons.Upload,
                         )
                     }
                 },

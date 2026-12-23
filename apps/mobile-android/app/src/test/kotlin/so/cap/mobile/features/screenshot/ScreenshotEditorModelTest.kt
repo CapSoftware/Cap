@@ -188,7 +188,7 @@ class ScreenshotEditorModelTest {
         model.choose(Tool.SHAPE)
         model.stroke(at(100.0, 100.0), at(200.0, 200.0))
         model.choose(Tool.SHAPE)
-        model.stroke(at(120.0, 400.0), at(210.0, 480.0))
+        model.stroke(at(120.0, 400.0), at(290.0, 480.0))
         felt.clear()
 
         model.press(at(120.0, 440.0), REACH)
@@ -433,8 +433,7 @@ class ScreenshotEditorModelTest {
 
     @Test
     fun theStatusBarIsCutAtTheHeightTheCaptureMeasured() {
-        val captured =
-            editor(ScreenshotProject("c", 400, 800, insets = ScreenInsets(200, 400, 16)))
+        val captured = editor(ScreenshotProject("c", 400, 800, insets = ScreenInsets(200, 400, 16)))
 
         val cut = checkNotNull(captured.withoutStatusBar)
         captured.cropTo(cut)

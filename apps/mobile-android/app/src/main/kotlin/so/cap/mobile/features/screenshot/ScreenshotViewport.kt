@@ -56,8 +56,7 @@ class ScreenshotViewport {
         )
 
     val pannable: Boolean
-        get() =
-            content.width * scale > stage.width + 1 || content.height * scale > stage.height + 1
+        get() = content.width * scale > stage.width + 1 || content.height * scale > stage.height + 1
 
     val hidden: Float
         get() = content.height * scale - stage.height + 2 * margin

@@ -77,7 +77,9 @@ private enum class FrameSetting(@StringRes val label: Int) {
     STATUS_BAR(R.string.screenshot_frame_status_bar),
 }
 
-/** Finished looks first. Each setting behind them takes the same place, so the picture stays put. */
+/**
+ * Finished looks first. Each setting behind them takes the same place, so the picture stays put.
+ */
 @Composable
 fun FramePanel(model: ScreenshotEditorModel, images: ScreenshotImages) {
     var setting by rememberSaveable { mutableStateOf(FrameSetting.LOOKS) }
@@ -144,8 +146,7 @@ private fun Looks(model: ScreenshotEditorModel, images: ScreenshotImages) {
         for (look in looks) {
             val background =
                 look.background.copy(
-                    device =
-                        look.background.device.copy(cleanStatusBar = device.cleanStatusBar)
+                    device = look.background.device.copy(cleanStatusBar = device.cleanStatusBar)
                 )
             val chosen = project.background == background
             Column(
@@ -276,8 +277,7 @@ private fun Backgrounds(model: ScreenshotEditorModel, images: ScreenshotImages) 
                                 spare.copy(
                                     source = source,
                                     shadow =
-                                        if (source == BackgroundSource.None) 0.0
-                                        else spare.shadow,
+                                        if (source == BackgroundSource.None) 0.0 else spare.shadow,
                                 )
                         )
                     )
@@ -398,9 +398,7 @@ private fun Phone(model: ScreenshotEditorModel) {
             ),
             device.finish.takeIf { device.frame },
             {
-                model.changeDevice(
-                    device.copy(frame = it != null, finish = it ?: device.finish)
-                )
+                model.changeDevice(device.copy(frame = it != null, finish = it ?: device.finish))
             },
             tag = "screenshot-frame",
         )

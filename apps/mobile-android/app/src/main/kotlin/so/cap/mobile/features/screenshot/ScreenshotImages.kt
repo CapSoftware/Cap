@@ -49,8 +49,9 @@ class ScreenshotImages(
 
     fun picture(slice: PictureSlice): Bitmap = sharp[slice.top] ?: slice.bitmap
 
-    fun slices(top: Double, bottom: Double): List<PictureSlice> =
-        slices.filter { it.top < bottom && it.top + it.rows > top }
+    fun slices(top: Double, bottom: Double): List<PictureSlice> = slices.filter {
+        it.top < bottom && it.top + it.rows > top
+    }
 
     suspend fun sharpen(seen: List<PictureSlice>) {
         val wanted = seen.mapTo(HashSet()) { it.top }

@@ -10,6 +10,7 @@ import so.cap.kit.MaskType
 import so.cap.kit.Rgb
 import so.cap.kit.Screenshots
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 
 enum class MarkKind(
     @DrawableRes val icon: Int,
@@ -17,9 +18,9 @@ enum class MarkKind(
     val type: AnnotationType,
     val mask: MaskType? = null,
 ) {
-    ARROW(R.drawable.ic_arrow, R.string.screenshot_tool_arrow, AnnotationType.ARROW),
-    BOX(R.drawable.ic_square, R.string.screenshot_tool_rectangle, AnnotationType.RECTANGLE),
-    CIRCLE(R.drawable.ic_circle, R.string.screenshot_tool_circle, AnnotationType.CIRCLE),
+    ARROW(CapIcons.Arrow, R.string.screenshot_tool_arrow, AnnotationType.ARROW),
+    BOX(CapIcons.Square, R.string.screenshot_tool_rectangle, AnnotationType.RECTANGLE),
+    CIRCLE(CapIcons.Circle, R.string.screenshot_tool_circle, AnnotationType.CIRCLE),
     LINE(R.drawable.ic_line, R.string.screenshot_tool_line, AnnotationType.LINE),
     SPOTLIGHT(
         R.drawable.ic_spotlight,
@@ -27,26 +28,26 @@ enum class MarkKind(
         AnnotationType.SPOTLIGHT,
     ),
     MAGNIFIER(
-        R.drawable.ic_zoom,
+        CapIcons.Zoom,
         R.string.screenshot_tool_magnifier,
         AnnotationType.MAGNIFIER,
     ),
-    TEXT(R.drawable.ic_text, R.string.screenshot_tool_text, AnnotationType.TEXT),
-    PEN(R.drawable.ic_pen, R.string.screenshot_tool_pen, AnnotationType.DRAW),
+    TEXT(CapIcons.Text, R.string.screenshot_tool_text, AnnotationType.TEXT),
+    PEN(CapIcons.Pen, R.string.screenshot_tool_pen, AnnotationType.DRAW),
     HIGHLIGHTER(
-        R.drawable.ic_highlight,
+        CapIcons.Highlight,
         R.string.screenshot_tool_highlight,
         AnnotationType.HIGHLIGHT,
     ),
     STEP(R.drawable.ic_step, R.string.screenshot_tool_step, AnnotationType.STEP),
     BLUR(
-        R.drawable.ic_blur,
+        CapIcons.Blur,
         R.string.screenshot_tool_blur,
         AnnotationType.MASK,
         MaskType.BLUR,
     ),
     PIXELATE(
-        R.drawable.ic_pixelate,
+        CapIcons.Pixelate,
         R.string.screenshot_tool_pixelate,
         AnnotationType.MASK,
         MaskType.PIXELATE,
