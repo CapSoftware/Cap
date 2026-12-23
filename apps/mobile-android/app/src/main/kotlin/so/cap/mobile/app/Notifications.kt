@@ -104,6 +104,7 @@ class Notifications(
                     PendingIntent.FLAG_IMMUTABLE,
                 )
             )
+            .setGroup(LIVE)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentText(
                 RecordingCopy.detail(
@@ -163,6 +164,7 @@ class Notifications(
 
     fun recordingCountdown(recordingAtMillis: Long, cancel: PendingIntent): Notification =
         builder(RECORDING, context.getString(R.string.screen_recording_countdown), null)
+            .setGroup(LIVE)
             .setSmallIcon(CapIcons.Clock)
             .setContentText(context.getString(R.string.screen_recording_countdown_detail))
             .setOngoing(true)
@@ -205,6 +207,7 @@ class Notifications(
 
     fun screenshotCountdown(captureAtMillis: Long): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_counting), null)
+            .setGroup(LIVE)
             .setSmallIcon(CapIcons.Timer)
             .setContentText(context.getString(R.string.screenshot_counting_detail))
             .setOngoing(true)
@@ -350,7 +353,7 @@ class Notifications(
     private fun showProgress(builder: Notification.Builder, state: LiveState) {
         val determinate = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
         val waiting = state.phase == LivePhase.Waiting
-        builder.setOngoing(true)
+        builder.setOngoing(true).setGroup(LIVE)
         state.artKey?.let(art::of)?.let { builder.setLargeIcon(it.top(1f)) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
@@ -453,6 +456,10 @@ class Notifications(
 
     companion object {
         const val CAPTURE = 3
+
+        // Android bundles ungrouped notices, which would fold Pause and Stop away under old
+        // uploads.
+        private const val LIVE = "live"
 
         private const val UPLOADS = "uploads"
         private const val RECORDING = "recording"
