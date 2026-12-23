@@ -57,7 +57,7 @@ class EditSaves(
         }
     }
 
-    private suspend fun settled(id: CapId, request: Request, before: Double): Boolean {
+    internal suspend fun settled(id: CapId, request: Request, before: Double): Boolean {
         try {
             val status = api.capStatuses(listOf(id.rawValue)).firstOrNull { it.id == id.rawValue }
             val upload = status?.upload

@@ -67,6 +67,9 @@ class RemotePreview(
     var still: ImageBitmap? by mutableStateOf(null)
         private set
 
+    var hasShown by mutableStateOf(false)
+        private set
+
     var aspect by mutableFloatStateOf(16f / 9f)
         private set
 
@@ -194,6 +197,7 @@ class RemotePreview(
     private fun show(picture: Bitmap, source: Double) {
         if (playing) return
         still = picture.asImageBitmap()
+        hasShown = true
         stillAt = source
     }
 
