@@ -119,6 +119,11 @@ class SessionModel(
             }
         }
 
+    fun knownCap(id: String): CapSummary? =
+        libraries.values.firstNotNullOfOrNull { library ->
+            library.caps.firstOrNull { it.id == id }
+        }
+
     fun start(): Job? {
         if (started) return null
         started = true

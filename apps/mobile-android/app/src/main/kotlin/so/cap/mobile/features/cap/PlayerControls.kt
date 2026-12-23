@@ -96,8 +96,8 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 
-class ControlsState(private val scope: CoroutineScope) {
-    var visible by mutableStateOf(true)
+class ControlsState(private val scope: CoroutineScope, visible: Boolean = true) {
+    var visible by mutableStateOf(visible)
         private set
 
     var isPlaying = false
