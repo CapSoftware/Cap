@@ -821,7 +821,10 @@ impl Overlay {
             if entry.kind == MediaKind::Recording
                 && crate::library::ensure_not_open_in_editor(&entry.path).is_err()
             {
-                self.kept_for_editors.push((entry.path, thumbnail));
+                let kept = (entry.path, thumbnail);
+                if !self.kept_for_editors.contains(&kept) {
+                    self.kept_for_editors.push(kept);
+                }
             } else {
                 drawn.push(thumbnail);
             }

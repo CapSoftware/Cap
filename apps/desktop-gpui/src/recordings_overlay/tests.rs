@@ -280,9 +280,6 @@ fn a_thumbnail_kept_for_an_open_editor_goes_when_the_editor_closes(cx: &mut Test
     let (bundle, thumbnail) = bundle_with_thumbnail(&dir, "editing");
     let overlay = cx.new(|_| Overlay::default());
     cx.update(|cx| cx.set_global(OverlayGlobal(overlay.clone())));
-    overlay.update(cx, |overlay, cx| {
-        overlay.add(bundle.clone(), MediaKind::Recording, cx)
-    });
     decode(&thumbnail, cx);
     let key = bundle.canonicalize().unwrap();
     let held = crate::library::ProjectOpenInEditor::begin(&key).unwrap();
@@ -293,12 +290,18 @@ fn a_thumbnail_kept_for_an_open_editor_goes_when_the_editor_closes(cx: &mut Test
     });
     cx.run_until_parked();
 
-    overlay.update(cx, |overlay, cx| {
-        let id = overlay.entries[0].id;
-        overlay.remove(id, cx);
-    });
+    for _ in 0..2 {
+        overlay.update(cx, |overlay, cx| {
+            overlay.add(bundle.clone(), MediaKind::Recording, cx);
+            let id = overlay.entries[0].id;
+            overlay.remove(id, cx);
+        });
+    }
     cx.run_until_parked();
     assert!(decoded(&thumbnail, cx), "the open editor can still draw it");
+    overlay.read_with(cx, |overlay, _| {
+        assert_eq!(overlay.kept_for_editors.len(), 1)
+    });
 
     editor
         .update(cx, |_, window, _| window.remove_window())
