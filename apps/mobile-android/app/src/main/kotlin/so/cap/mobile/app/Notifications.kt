@@ -115,8 +115,12 @@ class Notifications(
             }
             .build()
 
-    fun exported(title: String): Notification =
-        builder(EXPORTS, context.getString(R.string.export_ready), null)
+    fun exported(title: String, saved: Boolean): Notification =
+        builder(
+                EXPORTS,
+                context.getString(if (saved) R.string.export_saved else R.string.export_ready),
+                null,
+            )
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(title)
             .setAutoCancel(true)

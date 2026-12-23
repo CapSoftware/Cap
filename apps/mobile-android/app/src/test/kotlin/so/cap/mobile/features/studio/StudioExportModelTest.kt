@@ -60,6 +60,26 @@ class StudioExportModelTest {
     }
 
     @Test
+    fun aVideoSavedWithItsEditorClosedIsNotSavedAgain() {
+        val request =
+            StudioExportRequest(
+                project(),
+                listOf(null),
+                ExportQuality.HD,
+                false,
+                ExportDestination.PHONE,
+            )
+        exports.follow(request) {}
+        assertEquals(ExportDestination.PHONE, exports.destination)
+        exports.finished(listOf(folder.newFile("walkthrough.mp4")))
+        exports.delivered(StudioDelivery.Phone)
+
+        assertNull(exports.destination)
+        assertEquals(StudioExportModel.Saved(1, 1), exports.saved)
+        assertEquals(StudioExportModel.Stage.DONE, exports.stage)
+    }
+
+    @Test
     fun finishingKeepsFilesForDoneAndCancelDeletesNothingThereafter() {
         val done = folder.newFile("walkthrough.mp4")
         exports.open()

@@ -2,6 +2,7 @@ package so.cap.mobile.features.studio
 
 import android.content.Context
 import android.content.res.Resources
+import android.net.Uri
 import android.os.SystemClock
 import androidx.work.WorkManager
 import java.io.File
@@ -10,6 +11,7 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +29,9 @@ import so.cap.kit.fixedWith
 import so.cap.mobile.R
 import so.cap.mobile.app.Notifications
 import so.cap.mobile.app.StudioProjects
+import so.cap.mobile.app.UploadCenter
+import so.cap.mobile.app.UploadJob
+import so.cap.mobile.app.UploadSource
 import so.cap.mobile.services.StudioExportWorker
 
 /** Something that is exporting and can be stopped. */
@@ -41,6 +46,7 @@ data class StudioExportRequest(
     val aspects: List<SocialAspect?>,
     val quality: ExportQuality,
     val motionBlur: Boolean,
+    val destination: ExportDestination? = null,
 )
 
 /** The time left as people say it: whole minutes, and steps of five or ten seconds at the end. */
@@ -73,7 +79,15 @@ sealed interface StudioExportState {
     data class Finished(
         override val request: StudioExportRequest,
         val result: StudioBatchResult,
+        /** Set when the video went where it was asked to with its editor off the screen. */
+        val delivery: StudioDelivery? = null,
     ) : StudioExportState
+}
+
+sealed interface StudioDelivery {
+    data class Link(val upload: UploadJob) : StudioDelivery
+
+    data object Phone : StudioDelivery
 }
 
 /**
@@ -85,6 +99,7 @@ class StudioExports(
     private val projects: StudioProjects,
     private val notifications: Notifications,
     private val work: WorkManager,
+    private val uploads: UploadCenter,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -92,6 +107,7 @@ class StudioExports(
     private val files = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val current = MutableStateFlow<StudioExportState?>(null)
     private var batch: StudioBatch? = null
+    private var delivering: Job? = null
     private var watched: String? = null
 
     val state: StateFlow<StudioExportState?> = current.asStateFlow()
@@ -145,22 +161,55 @@ class StudioExports(
             current.value = null
             return
         }
-        current.value = StudioExportState.Finished(request, result)
-        if (watched != id)
-            notifications.post(
-                tag(id),
-                when (result) {
-                    is StudioBatchResult.Done -> notifications.exported(request.project.title)
-                    is StudioBatchResult.Failed ->
-                        notifications.exportFailed(context.getString(result.message))
-                },
-            )
+        if (watched == id) {
+            current.value = StudioExportState.Finished(request, result)
+            return
+        }
+        delivering = scope.launch {
+            val delivery = (result as? StudioBatchResult.Done)?.let { deliver(request, it.files) }
+            current.value = StudioExportState.Finished(request, result, delivery)
+            val title = request.project.title
+            when {
+                result is StudioBatchResult.Failed ->
+                    notifications.exportFailed(context.getString(result.message))
+                delivery is StudioDelivery.Phone -> notifications.exported(title, saved = true)
+                // The upload has a notification of its own.
+                delivery is StudioDelivery.Link -> null
+                else -> notifications.exported(title, saved = false)
+            }?.let { notifications.post(tag(id), it) }
+        }
     }
+
+    /** Null when the video has nowhere to go yet, or couldn't get there. */
+    private suspend fun deliver(
+        request: StudioExportRequest,
+        made: List<File>,
+    ): StudioDelivery? =
+        when (request.destination) {
+            ExportDestination.LINK ->
+                made
+                    .singleOrNull()
+                    ?.let {
+                        uploads.enqueue(
+                            Uri.fromFile(it),
+                            UploadSource.Files,
+                            null,
+                            copyShareLink = true,
+                        )
+                    }
+                    ?.let(StudioDelivery::Link)
+            ExportDestination.PHONE ->
+                StudioDelivery.Phone.takeIf {
+                    withContext(Dispatchers.IO) { made.all { file -> saveToMovies(context, file) } }
+                }
+            null -> null
+        }
 
     fun cancel() {
         val running = current.value as? StudioExportState.Running
         batch?.cancel()
         batch = null
+        delivering?.cancel()
         current.value = null
         if (running != null) {
             forget(running.request.project.id)

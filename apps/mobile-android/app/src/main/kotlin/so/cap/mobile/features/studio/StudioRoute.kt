@@ -249,7 +249,10 @@ private fun StudioSession(
                             exportFailure = resources.getString(result.message)
                             exports.failed()
                         }
-                        is StudioBatchResult.Done -> exports.finished(result.files)
+                        is StudioBatchResult.Done -> {
+                            exports.finished(result.files)
+                            state.delivery?.let(exports::delivered)
+                        }
                     }
                 }
             }
@@ -268,6 +271,7 @@ private fun StudioSession(
                             aspects,
                             exports.quality,
                             exports.motionBlur,
+                            destination,
                         ),
                         captionTrack?.takeIf { model.project.captions.enabled },
                     )
@@ -483,7 +487,7 @@ fun shareIntent(uris: List<Uri>): Intent =
         .setType("video/mp4")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
-private fun saveToMovies(context: Context, file: File): Boolean {
+internal fun saveToMovies(context: Context, file: File): Boolean {
     val resolver = context.contentResolver
     val values =
         ContentValues().apply {

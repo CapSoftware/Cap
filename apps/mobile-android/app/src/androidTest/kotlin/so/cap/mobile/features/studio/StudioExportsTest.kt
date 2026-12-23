@@ -1,6 +1,9 @@
 package so.cap.mobile.features.studio
 
+import android.content.ContentUris
 import android.graphics.Color
+import android.net.Uri
+import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.WorkInfo
@@ -79,6 +82,38 @@ class StudioExportsTest {
         assertFalse(saved(request.project.id).exists())
         onMain { exports.seen() }
         assertNull(exports.state.value)
+    }
+
+    @Test
+    fun aVideoForThePhoneIsSavedWithoutItsEditor() {
+        val request = request(1).copy(destination = ExportDestination.PHONE)
+
+        onMain { exports.start(request, null) }
+
+        assertEquals(StudioDelivery.Phone, runBlocking { finished(exports) }.delivery)
+        val name = projects.export(request.project).name
+        val saved = videos(name)
+        saved.forEach { app.contentResolver.delete(it, null, null) }
+        assertEquals(1, saved.size)
+        onMain { exports.seen() }
+    }
+
+    private fun videos(name: String): List<Uri> {
+        val all = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        return checkNotNull(
+                app.contentResolver.query(
+                    all,
+                    arrayOf(MediaStore.Video.Media._ID),
+                    "${MediaStore.Video.Media.DISPLAY_NAME} = ?",
+                    arrayOf(name),
+                    null,
+                )
+            )
+            .use { rows ->
+                generateSequence { if (rows.moveToNext()) rows.getLong(0) else null }
+                    .map { ContentUris.withAppendedId(all, it) }
+                    .toList()
+            }
     }
 
     @Test

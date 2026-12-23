@@ -110,7 +110,7 @@ class AppServices(
         )
 
     val studioExports: StudioExports by lazy {
-        StudioExports(context, studioProjects, notifications, workManager)
+        StudioExports(context, studioProjects, notifications, workManager, uploadCenter)
     }
 
     val screenshotProjects =

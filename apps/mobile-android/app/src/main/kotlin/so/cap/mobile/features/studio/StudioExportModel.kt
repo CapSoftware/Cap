@@ -174,6 +174,7 @@ class StudioExportModel(
             if (request.aspects.size > 1) ExportFormat.ALL
             else ExportFormat.of(request.aspects.single())
         editor.motionBlur = request.motionBlur
+        destination = request.destination
         progress = ExportProgress(request.aspects, 0, 0f)
         stage = Stage.EXPORTING
         running = handle
@@ -198,6 +199,15 @@ class StudioExportModel(
 
     fun uploading(job: UploadJob?) {
         upload = job
+    }
+
+    /** The finished video already went where it was asked to. */
+    fun delivered(delivery: StudioDelivery) {
+        destination = null
+        when (delivery) {
+            is StudioDelivery.Link -> upload = delivery.upload
+            StudioDelivery.Phone -> saved = Saved(files.size, files.size)
+        }
     }
 
     fun failed() {
