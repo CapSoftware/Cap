@@ -35,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
@@ -184,7 +186,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     PictureInPictureParamsEffect(pictureInPicture)
                     OrientationPolicy(this)
-                    Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                         Root(
                             model,
                             sessions,
@@ -248,6 +250,11 @@ class MainActivity : ComponentActivity() {
             browserClosed = false
             signIn?.cancelProvider()
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        services.leftCap()
     }
 
     private fun signInWith(provider: String) {

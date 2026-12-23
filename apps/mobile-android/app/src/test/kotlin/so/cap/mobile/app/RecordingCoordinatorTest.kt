@@ -245,7 +245,8 @@ class RecordingCoordinatorTest {
                 .toList()
         }
 
-        assertTrue(updates.all { it.capId == "cap_rec" && it.title == "Cap Recording" })
+        assertTrue(updates.all { it.jobId == job.id && it.title == "Cap Recording" })
+        assertEquals(setOf("cap_rec"), updates.mapNotNull { it.capId }.toSet())
         assertEquals(LivePhase.Uploading, updates.first().state?.phase)
         val message =
             "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."

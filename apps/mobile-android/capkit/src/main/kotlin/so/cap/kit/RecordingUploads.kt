@@ -17,7 +17,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -46,6 +49,7 @@ class RecordingUploads(
     private val engine: UploadEngine,
     private val currentUserId: () -> String?,
     private val scope: CoroutineScope,
+    private val nanoTime: () -> Long = System::nanoTime,
     private val now: () -> Instant = Instant::now,
 ) {
     private class CachedTarget(val target: UploadTarget, val fetchedAt: Instant)
@@ -62,10 +66,13 @@ class RecordingUploads(
     private val dirty = mutableSetOf<String>()
     private var persistScheduled = false
     private val uploadedFiles = mutableMapOf<String, MutableList<String>>()
+    private val speeds = mutableMapOf<String, TransferSpeed>()
+    private val waiting = mutableSetOf<String>()
     private val shared =
         MutableSharedFlow<RecordingUploadEvent>(extraBufferCapacity = Int.MAX_VALUE)
 
     private val revision = MutableStateFlow(0L)
+    private val transferRevision = MutableStateFlow(0L)
 
     private val queued = Channel<RecordingUploadEvent>(Channel.UNLIMITED)
 
@@ -103,6 +110,7 @@ class RecordingUploads(
             val others = job.segments.filter { it.subpath != segment.subpath }
             saved[jobId] = job.copy(segments = others + segment)
         }
+        transferChanged()
         persistNow(jobId)
         pump(jobId)
     }
@@ -134,6 +142,8 @@ class RecordingUploads(
                 inFlight.remove(jobId)
                 targets.remove(jobId)
                 uploadedFiles.remove(jobId)
+                speeds.remove(jobId)
+                waiting.remove(jobId)
                 saved.remove(jobId) to transfers.remove(jobId)
             }
         transfer?.cancel()
@@ -174,6 +184,8 @@ class RecordingUploads(
                 val job = saved.getValue(jobId)
                 failures[jobId] = 0
                 inFlight.remove(jobId)
+                speeds.remove(jobId)
+                waiting.remove(jobId)
                 targets.remove(jobId)
                 val segments =
                     job.segments.map {
@@ -202,6 +214,24 @@ class RecordingUploads(
         get() = synchronized(lock) { saved.values.sortedBy { it.createdAt } }
 
     fun job(id: String): RecordingJob? = synchronized(lock) { saved[id] }
+
+    fun transfer(jobId: String): Flow<RecordingTransfer> =
+        transferRevision
+            .map {
+                synchronized(lock) {
+                    val job = saved[jobId] ?: return@synchronized null
+                    RecordingTransfer(
+                        uploadedBytes = job.uploadedBytes,
+                        recordedBytes = job.totalBytes,
+                        bytesPerSecond = speeds[jobId]?.bytesPerSecond(),
+                        waitingForNetwork = jobId in waiting,
+                    )
+                }
+            }
+            .filterNotNull()
+            .distinctUntilChanged()
+
+    private fun transferChanged() = transferRevision.update { it + 1 }
 
     suspend fun awaitNoUnfinishedJobs() {
         if (jobs.all { it.isFinished }) return
@@ -315,9 +345,11 @@ class RecordingUploads(
                             saved[job.id] =
                                 current.copy(capId = capId.rawValue, shareUrl = created.shareUrl)
                             failures[job.id] = 0
+                            waiting.remove(job.id)
                         }
                         current != null
                     }
+                transferChanged()
                 release(job.id, "create")
                 if (!stored) {
                     try {
@@ -365,7 +397,11 @@ class RecordingUploads(
                 }
                 release(jobId, "targets")
                 if (wanted.all { it in fetched }) {
-                    synchronized(lock) { failures[jobId] = 0 }
+                    synchronized(lock) {
+                        failures[jobId] = 0
+                        waiting.remove(jobId)
+                    }
+                    transferChanged()
                     pump(jobId)
                 } else {
                     scheduleRetry(jobId)
@@ -435,6 +471,9 @@ class RecordingUploads(
                     continue
                 }
             transfer.launch {
+                synchronized(lock) {
+                    speeds.getOrPut(jobId, ::TransferSpeed).started(nanoTime())
+                }
                 val failure =
                     try {
                         engine.send(prepared)
@@ -442,6 +481,11 @@ class RecordingUploads(
                     } catch (exception: UploadException) {
                         exception.error
                     }
+                synchronized(lock) {
+                    val moved = if (failure == null) segment.bytes else 0
+                    speeds[jobId]?.finished(moved, nanoTime())
+                    if (failure is UploadError.Transport) waiting += jobId else waiting -= jobId
+                }
                 segmentFinished(jobId, segment.subpath, failure)
             }
         }
@@ -468,6 +512,8 @@ class RecordingUploads(
                         inFlight.remove(jobId)
                         failures.remove(jobId)
                         uploadedFiles.remove(jobId)
+                        speeds.remove(jobId)
+                        waiting.remove(jobId)
                         saved.remove(jobId) to transfers.remove(jobId)
                     }
                 transfer?.cancel()
@@ -490,6 +536,10 @@ class RecordingUploads(
 
     private fun handle(error: CapApiError, jobId: String) {
         if (error.isRetryable || error == CapApiError.MissingSession) {
+            if (error is CapApiError.Transport) {
+                synchronized(lock) { waiting += jobId }
+                transferChanged()
+            }
             scheduleRetry(jobId)
         } else {
             fail(jobId, error.description)
@@ -565,6 +615,7 @@ class RecordingUploads(
                 progress to exhausted
             }
         send(progress)
+        transferChanged()
         schedulePersist(jobId)
         when {
             giveUp -> fail(jobId, "Storage kept refusing part of the recording. Try again later.")
