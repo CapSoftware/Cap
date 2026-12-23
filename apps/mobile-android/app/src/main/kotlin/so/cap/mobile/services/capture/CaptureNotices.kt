@@ -132,6 +132,7 @@ class CaptureNotices(
         (if (seen) quiet() else builder(CapIcons.LongScreenshot).setOnlyAlertOnce(false))
             .setContentTitle(context.getString(R.string.long_screenshot_scroll))
             .setContentText(context.getString(R.string.long_screenshot_done_here))
+            .setGroup(Notifications.LIVE)
             .setOngoing(true)
             .setAutoCancel(false)
             .addAction(
@@ -149,6 +150,7 @@ class CaptureNotices(
         quiet()
             .setContentTitle(context.getString(R.string.long_screenshot_joining))
             .setProgress(0, 0, true)
+            .setGroup(Notifications.LIVE)
             .setOngoing(true)
             .build()
 

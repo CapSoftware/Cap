@@ -33,8 +33,8 @@ import androidx.compose.ui.unit.dp
 import so.cap.kit.FolderColor
 import so.cap.mobile.R
 import so.cap.mobile.app.FolderDraft
+import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -51,17 +51,9 @@ fun NewFolderSheet(draft: FolderDraft, onSave: () -> Unit, onCancel: () -> Unit)
         working = draft.isSaving,
         closeEnabled = true,
     ) {
-        val label = stringResource(R.string.folder_name_label)
-        Text(
-            label,
-            color = CapTheme.colors.onCanvasSecondary,
-            style = CapType.secondary,
-            modifier = Modifier.padding(bottom = 8.dp),
-        )
         LibraryField(
             state = draft.name,
-            label = label,
-            icon = CapIcons.Folder,
+            label = stringResource(R.string.folder_name_label),
             keyboardOptions =
                 KeyboardOptions(
                     capitalization = KeyboardCapitalization.Sentences,
@@ -70,13 +62,13 @@ fun NewFolderSheet(draft: FolderDraft, onSave: () -> Unit, onCancel: () -> Unit)
             onSubmit = onSave,
             inputTransformation = nameLimit,
             working = draft.isSaving,
-            error = draft.error,
+            problem = draft.error,
         )
         Text(
             text = stringResource(R.string.folder_color_label),
-            modifier = Modifier.padding(top = 16.dp, bottom = 8.dp).semantics { heading() },
-            color = CapTheme.colors.onCanvasSecondary,
-            style = CapType.secondary,
+            modifier = Modifier.padding(top = 20.dp, bottom = 4.dp).semantics { heading() },
+            color = CapTheme.colors.onCanvas,
+            style = CapType.control,
         )
         Row(
             modifier = Modifier.fillMaxWidth().selectableGroup(),
@@ -117,17 +109,12 @@ fun NewFolderSheet(draft: FolderDraft, onSave: () -> Unit, onCancel: () -> Unit)
                 }
             }
         }
-        if (!draft.isSaving) {
-            val create = stringResource(R.string.folder_create)
-            CapPrimaryButton(
-                text = stringResource(R.string.library_create_folder),
-                onClick = onSave,
-                enabled = draft.name.text.isNotBlank(),
-                modifier =
-                    Modifier.padding(top = 20.dp).fillMaxWidth().semantics {
-                        contentDescription = create
-                    },
-            )
-        }
+        CapButton(
+            text = stringResource(R.string.library_create_folder),
+            onClick = onSave,
+            enabled = draft.name.text.isNotBlank(),
+            loading = draft.isSaving,
+            modifier = Modifier.padding(top = 24.dp).fillMaxWidth(),
+        )
     }
 }

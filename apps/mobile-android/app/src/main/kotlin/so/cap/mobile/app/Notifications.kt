@@ -104,6 +104,7 @@ class Notifications(
                     PendingIntent.FLAG_IMMUTABLE,
                 )
             )
+            .setGroup(LIVE)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentText(
                 RecordingCopy.detail(
@@ -115,9 +116,6 @@ class Notifications(
             )
             .setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            // On its own, or four Cap notices are bundled and a tap opens the bundle instead of
-            // stopping the recording.
-            .setGroup(RECORDING)
             .setCategory(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     Notification.CATEGORY_STOPWATCH
@@ -166,6 +164,7 @@ class Notifications(
 
     fun recordingCountdown(recordingAtMillis: Long, cancel: PendingIntent): Notification =
         builder(RECORDING, context.getString(R.string.screen_recording_countdown), null)
+            .setGroup(LIVE)
             .setSmallIcon(CapIcons.Clock)
             .setContentText(context.getString(R.string.screen_recording_countdown_detail))
             .setOngoing(true)
@@ -208,6 +207,7 @@ class Notifications(
 
     fun screenshotCountdown(captureAtMillis: Long): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_counting), null)
+            .setGroup(LIVE)
             .setSmallIcon(CapIcons.Timer)
             .setContentText(context.getString(R.string.screenshot_counting_detail))
             .setOngoing(true)
@@ -354,7 +354,7 @@ class Notifications(
     private fun showProgress(builder: Notification.Builder, state: LiveState) {
         val determinate = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
         val waiting = state.phase == LivePhase.Waiting
-        builder.setOngoing(true)
+        builder.setOngoing(true).setGroup(LIVE)
         state.artKey?.let(art::of)?.let { builder.setLargeIcon(it.top(1f)) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
@@ -457,10 +457,14 @@ class Notifications(
 
     companion object {
         const val CAPTURE = 3
-        internal const val RECORDING = "recording"
 
-        private const val UPLOADS = "uploads"
-        private const val TRANSCRIPTION = "transcription"
+        // Android bundles ungrouped notices. Pause and Stop would fold away under old uploads, and
+        // a tap would open the bundle instead of stopping the recording.
+        internal const val LIVE = "live"
+
+        const val UPLOADS = "uploads"
+        const val RECORDING = "recording"
+        const val TRANSCRIPTION = "transcription"
         private const val PROBLEMS = "problems"
         private const val ID = 1
         private val READY_TIMEOUT = 60.minutes

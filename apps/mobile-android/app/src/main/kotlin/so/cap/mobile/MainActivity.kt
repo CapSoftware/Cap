@@ -28,12 +28,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.semantics
@@ -61,6 +61,7 @@ import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.Phase
+import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.ScreenshotProjects
@@ -76,9 +77,9 @@ import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.auth.underLeavingKeyboard
 import so.cap.mobile.features.cap.CapDetailModels
+import so.cap.mobile.features.cap.LocalCapPreload
 import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
-import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.features.launch.LaunchMark
 import so.cap.mobile.features.launch.LocalLaunchMark
@@ -139,6 +140,8 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var pictureInPicture: PictureInPicture
 
+    internal val launchMark = LaunchMark()
+
     private var browserClosed = false
 
     private val authTab =
@@ -157,7 +160,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val launchMark = LaunchMark()
         if (savedInstanceState == null) launchMark.attach(this)
         followAppearance()
         val pictureInPicture = PictureInPicture(this)
@@ -176,6 +178,10 @@ class MainActivity : ComponentActivity() {
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
                 LocalPictureInPicture provides pictureInPicture,
+                LocalCapPreload provides
+                    { id ->
+                        sessions.session?.let { capModels.prepare(Route.Cap(id), it) }
+                    },
                 LocalLaunchMark provides launchMark,
             ) {
                 val appearance by
@@ -205,11 +211,11 @@ class MainActivity : ComponentActivity() {
                             services.screenshotProjects,
                             services.media,
                             services.speechModels,
+                            services.storage,
                             services.settings,
                             services.firstRun,
                             ::signInWith,
                         )
-                        pictureInPicture.player?.let { PictureInPictureContent(it) }
                     }
                 }
             }
@@ -321,7 +327,8 @@ internal fun SystemBarIcons(
 ) {
     val window = LocalActivity.current?.window ?: return
     val canvas = CapTheme.colors.canvas.toArgb()
-    SideEffect {
+    val configuration = LocalConfiguration.current
+    LaunchedEffect(window, configuration, darkStatusBar, darkNavigationBar) {
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         insets.isAppearanceLightStatusBars = !darkStatusBar
         insets.isAppearanceLightNavigationBars = !darkNavigationBar
@@ -367,6 +374,7 @@ private fun Root(
     screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     speechModels: SpeechModels,
+    storage: PhoneStorage,
     settings: so.cap.mobile.app.SettingsPreferences,
     firstRun: so.cap.mobile.app.FirstRunPreferences,
     onProvider: (String) -> Unit,
@@ -410,6 +418,7 @@ private fun Root(
                                 screenshotProjects = screenshotProjects,
                                 mediaClient = mediaClient,
                                 speechModels = speechModels,
+                                storage = storage,
                             )
                         }
                     }

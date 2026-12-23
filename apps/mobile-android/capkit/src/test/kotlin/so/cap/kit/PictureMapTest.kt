@@ -49,6 +49,12 @@ class PictureMapTest {
 
         assertEquals(114.0, checkNotNull(map.statusBarBottom).toDouble(), 6.0)
         assertEquals(2342.0, checkNotNull(map.navigationBarTop).toDouble(), 6.0)
+        val deep =
+            Picture(1080, 2424, ink)
+                .words(44, 52, 90, 36, white)
+                .words(890, 52, 120, 36, white)
+                .words(60, 200, 40, 40, white)
+        assertEquals(140.0, checkNotNull(deep.map().statusBarBottom).toDouble(), 6.0)
     }
 
     @Test

@@ -37,6 +37,7 @@ class CaptionSettingsTest {
                     CaptionSettingsContent(
                         status = status,
                         size = 100_000_000,
+                        lighter = false,
                         mobileData = false,
                         onDownload = { actions += "download" },
                         onCancel = { actions += "cancel" },
@@ -47,8 +48,8 @@ class CaptionSettingsTest {
                 }
             }
         }
-        compose.onNode(hasText("Not installed")).assertIsDisplayed()
-        compose.onNode(hasText("Download model")).performScrollTo().performClick()
+        compose.onNode(hasText("Not downloaded")).assertIsDisplayed()
+        compose.onNode(hasText("Download 100 MB")).performScrollTo().performClick()
         compose.runOnIdle {
             assertEquals(listOf("download"), actions)
             status = SpeechModelStatus.Waiting
@@ -72,17 +73,15 @@ class CaptionSettingsTest {
             .assertIsDisplayed()
         compose.onNode(hasText("Retry")).performScrollTo().performClick()
         compose.runOnIdle { status = SpeechModelStatus.Ready }
-        compose.onNode(hasText("Available offline")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Ready")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Delete model")).performScrollTo().performClick()
-        compose.onNode(hasText("Keep model")).performClick()
-        compose.onNode(hasText("Delete the speech model?")).assertDoesNotExist()
         compose.onNodeWithTag("speech-mobile-data").assertIsOff()
         compose.runOnIdle {
-            assertEquals(listOf("download", "cancel", "download"), actions)
+            assertEquals(listOf("download", "cancel", "download", "delete"), actions)
             status = SpeechModelStatus.Unsupported
         }
-        compose.onNode(hasText("Unavailable")).performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText("Download model")).assertDoesNotExist()
+        compose.onNode(hasText("Not on this phone")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Download 100 MB")).assertDoesNotExist()
         compose.onNodeWithTag("speech-mobile-data").assertDoesNotExist()
     }
 }

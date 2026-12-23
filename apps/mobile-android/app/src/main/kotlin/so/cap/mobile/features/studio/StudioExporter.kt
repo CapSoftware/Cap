@@ -193,7 +193,7 @@ fun startStudioExport(
                                             project.captions.style,
                                             width,
                                             height,
-                                            project.captions.lift,
+                                            StudioLayout.captionLift(project, output),
                                         )
                                     )
                                 ),
@@ -265,6 +265,7 @@ fun startStudioExport(
                             retry.start(freshComposition(), out.path)
                             return
                         }
+                        Log.w(TAG, "Studio export failed", exportException)
                         finished = true
                         polling.cancel()
                         hold?.release()
