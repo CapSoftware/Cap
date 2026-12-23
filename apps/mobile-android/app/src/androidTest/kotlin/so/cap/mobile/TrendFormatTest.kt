@@ -119,7 +119,12 @@ class TrendFormatTest {
 
         assertEquals(
             listOf("", "25% of the total", "The busiest", "So far"),
-            trend.points.indices.map { format.detail(trend, it) },
+            trend.points.indices.map { format.detail(AnalyticsRange.WEEK, trend, it) },
+        )
+        val part = trend.copy(points = listOf(trend.points[1].copy(isCut = true)))
+        assertEquals(
+            listOf("Only part of the hour", "Only part of the day"),
+            listOf(AnalyticsRange.DAY, AnalyticsRange.MONTH).map { format.detail(it, part, 0) },
         )
     }
 }

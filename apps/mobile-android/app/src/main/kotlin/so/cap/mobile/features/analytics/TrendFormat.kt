@@ -150,10 +150,16 @@ internal class TrendFormat(
     }
 
     // Says something about the point you hold that the number and its date don't.
-    fun detail(trend: Trend, index: Int): String {
+    fun detail(range: AnalyticsRange, trend: Trend, index: Int): String {
         val point = trend.points[index]
         return when {
             point.isUnfinished -> text(R.string.analytics_so_far)
+            // An all time point already names the days it covers.
+            point.isCut && range != AnalyticsRange.LIFETIME ->
+                text(
+                    if (range == AnalyticsRange.DAY) R.string.analytics_part_of_hour
+                    else R.string.analytics_part_of_day
+                )
             index == trend.busiest -> text(R.string.analytics_the_busiest)
             point.value == 0 -> ""
             else ->
@@ -215,5 +221,4 @@ private val TrendBaseline.title: Int
         when (this) {
             TrendBaseline.WEEK_BEFORE -> R.string.analytics_week_before
             TrendBaseline.MONTH_BEFORE -> R.string.analytics_month_before
-            TrendBaseline.AVERAGE_MONTH -> R.string.analytics_average_month
         }

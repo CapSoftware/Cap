@@ -118,6 +118,7 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     private var morph: Job? = null
     private var settling: Job? = null
     private var scaleBefore = 0
+    private var beganBefore = 0.0
     private var finishedBefore = 0.0
 
     val settled: Float
@@ -126,6 +127,9 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     // Moves on the line's own clock, always as a whole number.
     val scale: Int?
         get() = frame?.scale?.let { (scaleBefore + (it - scaleBefore) * settled).roundToInt() }
+
+    val began: Double
+        get() = frame?.scene?.let { beganBefore + (it.began - beganBefore) * settled } ?: 0.0
 
     val finished: Double
         get() =
@@ -141,6 +145,7 @@ internal class TrendChartState(private val scope: CoroutineScope) {
         }
         release()
         scaleBefore = scale ?: next.scale ?: 0
+        beganBefore = if (last == null) next.scene.began else began
         finishedBefore = if (last == null) next.scene.finished else finished
         previous = last
         frame = next
@@ -276,7 +281,7 @@ internal fun TrendChart(
                                         point.value,
                                         format.moment(scene.range, point),
                                     ),
-                                format.detail(scene.trend, state.held),
+                                format.detail(scene.range, scene.trend, state.held),
                             )
                             .filter { it.isNotEmpty() }
                             .joinToString(". ")
@@ -513,6 +518,7 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
         ink.drawnSize = size
         ink.line.rewind()
         ink.rest.rewind()
+        val began = shape.position(state.began)
         val finished = shape.position(state.finished)
         var isDown = false
         var isResting = false
@@ -525,13 +531,12 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
             }
             val x = left + plot * position
             val y = bottom - height * value
-            if (!isResting && position > finished + 1e-3f) {
-                isResting = true
-                if (isDown) {
-                    ink.line.lineTo(x, y)
-                    isDown = false
-                }
+            val rests = position < began - 1e-3f || position > finished + 1e-3f
+            if (rests != isResting && isDown) {
+                (if (isResting) ink.rest else ink.line).lineTo(x, y)
+                isDown = false
             }
+            isResting = rests
             val path = if (isResting) ink.rest else ink.line
             if (isDown) path.lineTo(x, y) else path.moveTo(x, y)
             isDown = true

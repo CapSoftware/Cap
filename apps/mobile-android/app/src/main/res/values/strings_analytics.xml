@@ -2,7 +2,6 @@
 <resources>
     <string name="analytics_all_time">in all time</string>
     <string name="analytics_average">The last 7 days averaged %1$s a day</string>
-    <string name="analytics_average_month">your 30-day average</string>
     <string name="analytics_between">from %1$s</string>
     <string name="analytics_browsers">Browsers</string>
     <string name="analytics_busiest">Busiest %1$s, with %2$s</string>
@@ -50,6 +49,7 @@
     <string name="analytics_empty_last">Last watched on %1$s</string>
     <string name="analytics_empty_new">Record a Cap and send its link. You can watch the views come in here.</string>
     <string name="analytics_empty_share">Views start when someone opens a link. Share one of these.</string>
+    <string name="analytics_empty_recent">No recent views</string>
     <string name="analytics_empty_title">No views yet</string>
     <string name="analytics_failed_title">Couldn\'t load your numbers</string>
     <string name="analytics_fewer">%1$s fewer than %2$s</string>
@@ -65,6 +65,8 @@
     <string name="analytics_of_total">%1$s of the total</string>
     <string name="analytics_on">on %1$s</string>
     <string name="analytics_os">Systems</string>
+    <string name="analytics_part_of_day">Only part of the day</string>
+    <string name="analytics_part_of_hour">Only part of the hour</string>
     <string name="analytics_pro_cap_message">Cap Pro adds views over time, where people watched from and what they used.</string>
     <string name="analytics_pro_message">Cap Pro adds views over time, your most watched Caps, where people watched from and what they used.</string>
     <string name="analytics_pro_recent">Views on your recent Caps</string>
