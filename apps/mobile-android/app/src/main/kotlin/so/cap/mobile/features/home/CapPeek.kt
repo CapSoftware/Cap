@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -25,7 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -165,15 +165,11 @@ internal fun CapPeek(
     val entry = peek.entry ?: return
     val cap = entry.cap
     val title = cap.title.ifEmpty { stringResource(R.string.cap_untitled) }
-    var origin by remember { mutableStateOf(Offset.Zero) }
     val scrim = CapTheme.colors.scrim
     BackHandler(enabled = peek.isOpen) { peek.close() }
     Box(
         modifier
             .fillMaxSize()
-            .onGloballyPositioned { origin = it.boundsInRoot().topLeft }
-            .graphicsLayer { alpha = 1f }
-            .background(androidx.compose.ui.graphics.Color.Transparent)
             .then(
                 if (!peek.isOpen) Modifier
                 else Modifier.pointerInput(peek) { detectTapGestures { peek.close() } }
@@ -186,9 +182,7 @@ internal fun CapPeek(
         )
         PeekLayout(
             Modifier.fillMaxSize()
-                .windowInsetsPadding(
-                    androidx.compose.foundation.layout.WindowInsets.safeDrawing
-                )
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(20.dp)
                 .semantics {
                     paneTitle = title
