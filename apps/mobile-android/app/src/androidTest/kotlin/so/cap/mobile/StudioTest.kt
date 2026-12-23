@@ -1252,11 +1252,11 @@ class StudioTest {
             )
             compose.waitUntil(WAIT_MILLIS) { device.displayRotation % 2 == 1 }
             val turnedAt = recordedSeconds(screen)
-            compose.waitUntil(WAIT_MILLIS) { recordedSeconds(screen) >= turnedAt + 1.9 }
+            compose.waitUntil(SAVE_MILLIS) { recordedSeconds(screen) >= turnedAt + 1.9 }
             device.pressBack()
             compose.waitUntil(WAIT_MILLIS) { device.displayRotation == Surface.ROTATION_0 }
             val backAt = recordedSeconds(screen)
-            compose.waitUntil(WAIT_MILLIS) { recordedSeconds(screen) >= backAt + 1 }
+            compose.waitUntil(SAVE_MILLIS) { recordedSeconds(screen) >= backAt + 1 }
         }
         beforeStop(recording.name)
         compose.onNode(hasContentDescription("Stop recording")).performClick()
