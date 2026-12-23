@@ -105,13 +105,19 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
 
     fun outputTime(forSource: Double): Double {
         var total = 0.0
-        for (clip in clips) {
-            if (forSource < clip.start) return total
-            if (forSource <= clip.end)
+        var following = -1
+        var followingStart = 0.0
+        clips.forEachIndexed { index, clip ->
+            if (forSource >= clip.start && forSource <= clip.end) {
                 return total + forSource / clip.speed - clip.start / clip.speed
+            }
+            if (forSource < clip.start && (following < 0 || clip.start < clips[following].start)) {
+                following = index
+                followingStart = total
+            }
             total += clip.outputDuration
         }
-        return total
+        return if (following < 0) total else followingStart
     }
 
     fun speed(atOutput: Double): Double = locate(atOutput)?.let { clips[it.index].speed } ?: 1.0
@@ -167,7 +173,7 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
         get() {
             val removed = mutableListOf<EditRange>()
             var cursor = 0.0
-            for (clip in clips) {
+            for (clip in clips.sortedBy { it.start }) {
                 if (clip.start - cursor > 1e-6) removed += EditRange(cursor, clip.start)
                 cursor = clip.end
             }
@@ -189,6 +195,13 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
         return EditTimeline(sourceDuration, clips.filterIndexed { index, _ -> index != clipAt })
     }
 
+    fun moving(clipAt: Int, to: Int): EditTimeline? {
+        if (clipAt !in clips.indices || to !in clips.indices || clipAt == to) return null
+        val order = clips.toMutableList()
+        order.add(to, order.removeAt(clipAt))
+        return EditTimeline(sourceDuration, order)
+    }
+
     fun trimmingStart(clipAt: Int, start: Double): EditTimeline {
         val clip = clips.getOrNull(clipAt) ?: return this
         val trimmed = smaller(larger(earliestStart(clipAt), start), clip.end - MINIMUM_CLIP)
@@ -201,10 +214,15 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
         return replacing(clipAt, clip.copy(end = trimmed))
     }
 
-    fun earliestStart(ofClipAt: Int): Double = if (ofClipAt > 0) clips[ofClipAt - 1].end else 0.0
+    fun earliestStart(ofClipAt: Int): Double {
+        val start = clips[ofClipAt].start
+        return clips.filter { it.start < start }.maxOfOrNull { it.end } ?: 0.0
+    }
 
-    fun latestEnd(ofClipAt: Int): Double =
-        if (ofClipAt < clips.lastIndex) clips[ofClipAt + 1].start else sourceDuration
+    fun latestEnd(ofClipAt: Int): Double {
+        val start = clips[ofClipAt].start
+        return clips.filter { it.start > start }.minOfOrNull { it.start } ?: sourceDuration
+    }
 
     private fun replacing(index: Int, clip: EditRange): EditTimeline =
         EditTimeline(sourceDuration, clips.take(index) + clip + clips.drop(index + 1))
@@ -235,6 +253,13 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
             return EditTimeline(duration, normalize(clips, duration))
         }
 
+        fun arranged(sourceDuration: Double, clips: List<EditRange>): EditTimeline {
+            val duration = larger(0.0, sourceDuration)
+            val sorted = normalize(clips, duration)
+            val kept = clamped(clips, duration)
+            return EditTimeline(duration, if (kept.size == sorted.size) kept else sorted)
+        }
+
         private fun joined(ranges: List<EditRange>): List<EditRange> {
             val result = mutableListOf<EditRange>()
             for (range in ranges) {
@@ -250,6 +275,17 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
             return result
         }
 
+        private fun clamped(ranges: List<EditRange>, duration: Double): List<EditRange> =
+            ranges
+                .map {
+                    EditRange(
+                        smaller(larger(0.0, it.start), duration),
+                        smaller(larger(0.0, it.end), duration),
+                        clampSpeed(it.speed),
+                    )
+                }
+                .filter { it.duration >= MINIMUM_CLIP }
+
         private fun merged(ranges: List<EditRange>): List<EditRange> {
             val result = mutableListOf<EditRange>()
             for (range in ranges.sortedBy { it.start }) {
@@ -264,21 +300,12 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
         }
 
         private fun normalize(ranges: List<EditRange>, duration: Double): List<EditRange> {
-            val clamped =
-                ranges
-                    .map {
-                        EditRange(
-                            smaller(larger(0.0, it.start), duration),
-                            smaller(larger(0.0, it.end), duration),
-                            clampSpeed(it.speed),
-                        )
-                    }
-                    .filter { it.duration >= MINIMUM_CLIP }
-                    .sortedWith { a, b ->
-                        if (a.start < b.start) -1 else if (b.start < a.start) 1 else 0
-                    }
+            val sorted =
+                clamped(ranges, duration).sortedWith { a, b ->
+                    if (a.start < b.start) -1 else if (b.start < a.start) 1 else 0
+                }
             val result = mutableListOf<EditRange>()
-            for (range in clamped) {
+            for (range in sorted) {
                 val last = result.lastOrNull()
                 if (last != null && range.start < last.end) {
                     if (range.speed == last.speed) {

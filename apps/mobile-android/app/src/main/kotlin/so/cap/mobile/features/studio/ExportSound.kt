@@ -16,6 +16,7 @@ import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.roundToLong
 import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
@@ -73,7 +74,7 @@ internal fun soundPieces(timeline: EditTimeline, rate: Int): List<SoundRange> {
     val clips = timeline.clips
     val starts = timeline.outputStarts + timeline.outputDuration
     fun joins(a: EditRange?, b: EditRange?) =
-        a != null && b != null && a.speed == b.speed && b.start - a.end < 1e-9
+        a != null && b != null && a.speed == b.speed && abs(b.start - a.end) < 1e-9
     return clips.mapIndexed { index, clip ->
         val before = clips.getOrNull(index - 1)
         val after = clips.getOrNull(index + 1)
@@ -156,7 +157,7 @@ private class SoundPiece(
     }
 }
 
-/** Decodes stretches of a track, in order, to the exact frame. */
+/** Decodes stretches of a track to the exact frame. */
 private class SoundDecoder(private val reader: TrackReader) : Closeable {
     val rate = reader.format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
     val channels = reader.format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
@@ -190,7 +191,7 @@ private class SoundDecoder(private val reader: TrackReader) : Closeable {
      */
     fun read(first: Long, end: Long, take: (ByteBuffer) -> Unit) {
         var next = first
-        if (position < 0 || first - position > rate / 2) moveTo(first)
+        if (first - position !in 0..rate / 2 || position < 0) moveTo(first)
         while (next < end) {
             val data = heldData ?: decode() ?: break
             val from = position

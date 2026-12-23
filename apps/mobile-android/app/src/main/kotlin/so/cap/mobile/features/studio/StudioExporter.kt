@@ -298,7 +298,7 @@ internal class ExportRun(
         clips: List<CopiedClip>,
         format: PictureFormat,
     ): List<List<Sample>>? {
-        val wanted = clips.flatMap { it.drawn }.map { it.screen }.distinct().toIntArray()
+        val wanted = clips.flatMap { it.drawn }.map { it.screen }
         val matching = Matching(parameters(screen.format))
         return try {
             ExportCanvas().use { canvas ->
@@ -412,8 +412,8 @@ internal class ExportRun(
     ) {
         val screenTexture = canvas.externalTexture()
         val cameraTexture = canvas.externalTexture()
-        val cameraShots = shots.mapNotNull { it.camera }.distinct().toIntArray()
-        val screenShots = shots.map { it.screen }.distinct().toIntArray()
+        val cameraShots = shots.mapNotNull { it.camera }
+        val screenShots = shots.map { it.screen }
         PictureDecoder(context, screen, screenShots, screenTexture, software.decoder).use {
             screenDecoder ->
             val cameraDecoder =

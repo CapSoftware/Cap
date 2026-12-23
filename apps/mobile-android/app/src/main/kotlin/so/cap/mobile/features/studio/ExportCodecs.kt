@@ -33,12 +33,53 @@ internal class DecoderFailed(cause: Throwable?, message: String = "Decoding fail
 internal class EncoderFailed(cause: Throwable?, message: String = "Encoding failed") :
     Exception(message, cause)
 
+/** Decodes [samples] of a track, in the order they play, into a texture. */
+internal class PictureDecoder(
+    private val context: Context,
+    private val track: VideoTrack,
+    samples: List<Int>,
+    private val texture: Int,
+    private val softwareOnly: Boolean,
+) : Closeable {
+    private val runs = ArrayDeque(forwardRuns(samples))
+    private var run = next()
+    private var last = -1
+
+    val matrix: FloatArray
+        get() = run.matrix
+
+    /** Waits until [sample] is in the texture. */
+    fun show(sample: Int) {
+        if (sample < last) {
+            run.close()
+            run = next()
+        }
+        run.show(sample)
+        last = sample
+    }
+
+    private fun next() = RunDecoder(context, track, runs.removeFirst(), texture, softwareOnly)
+
+    override fun close() = run.close()
+}
+
+/** Clips can be put in another order, but a decoder only goes forwards. */
+internal fun forwardRuns(samples: List<Int>): List<IntArray> {
+    val runs = mutableListOf<MutableList<Int>>()
+    for (sample in samples) {
+        val last = runs.lastOrNull()?.last()
+        if (last == null || sample < last) runs += mutableListOf(sample)
+        else if (sample > last) runs.last() += sample
+    }
+    return runs.map { it.toIntArray() }
+}
+
 /**
- * Decodes the [wanted] samples of a track, in order, into a texture. It runs ahead of the caller on
- * its own thread by as many pictures as the decoder may leave waiting.
+ * Decodes the [wanted] samples, which only go forwards. It runs ahead of the caller on its own
+ * thread by as many pictures as the decoder may leave waiting.
  */
 @OptIn(UnstableApi::class)
-internal class PictureDecoder(
+private class RunDecoder(
     context: Context,
     private val track: VideoTrack,
     private val wanted: IntArray,

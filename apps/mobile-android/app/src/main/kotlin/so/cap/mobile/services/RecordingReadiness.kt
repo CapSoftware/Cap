@@ -45,8 +45,17 @@ object RecordingReadiness {
     ) = RecordingSpace(bitrate)
 
     internal fun spaceLeft(directory: File, forecast: RecordingSpace): SpaceLeft {
-        val free = StatFs(directory.path).availableBytes
+        val free = freeBytes(directory)
         val seconds = forecast.secondsLeft(free)
         return SpaceLeft(free, seconds, seconds < RecordingSpace.LOW_SECONDS)
     }
+
+    // A recording's folder can be deleted at any moment, even between looking for it and asking
+    // about it, and StatFs throws when it's gone. A parent is on the same storage.
+    private fun freeBytes(directory: File): Long =
+        try {
+            StatFs(directory.path).availableBytes
+        } catch (gone: IllegalArgumentException) {
+            freeBytes(directory.parentFile ?: throw gone)
+        }
 }

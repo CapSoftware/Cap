@@ -52,6 +52,20 @@ class ExportSoundTest {
     }
 
     @Test
+    fun aClipMovedEarlierIsACutToo() {
+        val (first, second) = pieces(EditRange(2.0, 3.0), EditRange(0.0, 1.0))
+
+        assertTrue(first.cutAfter && second.cutBefore)
+    }
+
+    @Test
+    fun aDecoderStartsAgainWhereTheEditGoesBack() {
+        val runs = forwardRuns(listOf(5, 6, 6, 9, 0, 1, 7, 7, 3)).map { it.toList() }
+
+        assertEquals(listOf(listOf(5, 6, 9), listOf(0, 1, 7), listOf(3)), runs)
+    }
+
+    @Test
     fun onlyTheMeasuredSoftwareModuleIsCorrected() {
         val name = "com.google.android.media.swcodec"
 

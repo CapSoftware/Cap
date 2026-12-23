@@ -140,7 +140,7 @@ class HideEditorTest {
         val scrolled = -4.0 * LIST_ROW / LIST_HEIGHT
         assertTrue("moved $moved of $scrolled", abs(moved - scrolled) < 0.12 * abs(scrolled))
         compose.onNodeWithTag("hidden-area-1").assertExists()
-        compose.onNode(hasContentDescription("Undo")).performClick()
+        compose.onNode(hasContentDescription("Undo hidden area")).performClick()
         compose.waitUntil { hidden.isEmpty() }
     }
 
