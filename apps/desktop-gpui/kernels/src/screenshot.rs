@@ -980,8 +980,8 @@ fn pixelate_region(
     let offsets = pixelated_samples(width, block).map(|x| x0 as usize + x);
     let mut columns: Vec<usize> = Vec::new();
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    // Downscaled exports can have runs too short to pay for grouping the samples.
-    let direct = block < 4;
+    // At the low end of the slider, grouping short runs costs more than direct copies.
+    let direct = block < 6;
     if direct {
         columns = offsets.collect();
     } else {
@@ -1868,23 +1868,28 @@ mod tests {
     #[test]
     #[ignore = "manual release benchmark"]
     fn benchmark_pixelate_bands() {
-        let rgba = gradient(1920, 1080);
-        let region = (11, 13, 1891, 1059);
-        for block in [2, 3, 4, 16] {
-            let expected = reference_pixelate(&rgba, 1920, region, block);
-            let mut samples = [0; 21];
-            for sample in &mut samples {
-                let start = std::time::Instant::now();
-                let result = std::hint::black_box(
-                    mask_filter(&rgba, 1920, 1080, region, true, f64::from(block))
-                        .unwrap()
-                        .into_raw(),
+        for (width, height) in [(1920, 1080), (3840, 2160)] {
+            let rgba = gradient(width, height);
+            let region = (11, 13, width - 29, height - 21);
+            for block in [2, 3, 4, 5, 6, 16] {
+                let expected = reference_pixelate(&rgba, width, region, block);
+                let mut samples = [0; 21];
+                for sample in &mut samples {
+                    let start = std::time::Instant::now();
+                    let result = std::hint::black_box(
+                        mask_filter(&rgba, width, height, region, true, f64::from(block))
+                            .unwrap()
+                            .into_raw(),
+                    );
+                    *sample = start.elapsed().as_micros();
+                    assert!(result == expected, "block {block}");
+                }
+                samples.sort_unstable();
+                eprintln!(
+                    "pixelate_bands {width}x{height} block {block}: {} us",
+                    samples[10]
                 );
-                *sample = start.elapsed().as_micros();
-                assert!(result == expected, "block {block}");
             }
-            samples.sort_unstable();
-            eprintln!("pixelate_bands block {block}: {} us", samples[10]);
         }
     }
 
@@ -1903,7 +1908,9 @@ mod tests {
             (60, 0, 1, 47),
             (10, 11, 50, 36),
         ] {
-            for level in [1., 2., 2.6, 3., 3.49, 3.5, 4., 7., 16., 40., 100.] {
+            for level in [
+                1., 2., 2.6, 3., 3.49, 3.5, 4., 5., 5.49, 5.5, 6., 7., 16., 40., 100.,
+            ] {
                 let block = (f64::round(level) as u32).max(2);
                 let actual =
                     mask_filter(&rgba, frame_width, frame_height, region, true, level).unwrap();
