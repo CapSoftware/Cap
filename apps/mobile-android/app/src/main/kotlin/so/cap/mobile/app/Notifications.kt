@@ -13,6 +13,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import androidx.core.net.toUri
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import so.cap.kit.CapId
@@ -204,14 +205,20 @@ class Notifications(
                             .build()
                     )
                 }
-                if (
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
-                        Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
-                ) {
-                    it.setRequestPromotedOngoing(true)
-                }
             }
+            .keptOnTop()
             .build()
+
+    // Behind older notices Android folds a running recording shut, with Pause and Stop inside. It
+    // keeps promoted notices open at the top, and before Android 16 coloured ones.
+    private fun Notification.Builder.keptOnTop(): Notification.Builder =
+        when {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA ->
+                setColor(context.getColor(R.color.notice_live)).setColorized(true)
+            Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1 ->
+                setRequestPromotedOngoing(true)
+            else -> this
+        }
 
     fun recordingCountdown(recordingAtMillis: Long, cancel: PendingIntent): Notification =
         builder(RECORDING, context.getString(R.string.screen_recording_countdown), null)
@@ -225,6 +232,7 @@ class Notifications(
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
             .addAction(action(R.string.action_cancel, cancel))
+            .keptOnTop()
             .build()
 
     fun recordingSaved(capId: String?, text: String): Notification =
@@ -240,15 +248,18 @@ class Notifications(
             .build()
 
     fun studioSaved(
-        detail: String = context.getString(R.string.studio_recording_saved_detail)
+        projectId: String,
+        detail: String = context.getString(R.string.studio_recording_saved_detail),
     ): Notification =
         builder(RECORDING, context.getString(R.string.studio_recording_saved), null)
             .setContentIntent(
                 PendingIntent.getActivity(
                     context,
                     0,
-                    context.packageManager.getLaunchIntentForPackage(context.packageName),
-                    PendingIntent.FLAG_IMMUTABLE,
+                    Intent(context, MainActivity::class.java)
+                        .setAction(MainActivity.OPEN_STUDIO)
+                        .putExtra(MainActivity.OPEN_STUDIO, projectId),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
             )
             .setSmallIcon(CapIcons.CheckCircle)
@@ -285,7 +296,7 @@ class Notifications(
             )
             .setAutoCancel(true)
             .illustrated(art.of(id))
-            .setTimeoutAfter(READY_TIMEOUT.inWholeMilliseconds)
+            .setTimeoutAfter(SCREENSHOT_TIMEOUT.inWholeMilliseconds)
             .build()
 
     fun recordingFailed(message: String): Notification =
@@ -520,6 +531,9 @@ class Notifications(
         private const val PROBLEMS = "problems"
         private const val ID = 1
         private val READY_TIMEOUT = 60.minutes
+
+        // The notice is the only way back to a screenshot that was never shared.
+        private val SCREENSHOT_TIMEOUT = 1.days
         private val FAILED_TIMEOUT = 24.hours
 
         fun uploadId(capId: String): Int = capId.hashCode()

@@ -256,9 +256,17 @@ class MainActivity : ComponentActivity() {
             ScreenRecordingService.stop(this)
             StudioRecordingService.stop(this)
         }
-        intent.getStringExtra(OPEN_SCREENSHOT)?.let(ScreenshotService::reopen)
+        intent.getStringExtra(OPEN_SCREENSHOT)?.let {
+            services.putAwayFinished()
+            ScreenshotService.reopen(it)
+        }
+        intent.getStringExtra(OPEN_STUDIO)?.let {
+            services.putAwayFinished()
+            StudioRecordingService.reopen(it)
+        }
         intent.dataString?.let { url ->
             val link = DeepLink.parse(url)
+            if (link is DeepLink.Share || link is DeepLink.OpenRecorder) services.putAwayFinished()
             // Any app can fire this public link, so only the explicit non-exported component
             // above is trusted to stop a recording.
             if (link is DeepLink.OpenRecorder) {
@@ -319,6 +327,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val STOP_SCREEN_RECORDING = "so.cap.mobile.StopScreenRecording"
         const val OPEN_SCREENSHOT = "so.cap.mobile.OpenScreenshot"
+        const val OPEN_STUDIO = "so.cap.mobile.OpenStudio"
     }
 }
 

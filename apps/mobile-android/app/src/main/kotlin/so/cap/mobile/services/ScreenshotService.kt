@@ -274,14 +274,17 @@ class ScreenshotService : Service() {
             this is ScreenshotState.Counting || this is ScreenshotState.Capturing
 
         fun reopen(id: String) {
-            val canonical =
-                try {
-                    UUID.fromString(id).toString() == id
-                } catch (_: IllegalArgumentException) {
-                    false
-                }
-            if (canonical) state.compareAndSet(ScreenshotState.Idle, ScreenshotState.Captured(id))
+            if (isProjectId(id))
+                state.compareAndSet(ScreenshotState.Idle, ScreenshotState.Captured(id))
         }
+
+        // Any app can open Cap with an id of its choosing, and the id becomes a folder name.
+        internal fun isProjectId(id: String): Boolean =
+            try {
+                UUID.fromString(id).toString() == id
+            } catch (_: IllegalArgumentException) {
+                false
+            }
 
         fun opened(id: String) {
             state.compareAndSet(ScreenshotState.Captured(id), ScreenshotState.Idle)

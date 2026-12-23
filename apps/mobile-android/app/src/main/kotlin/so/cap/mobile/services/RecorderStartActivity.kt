@@ -90,6 +90,7 @@ class RecorderStartActivity : ComponentActivity() {
         val microphone = defaults.microphoneOn && RuntimeAppPermission.Microphone.granted(this)
         val camera = defaults.cameraOn && RuntimeAppPermission.Camera.granted(this)
         services.capture.setMode(mode.name)
+        services.putAwayFinished()
         services.recordingCoordinator.start()
         when (mode) {
             RecorderLaunchMode.INSTANT ->
