@@ -202,7 +202,7 @@ fun CapMenuItem(
             Icon(
                 painterResource(icon),
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(capIconSize(20.dp)),
                 tint = ink,
             )
         }
@@ -216,7 +216,7 @@ fun CapMenuItem(
             Icon(
                 painterResource(CapIcons.Check),
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(capIconSize(20.dp)),
                 tint = colors.link,
             )
         }

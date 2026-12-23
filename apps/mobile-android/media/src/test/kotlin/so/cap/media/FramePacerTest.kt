@@ -45,8 +45,8 @@ class FramePacerTest {
     private fun segments(framesNs: List<Long>, stopNs: Long): List<Long> {
         val durations = ArrayList<Long>()
         val writer =
-            Fmp4Writer(Fmp4Track.Video(1080, 1920, SPS, PPS), 180_000L) { _, duration, _ ->
-                durations += duration
+            Fmp4Writer(Fmp4Track.Video(1080, 1920, SPS, PPS), 180_000L) { fragment ->
+                durations += fragment.duration
             }
         val timeline = VideoTimeline(30)
         for (timeNs in framesNs) {
@@ -55,6 +55,43 @@ class FramePacerTest {
         }
         writer.finish(VideoTimeline.ticks90k(timeline.finish(stopNs / 1_000)))
         return durations
+    }
+
+    private fun gaps(displayRate: Int, fps: Int, divisor: Int = 1): List<Long> {
+        val pacer = FramePacer(fps).also { it.divisor = divisor }
+        val jitter = longArrayOf(0, 600_000, -500_000, 300_000, -700_000)
+        val admitted =
+            (0 until displayRate * 2L)
+                .map { it * 1_000_000_000L / displayRate + jitter[(it % 5).toInt()] }
+                .filter(pacer::admit)
+        return admitted.zipWithNext { from, to -> to - from }
+    }
+
+    @Test
+    fun aFastScreenIsSampledEvenlyAtSixtyFrames() {
+        for (rate in listOf(60, 120)) {
+            val gaps = gaps(rate, fps = 60)
+            assertTrue("$rate Hz gave ${gaps.size}", gaps.size in 118..120)
+            assertTrue(
+                "$rate Hz: ${gaps.min()}..${gaps.max()}",
+                gaps.all { it in 14 * MS..19 * MS },
+            )
+        }
+    }
+
+    @Test
+    fun aHeldBackEncoderGetsEverySecondFrame() {
+        val gaps = gaps(60, fps = 60, divisor = 2)
+        assertTrue("${gaps.size}", gaps.size in 58..60)
+        assertTrue(gaps.all { it in 31 * MS..36 * MS })
+    }
+
+    @Test
+    fun aCameraWithoutAScheduleCanAlsoBeHeldBack() {
+        val pacer = FramePacer(null)
+        assertTrue((0L until 10).all(pacer::admit))
+        pacer.divisor = 3
+        assertEquals(4, (0L until 12).count(pacer::admit))
     }
 
     @Test

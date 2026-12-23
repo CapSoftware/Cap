@@ -41,6 +41,7 @@ class TrendChartGestureTest {
         for (day in days.indices) {
             trend.chart.performTouchInput { moveTo(Offset(trend.x(day, width), centerY)) }
             visited += compose.runOnIdle { trend.state.held }
+            assertEquals(trend.scene.positions[day], trend.state.hand, 1e-3f)
         }
 
         assertEquals(days.indices.toList(), visited)

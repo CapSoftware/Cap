@@ -49,18 +49,35 @@ class ScreenSize(val width: Int, val height: Int) {
 }
 
 internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
-    private val intervalNs = fps?.let { 1_000_000_000L / it }
-    private val lateNs = intervalNs?.takeIf { repeatsStillFrames }?.let { it / 2 }
+    private val frameNs = fps?.let { 1_000_000_000L / it }
+    private val toleranceNs = frameNs?.let { min(MOST_TOLERANCE_NS, it / 4) } ?: 0
     private var nextNs = 0L
     private var lastNs: Long? = null
+    private var passed = 0
 
-    val repeats: Boolean
-        get() = lateNs != null
+    val repeats = repeatsStillFrames && fps != null
+
+    var divisor = 1
+
+    private val intervalNs: Long?
+        get() = frameNs?.times(divisor)
+
+    private val lateNs: Long?
+        get() = if (repeats) intervalNs?.div(2) else null
+
+    fun begin(timeNs: Long) {
+        nextNs = timeNs
+        admit(timeNs)
+    }
 
     fun admit(timeNs: Long): Boolean {
-        val interval = intervalNs ?: return true
-        if (timeNs < nextNs - TOLERANCE_NS) return false
-        nextNs = max(nextNs + interval, timeNs + interval - TOLERANCE_NS)
+        val interval = intervalNs
+        if (interval == null) {
+            passed = (passed + 1) % divisor
+            return passed == 0
+        }
+        if (timeNs < nextNs - toleranceNs) return false
+        nextNs = max(nextNs + interval, timeNs + interval - toleranceNs)
         return true
     }
 
@@ -107,7 +124,7 @@ internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
         const val IDLE_MILLIS = 500L
         private const val IDLE_NS = IDLE_MILLIS * 1_000_000
         private const val REPEAT_WINDOW_NS = IDLE_NS
-        private const val TOLERANCE_NS = 8_000_000L
+        private const val MOST_TOLERANCE_NS = 8_000_000L
     }
 }
 
@@ -116,7 +133,7 @@ class ScreenCapture(
     size: ScreenSize,
     densityDpi: Int,
     fps: Int,
-    encoder: Surface,
+    writer: SegmentWriter,
     repeatsStillFrames: Boolean = false,
     onFailure: () -> Unit,
 ) {
@@ -126,7 +143,7 @@ class ScreenCapture(
     private var stopped = false
 
     init {
-        renderer.startEncoding(encoder, size.width, size.height, onFailure)
+        renderer.encodeInto(writer, size.width, size.height)
         renderer.attachScreen(size.width, size.height, fps, repeatsStillFrames) { surface ->
             main.post {
                 if (stopped) return@post
@@ -149,6 +166,10 @@ class ScreenCapture(
             }
         }
     }
+
+    // Until this is called the newest picture is kept ready but nothing is encoded, so everything
+    // slow has already happened by the time the recording begins.
+    fun begin(atNs: Long, settleNs: Long) = renderer.begin(atNs, settleNs)
 
     fun stop(stopped: () -> Unit) {
         this.stopped = true

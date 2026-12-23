@@ -4,11 +4,12 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaFormat
 import android.os.Handler
+import java.nio.ByteBuffer
 
 internal class AudioEncoder(
     handler: Handler,
     private val onConfiguration: (ByteArray) -> Unit,
-    private val onPacket: (data: ByteArray, time: Long) -> Unit,
+    private val onPacket: (data: ByteBuffer, time: Long) -> Unit,
     private val onEnd: () -> Unit,
     private val onError: (IllegalStateException) -> Unit,
 ) {
@@ -122,10 +123,11 @@ internal class AudioEncoder(
                             packets += 1
                             if (time < cutoff) {
                                 buffer.position(info.offset).limit(info.offset + info.size)
-                                onPacket(ByteArray(info.size).also(buffer::get), time)
+                                onPacket(buffer, time)
                             }
                         }
                     }
+                    if (released) return
                     codec.releaseOutputBuffer(index, false)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) onEnd()
                 } catch (error: IllegalStateException) {
@@ -182,7 +184,10 @@ internal class AudioTimeline(private val sampleRate: Int) {
 
     private fun frames(timeUs: Long) = Math.round(timeUs * sampleRate / 1_000_000.0)
 
-    private companion object {
-        const val JITTER_DIVISOR = 20
+    companion object {
+        private const val JITTER_DIVISOR = 20
+
+        fun bytesBefore(us: Long): Long =
+            maxOf(0, us) * AudioEncoder.SAMPLE_RATE / 1_000_000 * AudioEncoder.BYTES_PER_FRAME
     }
 }
