@@ -1,6 +1,7 @@
 package so.cap.mobile
 
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -77,6 +78,8 @@ import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
 import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
+import so.cap.mobile.features.launch.LaunchMark
+import so.cap.mobile.features.launch.LocalLaunchMark
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.StudioRecordingService
@@ -152,6 +155,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val launchMark = LaunchMark()
+        if (savedInstanceState == null) launchMark.attach(this)
+        followAppearance()
         val pictureInPicture = PictureInPicture(this)
         this.pictureInPicture = pictureInPicture
         addOnPictureInPictureModeChangedListener { mode ->
@@ -168,6 +174,7 @@ class MainActivity : ComponentActivity() {
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
                 LocalPictureInPicture provides pictureInPicture,
+                LocalLaunchMark provides launchMark,
             ) {
                 val appearance by
                     services.settings.appearance.collectAsState(initial = Appearance.System)
@@ -203,6 +210,23 @@ class MainActivity : ComponentActivity() {
                         pictureInPicture.player?.let { PictureInPictureContent(it) }
                     }
                 }
+            }
+        }
+    }
+
+    // Android remembers this for the splash, which is drawn before any of Cap's code runs.
+    private fun followAppearance() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val modes = getSystemService(UiModeManager::class.java)
+        lifecycleScope.launch {
+            services.settings.appearance.collect {
+                modes.setApplicationNightMode(
+                    when (it) {
+                        Appearance.System -> UiModeManager.MODE_NIGHT_AUTO
+                        Appearance.Light -> UiModeManager.MODE_NIGHT_NO
+                        Appearance.Dark -> UiModeManager.MODE_NIGHT_YES
+                    }
+                )
             }
         }
     }

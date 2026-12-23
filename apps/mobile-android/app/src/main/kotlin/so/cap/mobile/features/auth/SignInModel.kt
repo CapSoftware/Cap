@@ -2,6 +2,7 @@ package so.cap.mobile.features.auth
 
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -191,6 +192,14 @@ class SignInModel(
         submittedCode = null
         codeNotice = null
         errorMessage = null
+    }
+
+    fun pasteCode(copied: String) {
+        if (activity != null || codeSpent) return
+        val found = VerificationCode.find(copied)
+        noteCodeEdited()
+        if (VerificationCode.isComplete(found)) code.setTextAndPlaceCursorAtEnd(found)
+        else errorMessage = NO_CODE_COPIED
     }
 
     fun noteEmailEdited(typed: String) {
@@ -415,6 +424,8 @@ class SignInModel(
         private const val TOO_MANY_ATTEMPTS = "Too many attempts. Wait a few minutes and try again."
         private const val WRONG_CODE =
             "That code didn't match. Each code works once, so send a new one."
+        private const val NO_CODE_COPIED =
+            "There's no six-digit code in what you copied. Copy it from the email."
         private const val CODE_EXPIRED = "That code has expired. Send a new one."
         private const val NO_CODE_SIGN_IN =
             "This email can't sign in with a code. Try another way to sign in."
@@ -422,7 +433,6 @@ class SignInModel(
             "Your browser didn't open. Check that one is turned on and try again."
         private const val SESSION_NOT_SAVED = "Cap couldn't save your session securely. Try again."
         private const val BROWSER_COULD_NOT_FINISH =
-            " couldn't finish in this browser. Install or turn on Chrome, " +
-                "or sign in with your email."
+            " couldn't finish in this browser. Try Chrome, or use your email."
     }
 }

@@ -228,8 +228,7 @@ class AppModelTest {
             assertNull(model.open(link))
             assertNull(signIn(model).activity)
             assertEquals(
-                "Google sign-in couldn't finish in this browser. Install or turn on Chrome, " +
-                    "or sign in with your email.",
+                "Google sign-in couldn't finish in this browser. Try Chrome, or use your email.",
                 signIn(model).errorMessage,
             )
         }

@@ -46,8 +46,7 @@ class SignInModelTest {
     private val callback =
         "cap://auth?api_key=0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e&user_id=user_richie"
     private val googleCouldNotFinish =
-        "Google sign-in couldn't finish in this browser. Install or turn on Chrome, " +
-            "or sign in with your email."
+        "Google sign-in couldn't finish in this browser. Try Chrome, or use your email."
     private val session =
         """{"type":"api_key","apiKey":"0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e","userId":"user_richie"}"""
 
@@ -476,8 +475,7 @@ class SignInModelTest {
 
         assertNull(model.activity)
         assertEquals(
-            "Apple sign-in couldn't finish in this browser. Install or turn on Chrome, " +
-                "or sign in with your email.",
+            "Apple sign-in couldn't finish in this browser. Try Chrome, or use your email.",
             model.errorMessage,
         )
         assertEquals("apple", pending.first()?.provider)
