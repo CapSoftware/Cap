@@ -102,14 +102,14 @@ export const howToRecordAVideoOnPcContent = {
 				{
 					title: "Step 6: Edit, export or share",
 					content: `
-            <p>By default, the Studio editor opens when you stop recording. In the editor:</p>
+            <p>By default, stopping a Studio recording opens the editor (stopping an Instant recording opens its share link). In the Studio editor:</p>
             <ul>
               <li>Use scenes to switch the layout between your screen and camera, including camera only, split screen and hidden camera. Camera only turns the same recording into a video of just you.</li>
               <li>Edit the video by editing its transcript, remove filler words and shorten pauses, or split, delete and speed up clips.</li>
               <li>Add captions, which are generated on your own computer after a one-time model download.</li>
               <li>Add zooms that follow your cursor, and a background with padding, rounded corners and shadows.</li>
             </ul>
-            <p>Then click <strong>Export</strong>, choose <strong>File</strong>, <strong>Clipboard</strong> or <strong>Shareable link</strong> under <strong>Destination</strong>, and click <strong>Export to file</strong>, <strong>Export to clipboard</strong> or <strong>Create shareable link</strong>. Creating a shareable link from Studio requires a Cap account: if you are signed out, click <strong>Sign in to share</strong> first, then <strong>Create shareable link</strong>.</p>
+            <p>Then click <strong>Export</strong>, choose <strong>File</strong>, <strong>Clipboard</strong> or <strong>Shareable link</strong> under <strong>Destination</strong>, and click <strong>Export to file</strong> (then pick a folder and confirm <strong>Save</strong>), <strong>Export to clipboard</strong> or <strong>Create shareable link</strong>. Creating a shareable link from Studio requires a Cap account: if you are signed out, click <strong>Sign in to share</strong> first, then <strong>Create shareable link</strong>. If the recording already has a link, the destination reads <strong>Reupload</strong> and the button reads <strong>Reupload to same link</strong>.</p>
             <ul>
               <li>Files export as MP4 at up to 4K and 60 frames per second. You can also export a GIF.</li>
               <li>Studio recordings can be exported as separate screen, camera, microphone and system audio files for use in other video editors.</li>
@@ -151,7 +151,7 @@ export const howToRecordAVideoOnPcContent = {
 		{
 			question: "How do I send a PC video as a link instead of a file?",
 			answer:
-				"Sign in to a Cap account and record in Instant Mode, which uploads while you record, so the share link is ready the moment you stop. From a Studio recording, click Export, choose Shareable link under Destination, then click Create shareable link (or Sign in to share first if you are signed out). Each link can be public or private to signed-in viewers with access, and on Cap Pro it can also be password protected.",
+				"Sign in to a Cap account and record in Instant Mode, which uploads while you record, so the share link is ready the moment you stop. From a Studio recording, click Export, choose Shareable link under Destination, then click Create shareable link (or Sign in to share first if you are signed out; if the recording already has a link, choose Reupload and click Reupload to same link). Each link can be public or private to signed-in viewers with access, and on Cap Pro it can also be password protected.",
 		},
 		{
 			question: "Is Cap free on PC?",
