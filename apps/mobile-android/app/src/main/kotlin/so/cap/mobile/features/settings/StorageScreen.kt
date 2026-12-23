@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.app.PhoneStorage
+import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StorageUse
 import so.cap.mobile.app.StoredProject
@@ -48,7 +49,8 @@ fun StorageScreen(
     val scope = rememberCoroutineScope()
     val use by storage.latest.collectAsState()
     val model by speech.status.collectAsState(initial = null)
-    LaunchedEffect(model) { storage.measure() }
+    val installed = model == SpeechModelStatus.Ready
+    LaunchedEffect(installed) { storage.measure() }
     LifecycleResumeEffect(storage) {
         val measuring = scope.launch { storage.measure() }
         onPauseOrDispose { measuring.cancel() }
