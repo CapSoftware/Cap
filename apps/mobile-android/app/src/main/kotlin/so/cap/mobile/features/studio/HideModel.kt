@@ -265,10 +265,12 @@ class HideModel(
 
     private fun StillFrame.luma(): LumaFrame {
         val picture = image.asAndroidBitmap()
-        val height = (picture.height * LINES_WIDTH.toFloat() / picture.width).roundToInt()
-        val small: Bitmap = picture.scale(LINES_WIDTH, height)
-        val pixels = IntArray(LINES_WIDTH * height)
-        small.getPixels(pixels, 0, LINES_WIDTH, 0, 0, LINES_WIDTH, height)
+        val scale = LINES_EDGE.toFloat() / minOf(picture.width, picture.height)
+        val width = (picture.width * scale).roundToInt()
+        val height = (picture.height * scale).roundToInt()
+        val small: Bitmap = picture.scale(width, height)
+        val pixels = IntArray(width * height)
+        small.getPixels(pixels, 0, width, 0, 0, width, height)
         val luma =
             ByteArray(pixels.size) { index ->
                 val pixel = pixels[index]
@@ -276,10 +278,10 @@ class HideModel(
                 val green = (pixel shr 8) and 0xFF
                 ((red * 77 + green * 150 + (pixel and 0xFF) * 29) shr 8).toByte()
             }
-        return LumaFrame(time, LINES_WIDTH, height, luma)
+        return LumaFrame(time, width, height, luma)
     }
 
     private companion object {
-        const val LINES_WIDTH = 360
+        const val LINES_EDGE = 360
     }
 }

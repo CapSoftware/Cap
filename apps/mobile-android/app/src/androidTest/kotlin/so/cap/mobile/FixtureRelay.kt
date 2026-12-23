@@ -401,7 +401,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         if (!listsFolders) json.put("folders", JSONArray())
         val caps = json.getJSONArray("caps")
         val all = (0 until caps.length()).map(caps::getJSONObject)
-        capTitles = all.map { it.getString("title") }
+        if ("folderId=" !in target) capTitles = all.map { it.getString("title") }
         val page = pageOf(target)
         val emptySpace = emptySpaceId
         if (emptySpace != null && "spaceId=$emptySpace" in target) {
