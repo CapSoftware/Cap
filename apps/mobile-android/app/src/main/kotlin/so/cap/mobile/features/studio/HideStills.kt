@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.createBitmap
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.UnstableApi
 import java.io.Closeable
@@ -136,7 +137,7 @@ internal class StillPainter(shaders: () -> HideShader = ::HideShader) : Closeabl
         target = GlUtil.createTexture(width, height, false)
         framebuffer = GlUtil.createFboForTexture(target)
         pixels = ByteBuffer.allocateDirect(width * height * 4)
-        pictures = List(PICTURES) { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
+        pictures = List(PICTURES) { createBitmap(width, height) }
         next = 0
     }
 
