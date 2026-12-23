@@ -53,6 +53,7 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
+import so.cap.mobile.services.overlay.LeaveRoomForOverlay
 
 internal class OverlayControls(
     val screenCamera: Boolean,
@@ -524,6 +525,9 @@ internal fun RecorderControls(
             motion.space?.seat?.translate(motion.origin),
         )
     }
+    LeaveRoomForOverlay(
+        motion.space?.clear?.translate(motion.origin)?.takeIf { current && live && !cameraMode }
+    )
     val latest = rememberLatestCap(session)
     val account = session.bootstrap?.user?.displayName.orEmpty()
     RecorderHome(
