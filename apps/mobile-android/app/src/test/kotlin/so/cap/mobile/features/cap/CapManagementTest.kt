@@ -143,32 +143,6 @@ class CapManagementTest {
         assertTrue(model.cap.isPublic)
     }
 
-    @Test
-    fun aDeletedCapClosesItsPageEvenWhenNobodyWaitsForTheReply() = runBlocking {
-        val held = HeldReply(json("""{"success":true}"""))
-        val model = loaded {
-            if (it.method == "DELETE" && it.path == "/api/mobile/caps/cap_a") held.answer()
-            else null
-        }
-
-        val deleting = checkNotNull(model.management.delete())
-        held.arrived.await()
-        assertFalse(model.management.isGone)
-
-        held.release.complete(Unit)
-        assertTrue(deleting.await())
-        assertTrue(model.management.isGone)
-        assertEquals("Cap deleted", toast)
-    }
-
-    @Test
-    fun aRefusedDeleteKeepsThePageOpen() = runBlocking {
-        val model = loaded { if (it.method == "DELETE") json("{}", status = 500) else null }
-
-        assertFalse(checkNotNull(model.management.delete()).await())
-        assertFalse(model.management.isGone)
-    }
-
     private suspend fun libraryOf(): LibraryModel {
         session.start()?.join()
         val library = session.library(checkNotNull(session.currentLibraryKey))

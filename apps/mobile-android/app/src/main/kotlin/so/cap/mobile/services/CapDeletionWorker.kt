@@ -13,10 +13,14 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration
+import kotlinx.coroutines.flow.first
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.mobile.CapApplication
+import so.cap.mobile.app.CapDeletions
+import so.cap.mobile.app.DeletionWork
 
 internal class CapDeletion(
     private val signedIn: () -> String?,
@@ -71,10 +75,20 @@ class CapDeletionWorker(context: Context, parameters: WorkerParameters) :
 
         fun workName(capId: String) = "delete-cap-$capId"
 
-        fun enqueue(workManager: WorkManager, capId: String, owner: String): Operation {
+        fun ownerTag(owner: String) = "delete-caps-of-$owner"
+
+        fun enqueue(
+            workManager: WorkManager,
+            capId: String,
+            owner: String,
+            after: Duration = Duration.ZERO,
+        ): Operation {
             val request =
                 OneTimeWorkRequestBuilder<CapDeletionWorker>()
                     .setInputData(workDataOf(CAP_ID to capId, OWNER to owner))
+                    .addTag(ownerTag(owner))
+                    .addTag(workName(capId))
+                    .setInitialDelay(after.inWholeMilliseconds, TimeUnit.MILLISECONDS)
                     .setConstraints(
                         Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
                     )
@@ -82,5 +96,31 @@ class CapDeletionWorker(context: Context, parameters: WorkerParameters) :
                     .build()
             return workManager.enqueueUniqueWork(workName(capId), ExistingWorkPolicy.KEEP, request)
         }
+    }
+}
+
+class CapDeletionWork(private val workManager: () -> WorkManager, private val owner: String) :
+    DeletionWork {
+    override fun schedule(id: CapId) {
+        CapDeletionWorker.enqueue(workManager(), id.rawValue, owner, after = AFTER_UNDO)
+    }
+
+    override fun cancel(id: CapId) {
+        workManager().cancelUniqueWork(CapDeletionWorker.workName(id.rawValue))
+    }
+
+    override suspend fun scheduled(): Set<CapId> {
+        val prefix = CapDeletionWorker.workName("")
+        return workManager()
+            .getWorkInfosByTagFlow(CapDeletionWorker.ownerTag(owner))
+            .first()
+            .filterNot { it.state.isFinished }
+            .flatMap { it.tags }
+            .filter { it.startsWith(prefix) }
+            .mapNotNullTo(mutableSetOf()) { CapId.parse(it.removePrefix(prefix)) }
+    }
+
+    private companion object {
+        val AFTER_UNDO = CapDeletions.UNDO_WINDOW * 4
     }
 }

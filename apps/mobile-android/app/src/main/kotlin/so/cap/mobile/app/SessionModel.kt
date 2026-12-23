@@ -48,6 +48,7 @@ class SessionModel(
     val credentials: CredentialSnapshot,
     val scope: CoroutineScope,
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    deletionWork: DeletionWork? = null,
 ) {
     val toasts = ToastCenter(scope)
 
@@ -86,10 +87,10 @@ class SessionModel(
     private val edits = CapEdits()
     val libraryPreferences = LibraryPreferences(cache, credentials.userId, scope)
     val deletions =
-        CapDeletions(api, edits, scope, libraries::values) {
-            toasts.show(it, icon = CapIcons.Warning, style = Toast.Style.Error)
+        CapDeletions(api, edits, scope, libraries::values, deletionWork) { message, style ->
+            val failed = style == Toast.Style.Error
+            toasts.show(message, if (failed) CapIcons.Warning else CapIcons.Offline, style)
         }
-    private val deleting = mutableSetOf<String>()
     private val visibilityWrites = mutableMapOf<String, Mutex>()
     internal val profileWrites = Mutex()
     internal val organizationWrites = Mutex()
@@ -162,6 +163,7 @@ class SessionModel(
             val cached = cache.read(Bootstrap.serializer(), credentials.userId, BOOTSTRAP_KEY)
             if (cached != null && bootstrap == null) apply(cached, bootstrapGeneration)
             joinAll(refreshBootstrap(), refreshPlan())
+            deletions.resume()
         }
     }
 
@@ -492,28 +494,6 @@ class SessionModel(
             } catch (failure: CapApiException) {
                 capChanged(cap.id) { if (it.title == name) it.copy(title = cap.title) else it }
                 toasts.show(failure.error)
-            }
-        }
-    }
-
-    fun delete(cap: CapSummary): Deferred<Boolean>? {
-        val id = CapId.parse(cap.id) ?: return null
-        if (!deleting.add(cap.id)) return null
-        return scope.async {
-            try {
-                api.deleteCap(id)
-                edits.deleted(cap.id)
-                libraries.values.toList().forEach {
-                    it.remove(cap.id)
-                    it.saveSnapshot()
-                }
-                toasts.show("Cap deleted", CapIcons.Delete)
-                true
-            } catch (failure: CapApiException) {
-                toasts.show(failure.error)
-                false
-            } finally {
-                deleting.remove(cap.id)
             }
         }
     }

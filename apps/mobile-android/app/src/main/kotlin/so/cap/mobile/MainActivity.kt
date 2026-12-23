@@ -83,6 +83,7 @@ import so.cap.mobile.features.cap.PictureInPicture
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.features.launch.LaunchMark
 import so.cap.mobile.features.launch.LocalLaunchMark
+import so.cap.mobile.services.CapDeletionWork
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.StudioRecordingService
@@ -118,7 +119,13 @@ class MainActivity : ComponentActivity() {
                 val services = services
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
                 SessionHolder(model.phase, scope) { credentials, sessionScope ->
-                    SessionModel(services.api, services.cache, credentials, sessionScope)
+                    SessionModel(
+                        services.api,
+                        services.cache,
+                        credentials,
+                        sessionScope,
+                        deletionWork = CapDeletionWork(services::workManager, credentials.userId),
+                    )
                 }
             }
         }

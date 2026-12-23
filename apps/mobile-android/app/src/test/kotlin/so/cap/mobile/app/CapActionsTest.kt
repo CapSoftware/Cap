@@ -16,6 +16,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
+import so.cap.kit.CapSummary
 import so.cap.kit.CapsPage
 import so.cap.kit.SnapshotCache
 import so.cap.mobile.app.ApiServer.Companion.json
@@ -440,7 +441,7 @@ class CapActionsTest {
         val odd = library.cap("b").copy(id = "not a cap")
 
         assertNull(session.setPublic(odd, isPublic = false))
-        assertNull(session.delete(odd))
+        assertNull(session.deleteNow(odd))
         assertEquals(
             1,
             checkNotNull(server).requests.count { it.path.startsWith("/api/mobile/caps") },
@@ -448,23 +449,22 @@ class CapActionsTest {
     }
 
     @Test
-    fun aCapIsRemovedOnlyOnceTheServerHasDeletedIt() = runBlocking {
+    fun aCapThatIsBeingDeletedStaysAwayAndIsAskedForOnce() = runBlocking {
         val held = HeldReply(json("""{"success":true}"""))
         val session = session { if (isDelete(it)) held.answer() else null }
         val library = session.loaded()
+        val b = library.cap("b")
 
-        val delete = checkNotNull(session.delete(library.cap("b")))
+        val delete = checkNotNull(session.deleteNow(b))
         held.arrived.await()
-        assertEquals(listOf("a", "b", "c"), library.ids)
-        assertEquals(3, library.total)
-        assertNull(session.toast)
-        assertNull(session.delete(library.cap("b")))
+        assertEquals(listOf("a", "c"), library.ids)
+        assertEquals(2, library.total)
+        assertNull(session.deleteNow(b))
 
         held.release.complete(Unit)
         delete.join()
         assertEquals(listOf("a", "c"), library.ids)
         assertEquals(2, library.total)
-        assertEquals("Cap deleted", session.toast)
         assertEquals(1, count(::isDelete))
     }
 
@@ -483,7 +483,7 @@ class CapActionsTest {
 
         val refresh = library.refresh()
         held.arrived.await()
-        checkNotNull(session.delete(library.cap("b"))).join()
+        checkNotNull(session.deleteNow(library.cap("b"))).join()
         assertEquals(listOf("a", "c"), savedIds())
 
         held.release.complete(Unit)
@@ -496,17 +496,23 @@ class CapActionsTest {
     @Test
     fun aLibraryOpenedWhileTheSavedPagesAreWrittenDoesNotBreakTheDelete() = runBlocking {
         val held = HeldReply(json("""{"success":true}"""))
-        val session = session { if (isDelete(it)) held.answer() else null }
+        val session = session {
+            when {
+                isDelete(it) -> held.answer()
+                it.method == "DELETE" -> json("{}", status = 500)
+                else -> null
+            }
+        }
         val library = session.loaded()
         val inFolder = session.library(launch).also { it.loadIfNeeded().join() }
         val hold = holdTheCache()
 
-        val delete = checkNotNull(session.delete(library.cap("b")))
+        val delete = checkNotNull(session.deleteNow(library.cap("b"), library.cap("c")))
         held.arrived.await()
-        val removed = CompletableDeferred<Unit>()
-        val observer = Snapshot.registerGlobalWriteObserver { removed.complete(Unit) }
+        val broughtBack = CompletableDeferred<Unit>()
+        val observer = Snapshot.registerGlobalWriteObserver { broughtBack.complete(Unit) }
         held.release.complete(Unit)
-        removed.await()
+        broughtBack.await()
         observer.dispose()
         session.library(launch.copy(folderId = "folder_other"))
         hold.release()
@@ -521,7 +527,11 @@ class CapActionsTest {
                 it.id
             },
         )
-        assertEquals("Cap deleted", session.toast)
+    }
+
+    private fun SessionModel.deleteNow(vararg caps: CapSummary): Job? {
+        if (!deletions.delete(caps.toList())) return null
+        return deletions.finish()
     }
 
     private suspend fun holdTheCache(): HeldCache {
@@ -570,35 +580,24 @@ class CapActionsTest {
     }
 
     @Test
-    fun aDeleteTheServerRefusesLeavesTheCapAndCanBeTriedAgain() = runBlocking {
+    fun aDeleteTheServerRefusesBringsTheCapBackAndCanBeTriedAgain() = runBlocking {
         val held = HeldReply(json("{}", status = 500))
         val session = session { if (isDelete(it)) held.answer() else null }
         val library = session.loaded()
-        val before = library.caps
+        val before = library.caps.toSet()
 
-        val delete = checkNotNull(session.delete(library.cap("b")))
+        val delete = checkNotNull(session.deleteNow(library.cap("b")))
         held.arrived.await()
         library.refresh().join()
-        assertEquals(before, library.caps)
+        assertEquals(listOf("a", "c"), library.ids)
         held.release.complete(Unit)
         delete.join()
 
-        assertEquals(before, library.caps)
+        assertEquals(before, library.caps.toSet())
         assertEquals(3, library.total)
         assertEquals(refused, session.toast)
-        checkNotNull(session.delete(library.cap("b"))).join()
+        checkNotNull(session.deleteNow(library.cap("b"))).join()
         assertEquals(2, count(::isDelete))
-    }
-
-    @Test
-    fun aDeleteAnswersWhetherTheServerDeletedTheCap() = runBlocking {
-        var reply = json("{}", status = 500)
-        val session = session { if (isDelete(it)) reply else null }
-        val library = session.loaded()
-
-        assertEquals(false, checkNotNull(session.delete(library.cap("b"))).await())
-        reply = json("""{"success":true}""")
-        assertEquals(true, checkNotNull(session.delete(library.cap("b"))).await())
     }
 
     @Test
@@ -639,7 +638,7 @@ class CapActionsTest {
         val inFolder = session.loaded(launch)
         val inSpace = session.loaded(root.copy(scope = LibraryScope.Space("space_design")))
 
-        checkNotNull(session.delete(library.cap("b"))).join()
+        checkNotNull(session.deleteNow(library.cap("b"))).join()
 
         assertEquals(listOf("a", "c"), library.ids)
         assertEquals(listOf("a", "c"), inFolder.ids)
@@ -665,7 +664,7 @@ class CapActionsTest {
 
         val refresh = library.refresh()
         held.arrived.await()
-        checkNotNull(session.delete(library.cap("b"))).join()
+        checkNotNull(session.deleteNow(library.cap("b"))).join()
         held.release.complete(Unit)
         refresh.join()
 
@@ -698,7 +697,7 @@ class CapActionsTest {
             }
         }
         val library = session.loaded()
-        checkNotNull(session.delete(Samples.decodedCap("b"))).join()
+        checkNotNull(session.deleteNow(Samples.decodedCap("b"))).join()
 
         checkNotNull(library.loadMoreIfNeeded(library.caps.last())).join()
 
