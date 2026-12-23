@@ -1,11 +1,5 @@
 package so.cap.mobile.features.analytics
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -13,12 +7,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -33,12 +27,11 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import so.cap.kit.CapFormat
-import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 
-internal class HeadlineText(val count: Int, val caption: String, val detail: String)
+internal class HeadlineText(val caption: String, val detail: String)
 
 private class Readout(
     val digits: List<TextLayoutResult>,
@@ -47,9 +40,11 @@ private class Readout(
 )
 
 private const val LONGEST_IN_FULL = 7
+private const val NOT_YET = "–"
 
-private fun TrendFormat.headline(value: Int): String =
-    number(value).let { if (it.length > LONGEST_IN_FULL) CapFormat.count(value) else it }
+private fun TrendFormat.headline(value: Int?): String =
+    if (value == null) NOT_YET
+    else number(value).let { if (it.length > LONGEST_IN_FULL) CapFormat.count(value) else it }
 
 @Composable
 internal fun Headline(
@@ -57,17 +52,13 @@ internal fun Headline(
     scene: TrendScene,
     state: TrendChartState,
     format: TrendFormat,
-    isPending: Boolean,
     modifier: Modifier = Modifier,
     size: TextUnit = 76.sp,
 ) {
     val colors = CapTheme.colors
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer(cacheSize = 0)
-    val sentence =
-        listOf("${format.number(text.count)} ${text.caption}", text.detail)
-            .filter { it.isNotEmpty() }
-            .joinToString(". ")
+    val sentence = format.sentence(scene, text)
     BoxWithConstraints(
         modifier.fillMaxWidth().clearAndSetSemantics {
             contentDescription = sentence
@@ -75,7 +66,13 @@ internal fun Headline(
         }
     ) {
         val width = constraints.maxWidth
-        val longest = format.headline(maxOf(text.count, scene.trend.largest))
+        // The size holds while a longer number counts down to a shorter one, and after it.
+        val widest = remember { mutableStateOf("") }
+        val longest =
+            format.headline(maxOf(scene.total ?: 0, scene.trend.largest)).let {
+                if (it.length > widest.value.length) it else widest.value
+            }
+        SideEffect { widest.value = longest }
         val numberStyle =
             remember(longest, width, size, density) {
                 val style =
@@ -91,7 +88,10 @@ internal fun Headline(
             digits.getOrPut(character) {
                 measurer.measure(
                     character.toString(),
-                    numberStyle.copy(color = colors.onCanvas),
+                    numberStyle.copy(
+                        color =
+                            if (character == NOT_YET[0]) colors.mutedControl else colors.onCanvas
+                    ),
                     maxLines = 1,
                 )
             }
@@ -104,24 +104,24 @@ internal fun Headline(
             }
         Column(
             Modifier.height(slots.first + slots.second).graphicsLayer {
-                alpha = if (state.held >= 0) 0f else if (isPending) 0.4f else 1f
+                alpha = if (state.held >= 0) 0f else 1f
             }
         ) {
-            RollingNumber(
-                format.headline(text.count),
-                text.count,
-                digit,
-                Modifier.fillMaxWidth().height(slots.first),
-            )
-            ChangingLine(
+            Canvas(Modifier.fillMaxWidth().height(slots.first)) {
+                val count = if (scene.isAwaited) null else state.count
+                drawNumber(format.headline(count).map(digit), this.size.height)
+            }
+            BasicText(
                 text.caption,
-                CapType.reading.copy(color = colors.onCanvas),
-                lines,
+                style = CapType.reading.copy(color = colors.onCanvas),
+                maxLines = lines,
+                overflow = TextOverflow.Ellipsis,
             )
-            ChangingLine(
+            BasicText(
                 text.detail,
-                CapType.bodyText.copy(color = colors.onCanvasSecondary),
-                lines,
+                style = CapType.bodyText.copy(color = colors.onCanvasSecondary),
+                maxLines = lines,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         val readouts =
@@ -160,7 +160,7 @@ internal fun Headline(
                             .also { readouts[index] = it }
                     }
             val number = slots.first.toPx()
-            drawNumber(readout.digits, height = number)
+            drawNumber(readout.digits, number)
             drawText(readout.caption, topLeft = Offset(0f, number))
             drawText(
                 readout.detail,
@@ -170,81 +170,15 @@ internal fun Headline(
     }
 }
 
-private fun lineChange() =
-    ContentTransform(
-        fadeIn(tween(140, delayMillis = 50)),
-        fadeOut(tween(60)),
-        sizeTransform = null,
-    )
-
-private class Roll(var from: String, var to: String, var value: Int) {
-    var isRising = true
-}
-
-@Composable
-private fun RollingNumber(
-    text: String,
-    value: Int,
-    digit: (Char) -> TextLayoutResult,
-    modifier: Modifier,
-) {
-    val roll = remember { Roll(text, text, value) }
-    val progress = remember { Animatable(1f) }
-    LaunchedEffect(text) {
-        if (text == roll.to) return@LaunchedEffect
-        roll.from = roll.to
-        roll.to = text
-        roll.isRising = value >= roll.value
-        roll.value = value
-        progress.snapTo(0f)
-        progress.animateTo(1f, CapMotion.smooth())
-    }
-    Canvas(modifier) {
-        val part = progress.value
-        val from = roll.from.map(digit)
-        val to = roll.to.map(digit)
-        when {
-            part == 1f -> drawNumber(to)
-            from.size != to.size -> {
-                drawNumber(from, alpha = (1f - part / 0.3f).coerceIn(0f, 1f))
-                drawNumber(to, alpha = ((part - 0.3f) / 0.7f).coerceIn(0f, 1f))
-            }
-            else -> {
-                val travel = if (roll.isRising) size.height else -size.height
-                clipRect {
-                    drawNumber(from, top = { if (from[it] === to[it]) 0f else -travel * part })
-                    drawNumber(to, top = { if (from[it] === to[it]) 0f else travel * (1f - part) })
-                }
-            }
-        }
-    }
-}
-
-private fun DrawScope.drawNumber(
-    digits: List<TextLayoutResult>,
-    height: Float = size.height,
-    alpha: Float = 1f,
-    top: (Int) -> Float = { 0f },
-) {
-    if (alpha <= 0f) return
+private fun DrawScope.drawNumber(digits: List<TextLayoutResult>, height: Float) {
     var x = 0f
-    digits.forEachIndexed { index, digit ->
-        drawText(
-            digit,
-            topLeft = Offset(x, (height - digit.size.height) / 2 + top(index)),
-            alpha = alpha,
-        )
+    for (digit in digits) {
+        drawText(digit, topLeft = Offset(x, (height - digit.size.height) / 2))
         x += digit.size.width
     }
 }
 
-@Composable
-private fun ChangingLine(text: String, style: TextStyle, lines: Int) {
-    AnimatedContent(
-        targetState = text,
-        transitionSpec = { lineChange() },
-        label = "line",
-    ) { value ->
-        BasicText(value, style = style, maxLines = lines, overflow = TextOverflow.Ellipsis)
-    }
-}
+internal fun TrendFormat.sentence(scene: TrendScene, text: HeadlineText): String =
+    listOf(scene.total?.let { "${number(it)} ${text.caption}" }.orEmpty(), text.detail)
+        .filter { it.isNotEmpty() }
+        .joinToString(". ")
