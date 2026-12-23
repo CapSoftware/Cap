@@ -1149,7 +1149,10 @@ impl output_pipeline::VideoSource for VideoSource {
         // nominal rate. For sources at or below nominal it admits everything.
         let cadence_interval_hns = if std::env::var("CAP_DISABLE_CAPTURE_CADENCE").is_ok() {
             info!("Capture pacing and cadence gate disabled via CAP_DISABLE_CAPTURE_CADENCE");
-            settings.min_update_interval = None;
+            // Left unset, Windows holds frames back by a default of 16 ms.
+            settings.min_update_interval = settings
+                .min_update_interval
+                .map(|_| Duration::from_millis(1));
             pacer = None;
             None
         } else {
