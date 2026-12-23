@@ -468,7 +468,7 @@ private fun RowScope.Tool(
 private fun Consequences(model: EditorModel, onSheet: (EditorSheet) -> Unit) {
     val problem = model.problem
     Box(
-        Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = CapTheme.compactMargin),
+        Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(horizontal = CapTheme.compactMargin),
         contentAlignment = Alignment.Center,
     ) {
         when {

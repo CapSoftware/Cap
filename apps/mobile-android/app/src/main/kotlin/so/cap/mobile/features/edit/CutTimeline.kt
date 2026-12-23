@@ -29,6 +29,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -268,6 +269,7 @@ internal fun CutTimeline(
         val label = stringResource(R.string.editor_timeline)
         Box(
             Modifier.fillMaxSize()
+                .clipToBounds()
                 .testTag("editor-timeline")
                 .semantics {
                     contentDescription = label
