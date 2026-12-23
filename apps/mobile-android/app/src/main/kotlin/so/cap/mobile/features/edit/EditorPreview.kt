@@ -58,7 +58,15 @@ class EditorPreview(
 
     val player: ExoPlayer = previewPlayer(context, cover, listener::previewFailed)
 
-    val sourcePlayer: ExoPlayer = previewPlayer(context, sourceCover)
+    private val source = lazy {
+        previewPlayer(context, sourceCover).apply {
+            if (covering) setVideoEffects(listOf(sourceCover.effect))
+            setMediaItem(MediaItem.fromUri(url))
+            prepare()
+        }
+    }
+
+    val sourcePlayer: ExoPlayer by source
 
     /** What to cover, in source seconds. Nothing is drawn through effects until there is any. */
     var hidden: List<HiddenArea> = emptyList()
@@ -124,14 +132,16 @@ class EditorPreview(
                 }
             }
         )
-        sourcePlayer.setMediaItem(MediaItem.fromUri(url))
-        sourcePlayer.prepare()
     }
 
     /** Effects only take hold when a player prepares, so both start again where they were. */
     private fun startCovering() {
         covering = true
-        for ((player, cover) in listOf(player to cover, sourcePlayer to sourceCover)) {
+        val covers = buildList {
+            add(player to cover)
+            if (source.isInitialized()) add(sourcePlayer to sourceCover)
+        }
+        for ((player, cover) in covers) {
             val clip = player.currentMediaItemIndex
             val position = player.currentPosition
             player.setVideoEffects(listOf(cover.effect))
@@ -294,7 +304,7 @@ class EditorPreview(
     fun release() {
         scope.cancel()
         player.release()
-        sourcePlayer.release()
+        if (source.isInitialized()) sourcePlayer.release()
         cameraPlayer?.release()
     }
 
