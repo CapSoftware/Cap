@@ -35,6 +35,9 @@ sealed interface RecordingUploadEvent {
 
     data class Completed(val job: RecordingJob) : RecordingUploadEvent
 
+    /** Cap stopped while this was being recorded, and kept what had reached the phone. */
+    data class Recovered(val job: RecordingJob) : RecordingUploadEvent
+
     data class Failed(val job: RecordingJob, val message: String) : RecordingUploadEvent
 
     data class Discarded(val job: RecordingJob) : RecordingUploadEvent {
@@ -290,6 +293,7 @@ class RecordingUploads(
 
     suspend fun resumeAll() {
         val empty = mutableListOf<String>()
+        val recovered = mutableListOf<RecordingJob>()
         val ids =
             synchronized(lock) {
                 for ((id, loaded) in saved.toMap()) {
@@ -306,6 +310,7 @@ class RecordingUploads(
                                 phase = RecordingJob.Phase.UPLOADING,
                                 durationSeconds = duration,
                             )
+                        recovered += job
                     }
                     if (job.phase == RecordingJob.Phase.COMPLETING && "$id|complete" !in busy) {
                         job = job.copy(phase = RecordingJob.Phase.UPLOADING)
@@ -327,6 +332,7 @@ class RecordingUploads(
                 }
                 saved.values.filter { !it.isFinished && it.id !in empty }.map { it.id }
             }
+        recovered.forEach { send(RecordingUploadEvent.Recovered(it)) }
         for (id in empty) {
             val capId = discard(id)?.let(CapId::parse) ?: continue
             try {

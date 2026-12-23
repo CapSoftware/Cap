@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -312,7 +313,9 @@ private fun ResultInfo(
             AnimatedContent(
                 line,
                 transitionSpec = {
-                    fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade())
+                    fadeIn(CapMotion.fade()) togetherWith
+                        fadeOut(CapMotion.fade()) using
+                        SizeTransform(clip = false)
                 },
                 label = "after-line",
             ) {

@@ -1085,7 +1085,9 @@ class RecordingUploadTest {
             val relaunched = world.uploads(backgroundScope)
             assertEquals(3, relaunched.job(recording.id)?.segments?.size)
             relaunched.resumeAll()
-            relaunched.events.first { it is RecordingUploadEvent.Completed }
+            val told = relaunched.feed.first { it is RecordingUploadEvent.Recovered }
+            assertEquals(4.0, (told as RecordingUploadEvent.Recovered).job.durationSeconds)
+            relaunched.awaitNoUnfinishedJobs()
             val completion: RecordingCompletion =
                 CapJson.json.decodeFromJsonElement(world.completed.single())
             assertEquals(4.0, completion.durationSeconds, 0.0)

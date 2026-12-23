@@ -377,11 +377,11 @@ internal fun RecordScreen(
         }
     }
     LaunchedEffect(model) { ScreenRecordingService.current.collect(model::screenChanged) }
-    if (current)
-        ExplainEndings(
-            session,
-            spoken = captureMode == CaptureMode.INSTANT && model.mode == RecordMode.CAMERA,
-        )
+    if (current) ExplainRecovery(session, coordinator)
+    ExplainEndings(
+        session,
+        spoken = captureMode == CaptureMode.INSTANT && model.mode == RecordMode.CAMERA,
+    )
     val countingDown =
         countdown.endsAtMillis != null ||
             model.screen is ScreenRecordingState.Counting ||
@@ -806,6 +806,16 @@ internal fun RecordScreen(
         } else {
             RuntimePermissionPrimeSheet(permissions)
         }
+    }
+}
+
+@Composable
+private fun ExplainRecovery(session: SessionModel, coordinator: RecordingCoordinator) {
+    val item = coordinator.afterItem()?.takeIf { it.recovered } ?: return
+    val message = stringResource(R.string.recording_recovered)
+    LaunchedEffect(item.jobId) {
+        session.toasts.show(message, CapIcons.Record, Toast.Style.Info)
+        coordinator.recoveryExplained(item.jobId)
     }
 }
 
