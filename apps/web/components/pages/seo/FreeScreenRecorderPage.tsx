@@ -38,6 +38,57 @@ export const freeScreenRecorderContent = {
 		},
 	],
 
+	guideSection: {
+		title: "How to record your screen for free with Cap",
+		paragraphs: [
+			"Cap Desktop is free for personal use, with no credit card required. The free plan includes Studio Mode with the full editor and 4K export at 60 fps. Studio Mode records to your computer and opens the editor when you stop.",
+		],
+		steps: [
+			"<a href='/download'>Download Cap</a> for macOS, Windows or Linux and open it.",
+			"Choose <strong>Studio</strong> as your recording mode.",
+			"Pick a capture source: <strong>Display</strong> for a whole screen, <strong>Window</strong> for a single window, or <strong>Area</strong> to draw the part of the screen you want.",
+			"Click <strong>Start Recording</strong>. When you are done, click <strong>Stop Recording</strong> and the editor opens.",
+			"Add backgrounds, zooms that follow your cursor and captions generated on your own computer, then choose <strong>Export to File</strong>. Cap exports MP4 at up to 4K and 60 frames per second, and can also export a GIF.",
+		],
+	},
+
+	comparisonTable: {
+		title: "Record on Windows, Mac, Linux, Chrome or iPhone",
+		headers: ["Platform", "What you need", "What you can record"],
+		rows: [
+			[
+				"<a href='/screen-recorder-windows'>Windows</a>",
+				"64-bit Windows 10 version 1903 or later, including Windows 11",
+				"A whole display, a single window or an area you select",
+			],
+			[
+				"<a href='/screen-recorder-mac'>Mac</a>",
+				"macOS 12.3 or later, on Apple silicon or Intel",
+				"A whole display, a single window or an area you select",
+			],
+			[
+				"Linux",
+				"64-bit x86 Linux, with .deb, .rpm, AppImage and Arch Linux packages",
+				"A whole display, a single window or an area you select",
+			],
+			[
+				"<a href='/google-chrome-screen-recorder'>Chrome extension</a>",
+				"Chrome, with the Cap extension from the Chrome Web Store",
+				"A browser tab, a window, the full screen, or the camera on its own",
+			],
+			[
+				"Web recorder",
+				"The Cap dashboard, with Chrome or another Chromium-based browser recommended",
+				"Your screen, straight from the browser",
+			],
+			[
+				"iPhone",
+				"The Cap iPhone app on iOS 26 or later",
+				"The camera or the screen, uploading while you record",
+			],
+		],
+	},
+
 	useCasesTitle: "Popular Uses for Cap's Free Screen Recorder",
 	useCasesDescription:
 		"Explore how Cap can support your recording needs, all at no cost",

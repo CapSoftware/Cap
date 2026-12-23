@@ -78,12 +78,16 @@ function pixels(size: { width: number; height: number }): number {
 export function planDeveloperVideoEncode(
 	source: DeveloperVideoSource,
 	maxTier: DeveloperVideoResolutionTier,
+	ceiling?: DeveloperVideoLadderTier,
 ): DeveloperVideoEncodePlan {
 	if (!(source.width > 0) || !(source.height > 0)) {
 		throw new Error("Source video has no usable dimensions");
 	}
 	const pixelBudget = DEVELOPER_VIDEO_TIER_PIXELS[maxTier];
-	const firstIndex = LADDER_TIERS.findIndex((tier) => tier.name === maxTier);
+	const firstIndex = Math.max(
+		LADDER_TIERS.findIndex((tier) => tier.name === maxTier),
+		ceiling ? LADDER_TIERS.findIndex((tier) => tier.name === ceiling) : 0,
+	);
 	const fitting = LADDER_TIERS.findIndex(
 		(tier, index) =>
 			index >= firstIndex &&

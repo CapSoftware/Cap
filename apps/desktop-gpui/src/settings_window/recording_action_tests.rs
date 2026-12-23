@@ -13,7 +13,10 @@ impl Render for RecordingActions {
     }
 }
 
-fn settings_fixture(window: &mut Window, cx: &mut Context<SettingsWindow>) -> SettingsWindow {
+pub(crate) fn settings_fixture(
+    window: &mut Window,
+    cx: &mut Context<SettingsWindow>,
+) -> SettingsWindow {
     let input = cx.new(|cx| ui::TextInputState::single_line(window, cx));
     let scroll = ScrollHandle::new();
     SettingsWindow {
@@ -23,14 +26,26 @@ fn settings_fixture(window: &mut Window, cx: &mut Context<SettingsWindow>) -> Se
         menu: None,
         page_scroll: scroll.clone(),
         instant_quality_anchor: ScrollAnchor::for_handle(scroll.clone()),
-        studio_quality_anchor: ScrollAnchor::for_handle(scroll),
+        studio_quality_anchor: ScrollAnchor::for_handle(scroll.clone()),
+        screenshot_shortcuts_anchor: ScrollAnchor::for_handle(scroll.clone()),
+        screenshot_shortcuts_scroll_request: false,
+        recording_anchor: ScrollAnchor::for_handle(scroll.clone()),
+        recording_scroll_request: false,
+        screenshots_anchor: ScrollAnchor::for_handle(scroll),
+        screenshots_scroll_request: false,
         quality_scroll_request: None,
         has_cap_pro: false,
+        open_at_login: false,
         plan_refresh_pending: false,
         plan_refresh_failed: false,
+        tool_key_listening: None,
         instant_quality_notice: None,
         studio_quality_save_failed: false,
+        studio_resolution: None,
+        #[cfg(target_os = "linux")]
+        studio_resolution_task: None,
         pages: crate::settings_pages::PagesState::new(window, cx),
+        output: super::screenshot_output_page::OutputPageState::new(window, cx),
         project_name: String::new(),
         server_url: String::new(),
         project_name_input: input.clone(),
@@ -38,10 +53,15 @@ fn settings_fixture(window: &mut Window, cx: &mut Context<SettingsWindow>) -> Se
         _field_events: std::array::from_fn(|_| gpui::Subscription::new(|| {})),
         recordings: Recordings::new(input.clone()),
         screenshots: Screenshots::new(input),
+        capture_output: Default::default(),
         placeholders: ui::CollapsibleState::new(false),
         placeholders_task: None,
+        warnings_reset: None,
         slider_track: Rc::new(Cell::new(None)),
         slider_dragging: false,
+        bitrate_slider_track: Rc::new(Cell::new(None)),
+        bitrate_slider_dragging: false,
+        screenshot_card: Default::default(),
         windows: Vec::new(),
         focus: cx.focus_handle(),
         _sign_in_subscriptions: std::array::from_fn(|_| gpui::Subscription::new(|| {})),
@@ -65,6 +85,7 @@ fn row(root: &str) -> RecordingRow {
             sort_time_millis: 0.,
             thumbnail: None,
             thumbnail_version: None,
+            audio_only: false,
         },
         thumbnail: None,
         thumbnail_stale: false,
@@ -147,4 +168,38 @@ fn held_recording_action_follows_the_same_recording_after_reordering(cx: &mut Te
         visual.opened_url().as_deref(),
         Some("https://cap.test/second")
     );
+}
+
+#[gpui::test]
+fn recording_settings_link_opens_general_at_recording_section(cx: &mut TestAppContext) {
+    cx.update(SignIn::init);
+    let window = cx.open_window(
+        size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
+        |window, cx| {
+            SettingsWindow::new_with_theme(Page::Recordings, Theme::light(), window, cx)
+        },
+    );
+    let settings = window.entity(cx).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    draw(&mut visual);
+    settings.update_in(&mut visual, |settings, window, cx| {
+        settings.show_recording_settings(window, cx);
+    });
+    draw(&mut visual);
+    let ran = visual.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(ran > 0);
+    draw(&mut visual);
+    settings.read_with(&visual, |settings, _| {
+        assert_eq!(settings.page, Page::General);
+        assert!(!settings.recording_scroll_request);
+        let viewport = settings.page_scroll.bounds();
+        let offset = settings.page_scroll.offset();
+        assert!(offset.y < px(0.));
+        let recording = settings
+            .page_scroll
+            .bounds_for_item(3)
+            .expect("recording section bounds");
+        let top_in_view = recording.top() + offset.y;
+        assert!(top_in_view >= viewport.top() - px(1.) && top_in_view < viewport.bottom());
+    });
 }

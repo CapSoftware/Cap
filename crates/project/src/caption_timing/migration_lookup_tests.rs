@@ -28,6 +28,7 @@ fn fixture(clips: usize, words_per_clip: usize) -> (ProjectConfiguration, Vec<f6
             end: words.last().unwrap().end,
             text: caption_text_from_words(words),
             words: words.to_vec(),
+            recording_clip: None,
         })
         .collect();
     (
@@ -85,7 +86,6 @@ fn indexed_lookup_matches_reverse_scan_at_shared_edges_and_gaps() {
         .into_iter()
         .enumerate()
         .map(|(index, (start, end))| SourceToEditedMapping {
-            clip: index,
             source_start: index as f64 * 10.0,
             source_end: index as f64 * 10.0 + end - start,
             edited_start: start,
@@ -251,6 +251,7 @@ fn baseline_synchronize(project: &mut ProjectConfiguration, recording_durations:
                     end,
                     text: caption.text.clone(),
                     words,
+                    recording_clip: None,
                 })
             })
             .collect();

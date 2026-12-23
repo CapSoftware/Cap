@@ -6,6 +6,11 @@
 # Prints key=value results to $HARNESS_OUT/result.txt.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=panics.sh
+source "$here/panics.sh"
+lib=$here/../lib/cap-profile.sh
+[[ -f $lib ]] || lib=/harness-lib/cap-profile.sh
+. "$lib"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
@@ -37,6 +42,8 @@ if [[ ${RAISE_WINDOW:-onboarding} == main ]]; then
   "general_settings": {
     "hasCompletedStartup": true,
     "hasCompletedOnboarding": true,
+    "didAskAboutUrlSchemeApi": true,
+    "allowUrlSchemeApi": true,
     "enableNotifications": false,
     "enableTelemetry": false,
     "recordingCountdown": 0
@@ -61,6 +68,7 @@ result focused_before "${before:-none}"
 
 # The same build and profile the running Cap uses, as an app GNOME launches.
 profile="$out/profile"
+cap_profile_guard "$profile" || exit 1
 mkdir -p "$HOME/.local/share/applications"
 cat >"$HOME/.local/share/applications/cap-under-test.desktop" <<DESKTOP
 [Desktop Entry]
@@ -81,4 +89,5 @@ if [[ $before == "Cap Settings" && $after == "$expected" ]]; then
 else
   result main_raised no
 fi
+result panics "$(cap_panics "$out"/*.log "$out/profile/logs")"
 cat "$out/result.txt"

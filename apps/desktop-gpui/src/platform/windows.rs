@@ -17,9 +17,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::{ForcedAppearance, MaterialKind, PanelBehavior};
 
 mod capture_exclusion;
+pub mod file_drag;
 mod hidden_frame;
 mod session_end;
+mod url_prompt;
 mod url_scheme;
+
+pub use url_prompt::url_scheme_prompt;
 
 #[derive(Clone, Copy)]
 pub struct NativeWindow(isize);
@@ -56,11 +60,20 @@ struct DisplayGeometry {
 }
 
 fn native_handle(window: &Window) -> Option<isize> {
+    // Test builds only ever have gpui's test windows, which panic when asked
+    // for a platform handle instead of returning an error.
+    if cfg!(test) {
+        return None;
+    }
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         return None;
     };
     Some(handle.hwnd.get())
+}
+
+pub fn window_hwnd(window: &Window) -> Option<isize> {
+    native_handle(window)
 }
 
 pub fn native_window(window: &Window) -> Option<NativeWindow> {
@@ -144,12 +157,32 @@ pub fn target_overlay_level() -> isize {
     1
 }
 
+pub fn screenshot_picker_level() -> isize {
+    target_overlay_level()
+}
+
+pub fn recording_area_level() -> isize {
+    1
+}
+
+pub fn under_picker_level() -> isize {
+    1
+}
+
 pub fn teleprompter_level() -> isize {
     1
 }
 
 pub fn set_window_alpha(_native: &NativeWindow, _alpha: f64) -> f64 {
     1.
+}
+
+/// Whether windows can be left out of screen captures here: Windows 10 2004
+/// (build 19041) and later, on a desktop that is not remote or streamed
+/// (where [`set_window_capture_hidden`] keeps windows visible on purpose).
+pub fn capture_exclusion_available() -> bool {
+    capture_exclusion::exclusion_build_supported()
+        && capture_exclusion::streamed_display_reason().is_none()
 }
 
 /// Whether the window is already left out of screen captures.
@@ -216,6 +249,9 @@ pub fn set_window_click_through(native: &NativeWindow, click_through: bool) -> b
         (style & bits == bits) == click_through
     }
 }
+
+/// Windows shows and closes these popups without a system fade already.
+pub fn set_window_unanimated(_native: &NativeWindow) {}
 
 pub fn set_draw_cursor() {}
 
@@ -426,6 +462,8 @@ pub fn set_window_logical_frame(native: &NativeWindow, x: f64, y: f64, width: f6
     set_physical_frame(native, physical);
 }
 
+pub fn set_panel_clear(_native: &NativeWindow, _clear: bool) {}
+
 pub fn place_overlay_panel(
     native: &NativeWindow,
     x: f64,
@@ -475,6 +513,10 @@ pub fn apply_panel_behavior(window: &Window, behavior: PanelBehavior) {
 
 pub fn kick_display_link(_window: &Window) {}
 
+pub fn take_key_only_on_click(_window: &Window) {}
+
+pub fn take_key_only_when_active(_window: &Window) {}
+
 pub fn hide_native(native: &NativeWindow) {
     unsafe {
         ShowWindowAsync(native.hwnd(), SW_HIDE);
@@ -492,6 +534,24 @@ pub fn show_native(native: &NativeWindow) {
     }
 }
 
+pub fn show_native_on_active_space(native: &NativeWindow) {
+    show_native(native);
+}
+
+/// [`show_native`] without activating the window: it is shown (restored if
+/// minimized) and put on top, and the app in use keeps the foreground.
+pub fn show_native_quietly(native: &NativeWindow) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    unsafe {
+        ShowWindowAsync(native.hwnd(), SW_SHOWNOACTIVATE);
+        // Windows keeps another app's foreground window above a plain HWND_TOP
+        // from a background app; through the topmost band and straight back
+        // lands it on top of the ordinary windows, still not activated.
+        SetWindowPos(native.hwnd(), HWND_TOPMOST, 0, 0, 0, 0, flags);
+        SetWindowPos(native.hwnd(), HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+    }
+}
+
 pub fn order_front_native(native: &NativeWindow) {
     unsafe {
         SetWindowPos(
@@ -505,6 +565,8 @@ pub fn order_front_native(native: &NativeWindow) {
         );
     }
 }
+
+pub fn set_panel_level(_native: &NativeWindow, _level: isize) {}
 
 /// Synchronous on purpose: `order_front_native`'s posted `HWND_TOP` lands
 /// after an overlay's own activation and loses to it.
@@ -689,8 +751,6 @@ pub fn install_url_scheme_handler() {
     url_scheme::install();
 }
 
-pub fn set_dock_icon(_png: &[u8]) {}
-
 pub fn save_file_panel(suggested: &str, extensions: &[&str]) -> Option<PathBuf> {
     let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
     if !extensions.is_empty() {
@@ -774,6 +834,14 @@ pub fn register_escape_hotkey() {}
 
 pub fn unregister_escape_hotkey() {}
 
+pub fn return_hotkey_events() -> flume::Receiver<()> {
+    flume::unbounded().1
+}
+
+pub fn register_return_hotkey() {}
+
+pub fn unregister_return_hotkey() {}
+
 #[cfg(test)]
 mod tests {
     use super::{Rect, logical_to_physical, overlap_is_visible, physical_to_logical, to_rect};
@@ -820,12 +888,18 @@ mod tests {
     }
 }
 
-pub fn begin_file_drag(_window: &Window, _path: &std::path::Path) -> bool {
-    false
+pub fn begin_file_drag(window: &Window, path: &std::path::Path) -> bool {
+    native_handle(window)
+        .is_some_and(|hwnd| file_drag::begin(hwnd, path, None, false, |_| {}))
 }
 
 pub fn system_settings_frame() -> Option<(f64, f64, f64, f64)> {
     None
+}
+
+/// macOS raises an app-control prompt; Windows has no such prompt.
+pub fn app_control_prompt_visible() -> bool {
+    false
 }
 
 pub fn system_settings_frontmost() -> bool {

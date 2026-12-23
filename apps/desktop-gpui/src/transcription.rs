@@ -1,5 +1,5 @@
 //! Caption transcription -- the gpui port of the Tauri binary's `captions.rs`
-//! model management and transcription pipeline (Whisper + Parakeet), driving
+//! model management and transcription pipeline, driving
 //! the editor's Captions tab.
 //!
 //! Three pieces, all mirrored from the shipping app so the two binaries share
@@ -16,7 +16,7 @@
 //!   `DownloadProgress` events: the tab polls it instead of listening.
 //! * **transcribe** -- `transcribe_audio` (`captions.rs:1315-1439`): mix the
 //!   bundle's per-segment mic/system audio to 16kHz mono WAV via ffmpeg, then
-//!   run whisper-rs or parakeet-rs with word timestamps and chunk the words
+//!   transcribe with word timestamps and chunk the words
 //!   into caption segments. `apply_caption_result` is
 //!   `applyCaptionResultToProject` (`captions.ts:469-527`) plus the
 //!   `deriveCaptionTrackSegments` projection (`captions.ts:323-366`) that the
@@ -29,8 +29,8 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, LazyLock, Mutex, PoisonError, TryLockError,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -55,6 +55,8 @@ use crate::i18n::tr;
 use crate::{editor_timeline::clip_timeline_offsets, store};
 
 mod align;
+pub(crate) mod fetch;
+mod nano;
 mod refine;
 mod verbatim;
 
@@ -116,8 +118,16 @@ impl Default for VerbatimOptions {
 /// `CAPTION_MODEL_FOLDER` (`captions.ts:25`).
 pub const CAPTION_MODEL_FOLDER: &str = "transcription_models";
 
-/// Every model the catalogue can name, for the disk scan.
-const MODEL_NAMES: [&str; 4] = ["best", "best-max", "small", "medium"];
+pub const NANO_MODEL: &str = "cohere-nano";
+pub(crate) const UNCLEAR_SPEECH: &str = "[unclear]";
+const MODEL_NAMES: [&str; 5] = [NANO_MODEL, "best", "best-max", "small", "medium"];
+
+/// The models on disk worth knowing about here: the catalogue's, and on a
+/// computer too slow for those, Cap Notes' Whisper base too.
+fn scanned_models() -> impl Iterator<Item = &'static str> {
+    let slow = crate::meetings::device::slow().then_some(crate::meetings::SLOW_NOTES_MODEL);
+    MODEL_NAMES.into_iter().chain(slow)
+}
 
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const PARAKEET_UNSUPPORTED_MESSAGE: &str = "Parakeet transcription is not available on Intel macOS";
@@ -129,9 +139,111 @@ pub const GPUI_STORE_SECTION: &str = "gpui";
 pub const SELECTED_MODEL_KEY: &str = "selectedTranscriptionModel";
 pub const SELECTED_LANGUAGE_KEY: &str = "selectedTranscriptionLanguage";
 
-/// `supportsParakeetTranscription` (`captions.ts:54-56`).
+/// `supportsParakeetTranscription` (`captions.ts:54-56`), on this computer:
+/// Parakeet, the speaker models and the word aligner run on ONNX Runtime, so
+/// they need its library to load here.
 pub fn supports_parakeet() -> bool {
+    parakeet_built() && onnx_runtime_loads()
+}
+
+/// Whether this build carries Parakeet at all (every build but Intel macOS).
+pub fn parakeet_built() -> bool {
     cfg!(not(all(target_os = "macos", target_arch = "x86_64")))
+}
+
+/// The ONNX Runtime dylib names the oldest macOS it runs on, and below that
+/// it does not load (1.30.0's arm64 build says 14.0 and binds libc++ symbols
+/// older macOS lacks, under Cap's own 12.3 minimum): there Cap uses Whisper,
+/// as on an Intel Mac. Read from the file's load commands, once, so nothing
+/// is loaded to find out. Elsewhere, and in tests, it loads.
+fn onnx_runtime_loads() -> bool {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        static LOADS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *LOADS.get_or_init(|| {
+            let path = cap_camera_effects::onnx_runtime_library_path();
+            let needs = path.as_deref().map(|path| {
+                let mut head = Vec::new();
+                File::open(path)
+                    .and_then(|file| file.take(64 * 1024).read_to_end(&mut head))
+                    .map_err(|_| ())
+                    .and_then(|_| macos_needed_by_dylib(&head))
+            });
+            let running = crate::permissions::macos::product_version()
+                .as_deref()
+                .and_then(parse_macos_version);
+            // Only a library that names a newer macOS than this one is left
+            // out: one Cap cannot find or read is tried as before.
+            let loads = match needs {
+                Some(Ok(Some(needs))) => running.is_none_or(|running| running >= needs),
+                Some(Ok(None) | Err(())) | None => true,
+            };
+            if loads {
+                tracing::info!(?needs, ?running, "ONNX Runtime runs on this macOS");
+            } else {
+                tracing::warn!(
+                    ?path,
+                    ?needs,
+                    ?running,
+                    "ONNX Runtime cannot load on this macOS: Whisper transcribes, without Parakeet or speaker labels"
+                );
+            }
+            loads
+        })
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        true
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_version(version: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = version
+        .trim()
+        .split('.')
+        .map(|part| part.parse::<u32>().ok());
+    let major = parts.next()??;
+    let minor = parts.next().unwrap_or(Some(0))?;
+    let patch = parts.next().unwrap_or(Some(0))?;
+    Some((major, minor, patch))
+}
+
+/// The minimum macOS a thin 64-bit Mach-O names (`LC_BUILD_VERSION`, or the
+/// older `LC_VERSION_MIN_MACOSX`). `Ok(None)`: a universal file or one that
+/// names none, taken as loadable. `Err`: not a Mach-O at all.
+#[cfg(any(target_os = "macos", test))]
+fn macos_needed_by_dylib(bytes: &[u8]) -> Result<Option<(u32, u32, u32)>, ()> {
+    const MH_MAGIC_64: u32 = 0xfeed_facf;
+    const FAT_MAGIC: u32 = 0xcafe_babe;
+    const LC_VERSION_MIN_MACOSX: u32 = 0x24;
+    const LC_BUILD_VERSION: u32 = 0x32;
+    let word = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    match word(0) {
+        Some(MH_MAGIC_64) => {}
+        Some(magic) if magic.swap_bytes() == FAT_MAGIC => return Ok(None),
+        _ => return Err(()),
+    }
+    let commands = word(16).ok_or(())?;
+    let unpack = |v: u32| (v >> 16, (v >> 8) & 0xff, v & 0xff);
+    let mut at = 32;
+    for _ in 0..commands {
+        let (Some(cmd), Some(size)) = (word(at), word(at + 4)) else {
+            break;
+        };
+        match cmd {
+            LC_BUILD_VERSION => return Ok(word(at + 12).map(unpack)),
+            LC_VERSION_MIN_MACOSX => return Ok(word(at + 8).map(unpack)),
+            _ => {}
+        }
+        if size < 8 {
+            break;
+        }
+        at += size as usize;
+    }
+    Ok(None)
 }
 
 /// `PARAKEET_DIR_MODELS` (`captions.ts:26`).
@@ -149,14 +261,64 @@ const PARAKEET_LANGUAGES: [&str; 25] = [
 
 const PARAKEET_UNSUPPORTED_LANGUAGE: &str = "Parakeet cannot transcribe language";
 
-/// The model that transcribes `language`: a Parakeet model hands a language
-/// it cannot write to a downloaded Whisper model, larger first.
+/// Whether parakeet-tdt-0.6b-v3 writes `language` (a code, or "auto").
+pub fn parakeet_writes(language: &str) -> bool {
+    language == "auto" || PARAKEET_LANGUAGES.contains(&language)
+}
+
+pub fn supports_nano() -> bool {
+    cap_nano_metal::is_supported()
+}
+
+pub fn nano_writes(language: &str) -> bool {
+    cap_nano_metal::supports_language(language)
+}
+
+pub fn nano_recommended(language: &str) -> bool {
+    supports_nano() && nano_writes(language)
+}
+
+pub fn model_supports_language(model: &str, language: &str) -> bool {
+    match model {
+        NANO_MODEL => nano_recommended(language),
+        "best" | "best-max" => supports_parakeet() && parakeet_writes(language),
+        "small" | "medium" | "base" => true,
+        _ => false,
+    }
+}
+
+const NANO_UNSUPPORTED_LANGUAGE: &str = "Cohere Nano cannot transcribe language";
+
+fn nano_fallback(
+    language: &str,
+    parakeet: bool,
+    downloaded: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    ["best", "best-max", "medium", "small"]
+        .into_iter()
+        .find(|m| {
+            (!is_parakeet_model(m) || (parakeet && parakeet_writes(language))) && downloaded(m)
+        })
+}
+
 fn transcription_model<'a>(
     model: &'a str,
     language: &str,
     downloaded: impl Fn(&str) -> bool,
 ) -> Result<&'a str, String> {
-    if !is_parakeet_model(model) || language == "auto" || PARAKEET_LANGUAGES.contains(&language) {
+    if model == NANO_MODEL {
+        if nano_recommended(language) && downloaded(model) {
+            return Ok(model);
+        }
+        return nano_fallback(language, supports_parakeet(), downloaded).ok_or_else(|| {
+            if nano_writes(language) {
+                "Model file not found for Cohere Nano".to_string()
+            } else {
+                format!("{NANO_UNSUPPORTED_LANGUAGE} {language}")
+            }
+        });
+    }
+    if !is_parakeet_model(model) || parakeet_writes(language) {
         return Ok(model);
     }
     ["medium", "small"]
@@ -170,6 +332,9 @@ fn transcription_model<'a>(
 /// *not* the roaming dir [`store::app_data_dir`] uses), on Linux
 /// `$XDG_DATA_HOME`/`~/.local/share`.
 fn app_local_data_dir() -> PathBuf {
+    if let Some(dir) = store::app_data_override() {
+        return dir;
+    }
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("so.cap.desktop")
@@ -179,10 +344,10 @@ pub fn models_dir() -> PathBuf {
     app_local_data_dir().join(CAPTION_MODEL_FOLDER)
 }
 
-/// `getModelPath` (`captions.ts:529-535`): Parakeet models are directories
-/// named `parakeet-{model}`, Whisper models are single `{model}.bin` files.
 pub fn model_path(model: &str) -> PathBuf {
-    if is_parakeet_model(model) {
+    if model == NANO_MODEL {
+        models_dir().join("cohere-nano-metal-v1")
+    } else if is_parakeet_model(model) {
         models_dir().join(format!("parakeet-{model}"))
     } else {
         models_dir().join(format!("{model}.bin"))
@@ -193,10 +358,22 @@ pub fn model_path(model: &str) -> PathBuf {
 /// (`captions.rs:2223-2226,2579-2597`).
 fn model_files_present(model: &str) -> bool {
     let path = model_path(model);
-    if !is_parakeet_model(model) {
-        return path.exists();
+    match model {
+        NANO_MODEL => supports_nano() && nano::installed(&path),
+        "best" | "best-max" => supports_parakeet() && parakeet_model_installed(&path),
+        "small" | "medium" | "base" => path.is_file(),
+        _ => false,
     }
-    supports_parakeet() && parakeet_model_installed(&path)
+}
+
+pub(crate) fn model_available(model: &str) -> bool {
+    if !model_files_present(model) {
+        return false;
+    }
+    let state = hub();
+    !(model == NANO_MODEL && state.nano_load_failed)
+        && !state.downloading(model)
+        && state.deleting.as_deref() != Some(model)
 }
 
 /// Every file the directory's download writes is there. A `parakeet-best`
@@ -247,6 +424,7 @@ struct Hub {
     download: Option<ModelDownload>,
     /// `None` until the first disk scan.
     downloaded: Option<HashSet<String>>,
+    nano_load_failed: bool,
     /// The disk holds the Recommended model from before its encoder changed.
     recommended_outdated: bool,
     deleting: Option<String>,
@@ -321,19 +499,24 @@ pub fn work_in_flight() -> bool {
 /// Rescan the catalogue against the disk -- `refreshDownloadedModels`
 /// (`CaptionsTab.tsx:481-492`), minus the async round-trips.
 pub fn refresh_downloaded_models() {
-    let downloaded: HashSet<String> = MODEL_NAMES
-        .iter()
+    let mut downloaded: HashSet<String> = scanned_models()
         .filter(|model| model_files_present(model))
-        .map(|model| (*model).to_string())
+        .map(str::to_string)
         .collect();
     let recommended_outdated = supports_parakeet() && parakeet_model_outdated(&model_path("best"));
     let mut hub = hub();
+    if hub.nano_load_failed {
+        downloaded.remove(NANO_MODEL);
+    }
     hub.downloaded = Some(downloaded);
     hub.recommended_outdated = recommended_outdated;
 }
 
 pub fn begin_download(model: &str) -> bool {
     let mut hub = hub();
+    if hub.deleting.as_deref() == Some(model) {
+        return false;
+    }
     if hub
         .download
         .as_ref()
@@ -365,7 +548,9 @@ fn set_download_progress(model: &str, progress: f64, message: String) {
 /// hub the way Tauri's spawned task lands it in `MODEL_DOWNLOADS`
 /// (`captions.rs:2079-2100`).
 pub async fn run_model_download(model: String) {
-    let result = if is_parakeet_model(&model) {
+    let result = if model == NANO_MODEL {
+        nano::download().await
+    } else if is_parakeet_model(&model) {
         download_parakeet_model(&model).await
     } else {
         download_whisper_model(&model).await
@@ -394,7 +579,7 @@ pub async fn run_model_download(model: String) {
 
 pub fn begin_delete(model: &str) -> bool {
     let mut hub = hub();
-    if hub.deleting.is_some() {
+    if hub.deleting.is_some() || hub.downloading(model) {
         return false;
     }
     hub.deleting = Some(model.to_string());
@@ -430,7 +615,13 @@ fn delete_model_files(model: &str) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("Model file not found: {}", path.display()));
     }
-    if is_parakeet_model(model) {
+    if model == NANO_MODEL {
+        let _guard = lock_transcription_worker_slot();
+        nano::release();
+        std::fs::remove_dir_all(&path).map_err(|e| format!("Failed to delete Cohere Nano: {e}"))?;
+        hub().nano_load_failed = false;
+        Ok(())
+    } else if is_parakeet_model(model) {
         invalidate_parakeet_cache_for_dir(&path);
         std::fs::remove_dir_all(&path).map_err(|e| format!("Failed to delete model directory: {e}"))
     } else {
@@ -517,15 +708,16 @@ const REFINEMENT_THREADS: usize = 2;
 // Downloads
 // ---------------------------------------------------------------------------
 
-/// `MODEL_DOWNLOAD_REQUEST_TIMEOUT` (`captions.rs:2247`).
-const MODEL_DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
 
 /// `download_whisper_model_to_path` (`captions.rs:2105-2196`), restricted to
-/// the two Whisper entries the catalogue offers.
+/// the two Whisper entries the catalogue offers, and Cap Notes' Whisper base
+/// for a computer too slow for them.
 async fn download_whisper_model(model: &str) -> Result<(), String> {
     let model_parts: &[&str] = match model {
+        "base" => &[
+            "https://github.com/CapSoftware/transcription-models/releases/download/whisper-v1/ggml-base.bin",
+        ],
         "small" => &[
             "https://github.com/CapSoftware/transcription-models/releases/download/whisper-v1/ggml-small.bin",
         ],
@@ -543,14 +735,34 @@ async fn download_whisper_model(model: &str) -> Result<(), String> {
     }
 
     let total_size = total_content_length(model_parts).await;
+    let have = whisper_resumable_bytes(&path, model_parts.len(), total_size);
+    if let Some(dir) = path.parent()
+        && let Some(missing) = fetch::missing_space(dir, total_size.saturating_sub(have))
+    {
+        return Err(tr::transcription::download::no_space(fetch::size_label(
+            missing,
+        )));
+    }
 
     let result = write_whisper_parts(model, model_parts, &path, total_size).await;
-    if result.is_err() {
+    if result.is_err() && model_parts.len() > 1 {
         // An interrupted process can leave this file behind without making
-        // an incomplete download look installed on the next disk scan.
+        // an incomplete download look installed on the next disk scan. A
+        // one-part model keeps it, and the next try resumes it.
         let _ = std::fs::remove_file(staging_path(&path));
     }
     result
+}
+
+/// What an earlier try of a one-part model left to resume: its staging file,
+/// unless it is longer than the model.
+fn whisper_resumable_bytes(path: &Path, parts: usize, total_size: u64) -> u64 {
+    let len = std::fs::metadata(staging_path(path)).map_or(0, |m| m.len());
+    match (parts, total_size) {
+        (1, 0) => len,
+        (1, total) if len <= total => len,
+        _ => 0,
+    }
 }
 
 async fn write_whisper_parts(
@@ -560,38 +772,36 @@ async fn write_whisper_parts(
     total_size: u64,
 ) -> Result<(), String> {
     let staging = staging_path(path);
-    let mut file = File::create(&staging).map_err(|e| format!("Failed to create file: {e}"))?;
+    let have = whisper_resumable_bytes(path, model_parts.len(), total_size);
+    let (mut file, on_disk) =
+        fetch::reopen(&staging).map_err(|e| format!("Failed to create file: {e}"))?;
+    if on_disk != have {
+        fetch::restart(&mut file).map_err(|e| format!("Failed to create file: {e}"))?;
+    }
 
-    let mut downloaded: u64 = 0;
+    let mut downloaded: u64 = have;
     let part_count = model_parts.len() as f64;
 
     for (idx, url) in model_parts.iter().enumerate() {
-        let response = HTTP
-            .get(*url)
-            .timeout(MODEL_DOWNLOAD_REQUEST_TIMEOUT)
-            .send()
-            .await
-            .map_err(|e| format!("Failed to download model: {e}"))?;
-
-        if !response.status().is_success() {
-            return Err(format!(
-                "Failed to download model: HTTP {}",
-                response.status()
-            ));
-        }
-
-        let part_size = response.content_length().unwrap_or(0);
         let mut downloaded_part: u64 = 0;
-        let mut stream = response.bytes_stream();
-        while let Some(chunk_result) = stream.next().await {
-            let chunk = chunk_result.map_err(|e| format!("Error while downloading: {e}"))?;
-
-            file.write_all(&chunk)
-                .map_err(|e| format!("Error while writing to file: {e}"))?;
-
-            downloaded = downloaded.saturating_add(chunk.len() as u64);
-            downloaded_part = downloaded_part.saturating_add(chunk.len() as u64);
-
+        let part_size = if model_parts.len() == 1 {
+            total_size
+        } else {
+            0
+        };
+        let from = if idx == 0 { have } else { 0 };
+        let base = downloaded.saturating_sub(from);
+        let mut on_progress = |event: fetch::Progress<'_>| {
+            match event {
+                fetch::Progress::Bytes(chunk) => {
+                    downloaded = downloaded.saturating_add(chunk.len() as u64);
+                    downloaded_part = downloaded_part.saturating_add(chunk.len() as u64);
+                }
+                fetch::Progress::Rewound(bytes) => {
+                    downloaded = downloaded.saturating_sub(bytes);
+                    downloaded_part = downloaded_part.saturating_sub(bytes);
+                }
+            }
             let progress = if total_size > 0 {
                 (downloaded as f64 / total_size as f64) * 100.0
             } else if part_size > 0 {
@@ -599,18 +809,31 @@ async fn write_whisper_parts(
             } else {
                 (idx as f64 / part_count) * 100.0
             };
-
             set_download_progress(
                 model,
                 progress,
                 tr::transcription::download::progress(format!("{progress:.0}")),
             );
-        }
+        };
+        fetch::part(
+            url,
+            &mut file,
+            base,
+            from,
+            fetch::Patience::default(),
+            &mut on_progress,
+        )
+        .await
+        .map_err(|e| format!("Failed to download model: {e}"))?;
     }
 
     file.flush()
         .map_err(|e| format!("Failed to flush file: {e}"))?;
     drop(file);
+    if total_size > 0 && std::fs::metadata(&staging).map_or(0, |m| m.len()) != total_size {
+        let _ = std::fs::remove_file(&staging);
+        return Err("Downloaded model file did not match the expected size".to_string());
+    }
     std::fs::rename(&staging, path).map_err(|e| format!("Failed to install model: {e}"))
 }
 
@@ -824,6 +1047,32 @@ fn finalize_parakeet_model_download(
     Ok(())
 }
 
+/// What an interrupted try left in the staging folder that the next one can
+/// keep, per model file: a file no longer than expected (a longer one, or
+/// one of several parts with unknown sizes, starts again).
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn resumable_parakeet_bytes(
+    staging_dir: &Path,
+    model_files: &[(&str, &[&str])],
+    expected_file_sizes: &[(&str, u64)],
+) -> Vec<u64> {
+    model_files
+        .iter()
+        .zip(expected_file_sizes)
+        .map(|((filename, urls), (_, expected))| {
+            let len = std::fs::metadata(staging_dir.join(filename)).map_or(0, |m| m.len());
+            let sizes_known =
+                urls.len() == 1 || urls.iter().all(|u| parakeet_known_part_size(u).is_some());
+            match *expected {
+                0 if sizes_known => len,
+                0 => 0,
+                expected if len <= expected && sizes_known => len,
+                _ => 0,
+            }
+        })
+        .collect()
+}
+
 /// `download_parakeet_model_to_dir` (`captions.rs:2455-2565`): staged into a
 /// sibling `.downloading` directory, size-verified, then renamed into place.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -840,60 +1089,67 @@ async fn download_parakeet_model(model: &str) -> Result<(), String> {
         tracing::info!("Finalizing previously completed Parakeet model download");
         finalize_parakeet_model_download(&validated_dir, &staging_dir, model_files)?;
         invalidate_parakeet_cache_for_dir(&validated_dir);
+        split_after_download(validated_dir);
         return Ok(());
     }
 
-    if staging_dir.exists() {
-        std::fs::remove_dir_all(&staging_dir)
-            .map_err(|e| format!("Failed to clean staging directory: {e}"))?;
-    }
     std::fs::create_dir_all(&staging_dir)
         .map_err(|e| format!("Failed to create staging directory: {e}"))?;
 
     let total_size = expected_file_sizes
         .iter()
         .fold(0_u64, |acc, (_, size)| acc.saturating_add(*size));
+    // What an earlier, interrupted try already wrote is kept and resumed.
+    let resumable = resumable_parakeet_bytes(&staging_dir, model_files, &expected_file_sizes);
+    if let Some(missing) = fetch::missing_space(
+        &staging_dir,
+        total_size.saturating_sub(resumable.iter().sum()),
+    ) {
+        return Err(tr::transcription::download::no_space(fetch::size_label(
+            missing,
+        )));
+    }
 
-    let mut downloaded_total: u64 = 0;
+    let mut downloaded_total: u64 = resumable.iter().sum();
 
     let download_result: Result<(), String> = async {
         for (idx, (filename, urls)) in model_files.iter().enumerate() {
             let file_path = staging_dir.join(filename);
-            let mut file = File::create(&file_path)
+            let expected = expected_file_sizes[idx].1;
+            if expected > 0 && resumable[idx] == expected {
+                continue;
+            }
+            let (mut file, written) = fetch::reopen(&file_path)
                 .map_err(|e| format!("Failed to create {filename}: {e}"))?;
-
+            if written != resumable[idx] {
+                fetch::restart(&mut file)
+                    .map_err(|e| format!("Failed to create {filename}: {e}"))?;
+            }
+            let mut base = 0_u64;
             for url in *urls {
-                tracing::info!("Downloading {filename} part from {url}");
-
-                let response = HTTP
-                    .get(*url)
-                    .timeout(MODEL_DOWNLOAD_REQUEST_TIMEOUT)
-                    .send()
-                    .await
-                    .map_err(|e| format!("Failed to download {filename}: {e}"))?;
-
-                if !response.status().is_success() {
-                    return Err(format!(
-                        "Failed to download {filename}: HTTP {}",
-                        response.status()
-                    ));
+                let part_size = parakeet_known_part_size(url);
+                // Only the part the earlier try stopped in resumes; parts it
+                // finished are skipped, by their known sizes.
+                let on_disk = resumable[idx].saturating_sub(base);
+                if part_size.is_some_and(|size| on_disk >= size) {
+                    base += part_size.unwrap_or(0);
+                    continue;
                 }
-
-                let mut stream = response.bytes_stream();
-                while let Some(chunk_result) = stream.next().await {
-                    let chunk =
-                        chunk_result.map_err(|e| format!("Download error for {filename}: {e}"))?;
-                    file.write_all(&chunk)
-                        .map_err(|e| format!("Write error for {filename}: {e}"))?;
-
-                    downloaded_total = downloaded_total.saturating_add(chunk.len() as u64);
-
+                tracing::info!(have = on_disk, "Downloading {filename} part from {url}");
+                let mut on_progress = |event: fetch::Progress<'_>| {
+                    match event {
+                        fetch::Progress::Bytes(chunk) => {
+                            downloaded_total = downloaded_total.saturating_add(chunk.len() as u64);
+                        }
+                        fetch::Progress::Rewound(bytes) => {
+                            downloaded_total = downloaded_total.saturating_sub(bytes);
+                        }
+                    }
                     let progress = if total_size > 0 {
                         (downloaded_total as f64 / total_size as f64) * 100.0
                     } else {
                         ((idx as f64 + 0.5) / model_files.len() as f64) * 100.0
                     };
-
                     set_download_progress(
                         model,
                         progress,
@@ -902,7 +1158,18 @@ async fn download_parakeet_model(model: &str) -> Result<(), String> {
                             format!("{progress:.0}"),
                         ),
                     );
-                }
+                };
+                let written = fetch::part(
+                    url,
+                    &mut file,
+                    base,
+                    on_disk,
+                    fetch::Patience::default(),
+                    &mut on_progress,
+                )
+                .await
+                .map_err(|e| format!("Failed to download {filename}: {e}"))?;
+                base += written;
             }
 
             file.flush()
@@ -915,8 +1182,9 @@ async fn download_parakeet_model(model: &str) -> Result<(), String> {
     .await;
 
     if let Err(e) = &download_result {
-        tracing::warn!("Download failed, cleaning up staging directory: {e}");
-        let _ = std::fs::remove_dir_all(&staging_dir);
+        // The staging folder stays, so the next try picks up where this one
+        // stopped rather than downloading every byte again.
+        tracing::warn!("Download failed, keeping what arrived for the next try: {e}");
         return Err(e.clone());
     }
 
@@ -927,6 +1195,7 @@ async fn download_parakeet_model(model: &str) -> Result<(), String> {
 
     finalize_parakeet_model_download(&validated_dir, &staging_dir, model_files)?;
     invalidate_parakeet_cache_for_dir(&validated_dir);
+    split_after_download(validated_dir);
     Ok(())
 }
 
@@ -1054,7 +1323,7 @@ fn transcript_is_english<'a>(
 }
 
 fn remove_word_aligner_if_unused() {
-    if MODEL_NAMES.iter().any(|model| model_files_present(model)) {
+    if scanned_models().any(|m| m != NANO_MODEL && model_files_present(m)) {
         return;
     }
     let path = aligner_path();
@@ -1206,6 +1475,7 @@ fn schedule_idle_release<T: Send + 'static>(
             drop(released);
             if was_cached {
                 tracing::info!("Released idle Parakeet TDT model");
+                return_freed_memory();
             }
             was_cached
         })
@@ -1226,6 +1496,24 @@ fn schedule_parakeet_release() {
 
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 fn schedule_parakeet_release() {}
+
+/// Drops the cached Parakeet now and cancels any idle release still waiting.
+/// Call with the transcription slot held.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn release_parakeet_now() {
+    PARAKEET_LAST_USE.fetch_add(1, Ordering::AcqRel);
+    let released = PARAKEET_CONTEXT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if released.is_some() {
+        drop(released);
+        tracing::info!("Released Parakeet TDT model after the meeting");
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+fn release_parakeet_now() {}
 
 // ---------------------------------------------------------------------------
 // Audio extraction
@@ -1598,11 +1886,28 @@ fn is_special_token(token_text: &str) -> bool {
         || trimmed.contains("<|")
 }
 
+/// Threads for each Whisper pass: whisper.cpp's own default, at most 4 and
+/// no more than the cores, but counting the cores this process may run on.
+/// whisper.cpp counts every core of the computer (`hardware_concurrency`),
+/// so with fewer allowed (CPU affinity, a container's limit) its threads
+/// outnumber them and its spinning barriers starve each other.
+fn whisper_threads(available: Option<usize>) -> i32 {
+    available.unwrap_or(4).clamp(1, 4) as i32
+}
+
+fn whisper_params<'a, 'b>(strategy: SamplingStrategy) -> FullParams<'a, 'b> {
+    let mut params = FullParams::new(strategy);
+    params.set_n_threads(whisper_threads(
+        std::thread::available_parallelism().ok().map(|n| n.get()),
+    ));
+    params
+}
+
 fn detect_whisper_language(
     context: &WhisperContext,
     samples: &[f32],
 ) -> Result<&'static str, String> {
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    let mut params = whisper_params(SamplingStrategy::Greedy { best_of: 1 });
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
@@ -1647,7 +1952,7 @@ fn process_with_whisper(
             language
         };
 
-    let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+    let mut params = whisper_params(SamplingStrategy::BeamSearch {
         beam_size: 5,
         patience: 1.0,
     });
@@ -1814,7 +2119,7 @@ fn cached_parakeet(model_dir: &str) -> Result<Arc<Mutex<ParakeetTDT>>, String> {
     };
 
     if let Some(model) = cached_model {
-        tracing::info!("Reusing cached Parakeet TDT model");
+        tracing::debug!("Reusing cached Parakeet TDT model");
         return Ok(model);
     }
     tracing::info!("Loading Parakeet TDT model from: {model_dir}");
@@ -1839,9 +2144,83 @@ fn cached_parakeet(model_dir: &str) -> Result<Arc<Mutex<ParakeetTDT>>, String> {
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn load_parakeet(model_dir: &str, threads: Option<usize>) -> Result<ParakeetTDT, String> {
     cap_camera_effects::initialize_onnx_runtime().map_err(|error| format!("{error:#}"))?;
-    let config =
-        threads.map(|threads| parakeet_rs::ExecutionConfig::default().with_intra_threads(threads));
-    ParakeetTDT::from_pretrained(model_dir, config).map_err(|e| format!("{e}"))
+    // Once per install: the encoder's weights move to a side file ONNX
+    // Runtime maps, which halves what the loaded model holds. Normally done
+    // right after the download; this catches a model downloaded before that,
+    // and waits for a split still running.
+    split_parakeet_encoder(Path::new(model_dir));
+    // ONNX Runtime's workers spin between runs by default. A meeting runs the
+    // model for a moment every couple of seconds, so they spun in between and
+    // kept about two cores busy for the whole meeting. The speaker and aligner
+    // sessions already turn spinning off.
+    let config = parakeet_rs::ExecutionConfig::default().with_custom_configure(|builder| {
+        Ok(builder
+            .with_intra_op_spinning(false)?
+            .with_inter_op_spinning(false)?)
+    });
+    let config = match threads {
+        Some(threads) => config.with_intra_threads(threads),
+        None => config,
+    };
+    ParakeetTDT::from_pretrained(model_dir, Some(config)).map_err(|e| format!("{e}"))
+}
+
+/// Moves the encoder's weights to their side file if they are still inside
+/// it. A failure keeps the file as downloaded. Test builds never rewrite a
+/// model folder unless asked (the eval tests read the developer's own models).
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn split_parakeet_encoder(dir: &Path) {
+    if cfg!(test) && std::env::var_os("CAP_PARAKEET_SPLIT_IN_TESTS").is_none() {
+        return;
+    }
+    if let Err(error) =
+        crate::parakeet_split::ensure_split(dir, crate::meetings::health::free_bytes)
+    {
+        tracing::warn!(%error, "Parakeet encoder kept as downloaded");
+    }
+}
+
+/// Splits the encoder at low priority once the download is in place, so the
+/// first meeting's load no longer does it: on a slow disk that took over a
+/// minute, with no captions until it was done. A meeting that starts
+/// meanwhile waits for it, as it waited for its own split before. A meeting
+/// already running leaves it to the next load, as before. True when the
+/// split started.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn split_after_download(dir: PathBuf) -> bool {
+    if LIVE_MEETINGS.load(Ordering::Acquire) > 0 {
+        return false;
+    }
+    std::thread::Builder::new()
+        .name("cap-parakeet-split".into())
+        .spawn(move || {
+            lower_thread_priority();
+            split_parakeet_encoder(&dir);
+        })
+        .inspect_err(|error| tracing::warn!(%error, "could not start the Parakeet encoder split"))
+        .is_ok()
+}
+
+/// A Parakeet model installed before splits ran after downloads (for editor
+/// captions, or by an older Cap) still holds its weights in the encoder, so
+/// the first meeting split it inside its load: a minute and a half with no
+/// captions on a slow Windows disk. Meetings starting up split it at low
+/// priority instead, under the same per-folder lock a meeting's load waits
+/// on. A meeting already running leaves it to the next load, as before. True
+/// when a split started.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+pub fn split_installed_in_background() -> bool {
+    split_installed_dir_in_background(model_path("best"))
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn split_installed_dir_in_background(dir: PathBuf) -> bool {
+    crate::parakeet_split::needs_split(&dir) && split_after_download(dir)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+pub fn split_installed_in_background() -> bool {
+    false
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -1902,7 +2281,7 @@ fn process_with_parakeet(
             options.parakeet_subword_words,
         )?);
     }
-    tracing::info!("Parakeet produced {} words", words.len());
+    tracing::debug!("Parakeet produced {} words", words.len());
     Ok(vec![words])
 }
 
@@ -2031,6 +2410,7 @@ fn caption_segments_from_groups(
                 end: chunk.last().map_or(0.0, |word| word.end),
                 text: caption_text_from_words(chunk),
                 words: chunk.to_vec(),
+                recording_clip: None,
             });
         }
     }
@@ -2196,15 +2576,7 @@ pub fn transcribe_blocking(
     timeline: Option<&TimelineConfiguration>,
     recording_durations: &[f64],
 ) -> Result<Transcript, String> {
-    let requested = model;
-    // A model being downloaded should not be selected as a fallback, even
-    // if an older copy still exists at its final path.
-    let model = transcription_model(model, language, |model| {
-        model_files_present(model) && !hub().downloading(model)
-    })?;
-    if model != requested {
-        tracing::info!("{requested} cannot transcribe {language}; using the {model} Whisper model");
-    }
+    let mut model = transcription_model(model, language, model_available)?;
     let model_file = model_path(model);
     if !project_path.exists() {
         return Err(format!(
@@ -2212,7 +2584,7 @@ pub fn transcribe_blocking(
             project_path.display()
         ));
     }
-    if !model_files_present(model) {
+    if !model_available(model) {
         return Err(format!(
             "Model file not found at path: {}",
             model_file.display()
@@ -2222,13 +2594,17 @@ pub fn transcribe_blocking(
     let _guard = lock_transcription_worker_slot();
     let result = transcribe_project_first_pass(
         project_path,
-        model,
+        &mut model,
         &model_file,
         language,
         timeline,
         recording_durations,
     );
-    if is_parakeet_model(model) {
+    if model == NANO_MODEL {
+        if LIVE_MEETINGS.load(Ordering::Acquire) == 0 {
+            nano::release();
+        }
+    } else if is_parakeet_model(model) {
         schedule_parakeet_release();
     } else {
         release_whisper_context_after_transcription();
@@ -2245,7 +2621,7 @@ pub fn transcribe_blocking(
 
 fn transcribe_project_first_pass(
     project_path: &Path,
-    model: &str,
+    model: &mut &str,
     model_file: &Path,
     language: &str,
     timeline: Option<&TimelineConfiguration>,
@@ -2254,21 +2630,8 @@ fn transcribe_project_first_pass(
     transcribe_project_with(project_path, timeline, recording_durations, |audio_path| {
         let samples = read_wav_16k_mono(audio_path)?;
         let options = VerbatimOptions::default().first_pass();
-        let groups = if is_parakeet_model(model) {
-            tracing::info!("Using Parakeet TDT engine");
-            let model_dir = model_file.to_string_lossy();
-            let groups = process_with_parakeet(&samples, &model_dir, &options)?;
-            if groups.iter().all(Vec::is_empty) {
-                recover_empty_first_pass(&samples, &model_dir, &options)?
-            } else {
-                groups
-            }
-        } else {
-            tracing::info!("Using Whisper engine");
-            let hints = transcription_hints();
-            let context = get_whisper_context(model_file.to_string_lossy().as_ref())?;
-            process_with_whisper(&samples, context, language, &hints, &options)?
-        };
+        let groups =
+            decode_first_pass(model, model_file, language, &samples, &options, None, None)?;
         let groups = finish_words_tuned(
             groups,
             &samples,
@@ -2277,9 +2640,305 @@ fn transcribe_project_first_pass(
             &TUNING,
             &AtomicBool::new(false),
         );
+        let mut groups = groups;
+        spell_caption_groups(&caption_corrector(), &mut groups);
         Ok(caption_segments_from_groups(groups, language))
     })
 }
+
+/// The words the user added to the dictionary. Cap's own entries are for
+/// Notes transcripts only, so with none added captions are exactly what the
+/// engine heard.
+pub(crate) fn caption_corrector() -> cap_meetings::dictionary::Corrector {
+    caption_corrector_in(&crate::meetings::persist::meetings_dir())
+}
+
+/// `caption_corrector` with the meetings settings read from `dir`.
+fn caption_corrector_in(dir: &Path) -> cap_meetings::dictionary::Corrector {
+    cap_meetings::dictionary::Corrector::new(&crate::meetings::persist::caption_entries(dir))
+}
+
+/// Spell caption words with the dictionary. Words keep their own times
+/// unless a fix changes how many there are; an empty dictionary does
+/// nothing at all.
+pub(crate) fn spell_caption_groups(
+    corrector: &cap_meetings::dictionary::Corrector,
+    groups: &mut [Vec<CaptionWord>],
+) {
+    if corrector.is_empty() {
+        return;
+    }
+    let ms = |w: &CaptionWord| {
+        (
+            (f64::from(w.start.max(0.0)) * 1000.0).round() as u64,
+            (f64::from(w.end.max(0.0)) * 1000.0).round() as u64,
+        )
+    };
+    for group in groups {
+        corrector.apply_timed(
+            group,
+            |w| w.text.as_str(),
+            |w, text, start, end| {
+                let (same_start, same_end) = ms(w);
+                CaptionWord {
+                    text,
+                    start: if start == same_start {
+                        w.start
+                    } else {
+                        start as f32 / 1000.0
+                    },
+                    end: if end == same_end {
+                        w.end
+                    } else {
+                        end as f32 / 1000.0
+                    },
+                }
+            },
+            ms,
+        );
+    }
+}
+
+fn decode_first_pass(
+    model: &mut &str,
+    file: &Path,
+    language: &str,
+    samples: &[f32],
+    options: &VerbatimOptions,
+    live_hints: Option<&[String]>,
+    retry: Option<MeetingRetry>,
+) -> Result<Vec<Vec<CaptionWord>>, String> {
+    let fallback_file;
+    let path = if *model == NANO_MODEL {
+        match nano::process(samples, language, retry) {
+            Ok(groups) => return Ok(groups),
+            Err(error) => {
+                let parakeet = supports_parakeet()
+                    && !error.starts_with(cap_nano_metal::UNSUPPORTED_TIMING_LANGUAGE);
+                let Some(fallback) = nano_fallback(language, parakeet, model_available) else {
+                    return Err(error);
+                };
+                tracing::warn!(%error, fallback, "Cohere Nano failed, retrying the same audio locally");
+                if live_hints.is_none() && LIVE_MEETINGS.load(Ordering::Acquire) == 0 {
+                    nano::release();
+                }
+                *model = fallback;
+                fallback_file = model_path(fallback);
+                &fallback_file
+            }
+        }
+    } else {
+        file
+    };
+    if is_parakeet_model(model) {
+        if live_hints.is_some() {
+            keep_parakeet_loaded();
+        }
+        let dir = path.to_string_lossy();
+        let groups = process_with_parakeet(samples, &dir, options)?;
+        if live_hints.is_none() && groups.iter().all(Vec::is_empty) {
+            return recover_empty_first_pass(samples, &dir, options);
+        }
+        return Ok(groups);
+    }
+    let hints = live_hints.map_or_else(
+        || std::borrow::Cow::Owned(transcription_hints()),
+        std::borrow::Cow::Borrowed,
+    );
+    let context = get_whisper_context(&path.to_string_lossy())?;
+    process_with_whisper(samples, context, language, &hints, options)
+}
+
+pub(crate) fn transcribe_samples_blocking(
+    model: &str,
+    language: &str,
+    samples: &[f32],
+    hints: &[String],
+) -> Result<Vec<CaptionWord>, String> {
+    transcribe_meeting_samples(model, language, samples, hints, None)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MeetingRetry {
+    pub language: &'static str,
+    pub system: bool,
+}
+
+pub(crate) fn review_meeting_audio(samples: &[f32], language: &str) -> Option<Vec<CaptionWord>> {
+    let _guard = TRANSCRIPTION_LOCK.try_lock().ok()?;
+    nano::review(samples, language)
+}
+
+pub(crate) fn transcribe_meeting_samples(
+    model: &str,
+    language: &str,
+    samples: &[f32],
+    hints: &[String],
+    retry: Option<MeetingRetry>,
+) -> Result<Vec<CaptionWord>, String> {
+    if samples.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut model = transcription_model(model, language, model_available)?;
+    if !model_available(model) {
+        return Err(format!("The {model} transcription model is not downloaded"));
+    }
+    let model_file = model_path(model);
+    let options = VerbatimOptions {
+        whisper_filler_prompt: false,
+        ..VerbatimOptions::default()
+    }
+    .first_pass();
+
+    let _guard = lock_transcription_worker_slot();
+    let groups = decode_first_pass(
+        &mut model,
+        &model_file,
+        language,
+        samples,
+        &options,
+        Some(hints),
+        retry,
+    )?;
+    Ok(finish_words_tuned(
+        groups,
+        samples,
+        &options,
+        None,
+        &TUNING,
+        &AtomicBool::new(false),
+    )
+    .into_iter()
+    .flatten()
+    .collect())
+}
+
+pub(crate) fn preload_live_model(model: &str, language: &str) {
+    let Ok(resolved) = transcription_model(model, language, model_available) else {
+        return;
+    };
+    if !model_available(resolved) {
+        return;
+    }
+    let _guard = lock_transcription_worker_slot();
+    let started = std::time::Instant::now();
+    let result = if resolved == NANO_MODEL {
+        nano::preload().or_else(|error| {
+            let Some(fallback) = nano_fallback(language, supports_parakeet(), model_available)
+                .filter(|m| is_parakeet_model(m))
+            else {
+                return Err(error);
+            };
+            tracing::warn!(%error, fallback, "Cohere Nano failed to preload");
+            keep_parakeet_loaded();
+            preload_parakeet(&model_path(fallback).to_string_lossy())
+        })
+    } else if is_parakeet_model(resolved) {
+        keep_parakeet_loaded();
+        preload_parakeet(&model_path(resolved).to_string_lossy())
+    } else {
+        return;
+    };
+    match result {
+        Ok(()) => tracing::info!(
+            ms = started.elapsed().as_millis() as u64,
+            "Local transcription model ready for the meeting"
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "could not load transcription model before the meeting")
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn preload_parakeet(model_dir: &str) -> Result<(), String> {
+    cached_parakeet(model_dir).map(|_| ())
+}
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+fn preload_parakeet(_model_dir: &str) -> Result<(), String> {
+    Ok(())
+}
+
+pub(crate) fn release_live_models() {
+    {
+        let _guard = lock_transcription_worker_slot();
+        release_whisper_context_after_transcription();
+        release_parakeet_now();
+        nano::release();
+    }
+    return_freed_memory();
+}
+
+/// Meeting engines running now: the last one to drain lets the live model go
+/// before its after-Stop speaker pass starts.
+static LIVE_MEETINGS: AtomicUsize = AtomicUsize::new(0);
+
+/// One running meeting engine, counted until it drains or goes away.
+pub(crate) struct LiveMeeting {
+    counted: bool,
+}
+
+impl LiveMeeting {
+    pub(crate) fn start() -> Self {
+        LIVE_MEETINGS.fetch_add(1, Ordering::AcqRel);
+        Self { counted: true }
+    }
+
+    /// This meeting no longer needs the live model; true when it was the
+    /// last one running.
+    pub(crate) fn finish(&mut self) -> bool {
+        std::mem::replace(&mut self.counted, false)
+            && LIVE_MEETINGS.fetch_sub(1, Ordering::AcqRel) == 1
+    }
+}
+
+impl Drop for LiveMeeting {
+    fn drop(&mut self) {
+        if self.counted {
+            LIVE_MEETINGS.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// `release_live_models` without waiting: nothing happens while another
+/// transcription holds the slot (the release after the drain still runs).
+pub(crate) fn release_live_models_if_idle() -> bool {
+    let guard = match TRANSCRIPTION_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    release_whisper_context_after_transcription();
+    release_parakeet_now();
+    nano::release();
+    drop(guard);
+    return_freed_memory();
+    true
+}
+
+/// Hands memory the allocator still holds after a model is dropped back to
+/// the system. On Linux glibc keeps freed memory in its per-thread arenas (a
+/// few hundred MB once the meeting models are gone) until it is trimmed.
+pub(crate) fn return_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only walks the allocator's own free lists.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+// A live meeting transcribes a segment every few seconds; scheduling the idle
+// release per call parked one sleeping thread per segment for a minute. The
+// meeting instead cancels any pending release while it runs and schedules a
+// single one from `release_live_models` when it ends.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn keep_parakeet_loaded() {
+    PARAKEET_LAST_USE.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+fn keep_parakeet_loaded() {}
 
 /// The first pass's captions, shown at once, and what refines them.
 pub struct Transcript {
@@ -2399,16 +3058,6 @@ struct SourceToEditedMapping {
     timescale: f64,
 }
 
-impl SourceToEditedMapping {
-    fn edited_end(&self) -> f64 {
-        self.edited_start + (self.source_end - self.source_start) / self.timescale
-    }
-
-    fn source_time(&self, edited_time: f64) -> f64 {
-        self.source_start + (edited_time - self.edited_start) * self.timescale
-    }
-}
-
 /// `buildSourceToEditedMappings` (`captions.ts:98-128`), with the recording
 /// offsets built from `editorInstance.recordings.segments[].display.duration`
 /// -- here the pre-flight's `clip_display_durations`.
@@ -2465,29 +3114,88 @@ fn held_time_before(holds: &[(f64, f64)], time: f64) -> f64 {
 /// preference -- the mode the caption override panel uses. The `"incoming"`
 /// arm serves only the legacy non-source-timed inversion, which this build
 /// never produces.
+///
+/// `recording_clip` is the clip a caption is tied to
+/// (`CaptionSegment::recording_clip`): where its clip overlaps another, as in
+/// a crossfade, the time maps through that clip, the only one it shows in.
+/// A clip trimmed past its media end (a held tail) counts toward
+/// `source_range` only up to that end: past it the source clock is the next
+/// clip's, as in caption projection.
+/// Returns the source time and the recording clip it was mapped through.
 pub fn map_edited_time_to_source(
     edited_time: f64,
     timeline: &TimelineConfiguration,
     recording_durations: &[f64],
     source_range: Option<(f64, f64)>,
-) -> Option<f64> {
+    recording_clip: Option<u32>,
+) -> Option<(f64, u32)> {
+    map_edited_time_to_piece(
+        edited_time,
+        timeline,
+        recording_durations,
+        source_range,
+        recording_clip,
+    )
+    .map(|(time, piece)| (time, timeline.segments[piece].recording_clip))
+}
+
+/// Where recording clip `clip`'s media ends on the shared source clock, when
+/// another clip follows it there (past it the clock is that clip's).
+fn media_end_before_next_clip(clip: u32, recording_durations: &[f64]) -> Option<f64> {
+    let clip = clip as usize;
+    (clip + 1 < recording_durations.len()).then(|| recording_durations[..=clip].iter().sum::<f64>())
+}
+
+/// [`map_edited_time_to_source`], returning the index of the timeline
+/// segment the time was mapped through instead of its recording clip.
+fn map_edited_time_to_piece(
+    edited_time: f64,
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+    source_range: Option<(f64, f64)>,
+    recording_clip: Option<u32>,
+) -> Option<(f64, usize)> {
     let edited_time = edited_time - held_time_before(&timeline.hold_windows(), edited_time);
-    let mut fallback = None;
-    for mapping in build_source_to_edited_mappings(timeline, recording_durations) {
-        if edited_time >= mapping.edited_start && edited_time <= mapping.edited_end() {
-            let source_time = mapping.source_time(edited_time);
-            if let Some((range_start, range_end)) = source_range
-                && range_start < mapping.source_end
-                && range_end > mapping.source_start
-            {
-                return Some(source_time);
-            }
-            if fallback.is_none() {
-                fallback = Some(source_time);
+    let media_end = |clip: u32| media_end_before_next_clip(clip, recording_durations);
+    // Best first: a piece of the tied clip overlapping `source_range`, any
+    // piece of the tied clip (a clip can be cut into pieces that overlap in
+    // a crossfade), any piece overlapping `source_range`, then any piece.
+    let mut best: Option<(u8, (f64, usize))> = None;
+    for (piece, (mapping, segment)) in
+        build_source_to_edited_mappings(timeline, recording_durations)
+            .into_iter()
+            .zip(&timeline.segments)
+            .enumerate()
+    {
+        let edited_end =
+            mapping.edited_start + (mapping.source_end - mapping.source_start) / mapping.timescale;
+        if edited_time >= mapping.edited_start && edited_time <= edited_end {
+            let hit = (
+                mapping.source_start + (edited_time - mapping.edited_start) * mapping.timescale,
+                piece,
+            );
+            let tied = recording_clip == Some(segment.recording_clip);
+            // A tied caption lives in its clip's held tail; any other reaches
+            // a clip only up to its media end.
+            let reach_end = match media_end(segment.recording_clip) {
+                Some(end) if !tied => mapping.source_end.min(end),
+                _ => mapping.source_end,
+            };
+            let overlaps = source_range.is_some_and(|(range_start, range_end)| {
+                range_start < reach_end && range_end > mapping.source_start
+            });
+            let rank = match (tied, overlaps) {
+                (true, true) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (false, false) => 3,
+            };
+            if best.is_none_or(|(best_rank, _)| rank < best_rank) {
+                best = Some((rank, hit));
             }
         }
     }
-    fallback
+    best.map(|(_, hit)| hit)
 }
 
 /// `syncCaptionWordsWithText` (`captions.ts:593-632`): keep word timings when
@@ -2534,16 +3242,174 @@ pub fn sync_caption_words_with_text(
         .collect()
 }
 
+/// `effective_to_output` / `effective_to_output_end` in caption projection:
+/// where gapless time `effective` lands in output time once fullscreen text
+/// holds are put back, as a range's start (`at_end` false) or its end.
+fn effective_to_output(holds: &[(f64, f64)], effective: f64, at_end: bool) -> f64 {
+    let mut output = effective;
+    for (start, end) in holds {
+        if output > *start || (!at_end && output == *start) {
+            output += end - start;
+        } else {
+            break;
+        }
+    }
+    output
+}
+
+/// Shortest output length, in seconds, a tied caption is clamped to; less
+/// and the edit leaves its timing where it was.
+pub const MIN_TIED_CAPTION_SECS: f64 = 1e-3;
+
+fn f32_at_or_after(time: f64) -> f32 {
+    let rounded = time as f32;
+    if f64::from(rounded) < time {
+        rounded.next_up()
+    } else {
+        rounded
+    }
+}
+
+fn f32_at_or_before(time: f64) -> f32 {
+    let rounded = time as f32;
+    if f64::from(rounded) > time {
+        rounded.next_down()
+    } else {
+        rounded
+    }
+}
+
+fn caption_piece(
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+    caption: &CaptionSegment,
+    item_id: &str,
+) -> Option<((f64, f64), usize)> {
+    let clip = caption.recording_clip;
+    let nth = item_id
+        .rsplit_once("::edl")
+        .and_then(|(_, index)| index.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+    let (piece, mapping) = mappings
+        .iter()
+        .enumerate()
+        .filter(|(piece, mapping)| {
+            let overlaps = |start: f64, end: f64| {
+                start.max(mapping.source_start) < end.min(mapping.source_end)
+            };
+            clip.is_none_or(|clip| timeline.segments[*piece].recording_clip == clip)
+                && if caption.words.is_empty() {
+                    overlaps(f64::from(caption.start), f64::from(caption.end))
+                } else {
+                    caption.words.iter().any(|word| {
+                        let end = word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
+                        overlaps(f64::from(word.start), f64::from(end))
+                    })
+                }
+        })
+        .nth(nth)?;
+    let holds = timeline.hold_windows();
+    let edited_end =
+        mapping.edited_start + (mapping.source_end - mapping.source_start) / mapping.timescale;
+    Some((
+        (
+            effective_to_output(&holds, mapping.edited_start, false),
+            effective_to_output(&holds, edited_end, true),
+        ),
+        piece,
+    ))
+}
+
+/// The output range caption track item `index` may be dragged within: the
+/// piece of its clip it is drawn through, when its caption is tied to a clip.
+/// `None` for an untied caption, which may go anywhere.
+pub fn tied_caption_window(
+    project: &ProjectConfiguration,
+    index: usize,
+    recording_durations: &[f64],
+) -> Option<(f64, f64)> {
+    let timeline = project.timeline.as_ref()?;
+    let item = timeline.caption_segments.get(index)?;
+    let source_id = source_caption_id(&item.id);
+    let caption = project
+        .captions
+        .as_ref()?
+        .segments
+        .iter()
+        .find(|segment| segment.id == source_id)?;
+    caption.recording_clip?;
+    caption_piece(timeline, recording_durations, caption, &item.id).map(|(window, _)| window)
+}
+
+fn replace_piece_text(source: &mut CaptionSegment, mapping: &SourceToEditedMapping, text: &str) {
+    let first = f32_at_or_after(mapping.source_start);
+    let last = f32_at_or_before(mapping.source_end);
+    let mut visible = Vec::new();
+    let mut indices = Vec::new();
+    for (index, word) in source.words.iter().enumerate() {
+        let start = first.max(word.start);
+        let end = last
+            .min(word.end)
+            .min(word.start + MAX_CAPTION_WORD_DURATION);
+        if start < end {
+            indices.push(index);
+            visible.push(CaptionWord {
+                text: word.text.clone(),
+                start,
+                end,
+            });
+        }
+    }
+    let Some(&first_index) = indices.first() else {
+        return;
+    };
+    let start = visible
+        .iter()
+        .map(|word| word.start)
+        .fold(f32::INFINITY, f32::min);
+    let end = visible
+        .iter()
+        .map(|word| word.end)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let replacements =
+        sync_caption_words_with_text(text, &visible, f64::from(start), f64::from(end));
+    let same_count = replacements.len() == indices.len();
+    for (position, index) in indices.into_iter().enumerate().rev() {
+        let word = &source.words[index];
+        if same_count && replacements[position].text == word.text {
+            continue;
+        }
+        let mut pieces = Vec::new();
+        if f64::from(word.start) < mapping.source_start {
+            pieces.push(CaptionWord {
+                end: f32_at_or_before(mapping.source_start),
+                ..word.clone()
+            });
+        }
+        if same_count {
+            pieces.push(replacements[position].clone());
+        } else if index == first_index {
+            pieces.extend_from_slice(&replacements);
+        }
+        let end = word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
+        if f64::from(end) > mapping.source_end {
+            pieces.push(CaptionWord {
+                start: f32_at_or_after(mapping.source_end),
+                end,
+                ..word.clone()
+            });
+        }
+        source.words.splice(index..=index, pieces);
+    }
+    source.text = caption_text_from_words(&source.words);
+}
+
 /// `updateSelectedCaption`'s source write-through (`CaptionsTab.tsx:257-315`):
 /// after a track segment's start/end/text was edited in output time, route
 /// the timing and content back onto the source-time caption master so the
-/// edit survives future clip changes. Only the words this piece shows are
-/// rewritten, so a cut that splits the caption leaves its other pieces alone.
-/// A moved or resized piece retimes its words within its own clip, stopping
-/// at the clip's edges and at the longest word projection keeps; a word
-/// shared with another piece keeps its part outside this clip. Style
-/// overrides stay on the track and are carried across by source id when
-/// re-derived.
+/// edit survives future clip changes. Style overrides stay on the track and
+/// are carried across by source id when re-derived.
 pub fn write_caption_edit_to_source(
     project: &mut ProjectConfiguration,
     index: usize,
@@ -2556,6 +3422,7 @@ pub fn write_caption_edit_to_source(
         return;
     };
     let track_id = track_segment.id.clone();
+    let source_id = source_caption_id(&track_id).to_string();
     let (track_start, track_end, track_text) = (
         track_segment.start,
         track_segment.end,
@@ -2572,168 +3439,96 @@ pub fn write_caption_edit_to_source(
     let Some(source) = captions
         .segments
         .iter_mut()
-        .find(|segment| segment.id == source_caption_id(&track_id))
+        .find(|segment| segment.id == source_id)
     else {
         return;
     };
 
-    let Some(piece) = cap_project::caption_piece(source, &track_id, timeline, recording_durations)
-    else {
+    let split_transcript = !source.words.is_empty() && track_id != source_id;
+    if split_transcript && track_text != caption_text_from_words(&track_segment.words) {
+        if let Some((_, piece)) = caption_piece(timeline, recording_durations, source, &track_id) {
+            let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+            replace_piece_text(source, &mappings[piece], &track_text);
+        }
         return;
-    };
-    let manual = is_manual_caption(source);
-    let clip = piece.clip.and_then(|clip| {
-        build_source_to_edited_mappings(timeline, recording_durations)
-            .into_iter()
-            .nth(clip)
-    });
-    let (clip_start, clip_end) = clip
-        .as_ref()
-        .map_or((f64::NEG_INFINITY, f64::INFINITY), |clip| {
-            (clip.source_start, clip.source_end)
-        });
-    let in_clip = |time: f32| f64::from(time).clamp(clip_start, clip_end);
-    let original: Vec<CaptionWord> = piece
-        .source_words
-        .iter()
-        .map(|&index| {
-            let word = &source.words[index];
-            CaptionWord {
-                text: word.text.clone(),
-                start: word.start,
-                end: word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
-            }
-        })
-        .collect();
-    let mut words: Vec<CaptionWord> = original
-        .iter()
-        .map(|word| CaptionWord {
-            text: word.text.clone(),
-            start: in_clip(word.start) as f32,
-            end: in_clip(word.end) as f32,
-        })
-        .collect();
-    let (shown_start, shown_end) = if words.is_empty() {
-        (in_clip(source.start), in_clip(source.end))
-    } else {
-        words
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(start, end), word| {
-                (
-                    start.min(f64::from(word.start)),
-                    end.max(f64::from(word.end)),
-                )
-            })
-    };
+    }
 
-    let (mut start, mut end) = (shown_start, shown_end);
-    if let Some(clip) = &clip {
-        let holds = timeline.hold_windows();
-        let effective = |time: f64| time - held_time_before(&holds, time);
-        let (first, last) = (clip.edited_start, clip.edited_end());
-        let (start_moved, end_moved) = (track_start != piece.start, track_end != piece.end);
-        let (mut edited_start, mut edited_end) = (effective(track_start), effective(track_end));
-        if start_moved && end_moved {
-            let overflow = (first - edited_start).max(0.) + (last - edited_end).min(0.);
-            edited_start += overflow;
-            edited_end += overflow;
-        }
-        if start_moved {
-            start = clip.source_time(edited_start.clamp(first, last));
-        }
-        if end_moved {
-            end = clip.source_time(edited_end.clamp(first, last));
-        }
-        let longest_word = words
-            .iter()
-            .map(|word| f64::from(word.end - word.start))
-            .fold(0., f64::max);
-        if longest_word > 0. {
-            let longest_span =
-                (shown_end - shown_start) * f64::from(MAX_CAPTION_WORD_DURATION) / longest_word;
-            if end - start > longest_span {
-                if end_moved {
-                    end = start + longest_span;
-                } else {
-                    start = end - longest_span;
-                }
+    if source.recording_clip.is_some() {
+        // A tied caption stays on the piece of its clip this item is drawn
+        // through and keeps its tie, so neither it nor its words ever show
+        // over another clip. The editor stops a drag at the piece's edges;
+        // anything past them is clamped.
+        if let Some(((window_start, window_end), piece)) =
+            caption_piece(timeline, recording_durations, source, &track_id)
+        {
+            let (start, end) = (
+                track_start.clamp(window_start, window_end),
+                track_end.clamp(window_start, window_end),
+            );
+            let holds = timeline.hold_windows();
+            let mapping = &build_source_to_edited_mappings(timeline, recording_durations)[piece];
+            let to_source = |time: f64| {
+                let effective = time - held_time_before(&holds, time);
+                mapping.source_start + (effective - mapping.edited_start) * mapping.timescale
+            };
+            // Rounded to f32 inward, so it never crosses the piece's edge
+            // and peeks out over the piece beyond.
+            let (start, end) = (
+                f32_at_or_after(to_source(start)),
+                f32_at_or_before(to_source(end)),
+            );
+            // Clamped to nothing (dragged wholly past its piece), it stays.
+            if f64::from(end - start) / mapping.timescale > MIN_TIED_CAPTION_SECS {
+                (source.start, source.end) = (start, end);
             }
-        }
-        if end <= start {
-            (start, end) = (shown_start, shown_end);
-        }
-    }
-    if (start, end) != (shown_start, shown_end) && shown_end > shown_start {
-        let scale = (end - start) / (shown_end - shown_start);
-        let retime = |time: f32| (start + (f64::from(time) - shown_start) * scale) as f32;
-        for word in &mut words {
-            word.start = retime(word.start);
-            word.end = retime(word.end);
-        }
-    }
-    let words = if manual {
-        Vec::new()
-    } else {
-        sync_caption_words_with_text(&track_text, &words, start, end)
-    };
-    let starts_caption = piece.source_words.first().is_none_or(|&index| index == 0);
-    let ends_caption = piece
-        .source_words
-        .last()
-        .is_none_or(|&index| index + 1 == source.words.len());
-    if words.len() == piece.source_words.len() {
-        for ((&index, mut word), original) in piece.source_words.iter().zip(words).zip(&original) {
-            if f64::from(original.start) < clip_start {
-                word.start = original.start;
-                word.end = word.end.min(original.start + MAX_CAPTION_WORD_DURATION);
-            }
-            if f64::from(original.end) > clip_end {
-                word.end = original.end;
-                word.start = word.start.max(original.end - MAX_CAPTION_WORD_DURATION);
-            }
-            source.words[index] = word;
         }
     } else {
-        let insert_at = piece.source_words.first().copied().unwrap_or(0);
-        for (&index, original) in piece.source_words.iter().zip(&original).rev() {
-            let mut outside = Vec::new();
-            if f64::from(original.start) < clip_start {
-                let end = clip_start as f32;
-                outside.push(CaptionWord {
-                    end: if f64::from(end) > clip_start {
-                        end.next_down()
-                    } else {
-                        end
-                    },
-                    ..original.clone()
-                });
+        let source_range = Some((f64::from(source.start), f64::from(source.end)));
+        let map = |time| {
+            map_edited_time_to_piece(time, timeline, recording_durations, source_range, None)
+        };
+        let (start, end) = (map(track_start), map(track_end));
+        let clip_of = |piece: usize| timeline.segments[piece].recording_clip;
+        // Moved across clips so its end maps onto an earlier source clock
+        // (out of a held tail, or onto a clip placed before this one), it
+        // would be saved reversed; it ends where its start's piece does.
+        let end = match (start, end) {
+            (Some((start, start_piece)), Some((end, end_piece)))
+                if clip_of(start_piece) != clip_of(end_piece) && end <= start =>
+            {
+                build_source_to_edited_mappings(timeline, recording_durations)
+                    .get(start_piece)
+                    .map(|mapping| (mapping.source_end, start_piece))
             }
-            if f64::from(original.end) > clip_end {
-                let start = clip_end as f32;
-                outside.push(CaptionWord {
-                    start: if f64::from(start) < clip_end {
-                        start.next_up()
-                    } else {
-                        start
-                    },
-                    ..original.clone()
-                });
-            }
-            source.words.splice(index..=index, outside);
+            _ => end,
+        };
+        if let Some((start, _)) = start {
+            source.start = start as f32;
         }
-        source.words.splice(insert_at..insert_at, words);
+        if let Some((end, piece)) = end {
+            source.end = end as f32;
+            // Over a clip's held tail (past its media end) the source clock
+            // already belongs to the next clip, so the caption is tied to the
+            // clip its end was mapped through.
+            source.recording_clip = cap_project::held_tail_clip(
+                clip_of(piece),
+                f64::from(source.end),
+                recording_durations,
+            );
+        }
     }
-    if starts_caption {
-        source.start = start as f32;
+    if split_transcript {
+        return;
     }
-    if ends_caption {
-        source.end = end as f32;
+    source.text = track_text;
+    if !is_manual_caption(source) {
+        source.words = sync_caption_words_with_text(
+            &source.text,
+            &source.words,
+            f64::from(source.start),
+            f64::from(source.end),
+        );
     }
-    source.text = if manual {
-        track_text
-    } else {
-        caption_text_from_words(&source.words)
-    };
 }
 
 /// A caption typed in by hand rather than transcribed: no word timings, and
@@ -2832,10 +3627,15 @@ pub fn caption_generation_error_message(message: &str) -> String {
     if message.contains("Model file not found") {
         return tr::transcription::error::model_missing().to_string();
     }
-    if message.contains("Failed to load Whisper model") {
+    if message.contains("Failed to load Whisper model")
+        || message.contains("Failed to load Cohere Nano")
+    {
         return tr::transcription::error::model_load().to_string();
     }
-    if message.contains(PARAKEET_UNSUPPORTED_LANGUAGE) {
+    if message.contains(PARAKEET_UNSUPPORTED_LANGUAGE)
+        || message.contains(NANO_UNSUPPORTED_LANGUAGE)
+        || message.contains(cap_nano_metal::UNSUPPORTED_TIMING_LANGUAGE)
+    {
         return tr::transcription::error::unsupported_language().to_string();
     }
     if message.contains("Parakeet transcription is not available on Intel macOS") {
@@ -2849,6 +3649,8 @@ mod download_tests;
 #[cfg(test)]
 mod eval;
 #[cfg(test)]
+mod fetch_tests;
+#[cfg(test)]
 mod fixture_tests;
 #[cfg(test)]
 mod verify_tests;
@@ -2856,6 +3658,323 @@ mod verify_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn heard_word(text: &str, start: f32, end: f32) -> CaptionWord {
+        CaptionWord {
+            text: text.into(),
+            start,
+            end,
+        }
+    }
+
+    /// Measurement, not a check: `Y_EVAL_LIST` names 16 kHz mono wavs; each is
+    /// transcribed in 30 s pieces with the meeting path's Parakeet call, then
+    /// spelled with Cap's built-in entry and with `Y_EVAL_DICT` (one entry
+    /// per line, `spelling|form|form`). Every change and the corrector's time
+    /// per line go to `Y_EVAL_OUT` as JSON lines.
+    #[test]
+    #[ignore]
+    fn dictionary_changes_on_eval_audio() {
+        use cap_meetings::dictionary::{Corrector, Entry, builtins};
+        use std::io::Write;
+        let list = std::env::var("Y_EVAL_LIST").expect("Y_EVAL_LIST");
+        let out = std::env::var("Y_EVAL_OUT").expect("Y_EVAL_OUT");
+        let entries: Vec<Entry> = std::fs::read_to_string(std::env::var("Y_EVAL_DICT").unwrap())
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let mut parts = l.split('|');
+                let spelling = parts.next().unwrap().trim();
+                let forms: Vec<&str> = parts.map(str::trim).collect();
+                Entry::new(spelling).with_sounds_like(&forms)
+            })
+            .collect();
+        let dictionaries = [
+            ("empty", Corrector::new(&[])),
+            ("builtin", Corrector::new(&builtins())),
+            ("realistic", Corrector::new(&entries)),
+        ];
+        let mut out = std::fs::File::create(out).unwrap();
+        for path in std::fs::read_to_string(list)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.is_empty())
+        {
+            let samples = read_wav_16k_mono(Path::new(path)).unwrap();
+            let mut words_total = 0usize;
+            let mut lines = 0usize;
+            let mut spent = [std::time::Duration::ZERO; 3];
+            for piece in samples.chunks(16_000 * 30) {
+                let words = transcribe_samples_blocking("best", "en", piece, &[]).unwrap();
+                let words: Vec<String> = words
+                    .iter()
+                    .map(|w| w.text.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                words_total += words.len();
+                lines += 1;
+                for (k, (name, corrector)) in dictionaries.iter().enumerate() {
+                    let mut fixed = words.clone();
+                    let started = std::time::Instant::now();
+                    corrector.apply_strings(&mut fixed);
+                    spent[k] += started.elapsed();
+                    if fixed != words {
+                        for fix in corrector.fixes(&words) {
+                            let before = words[fix.start..fix.start + fix.len].join(" ");
+                            let context = words[fix.start.saturating_sub(4)
+                                ..(fix.start + fix.len + 4).min(words.len())]
+                                .join(" ");
+                            writeln!(
+                                out,
+                                "{}",
+                                serde_json::json!({"file": path, "dict": name, "before": before, "after": fix.words.join(" "), "context": context})
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
+            }
+            writeln!(
+                out,
+                "{}",
+                serde_json::json!({
+                    "file": path, "words": words_total, "pieces": lines,
+                    "us_per_piece": spent.iter().map(|d| d.as_micros() as f64 / lines.max(1) as f64).collect::<Vec<_>>(),
+                })
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn caption_words_follow_the_dictionary_and_keep_their_times() {
+        let corrector =
+            cap_meetings::dictionary::Corrector::new(&cap_meetings::dictionary::builtins());
+        let heard = vec![
+            heard_word("Kap", 0.123, 0.456),
+            heard_word("records", 0.5, 0.9),
+            heard_word("my", 1.0, 1.1),
+            heard_word("cap.", 1.2, 1.4),
+        ];
+        let flat = |words: &[CaptionWord]| -> Vec<(String, u32, u32)> {
+            words
+                .iter()
+                .map(|w| (w.text.clone(), w.start.to_bits(), w.end.to_bits()))
+                .collect()
+        };
+        let mut groups = vec![heard.clone()];
+        spell_caption_groups(&corrector, &mut groups);
+        let mut expected = flat(&heard);
+        expected[0].0 = "Cap".into();
+        assert_eq!(flat(&groups[0]), expected);
+
+        let mut untouched = vec![heard.clone()];
+        spell_caption_groups(
+            &cap_meetings::dictionary::Corrector::new(&[]),
+            &mut untouched,
+        );
+        assert_eq!(flat(&untouched[0]), flat(&heard));
+    }
+
+    #[test]
+    fn studio_captions_use_only_words_the_user_added() {
+        use cap_meetings::dictionary::{Corrector, Entry};
+        use cap_meetings::settings::MeetingSettings;
+
+        let heard = vec![
+            heard_word("Kapp", 0.1, 0.4),
+            heard_word("and", 0.5, 0.6),
+            heard_word("Capp", 0.7, 1.0),
+            heard_word("tried", 1.1, 1.3),
+            heard_word("Kap", 1.4, 1.6),
+            heard_word("on", 1.7, 1.8),
+            heard_word("Cubernetes.", 1.9, 2.4),
+        ];
+        let spelled = |corrector: &Corrector| -> Vec<String> {
+            let mut groups = vec![heard.clone()];
+            spell_caption_groups(corrector, &mut groups);
+            groups[0].iter().map(|w| w.text.clone()).collect()
+        };
+        let as_heard: Vec<String> = heard.iter().map(|w| w.text.clone()).collect();
+
+        // Notes transcripts keep Cap's own entry.
+        let notes = spelled(&Corrector::new(
+            MeetingSettings::default().transcription.entries(),
+        ));
+        assert_eq!(&notes[..5], ["Cap", "and", "Cap", "tried", "Cap"]);
+
+        // Studio captions: no meetings settings at all, then a saved
+        // dictionary holding only Cap's own entries, change nothing.
+        let dir = tempfile::tempdir().unwrap();
+        let _store = CaptionStore::at(dir.path().join("store"));
+        assert_eq!(spelled(&caption_corrector_in(dir.path())), as_heard);
+        let settings_file = dir.path().join(crate::meetings::persist::SETTINGS_FILE);
+        std::fs::write(
+            &settings_file,
+            serde_json::to_string(&MeetingSettings::default()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(spelled(&caption_corrector_in(dir.path())), as_heard);
+
+        // A word the user added still spells captions; Cap's forms stay out.
+        let mut settings = MeetingSettings::default();
+        let mut entries = settings.transcription.entries().to_vec();
+        entries.push(Entry::new("Kubernetes"));
+        settings.transcription.dictionary = Some(entries);
+        std::fs::write(&settings_file, serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            spelled(&caption_corrector_in(dir.path())),
+            ["Kapp", "and", "Capp", "tried", "Kap", "on", "Kubernetes."]
+        );
+    }
+
+    /// Points this thread's settings store at `path` until dropped, so a
+    /// test never reads caption words another test saved.
+    struct CaptionStore;
+
+    impl CaptionStore {
+        fn at(path: PathBuf) -> Self {
+            store::set_test_tauri_store_path(Some(path));
+            Self
+        }
+    }
+
+    impl Drop for CaptionStore {
+        fn drop(&mut self) {
+            store::set_test_tauri_store_path(None);
+        }
+    }
+
+    #[test]
+    fn caption_words_saved_before_the_dictionary_spell_captions() {
+        let heard = vec![
+            heard_word("Welcome", 0.1, 0.4),
+            heard_word("to", 0.5, 0.6),
+            heard_word("Peacewise", 0.7, 1.2),
+            heard_word("and", 1.3, 1.4),
+            heard_word("Cubernetes.", 1.5, 2.0),
+        ];
+        let spelled = |dir: &Path| -> Vec<String> {
+            let mut groups = vec![heard.clone()];
+            spell_caption_groups(&caption_corrector_in(dir), &mut groups);
+            groups[0].iter().map(|w| w.text.clone()).collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let _store = CaptionStore::at(dir.path().join("store"));
+
+        // Cap's example list was never anyone's choice.
+        std::fs::write(
+            dir.path().join("store"),
+            r#"{ "general_settings": { "transcriptionHints": ["Cap", "TypeScript", "My Brand Name", "mywebsite.com"] } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            spelled(dir.path()),
+            ["Welcome", "to", "Peacewise", "and", "Cubernetes."]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        store::set_test_tauri_store_path(Some(dir.path().join("store")));
+        std::fs::write(
+            dir.path().join("store"),
+            r#"{ "general_settings": { "transcriptionHints": ["PeaceWise", "Kubernetes"] } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            spelled(dir.path()),
+            ["Welcome", "to", "PeaceWise", "and", "Kubernetes."]
+        );
+
+        // Once the dictionary is saved it is the only list, as the
+        // Dictionary page shows it.
+        let mut settings = cap_meetings::settings::MeetingSettings::default();
+        let mut entries = settings.transcription.entries().to_vec();
+        entries.push(cap_meetings::dictionary::Entry::new("Kubernetes"));
+        settings.transcription.dictionary = Some(entries);
+        std::fs::write(
+            dir.path().join(crate::meetings::persist::SETTINGS_FILE),
+            serde_json::to_string(&settings).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            spelled(dir.path()),
+            ["Welcome", "to", "Peacewise", "and", "Kubernetes."]
+        );
+    }
+
+    fn dylib(commands: &[(u32, Vec<u32>)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for word in [
+            0xfeed_facf,
+            0x0100_000c,
+            0,
+            6,
+            commands.len() as u32,
+            0,
+            0,
+            0,
+        ] {
+            bytes.extend_from_slice(&u32::to_le_bytes(word));
+        }
+        for (cmd, body) in commands {
+            bytes.extend_from_slice(&cmd.to_le_bytes());
+            bytes.extend_from_slice(&((8 + 4 * body.len()) as u32).to_le_bytes());
+            for word in body {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_onnx_runtime_dylib_names_the_macos_it_needs() {
+        // LC_UUID first, then LC_BUILD_VERSION: platform macOS, minos 14.0, sdk 26.2.
+        let ort_1_30 = dylib(&[
+            (0x1b, vec![0; 4]),
+            (0x32, vec![1, 0x000e_0000, 0x001a_0200, 0]),
+        ]);
+        assert_eq!(macos_needed_by_dylib(&ort_1_30), Ok(Some((14, 0, 0))));
+        let older = dylib(&[(0x24, vec![0x000a_0f00, 0x000e_0000])]);
+        assert_eq!(macos_needed_by_dylib(&older), Ok(Some((10, 15, 0))));
+        assert_eq!(
+            macos_needed_by_dylib(&dylib(&[(0x1b, vec![0; 4])])),
+            Ok(None)
+        );
+        assert_eq!(
+            macos_needed_by_dylib(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]),
+            Ok(None)
+        );
+        assert_eq!(macos_needed_by_dylib(b""), Err(()));
+        assert_eq!(macos_needed_by_dylib(b"not a library at all"), Err(()));
+    }
+
+    #[test]
+    fn macos_versions_compare_as_numbers() {
+        assert_eq!(parse_macos_version("13.6.1"), Some((13, 6, 1)));
+        assert_eq!(parse_macos_version("14.0"), Some((14, 0, 0)));
+        assert_eq!(parse_macos_version("26"), Some((26, 0, 0)));
+        assert_eq!(parse_macos_version("x"), None);
+        assert!(parse_macos_version("13.6.1") < Some((14, 0, 0)));
+        assert!(parse_macos_version("14.2") >= Some((14, 0, 0)));
+        assert!(parse_macos_version("26.1") >= Some((14, 0, 0)));
+    }
+
+    #[test]
+    fn nano_falls_back_only_to_installed_models_that_can_write_the_language() {
+        assert_eq!(nano_fallback("en", true, |_| true), Some("best"));
+        assert_eq!(nano_fallback("uk", true, |m| m != "best"), Some("best-max"));
+        assert_eq!(nano_fallback("en", false, |_| true), Some("medium"));
+        assert_eq!(nano_fallback("ko", true, |m| m != "medium"), Some("small"));
+        assert_eq!(nano_fallback("ja", true, is_parakeet_model), None);
+        assert_eq!(nano_fallback("auto", false, is_parakeet_model), None);
+        assert_eq!(nano_fallback("auto", true, |_| false), None);
+        assert_eq!(
+            transcription_model(NANO_MODEL, "zh", |m| m == "small"),
+            Ok("small")
+        );
+        assert!(!model_supports_language("unknown", "auto"));
+    }
 
     #[test]
     fn parakeet_keeps_the_languages_it_can_write() {
@@ -2884,7 +4003,10 @@ mod tests {
                 Ok("small")
             );
             let error = transcription_model("best", language, |_| false).unwrap_err();
-            assert!(caption_generation_error_message(&error).contains("Small or Medium"));
+            assert_eq!(
+                caption_generation_error_message(&error),
+                tr::transcription::error::unsupported_language()
+            );
         }
         assert_eq!(transcription_model("small", "zh", |_| false), Ok("small"));
     }
@@ -2979,6 +4101,7 @@ mod tests {
             end,
             text: caption_text_from_words(&words),
             words,
+            recording_clip: None,
         }
     }
 
@@ -3017,65 +4140,6 @@ mod tests {
         assert!(sync_caption_words_with_text(" \n\t", &existing.words, 1.0, 4.0).is_empty());
     }
 
-    #[test]
-    fn caption_text_edits_survive_source_write_and_reload() {
-        for text in ["hello new world", "hello"] {
-            let mut project = ProjectConfiguration {
-                timeline: Some(timeline(serde_json::json!({
-                    "segments": [
-                        { "recordingSegment": 1, "timescale": 2.0, "start": 1.0, "end": 6.0 }
-                    ],
-                    "zoomSegments": [],
-                    "textSegments": [
-                        { "start": 0.5, "end": 1.5, "layout": "fullscreen" }
-                    ]
-                }))),
-                captions: Some(CaptionsData {
-                    segments: vec![caption(
-                        "caption",
-                        11.0,
-                        13.0,
-                        &[("hello", 11.0, 11.5), ("world", 11.5, 13.0)],
-                    )],
-                    source_timed: true,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            let durations = [10.0, 10.0];
-            cap_project::synchronize_captions(&mut project, &durations);
-            project.timeline.as_mut().unwrap().caption_segments[0].text = text.into();
-
-            write_caption_edit_to_source(&mut project, 0, &durations);
-            cap_project::synchronize_captions(&mut project, &durations);
-            let dir = tempfile::tempdir().unwrap();
-            project.write(dir.path()).unwrap();
-            let mut loaded = ProjectConfiguration::load(dir.path()).unwrap();
-            cap_project::synchronize_captions(&mut loaded, &durations);
-
-            let source = &loaded.captions.as_ref().unwrap().segments[0];
-            assert_eq!(source.text, text);
-            assert_eq!(source.words.first().unwrap().start, 11.0);
-            assert_eq!(source.words.last().unwrap().end, 13.0);
-            assert!(
-                source
-                    .words
-                    .windows(2)
-                    .all(|pair| pair[0].end <= pair[1].start)
-            );
-            let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
-            assert_eq!(track.text, text);
-            assert_eq!((track.start, track.end), (0.0, 2.0));
-            assert_eq!(track.words.len(), text.split_whitespace().count());
-            assert!(
-                track
-                    .words
-                    .windows(2)
-                    .all(|pair| pair[0].end <= pair[1].start)
-            );
-        }
-    }
-
     type ShownPiece = (String, f64, f64, Vec<(f32, f32)>);
 
     fn shown_pieces(project: &ProjectConfiguration) -> Vec<ShownPiece> {
@@ -3100,14 +4164,12 @@ mod tests {
         project: &mut ProjectConfiguration,
         index: usize,
         edit: impl FnOnce(&mut CaptionTrackSegment),
-    ) -> (f64, f64) {
+    ) {
         let durations = [10.0];
         let piece = &mut project.timeline.as_mut().unwrap().caption_segments[index];
         edit(piece);
-        let edited = (piece.start, piece.end);
         write_caption_edit_to_source(project, index, &durations);
         cap_project::synchronize_captions(project, &durations);
-        edited
     }
 
     fn cut_caption_project(
@@ -3143,126 +4205,6 @@ mod tests {
         };
         cap_project::synchronize_captions(&mut project, &[10.0]);
         project
-    }
-
-    #[test]
-    fn editing_one_piece_of_a_cut_caption_keeps_the_other_piece() {
-        type Edit = fn(&mut CaptionTrackSegment);
-        let edits: [(usize, Edit, &str); 5] = [
-            (0, |piece| piece.text = "hi there".into(), "hi there"),
-            (0, |piece| piece.start = 1.25, "hello there"),
-            (
-                1,
-                |piece| piece.text = "big wide world".into(),
-                "big wide world",
-            ),
-            (
-                1,
-                |piece| (piece.start, piece.end) = (2.5, 3.5),
-                "big world",
-            ),
-            (1, |piece| piece.end = 3.5, "big world"),
-        ];
-        for (index, edit, edited_text) in edits {
-            let mut project = cut_caption_project(
-                &[(0.0, 2.0, 1.0), (5.0, 8.0, 1.0)],
-                &[
-                    ("hello", 1.0, 1.5),
-                    ("there", 1.5, 2.0),
-                    ("big", 5.0, 5.5),
-                    ("world", 5.5, 6.0),
-                ],
-            );
-            let before = shown_pieces(&project);
-            assert_eq!(before[0].0, "hello there");
-            assert_eq!(before[1].0, "big world");
-
-            let edited = edit_caption_piece(&mut project, index, edit);
-
-            let after = shown_pieces(&project);
-            assert_eq!(after.len(), 2);
-            assert_eq!(after[index].0, edited_text);
-            assert_eq!((after[index].1, after[index].2), edited);
-            assert_eq!(after[1 - index], before[1 - index]);
-        }
-    }
-
-    #[test]
-    fn resizing_a_piece_keeps_its_shared_word_in_the_other_piece() {
-        let mut project = cut_caption_project(
-            &[(0.0, 5.0, 1.0), (6.0, 10.0, 1.0)],
-            &[("one", 1.0, 2.0), ("shared", 4.5, 6.5), ("two", 8.0, 9.0)],
-        );
-        let before = shown_pieces(&project);
-        assert_eq!(before[0].0, "one shared");
-        assert_eq!(before[1].0, "shared two");
-
-        let edited = edit_caption_piece(&mut project, 0, |piece| piece.start = 0.5);
-
-        let after = shown_pieces(&project);
-        assert_eq!((after[0].1, after[0].2), edited);
-        assert_eq!(after[1], before[1]);
-    }
-
-    #[test]
-    fn resizing_a_piece_maps_through_its_own_clip_in_a_cross_fade() {
-        let mut project =
-            cut_caption_project(&[(0.0, 5.0, 1.0), (3.0, 10.0, 1.0)], &[("word", 5.0, 6.0)]);
-        project
-            .timeline
-            .as_mut()
-            .unwrap()
-            .transitions
-            .push(cap_project::ClipTransition {
-                segment_index: 1,
-                kind: cap_project::ClipTransitionType::CrossFade,
-                duration: 1.0,
-            });
-        cap_project::synchronize_captions(&mut project, &[10.0]);
-        let before = shown_pieces(&project);
-        assert_eq!((before[0].1, before[0].2), (6.0, 7.0));
-
-        edit_caption_piece(&mut project, 0, |piece| piece.start = 4.5);
-
-        let spans: Vec<_> = shown_pieces(&project)
-            .iter()
-            .map(|piece| (piece.1, piece.2))
-            .collect();
-        assert_eq!(spans, [(3.5, 5.0), (4.5, 7.0)]);
-    }
-
-    #[test]
-    fn dragging_a_piece_past_its_clip_stops_at_the_clip_edge() {
-        let mut project =
-            cut_caption_project(&[(0.0, 5.0, 1.0), (5.0, 10.0, 1.0)], &[("word", 1.0, 2.0)]);
-
-        edit_caption_piece(&mut project, 0, |piece| {
-            (piece.start, piece.end) = (6.0, 7.0);
-        });
-
-        let after = shown_pieces(&project);
-        assert_eq!(after.len(), 1);
-        assert_eq!(
-            (after[0].0.as_str(), after[0].1, after[0].2),
-            ("word", 4.0, 5.0)
-        );
-    }
-
-    #[test]
-    fn dragging_a_piece_across_reversed_clips_keeps_its_word() {
-        let mut project =
-            cut_caption_project(&[(5.0, 10.0, 1.0), (0.0, 5.0, 1.0)], &[("word", 6.0, 7.0)]);
-
-        edit_caption_piece(&mut project, 0, |piece| {
-            (piece.start, piece.end) = (4.5, 5.5);
-        });
-
-        let after = shown_pieces(&project);
-        assert_eq!(after.len(), 1);
-        assert_eq!(
-            (after[0].0.as_str(), after[0].1, after[0].2),
-            ("word", 4.0, 5.0)
-        );
     }
 
     #[test]
@@ -3337,27 +4279,6 @@ mod tests {
     }
 
     #[test]
-    fn stretching_a_word_stops_at_the_longest_word_projection_keeps() {
-        let mut project = cut_caption_project(&[(0.0, 10.0, 1.0)], &[("word", 1.0, 2.0)]);
-
-        edit_caption_piece(&mut project, 0, |piece| piece.end = 5.0);
-
-        let after = shown_pieces(&project);
-        assert_eq!((after[0].1, after[0].2), (1.0, 3.5));
-        let source = &project.captions.as_ref().unwrap().segments[0];
-        assert_eq!(word_timings(&source.words), [(1.0, 3.5)]);
-    }
-
-    #[test]
-    fn spelling_edits_stick_at_a_rounded_clip_end() {
-        let mut project = cut_caption_project(&[(0.0, 1.0, 1.5)], &[("hi", 0.5, 1.0)]);
-
-        edit_caption_piece(&mut project, 0, |piece| piece.text = "Hi".into());
-
-        assert_eq!(shown_pieces(&project)[0].0, "Hi");
-    }
-
-    #[test]
     fn editing_a_piece_of_unsorted_caption_words_keeps_the_other_piece() {
         let mut project = cut_caption_project(
             &[(0.0, 5.0, 1.0), (6.0, 10.0, 1.0)],
@@ -3385,6 +4306,81 @@ mod tests {
 
     fn word_timings(words: &[CaptionWord]) -> Vec<(f32, f32)> {
         words.iter().map(|word| (word.start, word.end)).collect()
+    }
+
+    #[test]
+    fn moving_and_resizing_a_piece_preserves_all_transcript_times() {
+        let mut project = cut_caption_project(
+            &[(0., 2., 1.), (5., 8., 1.)],
+            &[("one", 1., 2.), ("two", 5., 6.)],
+        );
+        let source = |project: &ProjectConfiguration| {
+            word_timings(&project.captions.as_ref().unwrap().segments[0].words)
+        };
+        let original = source(&project);
+        edit_caption_piece(&mut project, 0, |piece| (piece.start, piece.end) = (0., 1.));
+        assert_eq!(source(&project), original);
+        edit_caption_piece(&mut project, 1, |piece| piece.end += 0.25);
+        assert_eq!(source(&project), original);
+    }
+
+    #[test]
+    fn caption_text_edits_survive_source_write_and_reload() {
+        for text in ["hello new world", "hello"] {
+            let mut project = ProjectConfiguration {
+                timeline: Some(timeline(serde_json::json!({
+                    "segments": [
+                        { "recordingSegment": 1, "timescale": 2.0, "start": 1.0, "end": 6.0 }
+                    ],
+                    "zoomSegments": [],
+                    "textSegments": [
+                        { "start": 0.5, "end": 1.5, "layout": "fullscreen" }
+                    ]
+                }))),
+                captions: Some(CaptionsData {
+                    segments: vec![caption(
+                        "caption",
+                        11.0,
+                        13.0,
+                        &[("hello", 11.0, 11.5), ("world", 11.5, 13.0)],
+                    )],
+                    source_timed: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let durations = [10.0, 10.0];
+            cap_project::synchronize_captions(&mut project, &durations);
+            project.timeline.as_mut().unwrap().caption_segments[0].text = text.into();
+
+            write_caption_edit_to_source(&mut project, 0, &durations);
+            cap_project::synchronize_captions(&mut project, &durations);
+            let dir = tempfile::tempdir().unwrap();
+            project.write(dir.path()).unwrap();
+            let mut loaded = ProjectConfiguration::load(dir.path()).unwrap();
+            cap_project::synchronize_captions(&mut loaded, &durations);
+
+            let source = &loaded.captions.as_ref().unwrap().segments[0];
+            assert_eq!(source.text, text);
+            assert_eq!(source.words.first().unwrap().start, 11.0);
+            assert_eq!(source.words.last().unwrap().end, 13.0);
+            assert!(
+                source
+                    .words
+                    .windows(2)
+                    .all(|pair| pair[0].end <= pair[1].start)
+            );
+            let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!(track.text, text);
+            assert_eq!((track.start, track.end), (0.0, 2.0));
+            assert_eq!(track.words.len(), text.split_whitespace().count());
+            assert!(
+                track
+                    .words
+                    .windows(2)
+                    .all(|pair| pair[0].end <= pair[1].start)
+            );
+        }
     }
 
     #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -3509,9 +4505,26 @@ mod tests {
     // -- Model paths ----------------------------------------------------------
 
     #[test]
+    fn whisper_uses_its_own_default_counting_only_the_cores_it_may_use() {
+        // whisper.cpp's default is min(4, cores): unchanged wherever every
+        // core is available, fewer threads only where fewer cores are.
+        assert_eq!(whisper_threads(Some(1)), 1);
+        assert_eq!(whisper_threads(Some(2)), 2);
+        assert_eq!(whisper_threads(Some(3)), 3);
+        assert_eq!(whisper_threads(Some(4)), 4);
+        assert_eq!(whisper_threads(Some(16)), 4);
+        assert_eq!(whisper_threads(None), 4);
+    }
+
+    #[test]
     fn model_paths_match_the_tauri_layout() {
         let base = models_dir();
-        assert!(base.ends_with("so.cap.desktop/transcription_models"));
+        if let Some(dir) = store::app_data_override() {
+            assert_eq!(base, dir.join("transcription_models"));
+        } else {
+            assert!(base.ends_with("so.cap.desktop/transcription_models"));
+        }
+        assert_eq!(model_path(NANO_MODEL), base.join("cohere-nano-metal-v1"));
         assert_eq!(model_path("best"), base.join("parakeet-best"));
         assert_eq!(model_path("best-max"), base.join("parakeet-best-max"));
         assert_eq!(model_path("small"), base.join("small.bin"));
@@ -3573,6 +4586,40 @@ mod tests {
         assert!(parakeet_model_installed(&full));
         std::fs::remove_file(full.join("encoder-model.onnx.data")).unwrap();
         assert!(!parakeet_model_installed(&full));
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    #[test]
+    fn an_installed_model_is_split_in_the_background_only_when_it_needs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            !split_installed_dir_in_background(dir.path().to_path_buf()),
+            "no model, nothing to split"
+        );
+        std::fs::write(
+            dir.path().join(crate::parakeet_split::ENCODER),
+            b"a split graph",
+        )
+        .unwrap();
+        assert!(
+            !split_installed_dir_in_background(dir.path().to_path_buf()),
+            "a small graph is already split"
+        );
+        let _meeting = LiveMeeting::start();
+        let big = std::fs::File::create(dir.path().join(crate::parakeet_split::ENCODER)).unwrap();
+        big.set_len(256 * 1024 * 1024).unwrap();
+        assert!(crate::parakeet_split::needs_split(dir.path()));
+        assert!(
+            !split_installed_dir_in_background(dir.path().to_path_buf()),
+            "never during a meeting"
+        );
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    #[test]
+    fn a_download_never_starts_the_encoder_split_during_a_meeting() {
+        let _meeting = LiveMeeting::start();
+        assert!(!split_after_download(PathBuf::from("unused")));
     }
 
     #[test]
@@ -3860,6 +4907,1054 @@ mod tests {
         assert!(source.words.is_empty());
         assert!(
             crate::transcript::model::flatten_words(project.captions.as_ref().unwrap()).is_empty()
+        );
+    }
+
+    // A migrated late-audio clip trimmed to 4..14 of its 10 s media (a held
+    // tail from 10 s), then another 10 s clip. A caption dragged onto the held
+    // tail is tied to its clip so it stays there instead of showing on the
+    // next clip; dragged back over the media it stays tied, on its clip.
+    #[test]
+    fn a_caption_moved_onto_a_held_tail_stays_on_its_clip() {
+        let mut project = ProjectConfiguration {
+            timeline: Some(timeline(serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                ],
+                "zoomSegments": []
+            }))),
+            captions: Some(CaptionsData {
+                segments: vec![caption("caption-1-a", 6.0, 7.0, &[])],
+                source_timed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let durations = [10.0, 10.0];
+        let track = |project: &mut ProjectConfiguration| {
+            cap_project::synchronize_captions(project, &durations);
+            project
+                .timeline
+                .as_ref()
+                .unwrap()
+                .caption_segments
+                .iter()
+                .map(|segment| (segment.start, segment.end))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(track(&mut project), [(2.0, 3.0)]);
+        let moved = |project: &mut ProjectConfiguration, start: f64, end: f64| {
+            let item = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+            (item.start, item.end) = (start, end);
+            write_caption_edit_to_source(project, 0, &durations);
+            project.captions.as_ref().unwrap().segments[0].recording_clip
+        };
+        assert_eq!(moved(&mut project, 8.0, 9.0), Some(0));
+        assert_eq!(track(&mut project), [(8.0, 9.0)]);
+        assert_eq!(moved(&mut project, 1.0, 2.0), Some(0));
+        assert_eq!(track(&mut project), [(1.0, 2.0)]);
+    }
+
+    // Greptile's crossfade case: clips 4..14 (a held tail from 10 s) and
+    // 0..10 of two 10 s recordings, with a 1 s crossfade. A caption tied to
+    // the first clip and one of the second clip both show at 9.2..9.8, inside
+    // the fade. Retyping either keeps it on its own clip and moment.
+    #[test]
+    fn retyping_a_caption_inside_a_crossfade_keeps_its_clip() {
+        let mut tied = caption("caption-tail", 13.2, 13.8, &[]);
+        tied.recording_clip = Some(0);
+        tied.text = "typed".into();
+        let mut project = ProjectConfiguration {
+            timeline: Some(timeline(serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                ],
+                "transitions": [{ "segmentIndex": 1, "type": "cross-fade", "duration": 1.0 }],
+                "zoomSegments": []
+            }))),
+            captions: Some(CaptionsData {
+                segments: vec![tied, caption("next", 10.2, 10.8, &[("next", 10.2, 10.8)])],
+                source_timed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let durations = [10.0, 10.0];
+        let track = |project: &mut ProjectConfiguration| {
+            cap_project::synchronize_captions(project, &durations);
+            project
+                .timeline
+                .as_ref()
+                .unwrap()
+                .caption_segments
+                .iter()
+                .map(|segment| {
+                    let near = |time: f64| (time * 1000.0).round() / 1000.0;
+                    (segment.text.clone(), near(segment.start), near(segment.end))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut before = track(&mut project);
+        before.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            before,
+            [
+                ("next".to_string(), 9.2, 9.8),
+                ("typed".to_string(), 9.2, 9.8)
+            ]
+        );
+        let retype = |project: &mut ProjectConfiguration, id: &str, text: &str| {
+            let timeline = project.timeline.as_mut().unwrap();
+            let index = timeline
+                .caption_segments
+                .iter()
+                .position(|item| source_caption_id(&item.id) == id)
+                .unwrap();
+            timeline.caption_segments[index].text = text.to_string();
+            write_caption_edit_to_source(project, index, &durations);
+            let source = project
+                .captions
+                .as_ref()
+                .unwrap()
+                .segments
+                .iter()
+                .find(|segment| segment.id == id)
+                .unwrap();
+            let near = |time: f32| (f64::from(time) * 1000.0).round() / 1000.0;
+            (near(source.start), near(source.end), source.recording_clip)
+        };
+        assert_eq!(
+            retype(&mut project, "caption-tail", "tail"),
+            (13.2, 13.8, Some(0))
+        );
+        assert_eq!(retype(&mut project, "next", "after"), (10.2, 10.8, None));
+        let mut after = track(&mut project);
+        after.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            after,
+            [
+                ("after".to_string(), 9.2, 9.8),
+                ("tail".to_string(), 9.2, 9.8)
+            ]
+        );
+    }
+
+    // Resizes caption track item `index` to `start..end` and returns what the
+    // caption track then draws, as (text, start, end) to 0.001 s.
+    fn resize_caption(
+        project: &mut ProjectConfiguration,
+        index: usize,
+        start: f64,
+        end: f64,
+        durations: &[f64],
+    ) -> Vec<(String, f64, f64)> {
+        let item = &mut project.timeline.as_mut().unwrap().caption_segments[index];
+        (item.start, item.end) = (start, end);
+        write_caption_edit_to_source(project, index, durations);
+        cap_project::synchronize_captions(project, durations);
+        let near = |time: f64| (time * 1000.0).round() / 1000.0;
+        project
+            .timeline
+            .as_ref()
+            .unwrap()
+            .caption_segments
+            .iter()
+            .map(|segment| (segment.text.clone(), near(segment.start), near(segment.end)))
+            .collect()
+    }
+
+    fn held_tail_project(
+        timeline_json: serde_json::Value,
+        captions: Vec<CaptionSegment>,
+    ) -> ProjectConfiguration {
+        ProjectConfiguration {
+            timeline: Some(timeline(timeline_json)),
+            captions: Some(CaptionsData {
+                segments: captions,
+                source_timed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    // A typed caption tied to its clip stops at the edge of that clip's piece
+    // when resized past it, from either side and across held tails. Each row:
+    // timeline, the tied caption's clip and source range, the resize, then
+    // where it is drawn and saved.
+    #[test]
+    fn a_tied_caption_resized_past_its_clip_stops_at_the_edge() {
+        let held = |clip: u32, start: f64, end: f64| serde_json::json!({ "recordingSegment": clip, "timescale": 1.0, "start": start, "end": end });
+        let cases = [
+            // Into the next clip: two 10 s recordings at 4..14 and 0..10.
+            (
+                vec![held(0, 4.0, 14.0), held(1, 0.0, 10.0)],
+                0,
+                (12.0, 13.0),
+                (8.0, 11.0),
+                (8.0, 10.0),
+                (12.0, 14.0),
+            ),
+            // Back into the clip before, from a middle clip's held tail.
+            (
+                vec![held(0, 0.0, 10.0), held(1, 4.0, 14.0), held(2, 0.0, 10.0)],
+                1,
+                (22.0, 23.0),
+                (9.0, 19.0),
+                (10.0, 19.0),
+                (14.0, 23.0),
+            ),
+            // Across another clip's held tail.
+            (
+                vec![held(0, 4.0, 14.0), held(1, 4.0, 14.0), held(2, 0.0, 10.0)],
+                0,
+                (12.0, 13.0),
+                (8.0, 21.0),
+                (8.0, 10.0),
+                (12.0, 14.0),
+            ),
+            // Back across another clip's held tail.
+            (
+                vec![held(0, 0.0, 10.0), held(1, 4.0, 14.0), held(2, 4.0, 14.0)],
+                2,
+                (32.0, 33.0),
+                (9.0, 29.0),
+                (20.0, 29.0),
+                (24.0, 33.0),
+            ),
+        ];
+        let durations = [10.0, 10.0, 10.0];
+        for (segments, clip, (start, end), (drag_start, drag_end), shown, saved) in cases {
+            let durations = &durations[..segments.len().max(2)];
+            let mut tied = caption("caption-tail", start, end, &[]);
+            tied.recording_clip = Some(clip);
+            tied.text = "typed".into();
+            let mut project = held_tail_project(
+                serde_json::json!({ "segments": segments, "zoomSegments": [] }),
+                vec![tied],
+            );
+            cap_project::synchronize_captions(&mut project, durations);
+            let track = resize_caption(&mut project, 0, drag_start, drag_end, durations);
+            assert_eq!(track, [("typed".to_string(), shown.0, shown.1)], "{clip}");
+            let sources: Vec<_> = project
+                .captions
+                .as_ref()
+                .unwrap()
+                .segments
+                .iter()
+                .map(|segment| (segment.start, segment.end, segment.recording_clip))
+                .collect();
+            assert_eq!(sources, [(saved.0, saved.1, Some(clip))], "{clip}");
+        }
+    }
+
+    // A transcribed caption draws only its words, so one tied to a held tail
+    // stays on its clip and words when its end is dragged into the next clip,
+    // as an untied one shows nothing new past its last word.
+    #[test]
+    fn a_tied_transcribed_caption_resized_into_the_next_clip_keeps_its_words() {
+        let durations = [10.0, 10.0];
+        let mut tied = caption("tail", 12.0, 13.0, &[("held", 12.2, 12.8)]);
+        tied.recording_clip = Some(0);
+        let mut project = held_tail_project(
+            serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                ],
+                "zoomSegments": []
+            }),
+            vec![tied],
+        );
+        cap_project::synchronize_captions(&mut project, &durations);
+        let track = resize_caption(&mut project, 0, 8.0, 11.0, &durations);
+        assert_eq!(track, [("held".to_string(), 8.2, 8.8)]);
+        let source = &project.captions.as_ref().unwrap().segments;
+        assert_eq!(source.len(), 1);
+        assert_eq!(source[0].recording_clip, Some(0));
+    }
+
+    // Untied captions resize across clips exactly as before: one source
+    // caption on the shared clock, drawn once per clip it covers. Expected
+    // values are main's output for the same edits.
+    #[test]
+    fn an_untied_caption_resized_across_clips_is_unchanged() {
+        let durations = [10.0, 10.0];
+        let mut project = held_tail_project(
+            serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 2.0, "end": 8.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                ],
+                "zoomSegments": []
+            }),
+            vec![
+                caption("caption-typed", 6.0, 7.0, &[]),
+                caption("spoken", 13.0, 14.0, &[("spoken", 13.0, 14.0)]),
+            ],
+        );
+        project.captions.as_mut().unwrap().segments[0].text = "typed".into();
+        cap_project::synchronize_captions(&mut project, &durations);
+        assert_eq!(
+            resize_caption(&mut project, 0, 4.0, 7.0, &durations),
+            [
+                ("typed".to_string(), 4.0, 6.0),
+                ("typed".to_string(), 6.0, 7.0),
+                ("spoken".to_string(), 9.0, 10.0)
+            ]
+        );
+        assert_eq!(
+            resize_caption(&mut project, 2, 5.0, 10.0, &durations),
+            [
+                ("typed".to_string(), 4.0, 6.0),
+                ("typed".to_string(), 6.0, 7.0),
+                ("spoken".to_string(), 9.0, 10.0)
+            ]
+        );
+        let sources = serde_json::to_value(&project.captions.as_ref().unwrap().segments).unwrap();
+        assert_eq!(
+            sources,
+            serde_json::json!([
+                { "id": "caption-typed", "start": 6.0, "end": 11.0, "text": "typed", "words": [] },
+                { "id": "spoken", "start": 7.0, "end": 14.0, "text": "spoken",
+                  "words": [{ "text": "spoken", "start": 13.0, "end": 14.0 }] }
+            ])
+        );
+    }
+
+    // capy-ai's case: recordings trimmed to 4..14 (a held tail from 10 s),
+    // 0..10 and 0..10. An untied caption dragged to 9.5..10.5 starts in the
+    // first clip's held tail (source 13.5) and ends on the second clip's
+    // clock (source 10.5). It is not saved reversed: it ends where the held
+    // tail does, tied to its clip. One tied to the third clip never leaves
+    // it, so a drag onto other clips leaves it where it was.
+    #[test]
+    fn a_caption_dragged_out_of_a_held_tail_is_not_saved_reversed() {
+        for (tie, start, end, saved, shown) in [
+            (None, 8.0, 9.0, (13.5, 14.0, Some(0)), (9.5, 10.0)),
+            (Some(2), 25.0, 26.0, (25.0, 26.0, Some(2)), (25.0, 26.0)),
+        ] {
+            let mut moved = caption("caption-moved", start, end, &[]);
+            moved.recording_clip = tie;
+            moved.text = "typed".into();
+            let mut project = ProjectConfiguration {
+                timeline: Some(timeline(serde_json::json!({
+                    "segments": [
+                        { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
+                        { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                        { "recordingSegment": 2, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                    ],
+                    "zoomSegments": []
+                }))),
+                captions: Some(CaptionsData {
+                    segments: vec![moved],
+                    source_timed: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let durations = [10.0, 10.0, 10.0];
+            let track = |project: &mut ProjectConfiguration| {
+                cap_project::synchronize_captions(project, &durations);
+                project
+                    .timeline
+                    .as_ref()
+                    .unwrap()
+                    .caption_segments
+                    .iter()
+                    .map(|segment| (segment.start, segment.end))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(track(&mut project).len(), 1, "{tie:?}");
+            let item = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+            (item.start, item.end) = (9.5, 10.5);
+            write_caption_edit_to_source(&mut project, 0, &durations);
+            let saved_now = |project: &ProjectConfiguration| -> Vec<(f32, f32, Option<u32>)> {
+                project
+                    .captions
+                    .as_ref()
+                    .unwrap()
+                    .segments
+                    .iter()
+                    .map(|segment| (segment.start, segment.end, segment.recording_clip))
+                    .collect()
+            };
+            assert_eq!(saved_now(&project), [saved], "{tie:?}");
+            assert_eq!(track(&mut project), [shown], "{tie:?}");
+        }
+    }
+
+    // Greptile's case: two 10 s recordings, recording 0 trimmed to 4..14 (a
+    // held tail from 10 s), then recording 1 twice at 0..10. A typed caption
+    // tied to recording 0, extended from output 8..9 to 8..22, stops where
+    // its clip ends instead of replaying over both copies of recording 1.
+    #[test]
+    fn a_tied_caption_resized_over_a_repeated_clip_stays_inside_the_drag() {
+        let durations = [10.0, 10.0];
+        let mut tied = caption("caption-tail", 12.0, 13.0, &[]);
+        tied.recording_clip = Some(0);
+        tied.text = "typed".into();
+        let mut project = held_tail_project(
+            serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 14.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                ],
+                "zoomSegments": []
+            }),
+            vec![tied],
+        );
+        cap_project::synchronize_captions(&mut project, &durations);
+        let track = resize_caption(&mut project, 0, 8.0, 22.0, &durations);
+        assert_eq!(track, [("typed".to_string(), 8.0, 10.0)]);
+        let sources: Vec<_> = project
+            .captions
+            .as_ref()
+            .unwrap()
+            .segments
+            .iter()
+            .map(|segment| (segment.start, segment.end, segment.recording_clip))
+            .collect();
+        assert_eq!(sources, [(12.0, 14.0, Some(0))]);
+    }
+
+    // capy-ai's case: one 10 s recording split at 3.7 s, which f32 cannot
+    // hold exactly. A typed caption tied to it at 1..3, dragged to end at 6,
+    // stops at the split: one caption, never two blocks with the same text.
+    #[test]
+    fn a_tied_caption_resized_across_its_own_split_stops_at_the_split() {
+        let durations = [10.0];
+        let mut tied = caption("caption-split", 1.0, 3.0, &[]);
+        tied.recording_clip = Some(0);
+        tied.text = "typed".into();
+        let mut project = held_tail_project(
+            serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 3.7 },
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 3.7, "end": 10.0 }
+                ],
+                "zoomSegments": []
+            }),
+            vec![tied],
+        );
+        cap_project::synchronize_captions(&mut project, &durations);
+        assert_eq!(
+            tied_caption_window(&project, 0, &durations),
+            Some((0.0, 3.7))
+        );
+        let track = resize_caption(&mut project, 0, 1.0, 6.0, &durations);
+        assert_eq!(track, [("typed".to_string(), 1.0, 3.7)]);
+        let sources: Vec<_> = project
+            .captions
+            .as_ref()
+            .unwrap()
+            .segments
+            .iter()
+            .map(|segment| {
+                (
+                    segment.id.as_str(),
+                    segment.start,
+                    segment.end,
+                    segment.recording_clip,
+                )
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [("caption-split", 1.0, 3.7_f32.next_down(), Some(0))]
+        );
+    }
+
+    // Greptile's case: two 10 s recordings, the first held to 14 s and split
+    // at its media end into 4..10 and 10..14, then the second at 0..10. A
+    // transcribed caption tied to the first with a word at source 9..11 shows
+    // at output 5..6 and 6..7. Dragging the first item's end to 6.5 stops at
+    // the split, and the word stays on the first recording's held tail
+    // instead of moving to 10..11 on the next recording.
+    #[test]
+    fn a_tied_transcribed_caption_resized_across_its_split_keeps_its_words_on_its_clip() {
+        let durations = [10.0, 10.0];
+        let mut tied = caption("spoken", 9.0, 11.0, &[("held", 9.0, 11.0)]);
+        tied.recording_clip = Some(0);
+        let mut project = held_tail_project(
+            serde_json::json!({
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 10.0 },
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 10.0, "end": 14.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                ],
+                "zoomSegments": []
+            }),
+            vec![tied],
+        );
+        cap_project::synchronize_captions(&mut project, &durations);
+        let shown = [
+            ("held".to_string(), 5.0, 6.0),
+            ("held".to_string(), 6.0, 7.0),
+        ];
+        let near = |time: f64| (time * 1000.0).round() / 1000.0;
+        let track: Vec<_> = project
+            .timeline
+            .as_ref()
+            .unwrap()
+            .caption_segments
+            .iter()
+            .map(|segment| (segment.text.clone(), near(segment.start), near(segment.end)))
+            .collect();
+        assert_eq!(track, shown);
+        assert_eq!(resize_caption(&mut project, 0, 5.0, 6.5, &durations), shown);
+        let source = &project.captions.as_ref().unwrap().segments;
+        assert_eq!(source.len(), 1);
+        assert_eq!(
+            (source[0].start, source[0].end, source[0].recording_clip),
+            (9.0, 10.0, Some(0))
+        );
+    }
+
+    /// splitmix64, as `cap_verify::fixture::Rng`.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn unit(&mut self) -> f64 {
+            (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        fn between(&mut self, low: f64, high: f64) -> f64 {
+            low + (high - low) * self.unit()
+        }
+
+        fn below(&mut self, count: usize) -> usize {
+            (self.next_u64() % count as u64) as usize
+        }
+
+        fn chance(&mut self, probability: f64) -> bool {
+            self.unit() < probability
+        }
+    }
+
+    /// One timeline piece as the property oracle sees it: its recording, its
+    /// range on the shared source clock and where it sits in output time.
+    struct OraclePiece {
+        recording: usize,
+        source_start: f64,
+        source_end: f64,
+        output_start: f64,
+        output_end: f64,
+        timescale: f64,
+    }
+
+    impl OraclePiece {
+        fn source_at(&self, output: f64) -> f64 {
+            self.source_start + (output - self.output_start) * self.timescale
+        }
+    }
+
+    fn oracle_pieces(timeline: &TimelineConfiguration, durations: &[f64]) -> Vec<OraclePiece> {
+        let mut output = 0.0;
+        timeline
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| {
+                output -= timeline
+                    .effective_transition(index)
+                    .map_or(0.0, |transition| transition.duration);
+                let recording = segment.recording_clip as usize;
+                let offset: f64 = durations[..recording].iter().sum();
+                let piece = OraclePiece {
+                    recording,
+                    source_start: offset + segment.start,
+                    source_end: offset + segment.end,
+                    output_start: output,
+                    output_end: output + segment.duration(),
+                    timescale: segment.timescale,
+                };
+                output = piece.output_end;
+                piece
+            })
+            .collect()
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum CaptionDrag {
+        Start,
+        End,
+        Move,
+    }
+
+    struct DragCase {
+        durations: Vec<f64>,
+        project: ProjectConfiguration,
+        id: String,
+        tie: u32,
+        typed: bool,
+        index: usize,
+        /// The item's place before the drag and where the pointer took it.
+        before: (f64, f64),
+        dragged: (f64, f64),
+        /// A timeline drag (clamped as it goes), or times written straight
+        /// through, as typed-in times are.
+        drag: Option<CaptionDrag>,
+    }
+
+    /// A random timeline of one to four recordings (random trims, held tails
+    /// past the media end, clips split at the playhead, repeated and
+    /// reordered pieces, crossfades, other speeds) with a caption tied to one
+    /// of its pieces, and a random drag of one of the places it shows.
+    fn random_drag_case(rng: &mut Rng) -> Option<DragCase> {
+        // Times on a 1/8 s grid (exact in f32), on a 0.1 s grid (as a
+        // playhead split at 3.7 s is, not exact in f32), or anywhere.
+        let grid = rng.below(3);
+        let snap = |time: f64| match grid {
+            0 => (time * 8.0).round() / 8.0,
+            1 => (time * 10.0).round() / 10.0,
+            _ => time,
+        };
+        let recordings = 1 + rng.below(4);
+        let durations: Vec<f64> = (0..recordings)
+            .map(|_| snap(rng.between(2.0, 12.0)))
+            .collect();
+        let mut segments: Vec<(usize, f64, f64, f64)> = Vec::new();
+        for _ in 0..1 + rng.below(5) {
+            if !segments.is_empty() && rng.chance(0.25) {
+                let copy = segments[rng.below(segments.len())];
+                segments.push(copy);
+                continue;
+            }
+            let recording = rng.below(recordings);
+            let duration = durations[recording];
+            let start = snap(rng.between(0.0, duration - 1.0));
+            let end = if rng.chance(0.4) {
+                snap(duration + rng.between(0.5, 6.0))
+            } else {
+                snap(rng.between(start + 0.5, duration))
+            };
+            if end <= start {
+                return None;
+            }
+            let timescale = if rng.chance(0.15) {
+                [0.5, 2.0][rng.below(2)]
+            } else {
+                1.0
+            };
+            segments.push((recording, start, end, timescale));
+        }
+        if rng.chance(0.5) {
+            segments.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        }
+        // A clip split in two at the playhead.
+        if rng.chance(0.4) {
+            let index = rng.below(segments.len());
+            let (recording, start, end, timescale) = segments[index];
+            let split = snap(rng.between(start + 0.1, end - 0.1));
+            if start < split && split < end {
+                segments[index].2 = split;
+                segments.insert(index + 1, (recording, split, end, timescale));
+            }
+        }
+        let mut transitions = Vec::new();
+        for index in 1..segments.len() {
+            if rng.chance(0.25) {
+                transitions.push(serde_json::json!({
+                    "segmentIndex": index,
+                    "type": "cross-fade",
+                    "duration": snap(rng.between(0.25, 1.5))
+                }));
+            }
+        }
+
+        let (recording, piece_start, piece_end, _) = segments[rng.below(segments.len())];
+        let offset: f64 = durations[..recording].iter().sum();
+        let start = snap(rng.between(piece_start, piece_end - 0.25));
+        let end = snap((start + rng.between(0.2, 2.0)).min(piece_end));
+        if end <= start {
+            return None;
+        }
+        let (start, end) = ((offset + start) as f32, (offset + end) as f32);
+        let typed = rng.chance(0.7);
+        let mut tied = if typed {
+            let mut segment = caption("caption-tied", start, end, &[]);
+            segment.text = "typed".into();
+            segment
+        } else {
+            let count = 1 + rng.below(3);
+            let step = (end - start) / count as f32;
+            let words: Vec<_> = (0..count)
+                .map(|index| {
+                    let word_start = start + step * index as f32;
+                    ("spoken", word_start + step * 0.1, word_start + step * 0.9)
+                })
+                .collect();
+            caption("spoken", start, end, &words)
+        };
+        tied.recording_clip = Some(recording as u32);
+        let id = tied.id.clone();
+
+        let mut project = held_tail_project(
+            serde_json::json!({
+                "segments": segments
+                    .iter()
+                    .map(|(recording, start, end, timescale)| serde_json::json!({
+                        "recordingSegment": recording,
+                        "timescale": timescale,
+                        "start": start,
+                        "end": end
+                    }))
+                    .collect::<Vec<_>>(),
+                "transitions": transitions,
+                "zoomSegments": []
+            }),
+            vec![tied],
+        );
+        cap_project::synchronize_captions(&mut project, &durations);
+        let timeline = project.timeline.as_ref()?;
+        let shown: Vec<usize> = timeline
+            .caption_segments
+            .iter()
+            .enumerate()
+            // Long enough to grab: f32 rounding can leave a sliver where a
+            // caption's end peeks past a piece's edge.
+            .filter(|(_, item)| source_caption_id(&item.id) == id && item.end - item.start > 0.01)
+            .map(|(index, _)| index)
+            .collect();
+        if shown.is_empty() {
+            return None;
+        }
+        let index = shown[rng.below(shown.len())];
+        let item = &timeline.caption_segments[index];
+        let before = (item.start, item.end);
+        let total = timeline.duration();
+        let (drag, dragged) = match rng.below(4) {
+            0 => (
+                CaptionDrag::Start,
+                (snap(rng.between(0.0, before.1 - 0.05)), before.1),
+            ),
+            1 => (
+                CaptionDrag::End,
+                (before.0, snap(rng.between(before.0 + 0.05, total))),
+            ),
+            2 => {
+                let shift = snap(rng.between(-before.0, total - before.1));
+                (CaptionDrag::Move, (before.0 + shift, before.1 + shift))
+            }
+            _ => {
+                let start = snap(rng.between(0.0, total - 0.1));
+                (
+                    CaptionDrag::Move,
+                    (start, snap(rng.between(start + 0.05, total))),
+                )
+            }
+        };
+        if dragged.0 >= dragged.1 {
+            return None;
+        }
+        Some(DragCase {
+            durations,
+            project,
+            id,
+            tie: recording as u32,
+            typed,
+            index,
+            before,
+            dragged,
+            drag: rng.chance(0.75).then_some(drag),
+        })
+    }
+
+    /// Where the timeline drag leaves the item: its bounds narrowed to the
+    /// tied caption's clip piece, as `EditorWindow` arms them, otherwise free.
+    fn dragged_item(case: &DragCase, project: &ProjectConfiguration) -> (f64, f64) {
+        let (Some(drag), Some(window)) = (
+            case.drag,
+            tied_caption_window(project, case.index, &case.durations),
+        ) else {
+            return case.dragged;
+        };
+        let free = crate::editor_edits::DragBounds {
+            min: -1e9,
+            max: 1e9,
+        };
+        let (before, dragged) = (case.before, case.dragged);
+        match drag {
+            CaptionDrag::Start => (
+                crate::editor_edits::window_trim_start_bounds(window, free).clamp(dragged.0),
+                before.1,
+            ),
+            CaptionDrag::End => (
+                before.0,
+                crate::editor_edits::window_trim_end_bounds(window, free).clamp(dragged.1),
+            ),
+            CaptionDrag::Move => {
+                let shift = crate::editor_edits::window_move_bounds(window, before, free)
+                    .clamp(dragged.0 - before.0);
+                (before.0 + shift, before.1 + shift)
+            }
+        }
+    }
+
+    /// Drags the case's caption and checks the result against an oracle
+    /// built from the timeline alone:
+    /// 1. it stays one caption, tied to its clip, never saved reversed or
+    ///    empty;
+    /// 2. it is saved at the drag clamped to the piece of its clip the item
+    ///    was drawn through (found by where that piece shows the caption);
+    ///    clamped to nothing, it stays where it was;
+    /// 3. it shows only over its own recording, there where the clamped
+    ///    drag is, and elsewhere only where its own footage repeats;
+    /// 4. every word keeps showing over the recording it did.
+    fn check_tied_drag(case: &DragCase) -> Result<(), String> {
+        const TOLERANCE: f64 = 2e-3;
+        let durations = &case.durations[..];
+        let mut project = case.project.clone();
+        let timeline = project.timeline.clone().unwrap();
+        let pieces = oracle_pieces(&timeline, durations);
+        let source = project.captions.as_ref().unwrap().segments[0].clone();
+        let own: Vec<&OraclePiece> = pieces
+            .iter()
+            .filter(|piece| piece.recording == case.tie as usize)
+            .collect();
+        // The piece the dragged item is drawn through: the one of its clip
+        // that shows the saved caption (its text range, or its words) right
+        // where the item was.
+        let near = |a: f64, b: f64| (a - b).abs() <= TOLERANCE;
+        let spans: Vec<(f64, f64)> = if source.words.is_empty() {
+            vec![(f64::from(source.start), f64::from(source.end))]
+        } else {
+            source
+                .words
+                .iter()
+                .map(|word| {
+                    let end = word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
+                    (f64::from(word.start), f64::from(end))
+                })
+                .collect()
+        };
+        let (before, dragged) = (case.before, case.dragged);
+        // Two pieces can draw it at the same place (repeated footage meeting
+        // in a crossfade); either one is the item's.
+        let drawn: Vec<&OraclePiece> = own
+            .iter()
+            .copied()
+            .filter(|piece| {
+                let output =
+                    |time: f64| piece.output_start + (time - piece.source_start) / piece.timescale;
+                let shown: Vec<(f64, f64)> = spans
+                    .iter()
+                    .map(|&(start, end)| (start.max(piece.source_start), end.min(piece.source_end)))
+                    .filter(|(start, end)| start < end)
+                    .collect();
+                match (shown.first(), shown.last()) {
+                    (Some(first), Some(last)) => {
+                        near(output(first.0), before.0) && near(output(last.1), before.1)
+                    }
+                    _ => false,
+                }
+            })
+            .collect();
+        let clamp_to =
+            |piece: &OraclePiece, time: f64| time.clamp(piece.output_start, piece.output_end);
+        let expect = |piece: &OraclePiece| {
+            Some(match case.drag {
+                Some(CaptionDrag::Start) => (clamp_to(piece, dragged.0), before.1),
+                Some(CaptionDrag::End) => (before.0, clamp_to(piece, dragged.1)),
+                Some(CaptionDrag::Move) => {
+                    let shift = (dragged.0 - before.0)
+                        .max(piece.output_start - before.0)
+                        .min(piece.output_end - before.1);
+                    (before.0 + shift, before.1 + shift)
+                }
+                None => (clamp_to(piece, dragged.0), clamp_to(piece, dragged.1)),
+            })
+            .filter(|(start, end)| end - start > MIN_TIED_CAPTION_SECS + 1e-6)
+        };
+
+        let item = dragged_item(case, &project);
+        let edited = &mut project.timeline.as_mut().unwrap().caption_segments[case.index];
+        (edited.start, edited.end) = item;
+        write_caption_edit_to_source(&mut project, case.index, durations);
+        cap_project::synchronize_captions(&mut project, durations);
+
+        let part_prefix = format!("{}-", case.id);
+        let saved: Vec<&CaptionSegment> = project
+            .captions
+            .as_ref()
+            .unwrap()
+            .segments
+            .iter()
+            .filter(|segment| segment.id == case.id || segment.id.starts_with(&part_prefix))
+            .collect();
+        let [caption] = saved[..] else {
+            return Err(format!("1: saved as {} captions", saved.len()));
+        };
+        if caption.recording_clip != Some(case.tie) {
+            return Err(format!(
+                "1: tie {:?}, was {}",
+                caption.recording_clip, case.tie
+            ));
+        }
+        if caption.start >= caption.end || caption.start.is_nan() || caption.end.is_nan() {
+            return Err(format!("1: saved reversed {caption:?}"));
+        }
+
+        let (saved_start, saved_end) = (f64::from(caption.start), f64::from(caption.end));
+        let unchanged = (caption.start, caption.end) == (source.start, source.end);
+        let matches = |piece: &OraclePiece| match expect(piece) {
+            Some((start, end)) => {
+                near(saved_start, piece.source_at(start)) && near(saved_end, piece.source_at(end))
+            }
+            None => unchanged,
+        };
+        let expected = match drawn.iter().copied().find(|piece| matches(piece)) {
+            Some(piece) => expect(piece),
+            None if drawn.is_empty() && unchanged => None,
+            None => {
+                let wanted: Vec<_> = drawn.iter().map(|piece| expect(piece)).collect();
+                return Err(format!(
+                    "2: saved {saved_start:.4}..{saved_end:.4}, drag clamped to {wanted:?}"
+                ));
+            }
+        };
+
+        let shown: Vec<(f64, f64)> = project
+            .timeline
+            .as_ref()
+            .unwrap()
+            .caption_segments
+            .iter()
+            .filter(|item| source_caption_id(&item.id) == case.id)
+            .map(|item| (item.start, item.end))
+            .collect();
+        for &(start, end) in &shown {
+            let on_own = own.iter().any(|piece| {
+                piece.output_start - TOLERANCE <= start && end <= piece.output_end + TOLERANCE
+            });
+            if !on_own {
+                return Err(format!(
+                    "3: shown at {start:.4}..{end:.4} off its recording"
+                ));
+            }
+        }
+        if case.typed
+            && let Some((start, end)) = expected
+            && !shown
+                .iter()
+                .any(|&(shown_start, shown_end)| near(shown_start, start) && near(shown_end, end))
+        {
+            return Err(format!(
+                "3: not shown at the clamped drag {start:.4}..{end:.4}: {shown:?}"
+            ));
+        }
+
+        let word_recordings = |word: &CaptionWord, tie: Option<u32>| {
+            let (start, end) = (f64::from(word.start), f64::from(word.end));
+            pieces
+                .iter()
+                .filter(|piece| {
+                    let reach_end = match tie {
+                        Some(tie) if tie as usize == piece.recording => piece.source_end,
+                        Some(_) => return false,
+                        None if piece.recording + 1 < durations.len() => {
+                            let media_end: f64 = durations[..=piece.recording].iter().sum();
+                            piece.source_end.min(media_end)
+                        }
+                        None => piece.source_end,
+                    };
+                    start.max(piece.source_start) < end.min(reach_end) - 1e-6
+                })
+                .map(|piece| piece.recording)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        for word in &caption.words {
+            let Some(before) = source.words.iter().find(|before| {
+                (before.text.as_str(), before.start, before.end)
+                    == (word.text.as_str(), word.start, word.end)
+            }) else {
+                continue;
+            };
+            let (was, now) = (
+                word_recordings(before, source.recording_clip),
+                word_recordings(word, caption.recording_clip),
+            );
+            if !was.is_empty() && was != now {
+                return Err(format!("4: word {word:?} moved from {was:?} to {now:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    // Seeded random timelines, every tied caption drag checked against the
+    // oracle above. Failures print with the seed that reproduces them;
+    // CAP_TIED_DRAG_SEED dumps one case, CAP_TIED_DRAG_CASES and
+    // CAP_TIED_DRAG_BASE (hex) run more.
+    #[test]
+    fn tied_caption_drags_stay_on_their_clip_piece() {
+        let hex = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|value| u64::from_str_radix(value.trim_start_matches("0x"), 16).unwrap())
+        };
+        let cases = hex("CAP_TIED_DRAG_CASES").map_or(20_000, |cases| cases as usize);
+        let mut rng = Rng(hex("CAP_TIED_DRAG_BASE").unwrap_or(0x4308));
+        let (mut checked, mut failures) = (0, Vec::new());
+        while checked < cases {
+            let seed = rng.next_u64();
+            let Some(case) = random_drag_case(&mut Rng(seed)) else {
+                continue;
+            };
+            checked += 1;
+            if let Err(failure) = check_tied_drag(&case) {
+                failures.push(format!("seed {seed:#x}: {failure}"));
+            }
+        }
+        let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+        for failure in &failures {
+            let kind = failure.split(": ").nth(1).unwrap_or_default();
+            *kinds.entry(kind.to_string()).or_default() += 1;
+        }
+        println!(
+            "tied drag property: {checked} cases, {} failures {kinds:?}",
+            failures.len()
+        );
+        if let Some(seed) = hex("CAP_TIED_DRAG_SEED") {
+            let case = random_drag_case(&mut Rng(seed)).unwrap();
+            let timeline = case.project.timeline.as_ref().unwrap();
+            println!(
+                "durations {:?}\nsegments {}\ntransitions {}\ncaptions {}\nitem {} {:?} drag {:?} to {:?}\n{:?}",
+                case.durations,
+                serde_json::to_string(&timeline.segments).unwrap(),
+                serde_json::to_string(&timeline.transitions).unwrap(),
+                serde_json::to_string(&case.project.captions.as_ref().unwrap().segments).unwrap(),
+                case.index,
+                case.before,
+                case.drag,
+                case.dragged,
+                check_tied_drag(&case)
+            );
+        }
+        assert!(
+            failures.is_empty(),
+            "{} of {checked} cases fail:\n{}",
+            failures.len(),
+            kinds
+                .keys()
+                .flat_map(|kind| failures
+                    .iter()
+                    .filter(|f| f.contains(kind.as_str()))
+                    .take(3))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
         );
     }
 

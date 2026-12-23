@@ -13,8 +13,6 @@ fn assert_projection_matches(
         assert_eq!(actual.start.to_bits(), expected.start.to_bits());
         assert_eq!(actual.end.to_bits(), expected.end.to_bits());
         assert_eq!(actual.text, expected.text);
-        assert_eq!(actual.source_words, expected.source_words);
-        assert_eq!(actual.clip, expected.clip);
         assert_eq!(actual.words.len(), expected.words.len());
         for (actual, expected) in actual.words.iter().zip(&expected.words) {
             assert_eq!(actual.text, expected.text);
@@ -85,6 +83,7 @@ fn borrowed_caption_projection_matches_sanitized_copy() {
                     } else {
                         Vec::new()
                     },
+                    recording_clip: None,
                 })
             })
         })
@@ -119,6 +118,7 @@ fn borrowed_projection_preserves_take_offsets_and_nonfinite_timestamps() {
                     start,
                     end: start + 0.75,
                 }],
+                recording_clip: None,
             }
         })
         .collect();
@@ -159,6 +159,7 @@ fn benchmark_caption_projection_allocations() {
                         }
                     })
                     .collect(),
+                recording_clip: None,
             }
         })
         .collect();
@@ -240,14 +241,13 @@ fn baseline_projection(
                 start: f64::from(segment.start),
                 end: f64::from(segment.end),
                 text: segment.text,
-                source_words: (0..segment.words.len()).collect(),
-                clip: None,
                 words: segment.words,
             })
             .collect();
     }
 
-    let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+    let mut mappings = build_source_to_edited_mappings(timeline, recording_durations);
+    end_mappings_at_media(&mut mappings, timeline, recording_durations);
     let holds = timeline.hold_windows();
     let hold_adjusted = |start: f64, end: f64| {
         if holds.is_empty() {
@@ -290,8 +290,7 @@ fn baseline_projection(
                 }
 
                 let mut mapped_words = Vec::new();
-                let mut source_words = Vec::new();
-                for (index, word) in caption.words.iter().enumerate() {
+                for word in &caption.words {
                     let Some((start, end)) = map_time_range_within_mapping(
                         f64::from(word.start),
                         f64::from(word.end),
@@ -305,7 +304,6 @@ fn baseline_projection(
                         start: start as f32,
                         end: end as f32,
                     });
-                    source_words.push(index);
                 }
 
                 if mapped_words.is_empty() {
@@ -324,8 +322,6 @@ fn baseline_projection(
                     end,
                     text: caption_text_from_words(&mapped_words),
                     words: mapped_words,
-                    source_words,
-                    clip: Some(mapping.clip),
                 });
             } else {
                 let Some((start, end)) = map_time_range_within_mapping(
@@ -342,8 +338,6 @@ fn baseline_projection(
                     end,
                     text: caption.text.clone(),
                     words: Vec::new(),
-                    source_words: Vec::new(),
-                    clip: Some(mapping.clip),
                 });
             }
         }
@@ -412,6 +406,42 @@ fn baseline_derivation(
 }
 
 #[test]
+fn a_single_override_on_the_last_caption_survives_repeated_cuts() {
+    let mut timeline = timeline(&[(0.0, 4.0), (0.0, 4.0)]);
+    let captions: Vec<_> = (0..4)
+        .map(|index| CaptionSegment {
+            id: format!("spoken-{index}"),
+            start: index as f32,
+            end: index as f32 + 0.5,
+            text: "spoken".into(),
+            ..Default::default()
+        })
+        .collect();
+    for field in [
+        serde_json::json!({}),
+        serde_json::json!({"fadeDurationOverride": 0.0}),
+        serde_json::json!({"lingerDurationOverride": 0.5}),
+        serde_json::json!({"positionOverride": "top"}),
+        serde_json::json!({"colorOverride": "#abcdef"}),
+        serde_json::json!({"backgroundColorOverride": "#123456"}),
+        serde_json::json!({"fontSizeOverride": 28}),
+    ] {
+        let mut saved = serde_json::to_value(&captions).unwrap();
+        saved[3]
+            .as_object_mut()
+            .unwrap()
+            .extend(field.as_object().unwrap().clone());
+        timeline.caption_segments = serde_json::from_value(saved).unwrap();
+        let actual = derive_caption_track_segments(&captions, &timeline, &[4.0]);
+        assert_eq!(actual.len(), 8);
+        assert_eq!(
+            serde_json::to_vec(&actual).unwrap(),
+            serde_json::to_vec(&baseline_derivation(&captions, &timeline, &[4.0])).unwrap()
+        );
+    }
+}
+
+#[test]
 fn caption_overrides_match_owned_map_for_repeated_source_ids() {
     let captions: Vec<_> = ["shared", "plain", "", "shared::edlcustom"]
         .into_iter()
@@ -421,6 +451,7 @@ fn caption_overrides_match_owned_map_for_repeated_source_ids() {
             end: 8.0,
             text: "spoken text".into(),
             words: Vec::new(),
+            recording_clip: None,
         })
         .collect();
     for ranges in [
@@ -478,6 +509,7 @@ fn caption_overrides_preserve_nonfinite_float_bits() {
         end: 4.0,
         text: "hello".into(),
         words: Vec::new(),
+        recording_clip: None,
     }];
     let mut timeline = timeline(&[(0.0, 4.0)]);
     timeline.caption_segments = derive_caption_track_segments(&captions, &timeline, &[4.0]);
@@ -555,6 +587,7 @@ fn mapping_bounds_preserve_shared_edges_overlaps_duplicates_and_fallbacks() {
             } else {
                 Vec::new()
             },
+            recording_clip: None,
         })
         .collect();
         for ranges in [&sequential, &overlapping, &duplicated, &nested, &reversed] {

@@ -99,6 +99,34 @@ const broadcast = (status: RecordingStatus) =>
 		() => undefined,
 	);
 
+it("uses Enter for a visible retry prompt without taking over other controls", () => {
+	const retry = document.getElementById("retry-upload") as HTMLButtonElement;
+	const download = document.getElementById(
+		"download-recording",
+	) as HTMLButtonElement;
+	const click = vi.spyOn(retry, "click").mockImplementation(() => {});
+	const enter = (target: HTMLElement, options?: KeyboardEventInit) =>
+		target.dispatchEvent(
+			new dom.window.KeyboardEvent("keydown", {
+				bubbles: true,
+				key: "Enter",
+				...options,
+			}),
+		);
+	enter(download);
+	enter(document.body, { repeat: true });
+	enter(document.body, { ctrlKey: true });
+	retry.disabled = true;
+	enter(document.body);
+	retry.disabled = false;
+	retry.hidden = true;
+	enter(document.body);
+	expect(click).not.toHaveBeenCalled();
+	retry.hidden = false;
+	enter(document.body);
+	expect(click).toHaveBeenCalledOnce();
+});
+
 it.each(["broadcast", "storage"])(
 	"preserves A's retry and download through B's lifecycle via %s",
 	async (source) => {
