@@ -204,7 +204,7 @@ private class TopBarCollapse {
     var range = 0f
 
     fun compactTitleAlpha(offset: Float): Float =
-        if (range <= 0f) 0f else ((offset / range - 0.6f) / 0.3f).coerceIn(0f, 1f)
+        if (range <= 0f) 0f else ((offset / range - 0.5f) / 0.3f).coerceIn(0f, 1f)
 
     fun largeTitleAlpha(offset: Float): Float =
         if (range <= 0f) 1f else 1f - ((offset / range - 0.35f) / 0.4f).coerceIn(0f, 1f)

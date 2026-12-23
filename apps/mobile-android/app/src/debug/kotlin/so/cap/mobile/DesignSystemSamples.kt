@@ -247,7 +247,7 @@ fun FloatingSamples(toasts: ToastCenter) {
                 CapListRow("Copy link at 0:08", icon = CapIcons.Clock, onClick = { close() })
                 CapListRow("Send to an app", icon = CapIcons.Share, onClick = { close() })
             }
-            CapButton("Done", { close() }, Modifier.fillMaxWidth().padding(top = 16.dp))
+            CapButton("Export video", { close() }, Modifier.fillMaxWidth().padding(top = 16.dp))
         }
     }
     if (tall) {
