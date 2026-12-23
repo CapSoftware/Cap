@@ -12,6 +12,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Scale
@@ -42,11 +43,12 @@ fun RemoteImage(
         if (request != null && loader != null) {
             AsyncImage(
                 model =
-                    remember(request, context) {
+                    remember(request, context, loader) {
                         ImageRequest.Builder(context)
                             .data(request.url)
                             .memoryCacheKey(request.storageKey)
-                            .diskCacheKey(request.storageKey)
+                            .diskCacheKey(request.cacheKey)
+                            .placeholderMemoryCacheKey(loader.anySizeOf(request))
                             .size(request.maxPixelSize)
                             .scale(Scale.FIT)
                             .crossfade(CapMotion.IMAGE_FADE_MILLIS)
@@ -61,3 +63,7 @@ fun RemoteImage(
         }
     }
 }
+
+// Any size of the same picture is better than an empty box while the right one loads.
+private fun ImageLoader.anySizeOf(request: RemoteImageRequest): MemoryCache.Key? =
+    memoryCache?.keys?.firstOrNull { it.key.startsWith("${request.cacheKey}@") }
