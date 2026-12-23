@@ -42,12 +42,7 @@ export async function storeTranscriptSearchDocument(
 			.where(eq(videos.id, id))
 			.for("share");
 
-		if (!video || video.bucket || video.storageIntegrationId) {
-			await tx
-				.delete(videoTranscriptSearch)
-				.where(eq(videoTranscriptSearch.videoId, id));
-			return;
-		}
+		if (!video || video.bucket || video.storageIntegrationId) return;
 
 		const row = document.content
 			? {

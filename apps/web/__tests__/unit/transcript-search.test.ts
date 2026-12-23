@@ -104,6 +104,27 @@ describe("findTranscriptMoments", () => {
 		expect(total).toBe(3);
 	});
 
+	it("never cuts a character in half", () => {
+		const cut = (caption: string) =>
+			findTranscriptMoments(
+				buildTranscriptSearchDocument(
+					`WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n${caption}\n`,
+				),
+				"stripe",
+				1,
+			).moments[0];
+
+		expect(cut("\u{1F600}mischaracterizationsXX-stripe")?.before).toBe(
+			"\u2026mischaracterizationsXX-",
+		);
+		expect(cut(`x\u0E31${"\u0E01".repeat(22)}-stripe`)?.before).toBe(
+			`\u2026${"\u0E01".repeat(22)}-`,
+		);
+		expect(cut(`stripe-${"a".repeat(46)}\u{1F600}bc`)?.after).toBe(
+			`-${"a".repeat(46)}\u{1F600}\u2026`,
+		);
+	});
+
 	it("returns nothing for a blank query or a miss", () => {
 		expect(findTranscriptMoments(document, "   ", 3).total).toBe(0);
 		expect(findTranscriptMoments(document, "kubernetes", 3).moments).toEqual(
@@ -294,14 +315,30 @@ Send me the re\u0301sume\u0301
 		expect(findTranscriptMoments(document, "re", 3).total).toBe(0);
 	});
 
-	it("ignores the dot some software adds to i, but not one under an accent", () => {
-		const document = buildTranscriptSearchDocument(
-			"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\ni\u0307stanbul and li\u0307\u0301nas\n",
-		);
-		expect(document.content).toBe("istanbul and li\u0307\u0301nas");
-		for (const query of ["İstanbul", "i\u0307stanbul", "li\u0307\u0301nas"])
-			expect(findTranscriptMoments(document, query, 3).total).toBe(1);
-	});
+	it.each([
+		["i\u0307stanbul", ["İstanbul", "istanbul", "ISTANBUL"]],
+		["İ\u030Bstanbul", ["i\u0307\u030Bstanbul", "i\u030Bstanbul"]],
+		["li\u0307\u0301nas", ["l\u00EDnas", "LI\u0307\u0301NAS"]],
+		["J\u030Cavan", ["\u01F0avan", "j\u030Cavan"]],
+		["ΚΟΣΜΟΣ", ["κοσμος", "κοσμοσ"]],
+	])(
+		"finds %s however it's typed and shows it as it was written",
+		(written, typed) => {
+			const document = buildTranscriptSearchDocument(
+				`WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nto ${written} and back\n`,
+			);
+			const words = transcriptSearchWords(document.content);
+
+			for (const query of [written, ...typed]) {
+				expect(findTranscriptMoments(document, query, 3).moments).toEqual([
+					{ seconds: 1, before: "to ", match: written, after: " and back" },
+				]);
+				expect(words).toEqual(
+					expect.arrayContaining(transcriptSearchWords(query)),
+				);
+			}
+		},
+	);
 
 	it("drops the thousands on one letter that would be slow to compose", () => {
 		const { content } = buildTranscriptSearchDocument(

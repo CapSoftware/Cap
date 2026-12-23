@@ -730,20 +730,30 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(await search(ownerId, "stripe webhook")).toEqual([]);
 		});
 
-		it("drops the search row once a video moves to the customer's own storage", async () => {
-			const { orgId, ownerId } = await createOrg();
-			const videoId = await createVideo(ownerId, orgId);
-			await indexVideo(videoId, webhookTranscript);
-			expect(await searchRow(videoId)).toBeDefined();
+		it.each(["bucket", "storageIntegrationId"] as const)(
+			"never adds a video with its own %s, or holds a transaction while its captions save",
+			async (column) => {
+				const { editTranscriptEntry } = await import(
+					"@/actions/videos/edit-transcript"
+				);
+				const { orgId, ownerId } = await createOrg();
+				const videoId = await createVideo(ownerId, orgId, {
+					[column]: "customer1" as never,
+				});
+				const key = `${ownerId}/${videoId}/transcription.vtt`;
+				fixture.objects.set(key, webhookTranscript);
+				fixture.sessionUserId = ownerId;
+				await indexVideo(videoId, webhookTranscript);
+				const transaction = vi.spyOn(database(), "transaction");
 
-			await database()
-				.update(Db.videos)
-				.set({ bucket: "customerbucket1" as never })
-				.where(eq(Db.videos.id, videoId));
-			await indexVideo(videoId, webhookTranscript);
+				const { success } = await editTranscriptEntry(videoId, 1, "It retries");
 
-			expect(await searchRow(videoId)).toBeUndefined();
-		});
+				expect(success).toBe(true);
+				expect(fixture.objects.get(key)).toContain("It retries");
+				expect(transaction).not.toHaveBeenCalled();
+				expect(await searchRow(videoId)).toBeUndefined();
+			},
+		);
 
 		it("writes nothing when indexing finishes after the video was deleted", async () => {
 			const { indexTranscriptForSearch } = await import(

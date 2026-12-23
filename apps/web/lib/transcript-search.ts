@@ -22,21 +22,35 @@ export type TranscriptMoment = {
 const collapseWhitespace = (value: string) => value.replace(/\s+/g, " ").trim();
 
 // Composing a letter with thousands of accents on it can take a minute, so the
-// extra ones are dropped first. So is the dot that some software leaves on an i
-// when it lowercases İ, unless there is another accent above it.
+// extra ones are dropped first.
 const compose = (value: string) =>
-	value
-		.replace(/(\p{M}{30})\p{M}+/gu, "$1")
-		.replace(/i\u0307(?!\p{M})/gu, "i")
+	value.replace(/(\p{M}{30})\p{M}+/gu, "$1").normalize("NFC");
+
+// Captions and searches are compared in this form. The dot on an i never counts,
+// or "ışık" would miss "Işık", which lowercases to "işık".
+const fold = (value: string) =>
+	compose(value)
+		.replace(/[İı]/g, "i")
+		.toLowerCase()
+		.replace(/ς/g, "σ")
+		.normalize("NFD")
+		.replace(/(?<=i\p{M}*)\u0307/gu, "")
 		.normalize("NFC");
 
-// İ is the only letter that gets longer in lowercase, so with it folded to a
-// plain i every index still lines up with the original. ı is folded as well, or
-// "ışık" would miss "Işık", which lowercases to "işık".
-const foldCase = (value: string) => value.replace(/[İı]/g, "i").toLowerCase();
+// Folding never makes a caption longer but it can make it shorter, so this finds
+// where a folded character was in the caption.
+const unfold = (content: string, folded: string) => {
+	if (folded.length === content.length) return (index: number) => index;
+	const positions: number[] = [];
+	for (const { 0: letter, index } of content.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
+		const length = letter.length > 1 ? fold(letter).length : 1;
+		for (let i = 0; i < length; i++) positions.push(index);
+	}
+	return (index: number) => positions[index] ?? content.length;
+};
 
 export const transcriptSearchWords = (value: string) =>
-	foldCase(compose(value)).match(/[\p{L}\p{N}]+/gu) ?? [];
+	fold(value).match(/[\p{L}\p{N}]+/gu) ?? [];
 
 const WORD = "[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}]*";
 const SYMBOLS = "\\p{S}#%&*/@§٪";
@@ -55,7 +69,7 @@ const QUERY_WORDS = new RegExp(
 // 20. Like the token filter, only the last word of a longer phrase may be
 // unfinished.
 const phrasePattern = (query: string) => {
-	const words = foldCase(compose(query)).match(QUERY_WORDS);
+	const words = fold(query).match(QUERY_WORDS);
 	if (!words) return null;
 	const phrase = words
 		.map((word) =>
@@ -105,18 +119,24 @@ const cueIndexAt = (offsets: number[], position: number) => {
 	return low;
 };
 
+// With no space to cut at, a cut could leave half an emoji or a loose accent.
+const nextWholeCharacter = (content: string, index: number) =>
+	index + (content.slice(index).match(/^[\p{Cs}\p{M}]+/u)?.[0].length ?? 0);
+
 const snippetStart = (content: string, position: number) => {
 	const from = Math.max(0, position - SNIPPET_LEAD_LENGTH);
 	if (from === 0) return 0;
 	const space = content.indexOf(" ", from);
-	return space === -1 || space >= position ? from : space + 1;
+	return space === -1 || space >= position
+		? nextWholeCharacter(content, from)
+		: space + 1;
 };
 
 const snippetEnd = (content: string, position: number) => {
 	const to = Math.min(content.length, position + SNIPPET_TAIL_LENGTH);
 	if (to === content.length) return to;
 	const space = content.lastIndexOf(" ", to);
-	return space <= position ? to : space;
+	return space <= position ? nextWholeCharacter(content, to) : space;
 };
 
 export function findTranscriptMoments(
@@ -132,15 +152,17 @@ export function findTranscriptMoments(
 
 	if (!phrase || cues.offsets.length === 0) return { moments, total };
 
-	for (const found of foldCase(content).matchAll(phrase)) {
-		const position = found.index;
+	const folded = fold(content);
+	const positionOf = unfold(content, folded);
+	for (const found of folded.matchAll(phrase)) {
+		const position = positionOf(found.index);
 		const cue = cueIndexAt(cues.offsets, position);
 		if (cue === lastCue) continue;
 		lastCue = cue;
 		total += 1;
 		if (moments.length >= limit) continue;
 
-		const matchEnd = position + found[0].length;
+		const matchEnd = positionOf(found.index + found[0].length);
 		const from = snippetStart(content, position);
 		const to = snippetEnd(content, matchEnd);
 		moments.push({

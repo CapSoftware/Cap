@@ -72,15 +72,24 @@ export async function editTranscriptEntry(
 			return { success: false, message: "Transcript entry not found" };
 		}
 
-		// If either step fails, the old captions and their search row both stay.
-		await db().transaction(async (tx) => {
-			await indexTranscriptForSearch(video, updatedVttContent, "replace", tx);
-			await bucket
+		const saveCaptions = () =>
+			bucket
 				.putObject(transcriptKey, updatedVttContent, {
 					contentType: "text/vtt",
 				})
 				.pipe(runPromise);
-		});
+
+		if (video.bucket || video.storageIntegrationId) {
+			// These aren't searched, and saving to Drive needs a database connection,
+			// so it mustn't hold another one while it waits.
+			await saveCaptions();
+		} else {
+			// If either step fails, the old captions and their search row both stay.
+			await db().transaction(async (tx) => {
+				await indexTranscriptForSearch(video, updatedVttContent, "replace", tx);
+				await saveCaptions();
+			});
+		}
 
 		revalidatePath(`/s/${videoId}`);
 
