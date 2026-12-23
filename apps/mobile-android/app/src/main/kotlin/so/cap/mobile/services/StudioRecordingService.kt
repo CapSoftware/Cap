@@ -274,9 +274,15 @@ class StudioRecordingService : Service() {
                 prepared = null
                 preparing = null
                 begin(intent, opened, countdown.start(readyNs))
-            } catch (_: SegmentWriterException) {
+            } catch (failure: SegmentWriterException) {
                 preparing = null
-                fail(RecordingBlocker.NO_ENCODER)
+                fail(
+                    if (failure.reason == SegmentWriterException.Reason.WRITE_FAILED) {
+                        RecordingBlocker.NO_SPACE
+                    } else {
+                        RecordingBlocker.NO_ENCODER
+                    }
+                )
             } finally {
                 prepared?.let(::abandon)
             }
