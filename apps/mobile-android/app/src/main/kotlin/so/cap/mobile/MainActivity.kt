@@ -61,6 +61,7 @@ import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.Phase
+import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.ScreenshotProjects
@@ -139,6 +140,8 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var pictureInPicture: PictureInPicture
 
+    internal val launchMark = LaunchMark()
+
     private var browserClosed = false
 
     private val authTab =
@@ -157,7 +160,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val launchMark = LaunchMark()
         if (savedInstanceState == null) launchMark.attach(this)
         followAppearance()
         val pictureInPicture = PictureInPicture(this)
@@ -183,7 +185,9 @@ class MainActivity : ComponentActivity() {
                 LocalLaunchMark provides launchMark,
             ) {
                 val appearance by
-                    services.settings.appearance.collectAsState(initial = Appearance.System)
+                    services.settings.appearance.collectAsState(
+                        initial = services.settings.loadedAppearance ?: Appearance.System
+                    )
                 val systemDark = isSystemInDarkTheme()
                 CapTheme(
                     darkTheme =
@@ -209,6 +213,7 @@ class MainActivity : ComponentActivity() {
                             services.screenshotProjects,
                             services.media,
                             services.speechModels,
+                            services.storage,
                             services.settings,
                             services.firstRun,
                             ::signInWith,
@@ -371,6 +376,7 @@ private fun Root(
     screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     speechModels: SpeechModels,
+    storage: PhoneStorage,
     settings: so.cap.mobile.app.SettingsPreferences,
     firstRun: so.cap.mobile.app.FirstRunPreferences,
     onProvider: (String) -> Unit,
@@ -414,6 +420,7 @@ private fun Root(
                                 screenshotProjects = screenshotProjects,
                                 mediaClient = mediaClient,
                                 speechModels = speechModels,
+                                storage = storage,
                             )
                         }
                     }

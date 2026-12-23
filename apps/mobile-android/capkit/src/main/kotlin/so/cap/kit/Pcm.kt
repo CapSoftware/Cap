@@ -4,7 +4,6 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToLong
 import kotlin.math.sin
@@ -26,28 +25,42 @@ object Pcm {
     }
 }
 
+/**
+ * Two sample rates only ever meet at a few places between two input samples (one for 48 kHz to 16
+ * kHz, 160 for 44.1 kHz), so the filter is worked out once for each of them.
+ */
 class Resampler(private val inputRate: Int, private val outputRate: Int) {
-    private val step = inputRate.toDouble() / outputRate
-    private val cutoff = 0.5 * min(1.0, outputRate.toDouble() / inputRate) * PASSBAND
-    private val reach = ZERO_CROSSINGS / (2 * cutoff)
-    private val margin = ceil(reach).toInt() + 1
-    private val table = FloatArray((reach * PHASES).toInt() + 2)
+    private val phases: Int
+    private val step: Int
+    private val half: Int
+    private val weights: FloatArray
     private var pending = FloatArray(BLOCK)
-    private var size = margin
-    private var position = margin.toDouble()
+    private var size: Int
+    private var position: Int
+    private var phase = 0
     private var consumed = 0L
     private var produced = 0L
 
     init {
         require(inputRate > 0 && outputRate > 0) { "Sample rates must be positive" }
-        for (index in table.indices) {
-            val x = index.toDouble() / PHASES
-            if (x > reach) continue
-            val argument = 2 * cutoff * x
-            val sinc = if (argument == 0.0) 1.0 else sin(PI * argument) / (PI * argument)
-            val window = 0.42 + 0.5 * cos(PI * x / reach) + 0.08 * cos(2 * PI * x / reach)
-            table[index] = (2 * cutoff * sinc * window).toFloat()
-        }
+        val shared = gcd(inputRate, outputRate)
+        phases = outputRate / shared
+        step = inputRate / shared
+        val cutoff = 0.5 * min(1.0, outputRate.toDouble() / inputRate) * PASSBAND
+        val reach = ZERO_CROSSINGS / (2 * cutoff)
+        half = ceil(reach).toInt()
+        size = half
+        position = half
+        weights =
+            FloatArray(phases * half * 2) { index ->
+                val offset = index % (half * 2) - (half - 1)
+                val x = abs(offset - (index / (half * 2)).toDouble() / phases)
+                if (x > reach) return@FloatArray 0f
+                val argument = 2 * cutoff * x
+                val sinc = if (argument == 0.0) 1.0 else sin(PI * argument) / (PI * argument)
+                val window = 0.42 + 0.5 * cos(PI * x / reach) + 0.08 * cos(2 * PI * x / reach)
+                (2 * cutoff * sinc * window).toFloat()
+            }
     }
 
     fun process(input: FloatArray, count: Int = input.size): FloatArray {
@@ -58,7 +71,7 @@ class Resampler(private val inputRate: Int, private val outputRate: Int) {
     }
 
     fun finish(): FloatArray {
-        append(FloatArray(margin * 2), margin * 2)
+        append(FloatArray(half * 2), half * 2)
         val expected = (consumed * outputRate.toDouble() / inputRate).roundToLong()
         return drain(limit = expected)
     }
@@ -72,15 +85,17 @@ class Resampler(private val inputRate: Int, private val outputRate: Int) {
     }
 
     private fun drain(limit: Long): FloatArray {
-        var output = FloatArray(((size - position) / step).toInt().coerceAtLeast(0) + 1)
+        val ready = (size - position).coerceAtLeast(0).toLong() * phases / step + 1
+        val output = FloatArray(minOf(ready, limit - produced).coerceAtLeast(0).toInt())
         var written = 0
-        while (produced < limit && position + reach < size - 1) {
-            if (written == output.size) output = output.copyOf(output.size * 2)
-            output[written++] = sample(position)
-            produced++
-            position += step
+        while (written < output.size && position + half < size) {
+            output[written++] = sample()
+            phase += step
+            position += phase / phases
+            phase %= phases
         }
-        val keep = floor(position - margin).toInt().coerceAtLeast(0)
+        produced += written
+        val keep = (position - half).coerceIn(0, size)
         if (keep > 0) {
             pending.copyInto(pending, 0, keep, size)
             size -= keep
@@ -89,25 +104,22 @@ class Resampler(private val inputRate: Int, private val outputRate: Int) {
         return output.copyOf(written)
     }
 
-    private fun sample(center: Double): Float {
-        val first = ceil(center - reach).toInt().coerceAtLeast(0)
-        val last = floor(center + reach).toInt().coerceAtMost(size - 1)
+    private fun sample(): Float {
+        val samples = pending
+        val filter = weights
+        val width = half * 2
+        val row = phase * width
+        val first = position - half + 1
         var sum = 0f
-        for (index in first..last) {
-            val offset = abs(center - index) * PHASES
-            val whole = offset.toInt()
-            if (whole + 1 >= table.size) continue
-            val fraction = (offset - whole).toFloat()
-            val weight = table[whole] + (table[whole + 1] - table[whole]) * fraction
-            sum += pending[index] * weight
-        }
+        for (index in 0 until width) sum += samples[first + index] * filter[row + index]
         return sum
     }
 
     private companion object {
         const val PASSBAND = 0.92
         const val ZERO_CROSSINGS = 16.0
-        const val PHASES = 256
         const val BLOCK = 8_192
+
+        tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
     }
 }

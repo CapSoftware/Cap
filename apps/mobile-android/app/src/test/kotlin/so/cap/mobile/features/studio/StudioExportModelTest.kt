@@ -70,6 +70,39 @@ class StudioExportModelTest {
         assertNull(exports.progress)
     }
 
+    @Test
+    fun theChosenShapeIsOnThePictureOnlyWhileExporting() {
+        exports.open()
+        exports.choose(ExportFormat.WIDE)
+        assertEquals(SocialAspect.WIDE, editor.reframe)
+        exports.dismiss()
+        assertNull(editor.reframe)
+        exports.open()
+        assertEquals(ExportFormat.WIDE, exports.format)
+        assertEquals(SocialAspect.WIDE, editor.reframe)
+    }
+
+    @Test
+    fun theDestinationIsForgottenWithTheExport() {
+        exports.open()
+        exports.start(ExportDestination.LINK) { StudioBatch(emptyList()) }
+        assertEquals(ExportDestination.LINK, exports.destination)
+        exports.cancel()
+        exports.start { StudioBatch(emptyList()) }
+        assertNull(exports.destination)
+    }
+
+    @Test
+    fun aSmallerVideoIsExpectedToBeSmaller() {
+        val sized = StudioExportModel(editor, 20_000_000)
+        sized.open()
+        val full = checkNotNull(sized.size(ExportQuality.FULL_HD))
+        assertTrue(checkNotNull(sized.size(ExportQuality.HD)) < full)
+        sized.choose(ExportFormat.ALL)
+        assertTrue(checkNotNull(sized.size(ExportQuality.FULL_HD)) > full)
+        assertNull(exports.size(ExportQuality.FULL_HD))
+    }
+
     private fun project() =
         StudioProject(
             id = "project",

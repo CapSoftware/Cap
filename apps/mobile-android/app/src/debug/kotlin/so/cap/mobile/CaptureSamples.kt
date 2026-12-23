@@ -5,31 +5,11 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
 import androidx.core.graphics.createBitmap
 import java.io.File
 import so.cap.kit.Annotation
@@ -41,15 +21,8 @@ import so.cap.kit.MaskType
 import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
-import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.features.record.CaptureMode
-import so.cap.mobile.features.record.CaptureModeSwitch
-import so.cap.mobile.features.record.RecordButton
-import so.cap.mobile.features.record.ScreenshotDelay
-import so.cap.mobile.features.record.ScreenshotModePanel
-import so.cap.mobile.features.record.ShutterButton
-import so.cap.mobile.features.record.StudioModePanel
+import so.cap.mobile.app.UploadJob
+import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
@@ -60,64 +33,6 @@ import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
 import so.cap.mobile.features.studio.StudioBatch
 import so.cap.mobile.features.studio.exportTextMeasurer
-
-@Composable
-fun RecordModeSample(initial: CaptureMode) {
-    var mode by remember { mutableStateOf(initial) }
-    var camera by remember { mutableStateOf(true) }
-    var microphone by remember { mutableStateOf(true) }
-    var delay by remember { mutableStateOf(ScreenshotDelay.THREE) }
-    CapTheme(darkTheme = true) {
-        Column(
-            Modifier.fillMaxSize()
-                .background(Color.Black)
-                .windowInsetsPadding(WindowInsets.safeDrawing),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier.size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painterResource(CapIcons.Close),
-                        null,
-                        Modifier.size(20.dp),
-                        tint = Color.White,
-                    )
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    CaptureModeSwitch(mode, compact = true, onChoose = { mode = it })
-                }
-                Spacer(Modifier.size(44.dp))
-            }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                when (mode) {
-                    CaptureMode.STUDIO ->
-                        StudioModePanel(
-                            camera = camera,
-                            microphone = microphone,
-                            onToggleCamera = { camera = !camera },
-                            onToggleMicrophone = { microphone = !microphone },
-                            cameraPreview = { SampleCamera(it) },
-                        )
-                    CaptureMode.SCREENSHOT ->
-                        ScreenshotModePanel(delay, { delay = it }, onImport = {})
-                    CaptureMode.INSTANT -> Unit
-                }
-            }
-            Box(Modifier.padding(bottom = 24.dp)) {
-                if (mode == CaptureMode.SCREENSHOT) ShutterButton(isBusy = false, enabled = true) {}
-                else RecordButton(isRecording = false, isBusy = false, enabled = true) {}
-            }
-        }
-    }
-}
 
 fun sampleScreenshotBitmap(): Bitmap {
     val bitmap = createBitmap(1080, 2340)
@@ -275,9 +190,11 @@ fun ScreenshotEditorSample(
 fun StudioExportSample(
     format: ExportFormat = ExportFormat.ORIGINAL,
     progress: ExportProgress? = null,
+    failure: String? = null,
 ) {
     StudioEditorSample(
         null,
+        exportFailure = failure,
         prepareExport = { exports ->
             exports.open()
             exports.choose(format)
@@ -286,20 +203,40 @@ fun StudioExportSample(
                 exports.progressed(progress.index, progress.fraction)
             }
         },
-        prepare = { model ->
-            if (format != ExportFormat.ALL) model.showReframe(format.aspects.single())
-        },
     )
 }
 
 @Composable
-fun StudioDoneSample() {
+fun StudioDoneSample(upload: UploadJob? = null) {
     StudioEditorSample(
         null,
         prepareExport = { exports ->
             exports.open()
             exports.start { StudioBatch(emptyList()) }
             exports.finished(listOf(File("walkthrough.mp4")))
+            exports.uploading(upload)
         },
     )
 }
+
+@Composable
+fun StudioExportFailedSample() {
+    StudioExportSample(failure = stringResource(R.string.export_failed_encoder))
+}
+
+@Composable
+fun StudioLinkSample() {
+    StudioDoneSample(remember { sampleUpload(UploadPhase.Uploading(0.42)) })
+}
+
+@Composable
+fun StudioLinkStoppedSample() {
+    StudioDoneSample(remember { sampleUpload(UploadPhase.Failed("The upload failed. Try again.")) })
+}
+
+fun sampleUpload(phase: UploadPhase): UploadJob =
+    UploadJob("walkthrough.mp4").also {
+        it.phase = phase
+        if (phase !is UploadPhase.Failed && phase != UploadPhase.Preparing)
+            it.shareUrl = "https://cap.so/s/sample"
+    }
