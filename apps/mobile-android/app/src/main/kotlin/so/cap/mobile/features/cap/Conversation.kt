@@ -42,7 +42,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withTimeoutOrNull
 import so.cap.kit.CapDetail
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
@@ -305,8 +306,10 @@ private fun RevealComment(
             return@LaunchedEffect
         }
         model.section = Section.Comments
-        list.animateScrollToItem(ahead + row, -list.layoutInfo.viewportSize.height / 3)
-        delay(HIGHLIGHT_DURATION)
+        withTimeoutOrNull(HIGHLIGHT_DURATION) {
+            snapshotFlow { list.layoutInfo.viewportSize.height }
+                .collectLatest { list.animateScrollToItem(ahead + row, -it / 3) }
+        }
         model.highlightedCommentId = null
     }
 }

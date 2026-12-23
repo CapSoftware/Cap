@@ -914,6 +914,35 @@ class CommentsModelTest {
     }
 
     @Test
+    fun theLatestOfTwoReactionsInTheSameSecondIsTheOneOffered() = runBlocking {
+        val model =
+            model(
+                handler =
+                    serving(
+                        listOf(
+                            comment(
+                                "r_first",
+                                type = "emoji",
+                                content = "👍",
+                                at = 4.0,
+                                author = Samples.richie.userId,
+                            ),
+                            comment(
+                                "r_second",
+                                type = "emoji",
+                                content = "😮",
+                                at = 4.0,
+                                author = Samples.richie.userId,
+                            ),
+                        )
+                    )
+            )
+        model.load().join()
+
+        assertEquals("😮", model.favouriteReaction)
+    }
+
+    @Test
     fun aRefusedReactionIsTakenBack() = runBlocking {
         val model = model(handler = serving())
         model.load().join()

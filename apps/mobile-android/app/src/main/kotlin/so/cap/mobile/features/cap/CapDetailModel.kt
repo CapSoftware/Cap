@@ -228,7 +228,13 @@ class CapDetailModel(
     }
 
     val favouriteReaction: String by derivedStateOf {
-        reactions.filter(::isMine).maxByOrNull { it.createdAt }?.content ?: DEFAULT_REACTION
+        detail
+            ?.comments
+            .orEmpty()
+            .filter { it.type == CommentKind.EMOJI && isMine(it) }
+            .sortedBy { it.createdAt }
+            .lastOrNull()
+            ?.content ?: DEFAULT_REACTION
     }
 
     private var burstCount = 0L

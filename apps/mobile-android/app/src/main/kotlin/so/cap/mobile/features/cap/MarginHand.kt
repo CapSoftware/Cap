@@ -40,7 +40,7 @@ internal class MarginHandState(
         val spot = spot ?: return null
         val row = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == spot.key } ?: return null
         val inside = place(spot, row.size) ?: return null
-        return row.offset + inside
+        return row.offset - list.layoutInfo.viewportStartOffset + inside
     }
 }
 
@@ -82,7 +82,9 @@ internal fun Modifier.marginHand(
         drawContent()
         val y = (state.y() ?: return@drawWithContent) + state.slide.value
         val header = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == headerKey }
-        val ceiling = if (header == null) 0f else (header.offset + header.size).toFloat()
+        val ceiling =
+            if (header == null) 0f
+            else (header.offset + header.size - list.layoutInfo.viewportStartOffset).toFloat()
         if (y < ceiling + HAND_WIDTH.toPx() || y > size.height) return@drawWithContent
         drawHand(red, y, state.presence.value)
     }
@@ -102,6 +104,6 @@ private fun DrawScope.drawHand(color: Color, y: Float, presence: Float) {
     )
 }
 
-private val HAND_WIDTH = 9.dp
-private val HAND_LENGTH = 14.dp
-private val HAND_REACH = 16.dp
+private val HAND_WIDTH = 10.dp
+private val HAND_LENGTH = 17.dp
+private val HAND_REACH = 17.dp

@@ -46,4 +46,5 @@
         <item quantity="one">%1$d sentence</item>
         <item quantity="other">%1$d sentences</item>
     </plurals>
+    <string name="comment_options_own">More options for your comment</string>
 </resources>

@@ -194,7 +194,9 @@ private fun CommentRow(
     val glow = animateFloatAsState(if (highlighted) 1f else 0f, CapMotion.smooth())
     var menu by remember { mutableStateOf(false) }
     val actions = commentActions(comment, model, player, toasts, time)
-    val more = stringResource(R.string.viewer_comment_actions, name)
+    val more =
+        if (model.isMine(comment)) stringResource(R.string.comment_options_own)
+        else stringResource(R.string.viewer_comment_actions, name)
     val line = colors.onCanvas.copy(alpha = if (CapTheme.isDark) 0.22f else 0.14f)
     val panel = colors.panel
     val tint = colors.focus.copy(alpha = if (CapTheme.isDark) 0.24f else 0.14f)
