@@ -15,6 +15,7 @@ import { Storage } from "@cap/web-backend/src/Storage/index";
 import {
 	type AiGenerationLanguage,
 	parseAiGenerationLanguage,
+	type User,
 	Video,
 } from "@cap/web-domain";
 import { and, count, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
@@ -53,6 +54,7 @@ import {
 	isMediaServerConfigured,
 	probeVideoViaMediaServer,
 } from "@/lib/media-client";
+import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import { planSegmentsAudioExtraction } from "@/lib/segments-audio";
 import { downloadConcatenatedSegments } from "@/lib/segments-audio-download";
 import { fetchStorageUrl } from "@/lib/storage-fetch";
@@ -73,7 +75,7 @@ interface TranscribeWorkflowPayload {
 	 * Imports are transcribed on their first view, and a whole library can be
 	 * opened at once, so each one waits behind its workspace's earlier ones.
 	 */
-	waitForTurn?: boolean;
+	queuedAt?: string;
 }
 
 interface VideoData {
@@ -100,15 +102,28 @@ export async function transcribeVideoWorkflow(
 ) {
 	"use workflow";
 
-	const { videoId, userId, aiGenerationEnabled } = payload;
+	const { videoId, queuedAt, aiGenerationEnabled } = payload;
+	let { userId } = payload;
 
 	let videoData: VideoData;
 	try {
-		if (payload.waitForTurn) await waitForImportTurn(videoId);
+		if (queuedAt) await waitForImportTurn(videoId, queuedAt);
 		videoData = await validateVideo(videoId);
 	} catch (error) {
 		await markError(videoId);
 		throw error;
+	}
+
+	if (queuedAt) {
+		// The video can change hands, or its owner be suspended, during the wait.
+		userId = videoData.video.ownerId;
+		if (await isOwnerSuspended(userId)) {
+			await releaseTranscription(videoId);
+			return {
+				success: false,
+				message: "Transcription is unavailable for this account",
+			};
+		}
 	}
 
 	if (videoData.transcriptionDisabled) {
@@ -142,7 +157,7 @@ export async function transcribeVideoWorkflow(
 				// run and been rejected by our claim, so we cannot rely on it firing
 				// again.
 				await cleanupTempAudio(videoId, userId, videoData.video);
-				await deferEarlyTranscription(videoId);
+				await releaseTranscription(videoId);
 				await requeueAfterEarlyDefer(videoId, userId, aiGenerationEnabled);
 				return {
 					success: true,
@@ -267,7 +282,10 @@ export async function backfillEditTranscriptWorkflow(
 	}
 }
 
-async function waitForImportTurn(videoId: string): Promise<void> {
+async function waitForImportTurn(
+	videoId: string,
+	queuedAt: string,
+): Promise<void> {
 	let waitSeconds = IMPORT_TRANSCRIPTION_SETTLE_SECONDS;
 	let waitedMs = 0;
 
@@ -276,25 +294,25 @@ async function waitForImportTurn(videoId: string): Promise<void> {
 		waitedMs += waitSeconds * 1000;
 		// A failed check only means asking again: an error here would fail the
 		// import for good.
-		const ahead = await countTranscriptionsAhead(videoId).catch(() => null);
+		const ahead = await countImportsAhead(videoId, queuedAt).catch(() => null);
 		if (ahead !== null && ahead < IMPORT_TRANSCRIPTION_LIMIT) return;
 		waitSeconds = importTranscriptionWaitSeconds(ahead);
 	}
 }
 
-async function countTranscriptionsAhead(videoId: string): Promise<number> {
+async function countImportsAhead(
+	videoId: string,
+	queuedAt: string,
+): Promise<number> {
 	"use step";
 
 	const [video] = await db()
-		.select({
-			id: videos.id,
-			orgId: videos.orgId,
-			updatedAt: videos.updatedAt,
-		})
+		.select({ orgId: videos.orgId })
 		.from(videos)
 		.where(eq(videos.id, videoId as Video.VideoId));
 	if (!video) return 0;
 
+	const otherQueuedAt = sql<string>`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.transcriptionQueuedAt'))`;
 	const [row] = await db()
 		.select({ ahead: count() })
 		.from(videos)
@@ -304,16 +322,25 @@ async function countTranscriptionsAhead(videoId: string): Promise<number> {
 				eq(videos.transcriptionStatus, "PROCESSING"),
 				eq(videos.orgId, video.orgId),
 				gte(
-					videos.updatedAt,
-					new Date(Date.now() - IMPORT_TRANSCRIPTION_MAX_WAIT_MS),
+					otherQueuedAt,
+					new Date(Date.now() - IMPORT_TRANSCRIPTION_MAX_WAIT_MS).toISOString(),
 				),
 				or(
-					lt(videos.updatedAt, video.updatedAt),
-					and(eq(videos.updatedAt, video.updatedAt), lt(videos.id, video.id)),
+					lt(otherQueuedAt, queuedAt),
+					and(
+						eq(otherQueuedAt, queuedAt),
+						lt(videos.id, videoId as Video.VideoId),
+					),
 				),
 			),
 		);
 	return row?.ahead ?? 0;
+}
+
+async function isOwnerSuspended(userId: string): Promise<boolean> {
+	"use step";
+
+	return isMediaProcessingSuspended(userId as User.UserId);
 }
 
 async function validateVideo(videoId: string): Promise<VideoData> {
@@ -484,7 +511,7 @@ async function markError(videoId: string): Promise<void> {
 	await clearLiveTranscriptFlag(videoId);
 }
 
-async function deferEarlyTranscription(videoId: string): Promise<void> {
+async function releaseTranscription(videoId: string): Promise<void> {
 	"use step";
 
 	await db()

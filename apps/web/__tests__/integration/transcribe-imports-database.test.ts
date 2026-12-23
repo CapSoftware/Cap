@@ -20,12 +20,14 @@ type Payload = {
 	videoId: string;
 	userId: string;
 	aiGenerationEnabled: boolean;
-	waitForTurn?: boolean;
+	queuedAt?: string;
 };
 
 const fixture = vi.hoisted(() => ({
 	database: undefined as unknown,
 	payloads: [] as unknown[],
+	suspended: false,
+	readKeys: [] as string[],
 	sleep: vi.fn(),
 	transcribe: vi.fn(),
 	startAiGeneration: vi.fn(async () => ({ success: true, message: "ok" })),
@@ -56,7 +58,7 @@ vi.mock("workflow/api", () => ({
 	},
 }));
 vi.mock("@/lib/media-processing-policy", () => ({
-	isMediaProcessingSuspended: async () => false,
+	isMediaProcessingSuspended: async () => fixture.suspended,
 }));
 vi.mock("@/lib/assemblyai", () => ({
 	createAssemblyAIClient: () => ({
@@ -91,7 +93,10 @@ vi.mock("@cap/web-backend/src/Storage/index", () => {
 	const bucket = {
 		putObject: () => result(undefined),
 		deleteObject: () => result(undefined),
-		getInternalSignedObjectUrl: () => result("https://storage.test/object"),
+		getInternalSignedObjectUrl: (key: string) => {
+			fixture.readKeys.push(key);
+			return result("https://storage.test/object");
+		},
 	};
 	return { Storage: { getAccessForVideo: () => result([bucket]) } };
 });
@@ -163,6 +168,8 @@ describe.runIf(Boolean(databaseUrl))(
 
 		beforeEach(() => {
 			fixture.payloads.length = 0;
+			fixture.suspended = false;
+			fixture.readKeys.length = 0;
 			fixture.startAiGeneration.mockClear();
 			fixture.sleep.mockReset().mockImplementation(yieldTurn);
 			fixture.transcribe
@@ -210,6 +217,46 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(complete).toHaveLength(imports.length);
 		});
 
+		it("keeps waiting when the running imports are edited", async () => {
+			const workspaceId = createWorkspace();
+			const aMinuteAgo = new Date(Date.now() - 60 * 1000);
+			const runningImports = await createVideos(
+				workspaceId,
+				IMPORT_TRANSCRIPTION_LIMIT,
+				{
+					transcriptionStatus: "PROCESSING",
+					updatedAt: aMinuteAgo,
+					metadata: {
+						transcribeOnView: true,
+						transcriptionQueuedAt: aMinuteAgo.toISOString(),
+					},
+				},
+			);
+			fixture.sleep
+				.mockImplementationOnce(async () => {
+					await database()
+						.update(Db.videos)
+						.set({
+							name: "Renamed",
+							updatedAt: new Date(Date.now() + 60 * 1000),
+						})
+						.where(inArray(Db.videos.id, runningImports));
+				})
+				.mockImplementationOnce(async () => {
+					expect(fixture.transcribe).not.toHaveBeenCalled();
+					await database()
+						.update(Db.videos)
+						.set({ transcriptionStatus: "COMPLETE" })
+						.where(inArray(Db.videos.id, runningImports.slice(0, 1)));
+				});
+
+			await open(workspaceId, await createImports(workspaceId, 1));
+			await runStartedWorkflows();
+
+			expect(fixture.sleep).toHaveBeenCalledTimes(2);
+			expect(fixture.transcribe).toHaveBeenCalledTimes(1);
+		});
+
 		it("keeps its place when the database is briefly unavailable", async () => {
 			const workspaceId = createWorkspace();
 			const [imported] = await createImports(workspaceId, 1);
@@ -235,10 +282,56 @@ describe.runIf(Boolean(databaseUrl))(
 			).toEqual([{ status: "COMPLETE" }]);
 		});
 
+		it("follows an import that changes hands while it waits", async () => {
+			const workspaceId = createWorkspace();
+			const [imported] = await createImports(workspaceId, 1);
+			if (!imported) throw new Error("Missing import.");
+			const newOwnerId = id();
+			fixture.sleep.mockImplementationOnce(async () => {
+				await database()
+					.update(Db.videos)
+					.set({ ownerId: newOwnerId as never })
+					.where(eq(Db.videos.id, imported));
+			});
+
+			await open(workspaceId, [imported]);
+			await runStartedWorkflows();
+
+			expect(fixture.readKeys[0]).toBe(`${newOwnerId}/${imported}/result.mp4`);
+			expect(fixture.startAiGeneration).toHaveBeenCalledWith(
+				imported,
+				newOwnerId,
+			);
+		});
+
+		it("does not transcribe once the owner is suspended", async () => {
+			const workspaceId = createWorkspace();
+			const [imported] = await createImports(workspaceId, 1);
+			if (!imported) throw new Error("Missing import.");
+			await open(workspaceId, [imported]);
+			fixture.sleep.mockImplementationOnce(async () => {
+				fixture.suspended = true;
+			});
+
+			await runStartedWorkflows();
+
+			expect(fixture.transcribe).not.toHaveBeenCalled();
+			expect(
+				await database()
+					.select({ status: Db.videos.transcriptionStatus })
+					.from(Db.videos)
+					.where(eq(Db.videos.id, imported)),
+			).toEqual([{ status: null }]);
+		});
+
 		it("never makes a recording wait", async () => {
 			const workspaceId = createWorkspace();
 			await createVideos(workspaceId, IMPORT_TRANSCRIPTION_LIMIT * 2, {
 				transcriptionStatus: "PROCESSING",
+				metadata: {
+					transcribeOnView: true,
+					transcriptionQueuedAt: new Date().toISOString(),
+				},
 			});
 
 			await open(workspaceId, await createVideos(workspaceId, 1));
@@ -252,21 +345,27 @@ describe.runIf(Boolean(databaseUrl))(
 			{
 				waitingBehind: "another workspace",
 				sameWorkspace: false,
-				claimedAt: new Date(Date.now() - 60 * 1000),
+				queuedAt: new Date(Date.now() - 60 * 1000),
 			},
 			{
 				waitingBehind: "transcriptions that died long ago",
 				sameWorkspace: true,
-				claimedAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+				queuedAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
 			},
 		])(
 			"does not wait behind $waitingBehind",
-			async ({ sameWorkspace, claimedAt }) => {
+			async ({ sameWorkspace, queuedAt }) => {
 				const workspaceId = createWorkspace();
 				await createVideos(
 					sameWorkspace ? workspaceId : createWorkspace(),
 					IMPORT_TRANSCRIPTION_LIMIT * 2,
-					{ transcriptionStatus: "PROCESSING", updatedAt: claimedAt },
+					{
+						transcriptionStatus: "PROCESSING",
+						metadata: {
+							transcribeOnView: true,
+							transcriptionQueuedAt: queuedAt.toISOString(),
+						},
+					},
 				);
 
 				await open(workspaceId, await createImports(workspaceId, 1));

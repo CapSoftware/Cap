@@ -436,27 +436,32 @@ describe("recoverStalledVideoPipeline", () => {
 			or: [
 				{
 					and: [
-						{ isNull: "videos.transcriptionStatus" },
+						{ left: "videos.createdAt", right: {} },
 						"sql:JSON_EXTRACT(?, '$.transcribeOnView') IS NULL",
+						{
+							or: [
+								{ isNull: "videos.transcriptionStatus" },
+								{ left: "videos.transcriptionStatus", right: "PROCESSING" },
+							],
+						},
 					],
 				},
 				{
 					and: [
 						{ left: "videos.transcriptionStatus", right: "PROCESSING" },
-						{
-							or: [
-								"sql:JSON_EXTRACT(?, '$.transcribeOnView') IS NULL",
-								{ left: "videos.updatedAt", right: {} },
-							],
-						},
+						{ left: "videos.updatedAt", right: {} },
 					],
 				},
 			],
 		});
-		const { lte } = await import("drizzle-orm");
+		const { gte, lte } = await import("drizzle-orm");
 		expect(lte).toHaveBeenCalledWith(
 			"videos.updatedAt",
 			new Date("2026-07-20T02:00:00.000Z"),
+		);
+		expect(gte).toHaveBeenCalledWith(
+			"videos.createdAt",
+			new Date("2026-07-18T03:00:00.000Z"),
 		);
 	});
 
