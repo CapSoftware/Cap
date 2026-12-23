@@ -592,6 +592,7 @@ struct Recordings {
     visible_count: usize,
     list: gpui::ListState,
     header_focus: FocusHandle,
+    search_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     footer_focus: FocusHandle,
     has_footer: Cell<bool>,
     /// The scan task. Dropping it cancels, so a refresh that arrives mid-scan
@@ -619,7 +620,8 @@ impl Recordings {
             visible_count: RECORDINGS_PAGE_SIZE,
             list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(100.)),
             header_focus,
-            footer_focus,
+            search_bounds: Rc::new(Cell::new(None)),
+            footer_focus: footer_focus.tab_stop(true),
             has_footer: Cell::new(false),
             scan: None,
             decode: None,
@@ -1117,16 +1119,32 @@ impl SettingsWindow {
             |this: &Self, _, _| this.menu.is_some() || this.shortcut_listening(),
             |_, _, _| false,
             |this, direction, window, cx| {
-                // After Load more takes focus the offscreen header is no longer
-                // mounted, so Search is missing from the last frame's tab stops.
-                if this.page == Page::Recordings
-                    && direction == ui::keyboard_nav::Direction::Previous
-                    && this.recordings.footer_focus.contains_focused(window, cx)
-                {
-                    this.recordings.list.scroll_to_reveal_item(0);
-                    return Some(this.recordings.search_input.read(cx).focus_handle());
+                let recordings = &this.recordings;
+                if this.page != Page::Recordings || !recordings.has_footer.get() {
+                    return None;
                 }
-                None
+                // Only mounted controls participate in GPUI's tab order.
+                let search = recordings.search_input.read(cx);
+                match direction {
+                    ui::keyboard_nav::Direction::Next if search.is_focused(window) => {
+                        recordings.list.scroll_to_end();
+                        Some(recordings.footer_focus.clone())
+                    }
+                    ui::keyboard_nav::Direction::Previous
+                        if recordings.footer_focus.is_focused(window) =>
+                    {
+                        let viewport = recordings.list.viewport_bounds();
+                        if recordings.list.logical_scroll_top().item_ix != 0
+                            || !recordings.search_bounds.get().is_some_and(|b| {
+                                b.top() >= viewport.top() && b.bottom() <= viewport.bottom()
+                            })
+                        {
+                            recordings.list.scroll_to_reveal_item(0);
+                        }
+                        Some(search.focus_handle())
+                    }
+                    _ => None,
+                }
             },
         );
 
@@ -3274,6 +3292,7 @@ impl SettingsWindow {
         // `ui::TextInput::search` draws the same glyph as a flow child at the
         // same offset, so the overlay is not reproduced -- there is nothing for
         // it to overlay.
+        let bounds = self.recordings.search_bounds.clone();
         let search = div().flex().flex_row().items_center().w(px(260.)).child(
             ui::TextInput::search(&theme, "recordings-search", &self.recordings.search_input)
                 .height(px(36.))
@@ -3295,6 +3314,7 @@ impl SettingsWindow {
             .border_b_1()
             .border_color(theme.settings_border())
             .child(tabs)
+            .on_children_prepainted(move |children, _, _| bounds.set(children.last().copied()))
             .child(search)
     }
 

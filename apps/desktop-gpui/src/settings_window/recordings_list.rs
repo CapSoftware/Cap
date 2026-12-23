@@ -79,7 +79,6 @@ impl SettingsWindow {
                                     .tab_group()
                                     .tab_index(1)
                                     .tab_stop(false)
-                                    .track_focus(&this.recordings.footer_focus)
                                     .child(this.render_recordings_footer(cx))
                                     .into_any_element()
                             })
@@ -166,20 +165,23 @@ impl SettingsWindow {
             .p(px(12.))
             .border_t_1()
             .border_color(self.theme.settings_border())
-            .child(self.button(
-                "recordings-load-more",
-                (ui::ButtonVariant::Gray, None),
-                tr::settings::recordings::load_more(),
-                false,
-                cx,
-                |this, window, cx| {
-                    let total = this.recordings.visible_rows().matching;
-                    this.recordings.visible_count =
-                        load_more_count(this.recordings.visible_count, total);
-                    this.decode_visible_recordings(window, cx);
-                    cx.notify();
-                },
-            ))
+            .child(
+                self.button(
+                    "recordings-load-more",
+                    (ui::ButtonVariant::Gray, None),
+                    tr::settings::recordings::load_more(),
+                    false,
+                    cx,
+                    |this, window, cx| {
+                        let total = this.recordings.visible_rows().matching;
+                        this.recordings.visible_count =
+                            load_more_count(this.recordings.visible_count, total);
+                        this.decode_visible_recordings(window, cx);
+                        cx.notify();
+                    },
+                )
+                .track_focus(&self.recordings.footer_focus),
+            )
     }
 }
 

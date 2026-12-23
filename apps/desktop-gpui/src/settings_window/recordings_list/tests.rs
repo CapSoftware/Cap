@@ -199,6 +199,52 @@ fn tab_from_offscreen_search_reaches_load_more(cx: &mut TestAppContext) {
             assert!(view.recordings.search_input.read(cx).is_focused(window));
         })
         .unwrap();
+    cx.simulate_keystrokes(handle.into(), "tab");
+    draw(handle, cx);
+    handle
+        .update(cx, |view, window, _| {
+            assert!(view.recordings.footer_focus.is_focused(window));
+            let list = &view.recordings.list;
+            let footer = list.bounds_for_item(list.item_count() - 1).unwrap();
+            assert!(footer.top() >= list.viewport_bounds().top());
+            assert!(footer.bottom() <= list.viewport_bounds().bottom() + px(1.));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn reverse_tab_keeps_visible_search_in_place(cx: &mut TestAppContext) {
+    let handle = open(cx, 53);
+    draw(handle, cx);
+    let list = handle
+        .update(cx, |view, window, cx| {
+            window.focus(&view.recordings.search_input.read(cx).focus_handle(), cx);
+            view.recordings.list.clone()
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "tab");
+    draw(handle, cx);
+    list.scroll_to(ListOffset {
+        item_ix: 0,
+        offset_in_item: px(12.),
+    });
+    draw(handle, cx);
+    handle
+        .update(cx, |view, window, _| {
+            assert!(view.recordings.footer_focus.is_focused(window));
+            assert!(
+                view.recordings.search_bounds.get().unwrap().top() > list.viewport_bounds().top()
+            );
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "shift-tab");
+    draw(handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.recordings.search_input.read(cx).is_focused(window));
+            assert_eq!(list.logical_scroll_top().offset_in_item, px(12.));
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -213,8 +259,7 @@ fn load_more_keeps_keyboard_activation_after_appending_a_page(cx: &mut TestAppCo
     handle
         .update(cx, |view, window, cx| {
             window.focus(&view.recordings.footer_focus, cx);
-            window.focus_next(cx);
-            assert!(view.recordings.footer_focus.contains_focused(window, cx));
+            assert!(view.recordings.footer_focus.is_focused(window));
         })
         .unwrap();
     draw(handle, cx);
