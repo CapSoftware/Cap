@@ -55,25 +55,15 @@
         <item quantity="other">%1$s seconds</item>
     </plurals>
     <string name="cuts_filler_uncertain">%1$s, timing uncertain</string>
-    <string name="settings_captions">Captions</string>
-    <string name="settings_captions_title">Speech model</string>
-    <string name="settings_captions_intro">Create captions on this device. The English speech model needs %1$s.</string>
     <string name="settings_captions_model">English speech model</string>
     <string name="settings_captions_model_ready">Ready</string>
-    <string name="settings_captions_model_absent">Not installed</string>
     <string name="settings_captions_model_failed">Failed</string>
-    <string name="settings_captions_model_unsupported">Unavailable</string>
     <string name="settings_captions_cancel">Cancel download</string>
     <string name="settings_captions_starting">Starting download…</string>
     <string name="settings_captions_storage">Couldn\'t save the model. Check your storage and try again.</string>
-    <string name="settings_captions_offline">Available offline</string>
     <string name="settings_captions_delete">Delete model</string>
-    <string name="settings_captions_delete_title">Delete the speech model?</string>
-    <string name="settings_captions_delete_detail">You\'ll need to download the model again to create captions on this device.</string>
-    <string name="settings_captions_keep">Keep model</string>
     <string name="settings_captions_mobile_data">Use mobile data</string>
     <string name="settings_captions_mobile_data_detail">For model downloads. Otherwise Cap waits for Wi-Fi.</string>
-    <string name="settings_captions_footer">Studio transcribes recordings on this device with Whisper. The model is downloaded once and kept when you sign out; transcripts are deleted with your recordings.</string>
     <string name="captions_cleanup">Remove pauses and filler words</string>
     <string name="captions_unavailable">Captions unavailable</string>
     <string name="captions_ready">Ready to transcribe</string>

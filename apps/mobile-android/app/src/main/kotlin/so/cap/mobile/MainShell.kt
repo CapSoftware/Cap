@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -54,6 +55,7 @@ import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StudioProjects
@@ -87,17 +89,12 @@ import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.record.AfterScreen
 import so.cap.mobile.features.record.RecordScreen
 import so.cap.mobile.features.record.RecorderLaunchRequests
-import so.cap.mobile.features.screenshot.ScreenshotRoute
-import so.cap.mobile.features.settings.CaptionSettingsScreen
-import so.cap.mobile.features.settings.CaptionSettingsSummary
-import so.cap.mobile.features.settings.DeleteAccountScreen
-import so.cap.mobile.features.settings.NotificationSettingsScreen
-import so.cap.mobile.features.settings.OrganizationScreen
-import so.cap.mobile.features.settings.OrganizationSettingsScreen
-import so.cap.mobile.features.settings.ProfileScreen
-import so.cap.mobile.features.settings.RecordingDefaultsScreen
 import so.cap.mobile.features.settings.SettingsDestination
-import so.cap.mobile.features.settings.SettingsScreen
+import so.cap.mobile.features.settings.SettingsDetail
+import so.cap.mobile.features.settings.SettingsHome
+import so.cap.mobile.features.settings.SettingsLinks
+import so.cap.mobile.features.settings.SettingsSources
+import so.cap.mobile.features.screenshot.ScreenshotRoute
 import so.cap.mobile.features.studio.StudioRoute
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
@@ -160,6 +157,7 @@ fun MainShell(
     screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     speechModels: SpeechModels,
+    storage: PhoneStorage,
 ) {
     val recorderLaunches = remember { RecorderLaunchRequests() }
     val backStack = rememberNavBackStack(Route.Main)
@@ -325,6 +323,20 @@ fun MainShell(
             onCancel = { linkSheetOpen = false },
         )
     }
+
+    val settingsSources =
+        remember(session, settings, capture, firstRun, speechModels, storage, version) {
+            SettingsSources(session, settings, capture, firstRun, speechModels, storage, version)
+        }
+    val signOut by rememberUpdatedState(onSignOut)
+    val settingsLinks =
+        remember(backStack) {
+            SettingsLinks(
+                openCap = { backStack.add(Route.Cap(it)) },
+                openProject = { backStack.add(Route.Studio(it)) },
+                signOut = { signOut() },
+            )
+        }
 
     Box(Modifier.fillMaxSize()) {
         LibraryDisplay(
@@ -514,70 +526,30 @@ fun MainShell(
                         }
                     }
                     entry<Route.Settings> {
-                        SettingsScreen(
-                            session = session,
-                            settings = settings,
-                            version = version,
+                        SettingsHome(
+                            sources = settingsSources,
+                            links = settingsLinks,
                             signingOut = signingOut,
-                            onSignOut = onSignOut,
-                            onClose = { backStack.popCurrent(Route.Settings) },
-                            onOpenFolders = {
-                                session.beginFolder()
-                                backStack.removeAll { it != Route.Main }
-                                backStack.add(Route.Caps)
-                            },
-                            onImportLoom = {
-                                loomSheetOpen = true
-                                backStack.removeLastOrNull()
-                            },
                             onOpen = { destination ->
                                 if (backStack.lastOrNull() == Route.Settings) {
                                     backStack.add(Route.SettingsPage(destination))
                                 }
                             },
-                            extraSections = {
-                                CaptionSettingsSummary(speechModels) {
-                                    backStack.add(Route.SettingsPage(SettingsDestination.Captions))
-                                }
-                            },
+                            onClose = { backStack.popCurrent(Route.Settings) },
                         )
                     }
                     entry<Route.SettingsPage> { route ->
-                        val back = { backStack.popCurrent(route) }
-                        when (route.destination) {
-                            SettingsDestination.Profile -> ProfileScreen(session) { back() }
-                            SettingsDestination.Organization ->
-                                OrganizationScreen(
-                                    session = session,
-                                    onBack = back,
-                                    onOpenSettings = {
-                                        backStack.add(
-                                            Route.SettingsPage(
-                                                SettingsDestination.OrganizationSettings
-                                            )
-                                        )
-                                    },
-                                )
-                            SettingsDestination.OrganizationSettings ->
-                                OrganizationSettingsScreen(session) { back() }
-                            SettingsDestination.RecordingDefaults ->
-                                RecordingDefaultsScreen(settings) { back() }
-                            SettingsDestination.Notifications ->
-                                NotificationSettingsScreen(session.notificationSettings) {
-                                    back()
+                        SettingsDetail(
+                            destination = route.destination,
+                            sources = settingsSources,
+                            links = settingsLinks,
+                            onOpen = { destination ->
+                                if (backStack.lastOrNull() == route) {
+                                    backStack.add(Route.SettingsPage(destination))
                                 }
-                            SettingsDestination.Analytics ->
-                                AnalyticsScreen(
-                                    model = session.analytics,
-                                    session = session,
-                                    onBack = back,
-                                    onOpenCap = { id -> backStack.add(Route.Cap(id)) },
-                                )
-                            SettingsDestination.DeleteAccount ->
-                                DeleteAccountScreen(session, onSignOut) { back() }
-                            SettingsDestination.Captions ->
-                                CaptionSettingsScreen(speechModels) { back() }
-                        }
+                            },
+                            onBack = { backStack.popCurrent(route) },
+                        )
                     }
                 },
         )

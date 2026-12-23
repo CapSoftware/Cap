@@ -11,7 +11,12 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.NotificationPreferences
 
-class NotificationSettingsModel(private val api: CapApi, private val scope: CoroutineScope) {
+class NotificationSettingsModel(
+    private val api: CapApi,
+    private val scope: CoroutineScope,
+    private val recall: suspend () -> NotificationPreferences? = { null },
+    private val keep: suspend (NotificationPreferences) -> Unit = {},
+) {
     var preferences: NotificationPreferences? by mutableStateOf(null)
         private set
 
@@ -30,12 +35,21 @@ class NotificationSettingsModel(private val api: CapApi, private val scope: Coro
 
     fun load(): Job = scope.launch {
         val asked = version
+        if (preferences == null) {
+            recall()?.let {
+                if (preferences == null) {
+                    confirmed = it
+                    preferences = it
+                }
+            }
+        }
         try {
             val loaded = api.notificationPreferences()
             if (asked != version) return@launch
             confirmed = loaded
             if (!isSaving) preferences = loaded
             loadError = null
+            keep(loaded)
         } catch (failure: CapApiException) {
             if (preferences == null) loadError = failure.error
         }
@@ -57,7 +71,10 @@ class NotificationSettingsModel(private val api: CapApi, private val scope: Coro
                         val saved = api.setNotification(next, value)
                         version += 1
                         confirmed = saved
-                        if (queue.isEmpty()) preferences = saved
+                        if (queue.isEmpty()) {
+                            preferences = saved
+                            keep(saved)
+                        }
                     } catch (failure: CapApiException) {
                         queue.clear()
                         version += 1

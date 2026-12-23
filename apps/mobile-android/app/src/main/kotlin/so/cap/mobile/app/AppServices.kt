@@ -25,7 +25,9 @@ import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.PendingUpload
 import so.cap.kit.PendingUploads
+import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
 import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadEngine
@@ -150,6 +152,31 @@ class AppServices(
             imageHttpClient(ImageRequestInterceptor(environment, headers = api::mediaHeaders)),
             imageCache,
         )
+
+    val storage: PhoneStorage by lazy {
+        val files = context.noBackupFilesDir
+        PhoneStorage(
+            folders =
+                PhoneStorage.Folders(
+                    studio = files.resolve("studio"),
+                    screenshots = files.resolve("screenshots"),
+                    unsent = listOf(files.resolve("uploads"), files.resolve("recordings")),
+                    speech = files.resolve("models"),
+                    images = imageCache.directory.toFile(),
+                    cache = context.cacheDir,
+                    kept = setOf(context.cacheDir.resolve("snapshots")),
+                ),
+            projects = studioProjects,
+            unsentCount = {
+                pendingUploads.records.count { it.state == PendingUpload.State.UPLOADING } +
+                    recordingUploads.jobs.count { it.phase != RecordingJob.Phase.COMPLETED }
+            },
+            clearImages = {
+                images.memoryCache?.clear()
+                imageCache.clear()
+            },
+        )
+    }
 
     suspend fun discardUnfinishedRecordings() {
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }

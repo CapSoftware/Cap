@@ -1,0 +1,115 @@
+package so.cap.mobile.app
+
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+
+data class StoredProject(
+    val id: String,
+    val title: String,
+    val createdAt: Long,
+    val seconds: Double,
+    val bytes: Long,
+)
+
+data class StorageUse(
+    val projects: List<StoredProject>,
+    val unfinishedBytes: Long,
+    val unsentCount: Int,
+    val unsentBytes: Long,
+    val screenshotBytes: Long,
+    val speechBytes: Long,
+    val temporaryBytes: Long,
+    val freeBytes: Long,
+) {
+    val studioBytes: Long
+        get() = projects.sumOf { it.bytes } + unfinishedBytes
+
+    val totalBytes: Long
+        get() = studioBytes + unsentBytes + screenshotBytes + speechBytes + temporaryBytes
+}
+
+class PhoneStorage(
+    private val folders: Folders,
+    private val projects: StudioProjects,
+    private val unsentCount: () -> Int,
+    private val clearImages: () -> Unit,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    class Folders(
+        val studio: File,
+        val screenshots: File,
+        val unsent: List<File>,
+        val speech: File,
+        val images: File,
+        val cache: File,
+        val kept: Set<File>,
+    )
+
+    private val measured = MutableStateFlow<StorageUse?>(null)
+
+    val latest: StateFlow<StorageUse?> = measured.asStateFlow()
+
+    suspend fun measure(): StorageUse =
+        withContext(Dispatchers.IO) {
+            val finished =
+                projects
+                    .all()
+                    .map {
+                        StoredProject(
+                            it.id,
+                            it.title,
+                            it.createdAt,
+                            it.recording.duration,
+                            projects.directory(it.id).size(),
+                        )
+                    }
+                    .sortedByDescending { it.bytes }
+            val unsent = folders.unsent.sumOf { it.size() }
+            StorageUse(
+                projects = finished,
+                unfinishedBytes = folders.studio.size() - finished.sumOf { it.bytes },
+                unsentCount = unsentCount(),
+                unsentBytes = unsent,
+                screenshotBytes = folders.screenshots.size(),
+                speechBytes = folders.speech.size(),
+                temporaryBytes = folders.images.size() + stale().sumOf { it.length() },
+                freeBytes = folders.studio.nearest().usableSpace,
+                )
+                .also { measured.value = it }
+        }
+
+    suspend fun clearTemporary() =
+        withContext(Dispatchers.IO) {
+            clearImages()
+            stale().forEach { it.delete() }
+        }
+
+    suspend fun deleteProject(id: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (projects.load(id) == null) return@withContext false
+            projects.delete(id)
+            !projects.directory(id).exists()
+        }
+
+    // A file that is still being written, shared or read for an upload was touched recently.
+    private fun stale(): List<File> {
+        val oldest = now() - IN_USE_MILLIS
+        return folders.cache
+            .walkTopDown()
+            .onEnter { it != folders.images && it !in folders.kept }
+            .filter { it.isFile && it.lastModified() < oldest }
+            .toList()
+    }
+
+    private fun File.size(): Long = walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    private fun File.nearest(): File = generateSequence(this) { it.parentFile }.first { it.exists() }
+
+    private companion object {
+        const val IN_USE_MILLIS = 60 * 60 * 1000L
+    }
+}

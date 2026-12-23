@@ -1,104 +1,141 @@
 package so.cap.mobile.features.settings
 
-import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import so.cap.kit.NotificationPreferences
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapSecondaryButton
-import so.cap.mobile.features.permissions.openNotificationSettings
+import so.cap.mobile.app.FirstRunPreferences
+import so.cap.mobile.app.Notifications
+import so.cap.mobile.features.permissions.PermissionOutcome
+import so.cap.mobile.features.permissions.RuntimeAppPermission
+import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
+import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 
-private class NotificationRow(
-    val kind: NotificationPreferences.Kind,
-    @StringRes val title: Int,
-    @StringRes val detail: Int,
-)
-
-private val rows =
+private val activity =
     listOf(
-        NotificationRow(
-            NotificationPreferences.Kind.COMMENTS,
-            R.string.notifications_comments,
-            R.string.notifications_comments_detail,
-        ),
-        NotificationRow(
-            NotificationPreferences.Kind.REPLIES,
-            R.string.notifications_replies,
-            R.string.notifications_replies_detail,
-        ),
-        NotificationRow(
-            NotificationPreferences.Kind.VIEWS,
-            R.string.notifications_views,
-            R.string.notifications_views_detail,
-        ),
-        NotificationRow(
-            NotificationPreferences.Kind.ANONYMOUS_VIEWS,
-            R.string.notifications_anonymous_views,
-            R.string.notifications_anonymous_views_detail,
-        ),
-        NotificationRow(
-            NotificationPreferences.Kind.REACTIONS,
-            R.string.notifications_reactions,
-            R.string.notifications_reactions_detail,
-        ),
+        NotificationPreferences.Kind.COMMENTS to R.string.notifications_comments,
+        NotificationPreferences.Kind.REPLIES to R.string.notifications_replies,
+        NotificationPreferences.Kind.REACTIONS to R.string.notifications_reactions,
+        NotificationPreferences.Kind.VIEWS to R.string.notifications_views,
+        NotificationPreferences.Kind.ANONYMOUS_VIEWS to R.string.notifications_anonymous_views,
+    )
+
+private class Alerts(val allowed: Boolean, val channels: List<NotificationChannel>)
+
+private fun alerts(context: Context) =
+    Alerts(
+        RuntimeAppPermission.Notifications.granted(context),
+        context.getSystemService(NotificationManager::class.java).notificationChannels,
     )
 
 @Composable
-fun NotificationSettingsScreen(model: NotificationSettingsModel, onBack: () -> Unit) {
+fun NotificationSettingsScreen(
+    model: NotificationSettingsModel,
+    firstRun: FirstRunPreferences,
+    onBack: (() -> Unit)?,
+) {
     val context = LocalContext.current
+    val permissions = rememberRuntimePermissionRequester(firstRun)
+    var alerts by remember { mutableStateOf(alerts(context)) }
+    LifecycleResumeEffect(Unit) {
+        alerts = alerts(context)
+        onPauseOrDispose {}
+    }
     LaunchedEffect(model) { model.load() }
     SettingsPage(
         title = stringResource(R.string.notifications_title),
         onBack = onBack,
         onRefresh = { model.load().join() },
-        footer = {
-            CapSecondaryButton(
-                onClick = { openSystemSettings(context, ::openNotificationSettings) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(painterResource(R.drawable.ic_open_in_new), null, Modifier.size(18.dp))
-                Text(stringResource(R.string.notifications_android))
-            }
-        },
     ) {
-        val preferences = model.preferences
-        val failure = model.loadError
-        when {
-            preferences != null -> {
-                SettingsHeading(stringResource(R.string.notifications_heading))
-                rows.forEach { row ->
-                    SettingsToggle(
-                        label = stringResource(row.title),
-                        checked = preferences[row.kind],
-                        icon =
-                            when (row.kind) {
-                                NotificationPreferences.Kind.COMMENTS -> R.drawable.ic_chat_bubble
-                                NotificationPreferences.Kind.REPLIES -> R.drawable.ic_reply
-                                NotificationPreferences.Kind.VIEWS -> R.drawable.ic_visibility
-                                NotificationPreferences.Kind.ANONYMOUS_VIEWS -> R.drawable.ic_public
-                                NotificationPreferences.Kind.REACTIONS ->
-                                    R.drawable.ic_settings_bell
-                            },
-                        detail = stringResource(row.detail),
-                        onChange = { model.set(row.kind, it) },
-                    )
+        if (!alerts.allowed) {
+            SettingsGroup(note = stringResource(R.string.notifications_off_detail)) {
+                SettingsRow(stringResource(R.string.notifications_off))
+                SettingsAction(stringResource(R.string.notifications_turn_on)) {
+                    permissions.ask(RuntimeAppPermission.Notifications) {
+                        if (it == PermissionOutcome.Granted) alerts = alerts(context)
+                    }
                 }
-                model.error?.let { SettingsError(it) }
-                SettingsNote(
-                    stringResource(R.string.notifications_footer),
-                    Modifier.padding(top = 16.dp),
-                )
             }
+        }
+        SettingsGroup(
+            stringResource(R.string.notifications_group_phone),
+            note = stringResource(R.string.notifications_group_phone_note),
+        ) {
+            alerts.channels.forEach { channel ->
+                key(channel.id) { ChannelRow(channel, alerts.allowed) }
+            }
+        }
+        AccountActivity(model)
+    }
+    RuntimePermissionPrimeSheet(permissions)
+}
+
+@Composable
+private fun ChannelRow(channel: NotificationChannel, allowed: Boolean) {
+    val context = LocalContext.current
+    SettingsRow(
+        title = channel.name.toString(),
+        detail =
+            when (channel.id) {
+                Notifications.UPLOADS ->
+                    stringResource(R.string.notifications_channel_uploads_detail)
+                Notifications.RECORDING ->
+                    stringResource(R.string.notifications_channel_recording_detail)
+                Notifications.TRANSCRIPTION ->
+                    stringResource(R.string.notifications_channel_transcription_detail)
+                else -> channel.description
+            },
+        value =
+            stringResource(
+                when {
+                    !allowed || channel.importance == NotificationManager.IMPORTANCE_NONE ->
+                        R.string.settings_off
+                    channel.importance <= NotificationManager.IMPORTANCE_LOW ->
+                        R.string.settings_silent
+                    else -> R.string.settings_on
+                }
+            ),
+        leavesApp = true,
+    ) {
+        openSystemSettings(context) {
+            it.startActivity(
+                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, it.packageName)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, channel.id)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountActivity(model: NotificationSettingsModel) {
+    val preferences = model.preferences
+    val failure = model.loadError
+    SettingsGroup(
+        stringResource(R.string.notifications_group_account),
+        note = model.error ?: stringResource(R.string.notifications_group_account_note),
+    ) {
+        when {
+            preferences != null ->
+                activity.forEach { (kind, title) ->
+                    SettingsSwitch(stringResource(title), preferences[kind]) {
+                        model.set(kind, it)
+                    }
+                }
             failure != null ->
                 SettingsFailure(
                     stringResource(R.string.notifications_unavailable),
@@ -106,7 +143,7 @@ fun NotificationSettingsScreen(model: NotificationSettingsModel, onBack: () -> U
                 ) {
                     model.load()
                 }
-            else -> SettingsLoading()
+            else -> SettingsLoading(rows = activity.size)
         }
     }
 }

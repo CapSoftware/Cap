@@ -5,6 +5,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -21,13 +22,13 @@ class OrganizationSettingsModel(private val session: SessionModel) {
     var loadError: CapApiError? by mutableStateOf(null)
         private set
 
-    var error: CapApiError? by mutableStateOf(null)
-        private set
-
     var isSaving: Boolean by mutableStateOf(false)
         private set
 
     var isUpdatingIcon: Boolean by mutableStateOf(false)
+        private set
+
+    var icon: ImageBitmap? by mutableStateOf(null)
         private set
 
     val name = TextFieldState()
@@ -35,6 +36,8 @@ class OrganizationSettingsModel(private val session: SessionModel) {
 
     private var loadedFor: String? = null
     private var written = 0
+    private var saves = 0
+    private var saved: OrganizationSettings? = null
 
     private val isCurrent: Boolean
         get() = !session.isSwitchingOrganization && loadedFor == session.organizationId
@@ -77,17 +80,40 @@ class OrganizationSettingsModel(private val session: SessionModel) {
         val previous = settings
         settings = loaded
         if (!keepEdits || previous == null || trimmedName == previous.name) {
-            name.setTextAndPlaceCursorAtEnd(loaded.name)
+            name.show(loaded.name)
         }
         val domainEdited = normalizedDomain != normalizeRestriction(previous?.allowedEmailDomain)
         if (!keepEdits || previous == null || !domainEdited) {
-            domain.setTextAndPlaceCursorAtEnd(loaded.allowedEmailDomain.orEmpty())
+            domain.show(loaded.allowedEmailDomain.orEmpty())
         }
     }
 
+    fun revertName() {
+        settings?.let { name.show(it.name) }
+    }
+
+    fun revertDomain() {
+        settings?.let { domain.show(it.allowedEmailDomain.orEmpty()) }
+    }
+
+    private fun TextFieldState.show(value: String) {
+        if (text.toString() != value) setTextAndPlaceCursorAtEnd(value)
+    }
+
     suspend fun load() {
-        val organization = session.organizationId
+        val organization = session.organizationId ?: return
         val seen = written
+        if (loadedFor != organization) {
+            val cached = session.recall(OrganizationSettings.serializer(), key(organization))
+            if (
+                cached?.id == organization &&
+                    organization == session.organizationId &&
+                    loadedFor != organization
+            ) {
+                loadedFor = organization
+                apply(cached)
+            }
+        }
         try {
             val loaded = session.api.organizationSettings()
             if (organization != session.organizationId || seen != written) return
@@ -99,58 +125,75 @@ class OrganizationSettingsModel(private val session: SessionModel) {
             }
             val sameOrganization = loadedFor == organization
             loadedFor = organization
-            apply(loaded, keepEdits = sameOrganization)
+            if (!isSaving) apply(loaded, keepEdits = sameOrganization)
             loadError = null
+            session.keep(OrganizationSettings.serializer(), loaded, key(organization))
         } catch (failure: CapApiException) {
             if (settings == null) loadError = failure.error
         }
     }
 
     fun save(done: String): Job? {
-        if (
-            !canManage ||
-                isSaving ||
-                trimmedName.isEmpty() ||
-                trimmedName.length > 255 ||
-                !domainIsValid
-        ) {
-            return null
-        }
-        val organization = loadedFor
-        val newName = trimmedName
-        val restriction = normalizedDomain
+        val current = settings ?: return null
+        if (!canSave) return null
+        val organization = current.id
+        val next = current.copy(name = trimmedName, allowedEmailDomain = normalizedDomain)
+        if (!isSaving) saved = current
+        val save = ++saves
         isSaving = true
-        error = null
+        settings = next
+        session.renameOrganization(organization, next.name)
         return session.scope.launch {
             session.organizationWrites.withLock {
                 try {
                     if (session.organizationId != organization) return@withLock
-                    apply(session.api.updateOrganizationSettings(newName, restriction))
+                    val answer =
+                        session.api.updateOrganizationSettings(next.name, next.allowedEmailDomain)
+                    saved = answer
                     written += 1
+                    if (save != saves) return@withLock
+                    apply(answer, keepEdits = true)
+                    session.keep(OrganizationSettings.serializer(), answer, key(organization))
                     session.reloadBootstrap().join()
                     session.toasts.show(done, R.drawable.ic_domain)
                 } catch (failure: CapApiException) {
-                    error = failure.error
+                    if (save == saves) {
+                        saved?.let {
+                            apply(it)
+                            session.renameOrganization(organization, it.name)
+                        }
+                        session.toasts.show(failure.error)
+                    }
                 } finally {
-                    isSaving = false
+                    if (save == saves) isSaving = false
                 }
             }
         }
     }
 
-    fun changeIcon(change: suspend () -> OrganizationSettings, done: String): Job? {
+    fun changeIcon(
+        change: suspend () -> OrganizationSettings,
+        done: String,
+        chosen: ImageBitmap? = null,
+    ): Job? {
         if (!canManage || isUpdatingIcon) return null
         val organization = loadedFor
+        val before = settings?.iconUrl
+        val shownBefore = icon
         isUpdatingIcon = true
+        icon = chosen
+        if (chosen == null) showIcon(null)
         return session.scope.launch {
             session.organizationWrites.withLock {
                 try {
                     if (session.organizationId != organization) return@withLock
-                    apply(change(), keepEdits = true)
+                    showIcon(change().iconUrl)
                     written += 1
                     session.reloadBootstrap().join()
                     session.toasts.show(done, R.drawable.ic_photo_library)
                 } catch (failure: CapApiException) {
+                    icon = shownBefore
+                    showIcon(before)
                     session.toasts.show(failure.error)
                 } finally {
                     isUpdatingIcon = false
@@ -158,7 +201,14 @@ class OrganizationSettingsModel(private val session: SessionModel) {
             }
         }
     }
+
+    private fun showIcon(url: String?) {
+        settings = settings?.copy(iconUrl = url)
+        saved = saved?.copy(iconUrl = url)
+    }
 }
+
+private fun key(organizationId: String) = "organization-settings-$organizationId"
 
 private val domainPattern = Regex("^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$")
 

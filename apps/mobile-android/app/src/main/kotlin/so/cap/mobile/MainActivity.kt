@@ -197,6 +197,7 @@ class MainActivity : ComponentActivity() {
                             services.screenshotProjects,
                             services.media,
                             services.speechModels,
+                            services.storage,
                             services.settings,
                             services.firstRun,
                             ::signInWith,
@@ -332,6 +333,7 @@ private fun Root(
     screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     speechModels: SpeechModels,
+    storage: PhoneStorage,
     settings: so.cap.mobile.app.SettingsPreferences,
     firstRun: so.cap.mobile.app.FirstRunPreferences,
     onProvider: (String) -> Unit,
@@ -379,6 +381,7 @@ private fun Root(
                                 screenshotProjects = screenshotProjects,
                                 mediaClient = mediaClient,
                                 speechModels = speechModels,
+                                storage = storage,
                             )
                         }
                 } else {

@@ -3,6 +3,7 @@ package so.cap.mobile.features.settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -12,44 +13,71 @@ import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 
 class ProfileModel(private val session: SessionModel) {
+    private data class Names(val first: String, val last: String)
+
     var isSaving: Boolean by mutableStateOf(false)
         private set
 
     var isUpdatingImage: Boolean by mutableStateOf(false)
         private set
 
-    var error: String? by mutableStateOf(null)
+    // The photo as it was cropped here, so it never waits for the server's copy to load.
+    var photo: ImageBitmap? by mutableStateOf(null)
         private set
 
-    fun save(first: String, last: String, invalid: String, done: String): Job? {
-        if (first.isEmpty() || first.length > NAME_LIMIT || last.length > NAME_LIMIT) {
-            error = invalid
+    private var saved: Names? = null
+    private var saves = 0
+
+    fun save(first: String, last: String, done: String): Job? {
+        val user = session.bootstrap?.user ?: return null
+        val next = Names(first.trim(), last.trim())
+        val before = user.names()
+        if (!isValidFirstName(next.first) || !isValidLastName(next.last) || next == before) {
             return null
         }
+        if (!isSaving) saved = before
+        val save = ++saves
         isSaving = true
-        error = null
+        session.updateUser(user.with(next))
         return session.scope.launch {
             session.profileWrites.withLock {
                 try {
-                    session.updateUser(session.api.updateProfile(first, last.ifEmpty { null }))
-                    session.toasts.show(done, R.drawable.ic_person)
+                    val answer = session.api.updateProfile(next.first, next.last.ifEmpty { null })
+                    saved = answer.names()
+                    if (save == saves) {
+                        show(answer.names())
+                        session.toasts.show(done, R.drawable.ic_person)
+                    }
                 } catch (failure: CapApiException) {
-                    error = failure.error.description
+                    if (save == saves) {
+                        saved?.let(::show)
+                        session.toasts.show(failure.error)
+                    }
                 } finally {
-                    isSaving = false
+                    if (save == saves) isSaving = false
                 }
             }
         }
     }
 
-    fun updateImage(change: suspend () -> CapUser, done: String): Job {
+    fun updateImage(
+        change: suspend () -> CapUser,
+        done: String,
+        chosen: ImageBitmap? = null,
+    ): Job {
+        val before = session.bootstrap?.user?.imageUrl
+        val shownBefore = photo
         isUpdatingImage = true
+        photo = chosen
+        if (chosen == null) showImage(null)
         return session.scope.launch {
             session.profileWrites.withLock {
                 try {
-                    session.updateUser(change())
+                    showImage(change().imageUrl)
                     session.toasts.show(done, R.drawable.ic_photo_library)
                 } catch (failure: CapApiException) {
+                    photo = shownBefore
+                    showImage(before)
                     session.toasts.show(failure.error)
                 } finally {
                     isUpdatingImage = false
@@ -58,7 +86,24 @@ class ProfileModel(private val session: SessionModel) {
         }
     }
 
-    private companion object {
-        const val NAME_LIMIT = 255
+    private fun showImage(url: String?) {
+        session.bootstrap?.user?.let { session.updateUser(it.copy(imageUrl = url)) }
+    }
+
+    private fun show(names: Names) {
+        session.bootstrap?.user?.let { session.updateUser(it.with(names)) }
+    }
+
+    private fun CapUser.names() = Names(name.orEmpty(), lastName.orEmpty())
+
+    private fun CapUser.with(names: Names) =
+        copy(name = names.first, lastName = names.last.ifEmpty { null })
+
+    companion object {
+        private const val NAME_LIMIT = 255
+
+        fun isValidFirstName(value: String): Boolean = value.trim().length in 1..NAME_LIMIT
+
+        fun isValidLastName(value: String): Boolean = value.trim().length <= NAME_LIMIT
     }
 }
