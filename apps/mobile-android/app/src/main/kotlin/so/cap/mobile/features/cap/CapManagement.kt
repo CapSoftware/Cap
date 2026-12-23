@@ -35,6 +35,9 @@ class CapManagement(
     var isSaving by mutableStateOf(false)
         private set
 
+    var saveProgress by mutableStateOf<Float?>(null)
+        private set
+
     var isGone by mutableStateOf(false)
         private set
 
@@ -120,13 +123,16 @@ class CapManagement(
         val cap = model.detail?.cap ?: return null
         val trimmed = title.trim()
         if (trimmed.isEmpty() || trimmed == cap.title) return null
+        val wanted = trimmed.take(MAX_TITLE)
+        model.capUpdated { it.copy(title = wanted) }
         return scope.launch {
             try {
-                val updated = api.updateTitle(model.id, trimmed.take(MAX_TITLE))
+                val updated = api.updateTitle(model.id, wanted)
                 model.capUpdated { it.copy(title = updated.title) }
                 session.capChanged(updated.id) { it.copy(title = updated.title) }
                 session.toasts.show("Title updated", CapIcons.Edit)
             } catch (failure: CapApiException) {
+                model.capUpdated { if (it.title == wanted) it.copy(title = cap.title) else it }
                 session.toasts.show(failure.error)
             }
         }
@@ -135,7 +141,9 @@ class CapManagement(
     fun setPassword(password: String?): Deferred<Boolean>? {
         if (model.detail == null || savingPassword) return null
         if (password != null && password.length > MAX_PASSWORD) return null
+        val wasProtected = model.detail?.cap?.isProtected == true
         savingPassword = true
+        if (password == null) model.capUpdated { it.copy(isProtected = false) }
         return scope.async {
             try {
                 val updated = api.updatePassword(model.id, password)
@@ -149,6 +157,7 @@ class CapManagement(
                 passwordSaved = true
                 true
             } catch (failure: CapApiException) {
+                model.capUpdated { it.copy(isProtected = wasProtected) }
                 session.toasts.show(failure.error)
                 false
             } finally {
@@ -194,7 +203,7 @@ class CapManagement(
     fun saveToDevice(videos: DeviceVideos): Job? {
         if (isSaving) return null
         isSaving = true
-        session.toasts.show("Saving to your device…", CapIcons.Download, Toast.Style.Info)
+        saveProgress = null
         return scope.launch {
             val saved =
                 try {
@@ -203,7 +212,10 @@ class CapManagement(
                         SafeUrl.web(link.url)
                             ?: SafeUrl.media(link.url, api.environment)
                             ?: throw IOException("Refused the download address")
-                    val file = media.downloadVideo(url, link.fileName, videos.scratch)
+                    val file =
+                        media.downloadVideo(url, link.fileName, videos.scratch) {
+                            saveProgress = it
+                        }
                     try {
                         videos.add(file, videoDisplayName(link.fileName))
                     } finally {

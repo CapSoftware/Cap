@@ -127,6 +127,7 @@ internal fun PlayerTimeline(
     comments: List<CapComment>,
     onMarker: (TimelineMarker) -> Unit,
     modifier: Modifier = Modifier,
+    trackModifier: Modifier = Modifier,
 ) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
@@ -151,7 +152,7 @@ internal fun PlayerTimeline(
                 chapters,
                 comments,
                 onMarker,
-                Modifier.weight(1f).padding(horizontal = 12.dp),
+                Modifier.weight(1f).padding(horizontal = 12.dp).then(trackModifier),
             )
             Text(
                 CapFormat.timestamp(player.duration ?: 0.0),

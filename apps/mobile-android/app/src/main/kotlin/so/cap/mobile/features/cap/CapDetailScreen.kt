@@ -182,74 +182,76 @@ private fun Viewer(
     FullscreenEffect(viewer, playable)
     var isWriting by remember { mutableStateOf(false) }
     KeyboardEffect(viewer, isWriting)
-    ViewerScaffold(
-        viewer = viewer,
-        aspect = { aspect.value },
-        inPane = inPane,
-        hasTimeline = playable?.let { (it.duration ?: 0.0) > 0 } ?: model.expectsVideo,
-        bar = { Box(Modifier.placedWhile { !viewer.isFull }) { bar(viewer) } },
-        stage = {
-            CapMediaTheme {
-                if (problem != null) {
-                    ProblemFrame(problem.icon, problem.isMissing)
-                } else {
-                    Stage(
-                        model,
-                        playable,
-                        detail,
-                        viewer,
-                        poster,
-                        aspect = { aspect.value },
-                        canPull = !inPane,
-                        onReply =
-                            if (model.commentsEnabled && detail != null) {
-                                {
-                                    playable?.isFullscreen = false
-                                    model.requestComposer()
-                                }
-                            } else null,
-                    )
-                }
-            }
-        },
-        timeline = {
-            if (playable != null && detail != null && !playable.isPictureInPicture) {
+    Box(Modifier.fillMaxSize()) {
+        ViewerScaffold(
+            viewer = viewer,
+            aspect = { aspect.value },
+            inPane = inPane,
+            hasTimeline = playable?.let { (it.duration ?: 0.0) > 0 } ?: model.expectsVideo,
+            bar = { Box(Modifier.placedWhile { !viewer.isFull }) { bar(viewer) } },
+            stage = {
                 CapMediaTheme {
-                    PlayerTimeline(
-                        playable,
-                        detail.chaptersShown,
-                        detail.comments,
-                        onMarker = { model.markerSelected(it) },
-                    )
+                    if (problem != null) {
+                        ProblemFrame(problem.icon, problem.isMissing)
+                    } else {
+                        Stage(
+                            model,
+                            playable,
+                            detail,
+                            viewer,
+                            poster,
+                            aspect = { aspect.value },
+                            canPull = !inPane,
+                            onReply =
+                                if (model.commentsEnabled && detail != null) {
+                                    {
+                                        playable?.isFullscreen = false
+                                        model.requestComposer()
+                                    }
+                                } else null,
+                        )
+                    }
                 }
-            }
-        },
-        strip = {
-            if (viewer.showsStrip) {
-                CapMediaTheme {
-                    ViewerStrip(playable, model.knownCap?.title.orEmpty(), onOpen = viewer::expand)
+            },
+            timeline = {
+                if (playable != null && detail != null && !playable.isPictureInPicture) {
+                    CapMediaTheme {
+                        PlayerTimeline(
+                            playable,
+                            detail.chaptersShown,
+                            detail.comments,
+                            onMarker = { model.markerSelected(it) },
+                            trackModifier = Modifier.reactionLanding(model),
+                        )
+                    }
                 }
-            }
-        },
-        feed = {
-            when {
-                problem != null -> ProblemDetails(model, problem, onBack)
-                detail == null -> LoadingDetails(model.knownCap?.title)
-                else -> Talk(model, playable, detail, session, viewer)
-            }
-        },
-        composer = {
-            if (
-                detail != null &&
-                    model.commentsEnabled &&
-                    model.currentSection == CapDetailModel.Section.Comments
-            ) {
-                CommentComposer(model, playable, onFocusChange = {})
-            }
-        },
-        // Only a field on this page: a dialog has the keyboard to itself.
-        modifier = Modifier.fillMaxSize().onFocusChanged { isWriting = it.hasFocus },
-    )
+            },
+            strip = {
+                if (viewer.showsStrip) {
+                    CapMediaTheme {
+                        ViewerStrip(
+                            playable,
+                            model.knownCap?.title.orEmpty(),
+                            onOpen = viewer::expand,
+                        )
+                    }
+                }
+            },
+            feed = {
+                when {
+                    problem != null -> ProblemDetails(model, problem, onBack)
+                    detail == null -> LoadingDetails(model.knownCap?.title)
+                    else -> Talk(model, playable, detail, session, viewer)
+                }
+            },
+            composer = {
+                if (detail != null) ConversationComposer(model, playable)
+            },
+            // Only a field on this page: a dialog has the keyboard to itself.
+            modifier = Modifier.fillMaxSize().onFocusChanged { isWriting = it.hasFocus },
+        )
+        ReactionFlights(model, playable)
+    }
 }
 
 private val CapDetailModel.expectsVideo: Boolean

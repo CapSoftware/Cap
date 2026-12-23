@@ -211,8 +211,8 @@ class OverlayTest {
 
     @Test
     fun theKeyboardLiftsOnlyWhatItWouldCover() {
-        val open = OverlayArea(0, 100, 1080, 2300, 2.0, keyboardTop = 1500)
-        val shut = open.copy(keyboardTop = 2300)
+        val open = OverlayArea(0, 100, 1080, 2300, 2.0, floor = 1500)
+        val shut = open.copy(floor = 2300)
         val high = DockSpot(OverlaySide.RIGHT, 0.3)
 
         assertEquals(DockLayout.place(high, 112, shut), DockLayout.place(high, 112, open))

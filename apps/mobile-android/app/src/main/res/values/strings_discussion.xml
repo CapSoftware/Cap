@@ -4,10 +4,48 @@
     <string name="viewer_comment_unavailable">This comment is unavailable.</string>
     <string name="viewer_comment_actions">More options for %1$s’s comment</string>
     <string name="viewer_untimed_comment">Start a conversation about this Cap.</string>
-    <string name="viewer_search">Search</string>
     <string name="viewer_copy">Copy</string>
     <string name="viewer_copy_transcript">Copy transcript</string>
     <string name="viewer_preparing_transcript">Preparing transcript</string>
     <string name="viewer_transcript_failed">Couldn’t load transcript</string>
     <string name="viewer_no_audio">No audio</string>
+    <string name="toast_undo">Undo</string>
+    <string name="comments_off">Comments are off for this Cap.</string>
+    <string name="comments_empty_action">Add a comment</string>
+    <string name="comments_empty_action_at">Comment at %1$s</string>
+    <string name="comment_edit">Edit</string>
+    <string name="comment_not_sent">Not sent</string>
+    <string name="comment_show_all">Show more</string>
+    <string name="comment_show_less">Show less</string>
+    <string name="composer_editing">Editing your comment</string>
+    <string name="composer_cancel_edit">Cancel edit</string>
+    <string name="composer_save_edit">Save comment</string>
+    <string name="composer_yourself">yourself</string>
+    <plurals name="composer_left">
+        <item quantity="one">%1$d character left</item>
+        <item quantity="other">%1$d characters left</item>
+    </plurals>
+    <string name="reaction_more">choose another reaction</string>
+    <string name="reaction_remove">Remove</string>
+    <string name="reactions_show">see who reacted</string>
+    <string name="marker_and">%1$s and %2$s</string>
+    <plurals name="reaction_people">
+        <item quantity="one">%1$s, %2$s and %3$d other</item>
+        <item quantity="other">%1$s, %2$s and %3$d others</item>
+    </plurals>
+    <string name="transcript_options">Copy or share transcript</string>
+    <string name="transcript_no_speech">No speech in this Cap</string>
+    <string name="transcript_back_to_now">Back to now</string>
+    <string name="transcript_select">select this paragraph</string>
+    <string name="transcript_copy_with_times">Copy with times</string>
+    <string name="transcript_clear_selection">Clear selection</string>
+    <plurals name="transcript_matches">
+        <item quantity="one">%1$d match</item>
+        <item quantity="other">%1$d matches</item>
+    </plurals>
+    <plurals name="transcript_selected">
+        <item quantity="one">%1$d sentence</item>
+        <item quantity="other">%1$d sentences</item>
+    </plurals>
+    <string name="comment_options_own">More options for your comment</string>
 </resources>

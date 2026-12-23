@@ -35,6 +35,7 @@ import so.cap.kit.Space
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.analytics.AnalyticsModel
 import so.cap.mobile.features.analytics.AnalyticsScope
+import so.cap.mobile.features.cap.CommentDrafts
 import so.cap.mobile.features.settings.NotificationSettingsModel
 
 class SessionModel(
@@ -45,6 +46,8 @@ class SessionModel(
     private val timeSource: TimeSource = TimeSource.Monotonic,
 ) {
     val toasts = ToastCenter(scope)
+
+    internal val commentDrafts = CommentDrafts(cache, credentials.userId)
 
     var bootstrap: Bootstrap? by mutableStateOf(null)
         private set
