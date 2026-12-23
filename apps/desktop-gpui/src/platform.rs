@@ -2404,8 +2404,14 @@ mod mac {
     /// rebuild and must not steal focus from whatever the user is typing in.
     /// Same task-only rule as every other ordering call here.
     pub fn order_front_native(native: &NativeWindow) {
+        // A window already on screen only moves forward, so what AppKit last
+        // reported about it still holds. Treating it as newly shown would
+        // make it draw while another app's window still hides it.
+        let was_visible = native.0.isVisible();
         native.0.orderFrontRegardless();
-        rerun_occlusion_handler_after_show(&native.0);
+        if !was_visible {
+            rerun_occlusion_handler_after_show(&native.0);
+        }
     }
 
     /// Lift a floating panel to the front of its level, first restoring the
