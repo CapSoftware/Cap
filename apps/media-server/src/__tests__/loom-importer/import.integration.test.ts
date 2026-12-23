@@ -761,7 +761,7 @@ describe("runLoomImport", () => {
 		expect(job?.metadata?.duration).toBeCloseTo(9, 0);
 	}, 60_000);
 
-	test("skips one segment Loom no longer has and keeps later audio in place", async () => {
+	test("skips one segment Loom no longer has or cannot serve", async () => {
 		const job = await run(
 			request("hls-gap", `${base}/media/hls-gap/master.m3u8?${SIGNATURE}`),
 		);
@@ -796,35 +796,25 @@ describe("runLoomImport", () => {
 			.filter((delta) => delta > 0.5);
 		expect(gaps).toHaveLength(1);
 		expect(gaps[0]).toBeCloseTo(2, 0);
-	}, 60_000);
 
-	test("fails when Loom is missing more segments than can be skipped", async () => {
-		const job = await run(
-			request("hls-holes", `${base}/media/hls-holes/master.m3u8?${SIGNATURE}`),
-		);
-		expect(job?.phase).toBe("error");
-		expect(job?.error).toContain("Loom is missing 2 of 5 audio segments");
-	}, 60_000);
-
-	test("skips a segment that still times out after every retry", async () => {
-		const job = await run(
+		const timedOut = await run(
 			request(
 				"hls-tail-504",
 				`${base}/media/hls-tail-504/master.m3u8?${SIGNATURE}`,
 			),
 		);
-		expect(job?.phase).toBe("complete");
+		expect(timedOut?.phase).toBe("complete");
 		expect(
 			sourceRequests.filter((path) =>
 				path.endsWith("/hls-tail-504/stream2-004.ts"),
 			),
 		).toHaveLength(2);
-		const imported = join(root, "tail-504.mp4");
+		const tail = join(root, "tail-504.mp4");
 		await writeFile(
-			imported,
+			tail,
 			uploads.get("hls-tail-504/result.mp4") ?? new Uint8Array(),
 		);
-		const output = probe(imported);
+		const output = probe(tail);
 		expect(output.streams.map((stream) => stream.codec_type).sort()).toEqual([
 			"audio",
 			"video",
@@ -832,15 +822,14 @@ describe("runLoomImport", () => {
 		expect(Number(output.format.duration)).toBeCloseTo(9, 0);
 	}, 60_000);
 
-	test("fails when more segments time out than can be skipped", async () => {
-		const job = await run(
-			request(
-				"hls-504-holes",
-				`${base}/media/hls-504-holes/master.m3u8?${SIGNATURE}`,
-			),
-		);
-		expect(job?.phase).toBe("error");
-		expect(job?.error).toContain("Loom is missing 2 of 5 audio segments");
+	test("fails when Loom is missing more segments than can be skipped", async () => {
+		for (const fixture of ["hls-holes", "hls-504-holes"]) {
+			const job = await run(
+				request(fixture, `${base}/media/${fixture}/master.m3u8?${SIGNATURE}`),
+			);
+			expect(job?.phase).toBe("error");
+			expect(job?.error).toContain("Loom is missing 2 of 5 audio segments");
+		}
 	}, 60_000);
 
 	test("imports an audio-only HLS recording with a still video track", async () => {
