@@ -40,11 +40,11 @@ mod linux_shadow;
 mod mac;
 mod save;
 pub mod settings;
-#[cfg(target_os = "windows")]
-mod shadow_windows;
 #[cfg(test)]
 mod tests;
 mod tint;
+#[cfg(target_os = "windows")]
+mod shadow_windows;
 #[cfg(target_os = "windows")]
 mod win;
 
@@ -121,7 +121,11 @@ pub const CLOSE_ALL_PINS_HOTKEY: &str = "closeAllPins";
 
 /// The pin shortcut slots, in the order the Shortcuts page lists them.
 /// "Pin to the Screen..." is the screenshot slot `screenshotPinImage`.
-pub const HOTKEYS: [&str; 3] = [PIN_LAST_HOTKEY, TOGGLE_PINS_HOTKEY, CLOSE_ALL_PINS_HOTKEY];
+pub const HOTKEYS: [&str; 3] = [
+    PIN_LAST_HOTKEY,
+    TOGGLE_PINS_HOTKEY,
+    CLOSE_ALL_PINS_HOTKEY,
+];
 
 /// Upper zoom bound when the display is not known.
 pub const MAX_ZOOM: f32 = 5.0;
@@ -283,9 +287,7 @@ pub fn scaled(base: (f32, f32), zoom: f32) -> (f32, f32) {
 /// A pin's unzoomed size for the image at `png`: an edit that crops it
 /// makes the pin the crop's size.
 fn image_base(png: &Path, scale: f32) -> Option<(f32, f32)> {
-    image::image_dimensions(png)
-        .ok()
-        .map(|pixels| point_size(pixels, scale))
+    image::image_dimensions(png).ok().map(|pixels| point_size(pixels, scale))
 }
 
 /// The image's size in points on a display with `scale` pixels per point.
@@ -723,9 +725,7 @@ pub fn toggle_visibility(cx: &mut App) {
             crate::linux_menu::close_on(handle.into(), cx);
         }
         handle
-            .update(cx, |view, window, cx| {
-                view.pins_hidden_changed(hidden, window, cx)
-            })
+            .update(cx, |view, window, cx| view.pins_hidden_changed(hidden, window, cx))
             .ok();
         #[cfg(target_os = "windows")]
         handle
@@ -782,11 +782,7 @@ pub fn close_hovered(cx: &mut App) -> bool {
 }
 
 pub fn close_all(cx: &mut App) {
-    let handles: Vec<_> = pins(cx)
-        .entries
-        .drain(..)
-        .map(|entry| entry.handle)
-        .collect();
+    let handles: Vec<_> = pins(cx).entries.drain(..).map(|entry| entry.handle).collect();
     pins(cx).hidden = false;
     for handle in handles {
         let bar = handle
@@ -798,9 +794,7 @@ pub fn close_all(cx: &mut App) {
         if let Some(bar) = bar {
             bar.update(cx, |_, window, _| window.remove_window()).ok();
         }
-        handle
-            .update(cx, |_, window, _| window.remove_window())
-            .ok();
+        handle.update(cx, |_, window, _| window.remove_window()).ok();
     }
     crate::tray::refresh_menu(cx);
 }
@@ -910,8 +904,8 @@ pub(crate) fn release_images(drawn: Vec<PathBuf>, cx: &mut App) {
             .chain(crate::recordings_overlay::screenshots(cx))
             .collect();
         for png in drawn {
-            let shown =
-                pinned.contains(&png) || captures.iter().any(|capture| same_capture(capture, &png));
+            let shown = pinned.contains(&png)
+                || captures.iter().any(|capture| same_capture(capture, &png));
             if !shown {
                 gpui::ImageSource::from(png).evict(None, cx);
             }
@@ -1155,9 +1149,7 @@ fn begin_chrome_hold(named: bool, cx: &mut App) -> ChromeHold {
     let mut showing = false;
     for handle in handles {
         showing |= handle
-            .update(cx, |view, window, cx| {
-                view.hold_chrome_for_capture(window, cx)
-            })
+            .update(cx, |view, window, cx| view.hold_chrome_for_capture(window, cx))
             .unwrap_or(false);
     }
     ChromeHold {
@@ -1244,7 +1236,10 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
     let base = point_size(pixels, scale);
     let zoom = opening_zoom(
         base,
-        (f32::from(area.size.width), f32::from(area.size.height)),
+        (
+            f32::from(area.size.width),
+            f32::from(area.size.height),
+        ),
     );
     let max_zoom = max_zoom_for(base, f32::from(area.size.height));
     let window_size = scaled(base, zoom);
@@ -1292,9 +1287,7 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
                 },
                 |window, cx| {
                     cx.new(|cx| {
-                        PinView::new(
-                            id, view_png, base, zoom, max_zoom, settings, bounds, window, cx,
-                        )
+                        PinView::new(id, view_png, base, zoom, max_zoom, settings, bounds, window, cx)
                     })
                 },
             );
@@ -1346,9 +1339,7 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
                 window.set_client_inset(px(linux_shadow::margin()));
             }
             cx.new(|cx| {
-                PinView::new(
-                    id, view_png, base, zoom, max_zoom, settings, bounds, window, cx,
-                )
+                PinView::new(id, view_png, base, zoom, max_zoom, settings, bounds, window, cx)
             })
         },
     );
@@ -1732,20 +1723,19 @@ fn linux_menu_entries(rows: &[MenuRow]) -> Vec<crate::linux_menu::Entry> {
 }
 
 pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
-    let item =
-        |action: MenuAction, title: String, checked: bool, key: Option<MenuKey>| MenuRow::Item {
+    let item = |action: MenuAction, title: String, checked: bool, key: Option<MenuKey>| {
+        MenuRow::Item {
             id: action.id(),
             title,
             checked,
             key,
-        };
-    let command = |key| Some(MenuKey { key, command: true });
-    let bare = |key| {
-        Some(MenuKey {
-            key,
-            command: false,
-        })
+        }
     };
+    let command = |key| Some(MenuKey { key, command: true });
+    let bare = |key| Some(MenuKey {
+        key,
+        command: false,
+    });
     let mut rows = vec![
         item(
             MenuAction::Close,
@@ -1808,9 +1798,7 @@ pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
         ));
     }
     rows.push(MenuRow::Separator);
-    rows.push(MenuRow::Header(
-        tr::pinned_screenshots::menu::opacity().into(),
-    ));
+    rows.push(MenuRow::Header(tr::pinned_screenshots::menu::opacity().into()));
     for (percent, key) in OPACITY_PRESETS.into_iter().zip(["2", "5", "0"]) {
         rows.push(item(
             MenuAction::Opacity(percent),
@@ -1973,10 +1961,8 @@ impl PinView {
         })
         .detach();
         // The bar follows the pin through drags, zooms and nudges.
-        cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
-            this.place_bar(window, cx)
-        })
-        .detach();
+        cx.observe_window_bounds(window, |this: &mut Self, window, cx| this.place_bar(window, cx))
+            .detach();
         // Cap's capture overlay sits over pins; their controls stay hidden
         // while it is up, so they never end up in a capture.
         cx.observe_global::<crate::app_windows::AppWindows>(|this: &mut Self, cx| {
@@ -2065,7 +2051,10 @@ impl PinView {
             driver: crate::motion::Driver::default(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             shadow_window: None,
-            controls_fit: controls_fit((f32::from(frame.size.width), f32::from(frame.size.height))),
+            controls_fit: controls_fit((
+                f32::from(frame.size.width),
+                f32::from(frame.size.height),
+            )),
             backdrop: None,
             fills: [tint::fill(None); 3],
         };
@@ -2119,12 +2108,7 @@ impl PinView {
         } else {
             curves::CHROME_OUT
         };
-        retarget(
-            &mut self.chrome,
-            if shown { 1. } else { 0. },
-            chrome_curve,
-            now,
-        );
+        retarget(&mut self.chrome, if shown { 1. } else { 0. }, chrome_curve, now);
         let dimmed = self.locked && self.locked_hover && self.dim_armed;
         let dim_curve = if dimmed {
             curves::LOCKED_FADE
@@ -2165,8 +2149,7 @@ impl PinView {
         // origin there.
         #[cfg(target_os = "linux")]
         if self.wayland != WaylandPin::No {
-            self.frame.size =
-                linux_shadow::image_size(window.bounds().size, linux_shadow::margin());
+            self.frame.size = linux_shadow::image_size(window.bounds().size, linux_shadow::margin());
             return;
         }
         if self.applied.get() == self.generation.get() {
@@ -2289,12 +2272,7 @@ impl PinView {
         self.set_frame(origin, window, cx);
     }
 
-    fn on_scroll(
-        &mut self,
-        event: &gpui::ScrollWheelEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_scroll(&mut self, event: &gpui::ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta_y = match event.delta {
             gpui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
             gpui::ScrollDelta::Lines(delta) => delta.y * 16.,
@@ -2384,12 +2362,7 @@ impl PinView {
             return;
         }
         let now = std::time::Instant::now();
-        retarget(
-            &mut self.scale,
-            curves::CLOSE_TO_SCALE,
-            curves::CLOSE_SCALE,
-            now,
-        );
+        retarget(&mut self.scale, curves::CLOSE_TO_SCALE, curves::CLOSE_SCALE, now);
         retarget(&mut self.alpha, 0., curves::CLOSE_ALPHA, now);
         self.sync_transitions(cx);
         // The close starts on its first drawn frame, a few frames from now;
@@ -2403,16 +2376,13 @@ impl PinView {
             cx.background_executor().timer(done).await;
             // A right-click during the fade can open a new menu on the pin.
             #[cfg(target_os = "linux")]
-            cx.update(|_, cx| crate::linux_menu::close_on(parent, cx))
-                .ok();
+            cx.update(|_, cx| crate::linux_menu::close_on(parent, cx)).ok();
             if let Some(bar) = bar {
                 bar.update(cx, |_, window, _| window.remove_window()).ok();
             }
             match own {
                 Some(own) => own.update(cx, |_, window, _| window.remove_window()).ok(),
-                None => this
-                    .update_in(cx, |_, window, _| window.remove_window())
-                    .ok(),
+                None => this.update_in(cx, |_, window, _| window.remove_window()).ok(),
             };
             cx.update(|_, cx| forget(id, cx)).ok();
         })
@@ -2520,9 +2490,7 @@ impl PinView {
                     if mac::ready_for_panel(pin) {
                         break;
                     }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(10))
-                        .await;
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
                 }
                 mac::put_next_panel_on_pin_display(pin);
             }
@@ -2576,17 +2544,13 @@ impl PinView {
                     if mac::ready_for_panel(pin) {
                         break;
                     }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(10))
-                        .await;
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
                 }
                 mac::put_next_panel_on_pin_display(pin);
             }
             let chosen = match std::env::var_os("CAP_GPUI_AUTO_EXPORT") {
                 Some(path) => Ok(Some(PathBuf::from(path))),
-                None => {
-                    crate::screenshot_card::choose_save_path_in(&dir, &name, &extension, cx).await
-                }
+                None => crate::screenshot_card::choose_save_path_in(&dir, &name, &extension, cx).await,
             };
             #[cfg(target_os = "macos")]
             {
@@ -2601,9 +2565,9 @@ impl PinView {
                     return;
                 }
             };
-            let Ok(saved) = cx
-                .update(|_, cx| crate::screenshot_output::save_bundle_to(bundle, destination, cx))
-            else {
+            let Ok(saved) = cx.update(|_, cx| {
+                crate::screenshot_output::save_bundle_to(bundle, destination, cx)
+            }) else {
                 return;
             };
             if let Err(error) = saved.await {
@@ -2615,8 +2579,7 @@ impl PinView {
     }
 
     fn open_in_editor(&mut self, cx: &mut Context<Self>) {
-        let target =
-            owning_bundle(&self.png).filter(|bundle| crate::library::is_screenshot_bundle(bundle));
+        let target = owning_bundle(&self.png).filter(|bundle| crate::library::is_screenshot_bundle(bundle));
         let png = self.png.clone();
         cx.defer(move |cx| {
             match target {
@@ -2807,12 +2770,7 @@ impl PinView {
             let _ = cx;
             let primary = primary_height();
             let flip = |(x, y, width, height): (f64, f64, f64, f64)| {
-                (
-                    x as f32,
-                    (primary - (y + height)) as f32,
-                    width as f32,
-                    height as f32,
-                )
+                (x as f32, (primary - (y + height)) as f32, width as f32, height as f32)
             };
             platform::screen_geometries()
                 .iter()
@@ -2827,11 +2785,7 @@ impl PinView {
             .collect();
         let area = bar::display_area(pin, &displays);
         #[cfg(not(target_os = "macos"))]
-        let area = area.or_else(|| {
-            window
-                .display(cx)
-                .map(|display| rect(display.visible_bounds()))
-        });
+        let area = area.or_else(|| window.display(cx).map(|display| rect(display.visible_bounds())));
         let area = area.unwrap_or((pin.0 - 1e4, pin.1 - 1e4, 2e4 + pin.2, 2e4 + pin.3));
         // gpui's X11 display is the whole X screen: the room above or below
         // the pin is on the monitor it is on.
@@ -2918,14 +2872,14 @@ impl PinView {
             return;
         };
         let entity = cx.entity();
-        let pin_width =
-            f32::from(linux_shadow::image_size(window.bounds().size, linux_shadow::margin()).width);
+        let pin_width = f32::from(
+            linux_shadow::image_size(window.bounds().size, linux_shadow::margin()).width,
+        );
         let width = self.bar_width;
         self.wayland_bar_width = width;
         // The pin's own window is mid-update here; a popup of it opens after.
         cx.spawn(async move |this, cx| {
-            let Some(bar) = cx.update(|cx| open_wayland_bar(pin, &entity, pin_width, width, cx))
-            else {
+            let Some(bar) = cx.update(|cx| open_wayland_bar(pin, &entity, pin_width, width, cx)) else {
                 return;
             };
             let kept = this
@@ -2979,13 +2933,7 @@ impl PinView {
         };
         // `setFrame:` re-enters gpui's window callbacks: no borrow held.
         cx.spawn(async move |_, _| {
-            apply_native_frame(
-                &native,
-                f64::from(x),
-                f64::from(y),
-                f64::from(width),
-                f64::from(height),
-            );
+            apply_native_frame(&native, f64::from(x), f64::from(y), f64::from(width), f64::from(height));
         })
         .detach();
     }
@@ -3023,13 +2971,7 @@ impl PinView {
         // Ordering and `setFrame:` re-enter gpui's window callbacks.
         cx.spawn(async move |_, _| {
             if visible {
-                apply_native_frame(
-                    &native,
-                    f64::from(x),
-                    f64::from(y),
-                    f64::from(width),
-                    f64::from(height),
-                );
+                apply_native_frame(&native, f64::from(x), f64::from(y), f64::from(width), f64::from(height));
                 // A child window moves with the pin and stays above it.
                 #[cfg(target_os = "macos")]
                 if let (Some(pin), Some(bar)) = &family {
@@ -3201,10 +3143,7 @@ impl PinView {
                 let square = gpui::size(px(BUTTON_HIT), px(BUTTON_HIT));
                 [
                     gpui::Bounds {
-                        origin: gpui::point(
-                            px(margin + BUTTON_HIT_INSET),
-                            px(margin + BUTTON_HIT_INSET),
-                        ),
+                        origin: gpui::point(px(margin + BUTTON_HIT_INSET), px(margin + BUTTON_HIT_INSET)),
                         size: square,
                     },
                     gpui::Bounds {
@@ -3329,8 +3268,7 @@ impl PinView {
             .collect();
         let mut windows: Vec<_> = platform::ns_window(window).into_iter().collect();
         for handle in others {
-            if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::ns_window(window))
-            {
+            if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::ns_window(window)) {
                 windows.push(native);
             }
         }
@@ -3384,10 +3322,8 @@ impl PinView {
             let Some(action) = chosen.and_then(MenuAction::from_id) else {
                 return;
             };
-            this.update_in(cx, |this, window, cx| {
-                this.run_menu_action(action, window, cx)
-            })
-            .ok();
+            this.update_in(cx, |this, window, cx| this.run_menu_action(action, window, cx))
+                .ok();
         })
         .detach();
     }
@@ -3413,12 +3349,7 @@ impl PinView {
         cx.notify();
     }
 
-    fn corner_drag_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn corner_drag_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = &self.corner_drag else {
             return;
         };
@@ -3427,10 +3358,7 @@ impl PinView {
             return;
         }
         let screen = self.pointer_point(event.position, window);
-        let delta = (
-            screen.0 - drag.start_pointer.0,
-            screen.1 - drag.start_pointer.1,
-        );
+        let delta = (screen.0 - drag.start_pointer.0, screen.1 - drag.start_pointer.1);
         let zoom = zoom_after_corner_drag(
             drag.start_zoom,
             self.base,
@@ -3453,12 +3381,7 @@ impl PinView {
 
     /// A held pointer moving: resize from a corner, or move the window once
     /// a press on the image has travelled past the threshold.
-    fn pointer_drag(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn pointer_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
         if self.follow_pointer(event, window, cx) {
             return;
@@ -3496,12 +3419,7 @@ impl PinView {
     /// pointer comes from the X server: the window's own origin trails it
     /// while the window moves.
     #[cfg(target_os = "linux")]
-    fn follow_pointer(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn follow_pointer(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(grab) = self.moving else {
             return false;
         };
@@ -3509,8 +3427,7 @@ impl PinView {
             self.end_move(cx);
             return false;
         }
-        let now =
-            global_pointer(window).unwrap_or_else(|| self.pointer_point(event.position, window));
+        let now = global_pointer(window).unwrap_or_else(|| self.pointer_point(event.position, window));
         self.set_frame((now.0 - grab.0, now.1 - grab.1), window, cx);
         true
     }
@@ -3567,14 +3484,9 @@ impl PinView {
                 let Ok(end) = ended.recv_async().await else {
                     return;
                 };
-                tracing::info!(
-                    dropped = end.dropped,
-                    keep = end.option_held,
-                    "pin dragged out"
-                );
+                tracing::info!(dropped = end.dropped, keep = end.option_held, "pin dragged out");
                 if end.dropped && !end.option_held {
-                    this.update_in(cx, |this, window, cx| this.close(window, cx))
-                        .ok();
+                    this.update_in(cx, |this, window, cx| this.close(window, cx)).ok();
                 }
             })
             .detach();
@@ -3599,8 +3511,7 @@ impl PinView {
                 };
                 tracing::info!(dropped = end.dropped, keep = end.alt, "pin dragged out");
                 if end.dropped && !end.alt {
-                    this.update_in(cx, |this, window, cx| this.close(window, cx))
-                        .ok();
+                    this.update_in(cx, |this, window, cx| this.close(window, cx)).ok();
                 }
             })
             .detach();
@@ -3621,8 +3532,7 @@ impl PinView {
                 };
                 tracing::info!(dropped = end.dropped, keep = end.keep, "pin dragged out");
                 if end.dropped && !end.keep {
-                    this.update_in(cx, |this, window, cx| this.close(window, cx))
-                        .ok();
+                    this.update_in(cx, |this, window, cx| this.close(window, cx)).ok();
                 }
             })
             .detach();
@@ -3864,13 +3774,7 @@ impl Render for PinView {
             (pin.0 - button_centre, button_centre),
             (pin.0 / 2., pin.1 - HANDLE_INSET - HANDLE_SIZE.1 / 2.),
         ]
-        .map(|centre| {
-            tint::fill(
-                self.backdrop
-                    .as_ref()
-                    .map(|backdrop| backdrop.mean(centre, pin)),
-            )
-        });
+        .map(|centre| tint::fill(self.backdrop.as_ref().map(|backdrop| backdrop.mean(centre, pin))));
         let locked = self.locked;
         let chrome_visible = chrome > 0.001;
         let show_controls = !locked && chrome_visible;
@@ -3881,9 +3785,7 @@ impl Render for PinView {
         } else if show_controls {
             Some((zoom_percent(self.zoom), chrome))
         } else {
-            self.corner_drag
-                .is_some()
-                .then(|| (zoom_percent(self.zoom), 1.))
+            self.corner_drag.is_some().then(|| (zoom_percent(self.zoom), 1.))
         };
         let dragging_corner = self.corner_drag.is_some();
         let opacity = self.opacity.min(dim);
@@ -3973,11 +3875,9 @@ impl Render for PinView {
             .on_key_down(cx.listener(Self::on_key))
             // ⌘W is the app's Close Window binding, which matches before the
             // key handler: take the action here so it closes this pin.
-            .on_action(
-                cx.listener(|this, _: &crate::menus::CloseWindow, window, cx| {
-                    this.close(window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &crate::menus::CloseWindow, window, cx| {
+                this.close(window, cx)
+            }))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .on_pinch(cx.listener(Self::on_pinch))
             .on_mouse_down(
@@ -4013,219 +3913,200 @@ impl Render for PinView {
                     .w(px(stage.2))
                     .h(px(stage.3))
                     .child(image)
-                    .when(
-                        dragging_corner || self.pending_move.is_some() || self.moving_itself(),
-                        |this| {
-                            let move_view = cx.entity().downgrade();
-                            let up_view = cx.entity().downgrade();
-                            this.child(gpui::canvas(
-                                |_, _, _| (),
-                                move |_, (), window, _| {
-                                    let view = move_view.clone();
-                                    window.on_mouse_event(
-                                        move |event: &MouseMoveEvent, phase, window, cx| {
-                                            if phase != gpui::DispatchPhase::Bubble {
-                                                return;
-                                            }
-                                            view.update(cx, |this, cx| {
-                                                this.pointer_drag(event, window, cx)
-                                            })
-                                            .ok();
-                                        },
-                                    );
-                                    let view = up_view.clone();
-                                    window.on_mouse_event(
-                                        move |event: &MouseUpEvent, phase, _, cx| {
-                                            if phase != gpui::DispatchPhase::Bubble
-                                                || event.button != MouseButton::Left
-                                            {
-                                                return;
-                                            }
-                                            view.update(cx, |this, cx| {
-                                                this.pending_move = None;
-                                                this.end_move(cx);
-                                                this.end_corner_drag(cx);
-                                            })
-                                            .ok();
-                                        },
-                                    );
-                                },
-                            ))
-                        },
-                    )
-                    // The controls' glyphs and badge text are drawn invisibly while
-                    // the controls are hidden, so the first hover does not pay for
-                    // rasterizing and shaping them inside its first frame.
-                    .when(!chrome_visible, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .flex()
-                                .opacity(0.002)
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .children(
-                                    [
-                                        ("icons/pin-x.svg", CLOSE_GLYPH),
-                                        ("icons/pin-lock-open.svg", LOCK_GLYPH_SIZE),
-                                        ("icons/pin-lock.svg", LOCK_GLYPH_SIZE),
-                                        ("icons/pin-grip.svg", 10.),
-                                        ("icons/pin-doc.svg", 12.),
-                                    ]
-                                    .map(|(icon, size)| {
-                                        svg().path(icon).size(px(size)).text_color(ink)
-                                    }),
-                                )
-                                .child(tr::pinned_screenshots::zoom_badge(zoom_percent(self.zoom))),
+            .when(dragging_corner || self.pending_move.is_some() || self.moving_itself(), |this| {
+                let move_view = cx.entity().downgrade();
+                let up_view = cx.entity().downgrade();
+                this.child(gpui::canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        let view = move_view.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
+                            }
+                            view.update(cx, |this, cx| this.pointer_drag(event, window, cx))
+                                .ok();
+                        });
+                        let view = up_view.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Bubble
+                                || event.button != MouseButton::Left
+                            {
+                                return;
+                            }
+                            view.update(cx, |this, cx| {
+                                this.pending_move = None;
+                                this.end_move(cx);
+                                this.end_corner_drag(cx);
+                            })
+                            .ok();
+                        });
+                    },
+                ))
+            })
+            // The controls' glyphs and badge text are drawn invisibly while
+            // the controls are hidden, so the first hover does not pay for
+            // rasterizing and shaping them inside its first frame.
+            .when(!chrome_visible, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .flex()
+                        .opacity(0.002)
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .children(
+                            [
+                                ("icons/pin-x.svg", CLOSE_GLYPH),
+                                ("icons/pin-lock-open.svg", LOCK_GLYPH_SIZE),
+                                ("icons/pin-lock.svg", LOCK_GLYPH_SIZE),
+                                ("icons/pin-grip.svg", 10.),
+                                ("icons/pin-doc.svg", 12.),
+                            ]
+                            .map(|(icon, size)| svg().path(icon).size(px(size)).text_color(ink)),
                         )
-                    })
-                    .when(locked && chrome < 0.999 && fit.buttons && !held, |this| {
+                        .child(tr::pinned_screenshots::zoom_badge(zoom_percent(self.zoom))),
+                )
+            })
+            .when(locked && chrome < 0.999 && fit.buttons && !held, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .opacity(1. - chrome)
+                        .top(px(BUTTON_INSET))
+                        .right(px(BUTTON_INSET))
+                        .size(px(BUTTON_SIZE))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(tint::rgba(self.fills[1]))
+                        .child(
+                            svg()
+                                .path("icons/pin-lock.svg")
+                                .size(px(LOCK_GLYPH_SIZE))
+                                .text_color(ink),
+                        ),
+                )
+            })
+            .when(show_controls, |this| {
+                this.children(Corner::ALL.map(|corner| self.render_corner(corner, cx)))
+                    .child(div().absolute().inset_0().opacity(chrome)
+                    .when(DRAG_OUT_SUPPORTED && fit.handle, |this| {
                         this.child(
                             div()
                                 .absolute()
-                                .opacity(1. - chrome)
-                                .top(px(BUTTON_INSET))
-                                .right(px(BUTTON_INSET))
-                                .size(px(BUTTON_SIZE))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .bg(tint::rgba(self.fills[1]))
-                                .child(
-                                    svg()
-                                        .path("icons/pin-lock.svg")
-                                        .size(px(LOCK_GLYPH_SIZE))
-                                        .text_color(ink),
-                                ),
-                        )
-                    })
-                    .when(show_controls, |this| {
-                        this.children(Corner::ALL.map(|corner| self.render_corner(corner, cx)))
-                            .child(div().absolute().inset_0().opacity(chrome).when(
-                                DRAG_OUT_SUPPORTED && fit.handle,
-                                |this| {
-                                    this.child(
-                                        div()
-                                            .absolute()
-                                            .bottom(px(HANDLE_INSET))
-                                            .left_0()
-                                            .right_0()
-                                            .flex()
-                                            .justify_center()
-                                            .child(
-                                                div()
-                                                    .id("pin-drag-out")
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .gap(px(5.))
-                                                    .w(px(HANDLE_SIZE.0))
-                                                    .h(px(HANDLE_SIZE.1))
-                                                    .rounded(px(6.))
-                                                    .bg(tint::rgba(self.fills[2]))
-                                                    .tooltip(move |_, cx| {
-                                                        crate::ui::Tooltip::new(
-                                                            &theme,
-                                                            tr::pinned_screenshots::drag_me(),
-                                                        )
-                                                        .view(cx)
-                                                    })
-                                                    .tooltip_show_delay(TOOLTIP_DELAY)
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(|this, _, window, cx| {
-                                                            this.begin_drag_out(window, cx)
-                                                        }),
-                                                    )
-                                                    // Grip, document, grip, placed on whole
-                                                    // points so the 1 pt grip lines stay crisp.
-                                                    .children([7., 40.].map(|left| {
-                                                        svg()
-                                                            .path("icons/pin-grip.svg")
-                                                            .absolute()
-                                                            .left(px(left))
-                                                            .top(px(6.))
-                                                            .w(px(6.))
-                                                            .h(px(10.))
-                                                            .text_color(tint::shade(
-                                                                self.fills[2],
-                                                                0.72,
-                                                            ))
-                                                    }))
-                                                    .child(
-                                                        svg()
-                                                            .path("icons/pin-doc.svg")
-                                                            .absolute()
-                                                            .left(px(22.))
-                                                            .top(px(5.))
-                                                            .w(px(9.))
-                                                            .h(px(12.))
-                                                            .text_color(tint::shade(
-                                                                self.fills[2],
-                                                                0.297,
-                                                            )),
-                                                    ),
-                                            ),
-                                    )
-                                },
-                            ))
-                    })
-                    .when(show_notice, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .px(px(6.))
-                                .child(
-                                    div()
-                                        .px(px(9.))
-                                        .py(px(5.))
-                                        .rounded(px(8.))
-                                        .bg(gpui::hsla(0., 0., 0., 0.82))
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(gpui::white())
-                                        .text_center()
-                                        .child(tr::pinned_screenshots::edit_not_ready()),
-                                ),
-                        )
-                    })
-                    .when_some(badge, |this, (percent, badge_alpha)| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .opacity(badge_alpha)
-                                .top(px(BADGE_TOP))
+                                .bottom(px(HANDLE_INSET))
                                 .left_0()
                                 .right_0()
                                 .flex()
                                 .justify_center()
                                 .child(
                                     div()
-                                        .min_w(px(BADGE_SIZE.0))
-                                        .h(px(BADGE_SIZE.1))
-                                        .px(px(9.))
+                                        .id("pin-drag-out")
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .rounded_full()
-                                        // A white lift over the image, not the
-                                        // buttons' material; the text lets a little of
-                                        // the image through too.
-                                        .bg(gpui::hsla(0., 0., 1., 0.12))
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(gpui::hsla(0., 0., 1., 0.875))
-                                        .child(tr::pinned_screenshots::zoom_badge(percent)),
+                                        .gap(px(5.))
+                                        .w(px(HANDLE_SIZE.0))
+                                        .h(px(HANDLE_SIZE.1))
+                                        .rounded(px(6.))
+                                        .bg(tint::rgba(self.fills[2]))
+                                        .tooltip(move |_, cx| {
+                                            crate::ui::Tooltip::new(
+                                                &theme,
+                                                tr::pinned_screenshots::drag_me(),
+                                            )
+                                            .view(cx)
+                                        })
+                                        .tooltip_show_delay(TOOLTIP_DELAY)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                this.begin_drag_out(window, cx)
+                                            }),
+                                        )
+                                        // Grip, document, grip, placed on whole
+                                        // points so the 1 pt grip lines stay crisp.
+                                        .children([7., 40.].map(|left| {
+                                            svg()
+                                                .path("icons/pin-grip.svg")
+                                                .absolute()
+                                                .left(px(left))
+                                                .top(px(6.))
+                                                .w(px(6.))
+                                                .h(px(10.))
+                                                .text_color(tint::shade(self.fills[2], 0.72))
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("icons/pin-doc.svg")
+                                                .absolute()
+                                                .left(px(22.))
+                                                .top(px(5.))
+                                                .w(px(9.))
+                                                .h(px(12.))
+                                                .text_color(tint::shade(self.fills[2], 0.297)),
+                                        ),
                                 ),
                         )
-                    }),
+                    }))
+            })
+            .when(show_notice, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px(px(6.))
+                        .child(
+                            div()
+                                .px(px(9.))
+                                .py(px(5.))
+                                .rounded(px(8.))
+                                .bg(gpui::hsla(0., 0., 0., 0.82))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(gpui::white())
+                                .text_center()
+                                .child(tr::pinned_screenshots::edit_not_ready()),
+                        ),
+                )
+            })
+            .when_some(badge, |this, (percent, badge_alpha)| {
+                this.child(
+                    div()
+                        .absolute()
+                        .opacity(badge_alpha)
+                        .top(px(BADGE_TOP))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .min_w(px(BADGE_SIZE.0))
+                                .h(px(BADGE_SIZE.1))
+                                .px(px(9.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                // A white lift over the image, not the
+                                // buttons' material; the text lets a little of
+                                // the image through too.
+                                .bg(gpui::hsla(0., 0., 1., 0.12))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(gpui::hsla(0., 0., 1., 0.875))
+                                .child(tr::pinned_screenshots::zoom_badge(percent)),
+                        ),
+                )
+            }),
             )
     }
 }
