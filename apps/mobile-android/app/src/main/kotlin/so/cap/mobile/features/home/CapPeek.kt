@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -47,6 +48,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -167,7 +169,9 @@ internal fun CapPeek(
     val cap = entry.cap
     val title = cap.title.ifEmpty { stringResource(R.string.cap_untitled) }
     val scrim = CapTheme.colors.scrim
+    val keyboard = LocalSoftwareKeyboardController.current
     BackHandler(enabled = peek.isOpen) { peek.close() }
+    LaunchedEffect(keyboard) { keyboard?.hide() }
     Box(
         modifier
             .fillMaxSize()

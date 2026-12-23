@@ -61,6 +61,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -240,8 +241,10 @@ internal fun LibraryContent(
             CapAction.Delete -> delete(listOf(cap))
         }
     }
+    val keyboard = LocalSoftwareKeyboardController.current
     val open: (CapSummary) -> Unit = { cap ->
         if (searching) query?.let(preferences::remember)
+        keyboard?.hide()
         CapId.parse(cap.id)?.let { if (opened == null) onOpenCap(it) else opened.select(cap.id) }
     }
     val touch =
