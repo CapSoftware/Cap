@@ -217,7 +217,10 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
                 val piece = next(spool, sound, grown, heard, SpeechPieces.wanted(pieces)) ?: break
                 if (piece.duration >= SHORTEST_PIECE) {
                     val spoken =
-                        engine.transcribe(withContext(Dispatchers.IO) { spool.read(piece) })
+                        engine.transcribe(
+                            withContext(Dispatchers.IO) { spool.read(piece) },
+                            sharing = !sound.isCompleted,
+                        )
                     words +=
                         withContext(Dispatchers.Default) {
                             SpeechCleanup.collapseRepeats(

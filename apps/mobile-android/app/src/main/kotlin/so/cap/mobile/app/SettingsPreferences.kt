@@ -14,9 +14,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class Appearance {
@@ -54,9 +56,16 @@ class SettingsPreferences(file: File) {
             if (failure is IOException) emit(emptyPreferences()) else throw failure
         }
 
-    val appearance: Flow<Appearance> = data.map { preferences ->
-        Appearance.entries.firstOrNull { it.name == preferences[APPEARANCE] } ?: Appearance.System
-    }
+    private val latest = data.stateIn(scope, SharingStarted.Eagerly, null)
+
+    val appearance: Flow<Appearance> = data.map { it.appearance() }
+
+    /** What is saved, or null while the file is still being read. */
+    val loadedAppearance: Appearance?
+        get() = latest.value?.appearance()
+
+    val loadedRecordingDefaults: RecordingDefaults?
+        get() = latest.value?.recordingDefaults()
 
     val quietWhileRecording: Flow<Boolean> = data.map { it[RECORDING_QUIET] ?: false }
 
@@ -104,6 +113,9 @@ class SettingsPreferences(file: File) {
             } catch (_: IOException) {}
         }
     }
+
+    private fun Preferences.appearance() =
+        Appearance.entries.firstOrNull { it.name == this[APPEARANCE] } ?: Appearance.System
 
     private fun Preferences.recordingDefaults() =
         RecordingDefaults(

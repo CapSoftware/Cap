@@ -7,6 +7,9 @@ import android.os.Looper
 import android.view.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -22,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import so.cap.media.CameraCapture
 import so.cap.media.GlFrameRenderer
+import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
@@ -36,6 +40,8 @@ fun LiveCameraBubble(active: () -> Boolean, modifier: Modifier = Modifier) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val preview = remember(context) { LiveCameraPreview(context) }
     val wanted = active()
+    val facing by BubbleCamera.facing.collectAsState()
+    LaunchedEffect(preview, facing) { preview.turn() }
     DisposableEffect(preview) { onDispose { preview.release() } }
     DisposableEffect(preview, lifecycle, wanted) {
         val observer = LifecycleEventObserver { _, event ->
@@ -70,7 +76,8 @@ internal class LiveCameraPreview(private val context: Context) {
     private val availability =
         object : CameraManager.AvailabilityCallback() {
             override fun onCameraAvailable(cameraId: String) {
-                if (wanted && !released && !recording()) camera?.open(CameraCapture.Facing.FRONT)
+                if (wanted && !released && !recording())
+                    camera?.open(BubbleCamera.available(context))
             }
         }
 
@@ -82,7 +89,7 @@ internal class LiveCameraPreview(private val context: Context) {
     fun open() {
         if (released || recording()) return
         wanted = true
-        val capture = capture() ?: return
+        val capture = capture()
         if (!waiting) {
             waiting = true
             manager.registerAvailabilityCallback(availability, main)
@@ -102,7 +109,11 @@ internal class LiveCameraPreview(private val context: Context) {
                     }
                 }
         }
-        capture.open(CameraCapture.Facing.FRONT)
+        capture.open(BubbleCamera.available(context))
+    }
+
+    fun turn() {
+        if (wanted) open()
     }
 
     fun close() {
@@ -131,22 +142,16 @@ internal class LiveCameraPreview(private val context: Context) {
         manager.unregisterAvailabilityCallback(availability)
     }
 
-    private fun capture(): CameraCapture? {
+    private fun capture(): CameraCapture {
         camera?.let {
             return it
         }
         val frames =
             renderer
-                ?: try {
-                    GlFrameRenderer().also {
-                        it.setDisplayRotation(
-                            ContextCompat.getDisplayOrDefault(context).rotation * 90
-                        )
-                        it.setViewfinder(viewfinder)
-                        renderer = it
-                    }
-                } catch (_: IllegalStateException) {
-                    return null
+                ?: GlFrameRenderer(awaitStart = false).also {
+                    it.setDisplayRotation(ContextCompat.getDisplayOrDefault(context).rotation * 90)
+                    it.setViewfinder(viewfinder)
+                    renderer = it
                 }
         return CameraCapture(
                 context,
