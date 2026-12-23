@@ -300,7 +300,11 @@ fn find_active_word_index(current_time: f32, words: &[CaptionWord]) -> Option<us
         .iter()
         .enumerate()
         .filter(|(_, word)| word.end <= current_time)
-        .max_by(|(_, a), (_, b)| a.end.total_cmp(&b.end))
+        .max_by(|(_, a), (_, b)| {
+            a.end
+                .total_cmp(&b.end)
+                .then_with(|| a.start.total_cmp(&b.start))
+        })
         .or_else(|| {
             words
                 .iter()
@@ -362,7 +366,7 @@ fn calculate_word_highlight(
         .iter()
         .enumerate()
         .filter(|(index, other)| {
-            other.end > word.end || (other.end == word.end && *index > word_idx)
+            (other.end, other.start, *index) > (word.end, word.start, word_idx)
         })
         .map(|(_, other)| other.start)
         .min_by(f32::total_cmp);
@@ -1776,6 +1780,17 @@ mod tests {
             assert_eq!(intensity(2.625, last), 1.);
             assert_eq!(intensity(3.125, last), 0.875);
             assert_eq!(intensity(3.25, last), 0.);
+        }
+
+        let short = word(2., 3.);
+        let long = word(1., 3.);
+        for (words, last) in [([short.clone(), long.clone()], 0), ([long, short], 1)] {
+            let intensity = |index: usize| {
+                super::calculate_word_highlight(3.125, &words[index], index, &words, 0.25)
+            };
+            assert_eq!(intensity(last), 0.875);
+            assert_eq!(intensity(1 - last), 0.);
+            assert_eq!(find_active_word_index(3.125, &words), Some(last));
         }
     }
 
