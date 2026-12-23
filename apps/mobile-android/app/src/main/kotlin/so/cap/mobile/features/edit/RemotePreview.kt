@@ -40,6 +40,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
 import so.cap.kit.FilmstripPlan
 import so.cap.mobile.features.cap.FailedDecoderTracker
@@ -51,8 +52,8 @@ import so.cap.mobile.features.studio.FrameSampler
 /**
  * The picture of a video that is still on the server. A resting or scrubbed picture is a frame read
  * straight out of the downloaded bytes; the player only runs while the video plays. Under a moving
- * finger the nearest frame the film already has comes first, then the start of the group of frames
- * the finger is in, then the exact one.
+ * finger a frame that was read ahead around the hand comes first, or else one from the film, and
+ * the exact one follows as soon as it is decoded.
  */
 @OptIn(UnstableApi::class)
 class RemotePreview(
@@ -76,6 +77,9 @@ class RemotePreview(
 
     var film: FilmFrames? by mutableStateOf(null)
         private set
+
+    /** Larger pictures, close together, of the few seconds on either side of the hand. */
+    private var close: FilmFrames? = null
 
     var sound: FilmSound? by mutableStateOf(null)
         private set
@@ -144,17 +148,27 @@ class RemotePreview(
                     val next = withContext(reading) { open.group(time) }
                     if (next != group) {
                         group = next
-                        withContext(reading) { open.follow(next, small) }
-                            ?.let { show(it, next / MICROS.toDouble()) }
+                        val start = next / MICROS.toDouble()
+                        if (isCloser(start)) {
+                            withContext(reading) { open.follow(next, small) }
+                                ?.let { show(it, start) }
+                        }
                     }
-                    if (request === latest || !request.moving) {
-                        withContext(reading) { open.follow(time, small) }
-                            ?.let { show(it, request.source) }
+                    val large = checkNotNull(sharp)
+                    val rests = !request.moving
+                    var isSharp = false
+                    if (request === latest) {
+                        val sampler = if (rests) large else small
+                        withContext(reading) { open.follow(time, sampler) }
+                            ?.let {
+                                val at = open.position / MICROS.toDouble()
+                                if (rests || isCloser(at)) show(it, at)
+                                isSharp = rests
+                            }
                     }
                     listener.previewShown()
                     if (film == null) startFilm(shape)
-                    val large = checkNotNull(sharp)
-                    if (!request.moving && request === latest && large.width > small.width) {
+                    if (rests && !isSharp && request === latest) {
                         var picture: Bitmap? = null
                         withContext(reading) {
                             open.read(longArrayOf(time), 0, large, { request === latest }) { _, it
@@ -234,6 +248,17 @@ class RemotePreview(
                 height,
                 scope,
             )
+        val ahead = shape.sampler(CLOSE_EDGE)
+        close =
+            FilmFrames(
+                video.source,
+                folder.resolve("$kept.close"),
+                duration,
+                ahead.width,
+                ahead.height,
+                scope,
+            )
+        latest?.let { readAhead(it.source) }
         sound = FilmSound(video.source, folder.resolve("$kept.sound"), scope)
         prepare()
     }
@@ -241,20 +266,36 @@ class RemotePreview(
     private fun ask(source: Double, moving: Boolean) {
         val request = Request(source, moving)
         latest = request
-        if (moving && abs(source - stillAt) > STALE) {
-            film?.before(source)?.let {
-                still = it.image
-                stillAt = source
-            }
-        }
+        standIn(source, if (moving) FAR else 0)
+        readAhead(source)
         requests.trySend(request)
     }
 
-    /** The last picture of the film at or just before [time], so it never shows what is to come. */
-    private fun FilmFrames.before(time: Double): FilmFrames.Frame? {
-        val last = (time * FilmstripPlan.SLOTS_PER_SECOND).toInt()
-        val first = maxOf(0, last - (REACH * FilmstripPlan.SLOTS_PER_SECOND).toInt())
-        return (last downTo first).firstNotNullOfOrNull(::exact)
+    /** What is already there for [source], if it is nearer than the picture on show. */
+    private fun standIn(source: Double, reach: Int) {
+        if (still == null) return
+        val last = (source * FilmstripPlan.SLOTS_PER_SECOND).toInt()
+        fun FilmFrames?.before(slots: Int) =
+            (last downTo maxOf(0, last - slots)).firstOrNull { this?.exact(it) != null }
+        val near = close.before(2 * CLOSE_STEP)
+        val slot = near ?: film.before(reach) ?: return
+        val picture = (if (near != null) close else film)?.exact(slot)?.image ?: return
+        val time = FilmstripPlan.time(slot)
+        if (!isCloser(time) || playing) return
+        still = picture
+        stillAt = time
+    }
+
+    /** Never true for a picture of what is still to come, which would give a later scene away. */
+    private fun isCloser(time: Double): Boolean {
+        val wanted = latest?.source ?: return true
+        if (stillAt.isNaN()) return true
+        return time <= wanted + AHEAD && abs(time - wanted) < abs(stillAt - wanted)
+    }
+
+    private fun readAhead(source: Double) {
+        val around = EditRange(maxOf(0.0, source - AROUND), source + AROUND)
+        close?.look(FilmFrames.View(listOf(around), CLOSE_STEP, emptyList(), busy = false))
     }
 
     override fun show(timeline: EditTimeline, output: Double) {
@@ -394,8 +435,11 @@ class RemotePreview(
         private const val FILM_DP = 56
         private const val MOVING_EDGE = 800
         private const val SHARP_EDGE = 1440
-        private const val STALE = 0.4
-        private const val REACH = 2.0
+        private const val CLOSE_EDGE = 480
+        private const val CLOSE_STEP = FilmstripPlan.SLOTS_PER_SECOND / 8
+        private const val FAR = 2 * FilmstripPlan.SLOTS_PER_SECOND
+        private const val AROUND = 2.0
+        private const val AHEAD = 0.05
         private const val FILL_LIMIT = 96L shl 20
         private const val METERED_FILL_LIMIT = 24L shl 20
 
