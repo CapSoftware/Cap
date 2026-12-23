@@ -99,12 +99,18 @@ class LiveRecording internal constructor(val kind: RecordingKind) {
     var quieted by mutableStateOf(false)
         internal set
 
+    var rolling by mutableStateOf(false)
+        internal set
+
     private val time = RecordedTime()
 
     fun elapsedMillis(): Long =
         synchronized(time) { time.elapsedNanos(CaptureClock.nowNs()) } / 1_000_000
 
-    internal fun started(originUs: Long) = synchronized(time) { time.start(originUs * 1_000) }
+    internal fun started(originUs: Long) {
+        synchronized(time) { time.start(originUs * 1_000) }
+        rolling = true
+    }
 
     internal fun paused(atUs: Long) {
         synchronized(time) { time.pause(atUs * 1_000) }

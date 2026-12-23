@@ -11,7 +11,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -36,7 +35,6 @@ import so.cap.mobile.services.ScreenCaptureConsent
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
-import so.cap.mobile.services.StudioRecordingState
 
 @RunWith(AndroidJUnit4::class)
 class RecordingEngineTest {
@@ -156,20 +154,20 @@ class RecordingEngineTest {
         }
         assertTrue((link as RecordingLink.Live).url.isNotEmpty())
         within {
-            snapshotFlow { live.transfer }.first { it.uploadedBytes > 0 }
+            snapshotFlow { live.transfer }.first { it.uploadedBytes > A_FRAGMENT }
         }
+        within { snapshotFlow { live.rolling }.first { it } }
         assertTrue(live.elapsedMillis() > 0)
         assertTrue(checkNotNull(live.space).seconds > 0)
 
         ScreenRecordingService.togglePause(app)
         within { live.reaches(RecordingStage.PAUSED) }
         val paused = live.elapsedMillis()
-        within { delay(200) }
-        assertEquals(paused, live.elapsedMillis())
         ScreenRecordingService.toggleMicrophone(app)
         within {
             snapshotFlow { live.microphone }.first { it == MicrophoneStatus.MUTED }
         }
+        assertEquals(paused, live.elapsedMillis())
         ScreenRecordingService.togglePause(app)
         within { live.reaches(RecordingStage.RECORDING) }
 
@@ -187,7 +185,7 @@ class RecordingEngineTest {
         val live = within { LiveRecordings.current.filterNotNull().first() }
         assertEquals(RecordingLink.StaysOnPhone, live.link)
         within { live.reaches(RecordingStage.RECORDING) }
-        within { while (live.elapsedMillis() < 1_500) delay(50) }
+        within { snapshotFlow { live.transfer.recordedBytes }.first { it > A_FRAGMENT } }
         try {
             shell("input keyevent KEYCODE_SLEEP")
             val ended = within { LiveRecordings.ended.filterNotNull().first() }
@@ -197,18 +195,13 @@ class RecordingEngineTest {
             shell("input keyevent KEYCODE_WAKEUP")
             shell("wm dismiss-keyguard")
         }
-        val saved = within {
-            StudioRecordingService.current.first { it is StudioRecordingState.Saved }
-        }
-        val project =
-            checkNotNull(
-                app.services.studioProjects.load((saved as StudioRecordingState.Saved).projectId)
-            )
+        val project = app.services.studioProjects.all().single()
         assertTrue(project.recording.duration >= 1.0)
         StudioRecordingService.opened(project.id)
     }
 
     private companion object {
         const val WAIT_SECONDS = 60L
+        const val A_FRAGMENT = 4_000L
     }
 }

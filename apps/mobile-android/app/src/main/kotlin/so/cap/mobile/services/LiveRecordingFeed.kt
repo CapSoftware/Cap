@@ -60,10 +60,17 @@ internal class LiveRecordingFeed(
     fun recorded(segment: Segment) {
         val seconds = if (segment.track == SegmentTrack.VIDEO) segment.duration else 0.0
         synchronized(forecast) { forecast.recorded(segment.bytes, seconds) }
+        if (live.kind == RecordingKind.STUDIO) grew(segment.bytes)
     }
 
     fun recordedCamera(segment: Segment) {
         synchronized(forecast) { forecast.recorded(segment.bytes, 0.0) }
+        grew(segment.bytes)
+    }
+
+    @Synchronized
+    private fun grew(bytes: Long) {
+        live.transfer = live.transfer.run { copy(recordedBytes = recordedBytes + bytes) }
     }
 
     fun heard(pcm: ByteArray) {
