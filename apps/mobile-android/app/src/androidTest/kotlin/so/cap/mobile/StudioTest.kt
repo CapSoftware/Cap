@@ -1417,9 +1417,15 @@ class StudioTest {
         )
     }
 
+    private val measured = mutableMapOf<File, Pair<Long, Double>>()
+
     private fun recordedSeconds(track: File): Double {
+        val length = track.length()
+        measured[track]?.let { (known, seconds) -> if (known == length) return seconds }
         val copy = track.copyTo(File(app.cacheDir, "so-far.mp4"), overwrite = true)
-        return if (TrackFile.hasVideo(copy)) TrackFile.finish(copy).videoSeconds else 0.0
+        val seconds = if (TrackFile.hasVideo(copy)) TrackFile.finish(copy).videoSeconds else 0.0
+        measured[track] = length to seconds
+        return seconds
     }
 
     private fun awaitRecorded(recording: File, screen: Double, camera: Double) {
