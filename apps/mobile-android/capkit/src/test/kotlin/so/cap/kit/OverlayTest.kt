@@ -208,4 +208,19 @@ class OverlayTest {
         val area = BubbleLayout.legacyArea(2028, 1080, 120, 0, statusBar = 66, density = 2.75)
         assertEquals(OverlayArea(120, 66, 2148, 1080, 2.75), area)
     }
+
+    @Test
+    fun theKeyboardLiftsOnlyWhatItWouldCover() {
+        val open = OverlayArea(0, 100, 1080, 2300, 2.0, keyboardTop = 1500)
+        val shut = open.copy(keyboardTop = 2300)
+        val high = DockSpot(OverlaySide.RIGHT, 0.3)
+
+        assertEquals(DockLayout.place(high, 112, shut), DockLayout.place(high, 112, open))
+        assertEquals(
+            1500 - 12 - 112,
+            DockLayout.place(DockSpot(OverlaySide.RIGHT, 1.0), 112, open).y,
+        )
+        val bubble = BubbleLayout.place(BubbleSpot(OverlaySide.LEFT, 1.0, 116.0), open)
+        assertEquals(1500 - 24, bubble.y + bubble.size)
+    }
 }

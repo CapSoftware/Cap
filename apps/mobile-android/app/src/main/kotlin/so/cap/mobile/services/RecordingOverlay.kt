@@ -34,7 +34,6 @@ import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.services.overlay.CameraBubble
 import so.cap.mobile.services.overlay.InkCanvas
-import so.cap.mobile.services.overlay.KeyboardWatch
 import so.cap.mobile.services.overlay.OverlayStyle
 import so.cap.mobile.services.overlay.PutAwayTarget
 import so.cap.mobile.services.overlay.RecordingControls
@@ -71,15 +70,16 @@ class RecordingOverlay(
     private val main = Handler(Looper.getMainLooper())
     private val style = OverlayStyle(context)
     private val talking = TalkingWhileMuted()
-    private val keyboard = KeyboardWatch(context, windows, ::relayout)
-    private val ink = InkCanvas(context, windows, style, ::inking, ::inkChanged)
-    private val bubble = CameraBubble(context, windows, style, BubbleActions())
+    private val ink: InkCanvas = InkCanvas(context, windows, style, ::inking, ::inkChanged)
+    private val bubble: CameraBubble = CameraBubble(context, windows, style, BubbleActions())
     private val target = PutAwayTarget(context, windows, style)
-    private val controls =
+    private val controls: RecordingControls =
         RecordingControls(context, windows, style, clock, ControlActions()) {
             app.overlayFoldMillis
         }
     private var shown = false
+    private var keyboard = 0
+    private var keyboardSeenAt = 0L
 
     private val configuration =
         object : ComponentCallbacks {
@@ -119,10 +119,8 @@ class RecordingOverlay(
             if (!shown) return@launch
             ink.choose(choice)
             val area = area()
-            keyboard.add()
             // The order is the stacking order: ink under the camera, the camera under the controls.
-            val added =
-                ink.add() && bubble.add(bubbleSpot, round, area) && target.add(area)
+            val added = ink.add() && bubble.add(bubbleSpot, round, area) && target.add(area)
             val filming = added && withCamera && granted() && bubble.start()
             describe()
             if (!added || !controls.show(dock, area, bubble.bounds)) {
@@ -144,7 +142,6 @@ class RecordingOverlay(
         shown = false
         appOps.stopWatchingMode(revoked)
         context.unregisterComponentCallbacks(configuration)
-        keyboard.remove()
         controls.remove()
         target.remove()
         bubble.remove()
@@ -157,9 +154,13 @@ class RecordingOverlay(
         controls.ink(ink.drawing, ink.choice, ink.canUndo)
     }
 
-    private fun inking(inking: Boolean) = controls.inking(inking)
+    private fun inking(inking: Boolean) {
+        controls.inking(inking)
+    }
 
-    private fun inkChanged() = controls.ink(ink.drawing, ink.choice, ink.canUndo)
+    private fun inkChanged() {
+        controls.ink(ink.drawing, ink.choice, ink.canUndo)
+    }
 
     private fun granted(): Boolean =
         context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -176,8 +177,9 @@ class RecordingOverlay(
                 bounds.left + insets.left,
                 bounds.top + insets.top,
                 bounds.right - insets.right,
-                bounds.bottom - maxOf(insets.bottom, keyboard.height),
+                bounds.bottom - insets.bottom,
                 style.density.toDouble(),
+                keyboardTop = bounds.bottom - maxOf(insets.bottom, keyboard),
             )
         }
         val metrics = context.resources.displayMetrics
@@ -190,6 +192,20 @@ class RecordingOverlay(
             style.dp(LEGACY_STATUS_BAR),
             style.density.toDouble(),
         )
+    }
+
+    // Our windows float above the keyboard and Android doesn't tell them when it opens, so this
+    // looks now and then and moves everything off the keys.
+    private fun watchKeyboard() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val now = SystemClock.uptimeMillis()
+        if (now - keyboardSeenAt < KEYBOARD_LOOK_MILLIS) return
+        keyboardSeenAt = now
+        val height =
+            windows.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.ime()).bottom
+        if (height == keyboard) return
+        keyboard = height
+        relayout()
     }
 
     private fun relayout() {
@@ -240,6 +256,7 @@ class RecordingOverlay(
         override fun level(): Float = this@RecordingOverlay.level()
 
         override fun heard(level: Float) {
+            watchKeyboard()
             val muted = microphone.value == false && !clock.isPaused
             if (!talking.heard(level, muted, SystemClock.uptimeMillis())) return
             controls.say(
@@ -292,6 +309,7 @@ class RecordingOverlay(
 
     private companion object {
         const val LEGACY_STATUS_BAR = 24
+        const val KEYBOARD_LOOK_MILLIS = 300L
     }
 }
 

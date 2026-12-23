@@ -55,7 +55,8 @@ internal class OverlayKey(
 
     private var icon: Drawable? = null
     private var iconId = 0
-    private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = style.labelFont }
+    private val text =
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = this@OverlayKey.style.labelFont }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val box = RectF()
 

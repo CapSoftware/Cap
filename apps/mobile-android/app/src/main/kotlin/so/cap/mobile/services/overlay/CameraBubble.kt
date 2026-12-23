@@ -58,12 +58,12 @@ internal class CameraBubble(
     private val texture = TextureView(context)
     private val window = OverlayWindow(windows, frame, TITLE)
     private val full = style.dp(BubbleSpot.MAX_SIZE.toInt())
-    private val x = SpringValue(0.0, SpringSpec.THROWN)
-    private val y = SpringValue(0.0, SpringSpec.THROWN)
+    private val midX = SpringValue(0.0, SpringSpec.THROWN)
+    private val midY = SpringValue(0.0, SpringSpec.THROWN)
     private val size = SpringValue(0.0, SpringSpec.SMOOTH)
     private val corner = SpringValue(0.5, SpringSpec.SMOOTH, FINE)
     private val shown = SpringValue(0.0, SpringSpec.SNAPPY, FINE)
-    private val springs = listOf(x, y, size, corner, shown)
+    private val springs = listOf(midX, midY, size, corner, shown)
     private val loop = FrameLoop(::step)
     private var renderer: GlFrameRenderer? = null
     private var camera: CameraCapture? = null
@@ -80,10 +80,10 @@ internal class CameraBubble(
             if (!open) return null
             val across = size.target / 2
             return OverlayBounds(
-                (x.target - across).roundToInt(),
-                (y.target - across).roundToInt(),
-                (x.target + across).roundToInt(),
-                (y.target + across).roundToInt(),
+                (midX.target - across).roundToInt(),
+                (midY.target - across).roundToInt(),
+                (midX.target + across).roundToInt(),
+                (midY.target + across).roundToInt(),
             )
         }
 
@@ -146,8 +146,8 @@ internal class CameraBubble(
                 }
         val placed = BubbleLayout.place(spot, area)
         size.snapTo(placed.size.toDouble())
-        x.snapTo(placed.x + placed.size / 2.0)
-        y.snapTo(placed.y + placed.size / 2.0)
+        midX.snapTo(placed.x + placed.size / 2.0)
+        midY.snapTo(placed.y + placed.size / 2.0)
         shown.snapTo(0.0)
         shown.moveTo(1.0)
         frame.visibility = View.VISIBLE
@@ -170,7 +170,8 @@ internal class CameraBubble(
 
     fun rotate() {
         renderer?.setDisplayRotation(
-            context.getSystemService(android.hardware.display.DisplayManager::class.java)
+            context
+                .getSystemService(android.hardware.display.DisplayManager::class.java)
                 .getDisplay(android.view.Display.DEFAULT_DISPLAY)
                 .rotation * 90
         )
@@ -185,11 +186,11 @@ internal class CameraBubble(
         renderer = null
     }
 
-    private fun settle(velocityX: Double = x.velocity, velocityY: Double = y.velocity) {
+    private fun settle(velocityX: Double = midX.velocity, velocityY: Double = midY.velocity) {
         val placed = BubbleLayout.place(spot, area)
         size.moveTo(placed.size.toDouble())
-        x.moveTo(placed.x + placed.size / 2.0, velocityX)
-        y.moveTo(placed.y + placed.size / 2.0, velocityY)
+        midX.moveTo(placed.x + placed.size / 2.0, velocityX)
+        midY.moveTo(placed.y + placed.size / 2.0, velocityY)
         loop.start()
         actions.moved()
     }
@@ -206,13 +207,12 @@ internal class CameraBubble(
         val across = size.value.roundToInt().coerceAtLeast(1)
         val room =
             if (frame.pinching) full
-            else if (size.settled) across
-            else maxOf(size.value, size.target).roundToInt()
+            else if (size.settled) across else maxOf(size.value, size.target).roundToInt()
         val held = window.params.width
         val outer = if (!size.settled && held in room..full) held else room
         window.frame(
-            (x.value - outer / 2.0).roundToInt(),
-            (y.value - outer / 2.0).roundToInt(),
+            (midX.value - outer / 2.0).roundToInt(),
+            (midY.value - outer / 2.0).roundToInt(),
             outer,
             outer,
         )
@@ -381,8 +381,8 @@ internal class CameraBubble(
         override fun grabbed() {
             cancelTap()
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            startX = x.value
-            startY = y.value
+            startX = midX.value
+            startY = midY.value
             pulled = false
             actions.lifted()
         }
@@ -399,8 +399,8 @@ internal class CameraBubble(
                 toX += (pull.x - toX) * PULL
                 toY += (pull.y - toY) * PULL
             }
-            x.snapTo(toX)
-            y.snapTo(toY)
+            midX.snapTo(toX)
+            midY.snapTo(toY)
             sync()
         }
 
@@ -412,8 +412,8 @@ internal class CameraBubble(
             }
             spot =
                 BubbleLayout.land(
-                    x.value - size.value / 2,
-                    y.value - size.value / 2,
+                    midX.value - size.value / 2,
+                    midY.value - size.value / 2,
                     size.target,
                     velocityX.toDouble(),
                     velocityY.toDouble(),

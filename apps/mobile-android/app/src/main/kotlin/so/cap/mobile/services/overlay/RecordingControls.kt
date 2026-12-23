@@ -137,47 +137,59 @@ internal class RecordingControls(
 
     private val status = label(15f)
     private val stopKey = key(OverlayKey.Look.STRONG, R.drawable.ic_cap_stop) { stopIfMeant() }
-    private val pauseKey = key(OverlayKey.Look.CELL, R.drawable.ic_cap_pause) {
-        actions.togglePause()
-        if (!clock.isPaused) go(home())
-    }
-    private val drawKey = key(OverlayKey.Look.CELL, R.drawable.ic_ink_pen) { actions.draw(!drawing) }
-    private val cameraKey = key(OverlayKey.Look.CELL, R.drawable.ic_cap_camera) {
-        actions.toggleCamera()
-    }
-    private val microphoneKey = key(OverlayKey.Look.CELL, R.drawable.ic_cap_mic) {
-        actions.toggleMicrophone()
-    }
+    private val pauseKey =
+        key(OverlayKey.Look.CELL, R.drawable.ic_cap_pause) {
+            actions.togglePause()
+            if (!clock.isPaused) go(home())
+        }
+    private val drawKey =
+        key(OverlayKey.Look.CELL, R.drawable.ic_ink_pen) { actions.draw(!drawing) }
+    private val cameraKey =
+        key(OverlayKey.Look.CELL, R.drawable.ic_cap_camera) {
+            actions.toggleCamera()
+        }
+    private val microphoneKey =
+        key(OverlayKey.Look.CELL, R.drawable.ic_cap_mic) {
+            actions.toggleMicrophone()
+        }
     private val toolKey = key(OverlayKey.Look.ICON, R.drawable.ic_ink_pen) { go(State.PALETTE) }
     private val dockUndo = key(OverlayKey.Look.ICON, R.drawable.ic_cap_undo) { actions.undoInk() }
-    private val dockDone = key(OverlayKey.Look.ICON, R.drawable.ic_cap_check) {
-        actions.draw(false)
-    }
+    private val dockDone =
+        key(OverlayKey.Look.ICON, R.drawable.ic_cap_check) {
+            actions.draw(false)
+        }
     private val paletteTitle = label(15f)
-    private val paletteDone = key(OverlayKey.Look.STRONG, R.drawable.ic_cap_check) {
-        actions.draw(false)
-    }
-    private val tools = InkTool.entries.associateWith { tool ->
-        key(OverlayKey.Look.CELL, tool.icon) { actions.choose(choice.copy(tool = tool)) }
-    }
-    private val colours = InkColour.entries.associateWith { colour ->
-        key(OverlayKey.Look.SWATCH, 0) { actions.choose(choice.copy(colour = colour)) }
-    }
-    private val paletteUndo = key(OverlayKey.Look.ICON, R.drawable.ic_cap_undo) {
-        actions.undoInk()
-    }
-    private val paletteClear = key(OverlayKey.Look.ICON, R.drawable.ic_ink_clear) {
-        actions.clearInk()
-    }
-    private val fades = key(OverlayKey.Look.SWITCH, 0) {
-        actions.choose(choice.copy(fades = !choice.fades))
-    }
+    private val paletteDone =
+        key(OverlayKey.Look.STRONG, R.drawable.ic_cap_check) {
+            actions.draw(false)
+        }
+    private val tools =
+        InkTool.entries.associateWith { tool ->
+            key(OverlayKey.Look.CELL, tool.icon) { actions.choose(choice.copy(tool = tool)) }
+        }
+    private val colours =
+        InkColour.entries.associateWith { colour ->
+            key(OverlayKey.Look.SWATCH, 0) { actions.choose(choice.copy(colour = colour)) }
+        }
+    private val paletteUndo =
+        key(OverlayKey.Look.ICON, R.drawable.ic_cap_undo) {
+            actions.undoInk()
+        }
+    private val paletteClear =
+        key(OverlayKey.Look.ICON, R.drawable.ic_ink_clear) {
+            actions.clearInk()
+        }
+    private val fades =
+        key(OverlayKey.Look.SWITCH, 0) {
+            actions.choose(choice.copy(fades = !choice.fades))
+        }
     private val noticeText =
         label(15f).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-    private val noticeKey = key(OverlayKey.Look.STRONG, R.drawable.ic_cap_mic) {
-        go(home())
-        noticeAction()
-    }
+    private val noticeKey =
+        key(OverlayKey.Look.STRONG, R.drawable.ic_cap_mic) {
+            go(home())
+            noticeAction()
+        }
 
     init {
         panel.addView(face, FrameLayout.LayoutParams(face.side, face.side))
@@ -218,7 +230,7 @@ internal class RecordingControls(
         val placed = place()
         val outside = if (spot.side == OverlaySide.LEFT) -dial * 0.6 else dial * 0.6
         centreX.snapTo(placed.x + outside)
-        centreY.snapTo(placed.y.toDouble())
+        centreY.snapTo(placed.y)
         sync()
         if (!window.add()) return false
         go(State.DIAL)
@@ -333,7 +345,7 @@ internal class RecordingControls(
         val placed = DockLayout.place(spot, dial, area, avoid)
         val tall = groupOf(state)?.tall ?: dial
         val up = DockLayout.opensUp(placed.y, dial, tall, area)
-        val lowest = area.bottom - style.dp(DockLayout.MARGIN.toInt()) - tall
+        val lowest = area.keyboardTop - style.dp(DockLayout.MARGIN.toInt()) - tall
         val y = if (up) placed.y else minOf(placed.y, maxOf(area.top, lowest))
         return Placed(placed.x + dial / 2.0, y + dial / 2.0, up)
     }
@@ -386,9 +398,7 @@ internal class RecordingControls(
         main.removeCallbacks(fold)
         if (face.gesture.dragging || hidden) return
         val folds =
-            state == State.CARD ||
-                state == State.NOTICE ||
-                (state == State.DIAL && !clock.isPaused)
+            state == State.CARD || state == State.NOTICE || (state == State.DIAL && !clock.isPaused)
         val wait = foldMillis() ?: return
         if (folds) {
             val shortest = if (state == State.NOTICE) wait * 2 else wait
@@ -524,8 +534,7 @@ internal class RecordingControls(
         cameraKey.label = context.getString(R.string.overlay_camera_label)
         cameraKey.contentDescription =
             context.getString(
-                if (withCamera == true) R.string.overlay_camera_off
-                else R.string.overlay_camera_on
+                if (withCamera == true) R.string.overlay_camera_off else R.string.overlay_camera_on
             )
         val withMicrophone = microphone
         microphoneKey.visibility = if (withMicrophone == null) View.GONE else View.VISIBLE
@@ -638,12 +647,10 @@ internal class RecordingControls(
             if (event.actionMasked == MotionEvent.ACTION_UP) rest()
             return true
         }
-
     }
 
     private inner class Panel : FrameLayout(context) {
-        private val edge =
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE }
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE }
 
         init {
             clipToOutline = true
@@ -817,6 +824,9 @@ internal class RecordingControls(
 
         fun live(live: Boolean) {
             this.live = live
+            importantForAccessibility =
+                if (live) IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             appear.moveTo(if (live) 1.0 else 0.0)
         }
 
@@ -844,8 +854,7 @@ internal class RecordingControls(
         fun header(text: TextView, key: View, onRight: Boolean) {
             val inset = this@RecordingControls.style.dp(TEXT_INSET)
             val keyWidth = key.layoutParams.width
-            val room =
-                wide - dial - keyWidth - inset - this@RecordingControls.style.dp(KEY_GAP)
+            val room = wide - dial - keyWidth - inset - this@RecordingControls.style.dp(KEY_GAP)
             if (text.layoutParams.width != room) {
                 text.layoutParams = text.layoutParams.apply { width = room }
             }

@@ -13,7 +13,6 @@ import android.graphics.Shader
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.SystemClock
-import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -110,13 +109,13 @@ internal class InkCanvas(
         drawing = false
         end(SystemClock.uptimeMillis())
         dimmed.moveTo(0.0)
-        // Android drops a touch meant for the app underneath when a window of ours covers it at more
-        // than this opacity, so ink that stays gets a little lighter once the app has its touches back.
+        // Android drops a touch meant for the app underneath when a window of ours covers it at
+        // more
+        // than this opacity, so ink that stays gets a little lighter once the app has its touches
+        // back.
         val lightest =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                context
-                    .getSystemService(InputManager::class.java)
-                    .maximumObscuringOpacityForTouch
+                context.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
             } else 1f
         window.touchable(false, lightest)
         loop.start()
@@ -185,7 +184,6 @@ internal class InkCanvas(
 
     private fun begin(event: MotionEvent) {
         root.requestUnbufferedDispatch(event)
-        root.requestUnbufferedDispatch(InputDevice.SOURCE_TOUCHSCREEN)
         root.removeCallbacks(hideFast)
         fast.cancel()
         waiting.clear()
@@ -399,9 +397,7 @@ internal class InkCanvas(
             val tidy = mark.tidy
             val lines =
                 if (tidy == null) listOf(mark.line)
-                else
-                    listOf(tidy.at(share.toFloat())) +
-                        tidy.head(share.toFloat(), style.density)
+                else listOf(tidy.at(share.toFloat())) + tidy.head(share.toFloat(), style.density)
             fill(mark.core, lines, 0f)
             if (mark.tool != InkTool.MARKER) fill(mark.rim, lines, style.dp(RIM_WIDTH))
         }

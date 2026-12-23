@@ -11,7 +11,7 @@ internal class DialPainter(private val style: OverlayStyle) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text =
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = style.clockFont
+            typeface = this@DialPainter.style.clockFont
             fontFeatureSettings = "tnum"
             letterSpacing = -0.02f
             textAlign = Paint.Align.CENTER

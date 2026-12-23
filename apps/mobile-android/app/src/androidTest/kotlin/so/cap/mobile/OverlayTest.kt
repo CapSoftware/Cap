@@ -141,9 +141,11 @@ class OverlayTest {
 
         val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
         assertNotNull(bubble)
+        await { controlsAre(SLIVER_WIDTH) }
         openControls()
         assertTrue(device.wait(Until.gone(By.desc(PAUSE)), WAIT_MILLIS))
         assertNotNull(device.findObject(By.desc(BUBBLE)))
+        await { controlsAre(SLIVER_WIDTH) }
         app.overlayFoldMillis = null
         openControls()
         assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
@@ -184,6 +186,7 @@ class OverlayTest {
         val started = SystemClock.elapsedRealtime()
         device.pressHome()
 
+        openControls()
         app.overlayFoldMillis = AUTO_HIDE_MILLIS
         tap(PAUSE)
         waitFor {
@@ -248,6 +251,7 @@ class OverlayTest {
         val started = SystemClock.elapsedRealtime()
         device.pressHome()
 
+        openControls()
         app.overlayFoldMillis = AUTO_HIDE_MILLIS
         tap(PAUSE)
         waitFor {
@@ -374,7 +378,7 @@ class OverlayTest {
         device.findObject(By.desc("Fade after 3 seconds")).click()
         val before = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         val x = device.displayWidth / 4
-        val y = device.displayHeight / 2
+        val y = device.displayHeight * 3 / 4
         device.swipe(x, y, device.displayWidth / 2, y, DRAW_STEPS)
         val middle = device.displayWidth * 3 / 8
         await { screenPixel(middle, y) != before.getPixel(middle, y) }
@@ -396,11 +400,11 @@ class OverlayTest {
         tap(DRAW)
         device.wait(Until.findObject(By.desc("Fade after 3 seconds")), WAIT_MILLIS).click()
         val x = device.displayWidth / 4
-        val y = device.displayHeight / 2
+        val y = device.displayHeight * 3 / 4
         val middle = device.displayWidth * 3 / 8
         val before = screenPixel(middle, y)
         device.swipe(x, y, device.displayWidth / 2, y, DRAW_STEPS)
-        await { screenPixel(middle, y) != before }
+        await { screenPixel(middle, y) != before && controlsAre(DIAL_WIDTH) }
 
         device.wait(Until.findObject(By.desc("Undo the last mark")), WAIT_MILLIS).click()
 
@@ -442,9 +446,7 @@ class OverlayTest {
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
         await { postedTexts().contains(WITH_CAMERA) }
         tap("Mute the microphone")
-        assertNotNull(
-            device.wait(Until.findObject(By.desc("Unmute the microphone")), WAIT_MILLIS)
-        )
+        assertNotNull(device.wait(Until.findObject(By.desc("Unmute the microphone")), WAIT_MILLIS))
     }
 
     @Test
@@ -927,6 +929,11 @@ class OverlayTest {
         return Rect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
     }
 
+    private fun controlsAre(width: Int): Boolean =
+        frame(CONTROLS_WINDOW)?.let {
+            abs(it.width() - width * app.resources.displayMetrics.density) <= 3f
+        } == true
+
     private fun Rect.onRightEdgeInside(width: Int, height: Int) =
         left >= 0 && top >= 0 && right <= width && bottom <= height && centerX() > width / 2
 
@@ -1176,7 +1183,7 @@ class OverlayTest {
                 )
                 .use { it.readBytes().decodeToString() }
 
-        const val BUBBLE = 
+        const val BUBBLE =
             "Camera bubble. Drag to move, pinch or double-tap to resize, tap to change shape."
         const val PAUSE = "Pause recording"
         const val RESUME = "Resume recording"
@@ -1184,6 +1191,8 @@ class OverlayTest {
         const val INK_WINDOW = "Cap drawing"
         const val DRAW = "Draw on the screen"
         const val DRAW_DONE = "Stop drawing"
+        const val SLIVER_WIDTH = 24
+        const val DIAL_WIDTH = 80
         const val DRAW_STEPS = 40
         const val HANDLE = "Show recording controls"
         const val OFF = "Floating controls off"

@@ -54,7 +54,7 @@ internal class OverlayWindow(
             windows.addView(root, params)
             added = true
             true
-        } catch (_: RuntimeException) {
+        } catch (_: WindowManager.BadTokenException) {
             false
         }
 
@@ -68,10 +68,7 @@ internal class OverlayWindow(
 
     fun frame(left: Int, top: Int, width: Int, height: Int): Boolean {
         if (
-            params.x == left &&
-                params.y == top &&
-                params.width == width &&
-                params.height == height
+            params.x == left && params.y == top && params.width == width && params.height == height
         ) {
             return false
         }
@@ -93,6 +90,6 @@ internal class OverlayWindow(
     }
 
     private fun update() {
-        if (added && root.isAttachedToWindow) windows.updateViewLayout(root, params)
+        if (added) windows.updateViewLayout(root, params)
     }
 }
