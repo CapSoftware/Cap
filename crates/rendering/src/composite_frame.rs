@@ -149,6 +149,84 @@ fn save_pipeline_cache(path: Option<&std::path::Path>, cache: &wgpu::PipelineCac
 }
 
 #[cfg(test)]
+mod scissor_tests {
+    use super::CompositeVideoFrameUniforms;
+
+    const TARGET: wgpu::Extent3d = wgpu::Extent3d {
+        width: 320,
+        height: 180,
+        depth_or_array_layers: 1,
+    };
+
+    fn card() -> CompositeVideoFrameUniforms {
+        CompositeVideoFrameUniforms {
+            target_bounds: [100.25, 25.75, 180.25, 65.75],
+            target_size: [80.0, 40.0],
+            border_width: 0.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn composite_bounds_include_the_border_and_shadow_and_clip_to_the_attachment() {
+        let mut card = card();
+        assert_eq!(card.scissor(TARGET), Some([98, 22, 86, 46]));
+        card.border_width = 5.0;
+        assert_eq!(card.scissor(TARGET), Some([92, 18, 96, 56]));
+        card.shadow = 50.0;
+        card.shadow_size = 75.0;
+        card.shadow_blur = 25.0;
+        assert_eq!(card.scissor(TARGET), Some([88, 12, 106, 66]));
+        card.target_bounds = [-30.0, 160.0, 50.0, 200.0];
+        assert_eq!(card.scissor(TARGET), Some([0, 148, 62, 32]));
+        card.target_bounds = [400.0, 160.0, 480.0, 200.0];
+        assert_eq!(card.scissor(TARGET), Some([320, 148, 0, 32]));
+    }
+
+    #[test]
+    fn whole_pixel_quads_stop_at_odd_attachment_edges() {
+        let target = wgpu::Extent3d {
+            width: 181,
+            height: 65,
+            ..TARGET
+        };
+        let mut card = card();
+        assert_eq!(card.scissor(target), Some([98, 22, 83, 43]));
+        card.target_bounds = [200.0, 25.75, 280.0, 65.75];
+        assert_eq!(card.scissor(target), Some([181, 22, 0, 43]));
+    }
+
+    #[test]
+    fn an_enabled_shadow_without_a_finite_falloff_keeps_the_full_draw() {
+        let mut card = card();
+        card.shadow = 100.0;
+        card.shadow_opacity = 75.0;
+        assert_eq!(card.scissor(TARGET), None);
+        card.shadow = f32::MAX;
+        card.shadow_size = f32::MAX;
+        assert_eq!(card.scissor(TARGET), None);
+    }
+
+    #[test]
+    fn full_frame_motion_blur_and_invalid_geometry_keep_the_full_draw() {
+        let mut card = card();
+        for mode in [1.0, 2.0] {
+            card.motion_blur_params = [mode, 1.0, 0.08, 0.0];
+            assert_eq!(card.scissor(TARGET), None);
+        }
+        card.motion_blur_params = [0.0; 4];
+        card.shadow_size = f32::NAN;
+        assert_eq!(card.scissor(TARGET), None);
+        card.shadow_size = 0.0;
+        card.target_bounds[2] = f32::INFINITY;
+        assert_eq!(card.scissor(TARGET), None);
+        card.target_bounds = [0.0, 0.0, 320.0, 180.0];
+        card.target_size = [320.0, 180.0];
+        assert_eq!(card.scissor(TARGET), None);
+    }
+}
+
+#[cfg(test)]
 mod plain_pipeline_gate_tests {
     use super::{
         CompositeVideoFrameUniforms, editor_plain_pipeline_enabled, plain_pipeline_enabled,
@@ -159,6 +237,43 @@ mod plain_pipeline_gate_tests {
     /// shader's plain stand-ins and crate::export_may_need_layer_filters()
     /// must agree with that decision.
     #[test]
+    fn path_kernel_blur_keeps_the_full_pipeline() {
+        let pan = |kernel: f32, strength: f32| CompositeVideoFrameUniforms {
+            frame_size: [1920.0, 1080.0],
+            crop_bounds: [0.0, 0.0, 1920.0, 1080.0],
+            target_size: [1920.0, 1080.0],
+            motion_blur_vector: [0.01, 0.0],
+            motion_blur_params: [1.0, strength, 0.0, 0.0],
+            motion_blur_kernel: kernel,
+            ..Default::default()
+        };
+        assert!(!pan(0.0, 1.0).uses_layer_filters());
+        assert!(pan(1.0, 1.0).uses_layer_filters());
+        // Still, or no blur: nothing for the path kernel to do.
+        assert!(!pan(1.0, 0.0).uses_layer_filters());
+        let still = CompositeVideoFrameUniforms {
+            motion_blur_params: [0.0, 0.0, 0.0, 0.0],
+            ..pan(1.0, 1.0)
+        };
+        assert!(!still.uses_layer_filters());
+    }
+
+    #[test]
+    fn the_plain_shader_leaves_the_path_kernel_out() {
+        let plain = super::plain_composite_shader();
+        for path_code in [
+            "PATH_SHADOW_TAPS",
+            "i < PATH_MOVE_TAPS",
+            "i < PATH_ZOOM_TAPS",
+        ] {
+            assert!(!plain.contains(path_code), "plain shader keeps {path_code}");
+        }
+        assert!(plain.contains("fn path_kernel_on(blur_active: bool) -> bool {"));
+        let full = include_str!("shaders/composite-video-frame.wgsl");
+        assert!(full.contains("i < PATH_MOVE_TAPS"));
+    }
+
+    #[test]
     fn every_uniform_has_a_layer_filter_decision() {
         let CompositeVideoFrameUniforms {
             // Read by uses_layer_filters(): they give the shrink ratio.
@@ -167,6 +282,8 @@ mod plain_pipeline_gate_tests {
             target_size: _,
             // Read: zoom blur keeps the full pipeline.
             motion_blur_params: _,
+            // Read: blur with the path kernel keeps the full pipeline.
+            motion_blur_kernel: _,
             // Read: preserved alpha turns both filters off.
             preserve_source_alpha: _,
             // Read: Enhance quality's upscale mix and detail flag.
@@ -211,6 +328,29 @@ mod plain_pipeline_gate_tests {
             driver: String::new(),
             driver_info: String::new(),
             backend,
+        }
+    }
+
+    #[test]
+    fn software_gl_preview_is_limited_to_llvmpipe() {
+        use wgpu::{Backend::*, DeviceType::*};
+        for (backend, kind, name, expected) in [
+            (
+                Gl,
+                Cpu,
+                "llvmpipe (LLVM 20.1.2, 256 bits)",
+                cfg!(target_os = "linux"),
+            ),
+            (Gl, Cpu, "softpipe", false),
+            (Gl, IntegratedGpu, "Intel", false),
+            (Vulkan, Cpu, "llvmpipe", false),
+            (Dx12, Cpu, "Microsoft Basic Render Driver", false),
+            (Metal, IntegratedGpu, "Apple M4", false),
+        ] {
+            assert_eq!(
+                super::software_gl_preview(&adapter(backend, kind, 0, name)),
+                expected
+            );
         }
     }
 
@@ -627,7 +767,10 @@ pub struct CompositeVideoFrameUniforms {
     pub border_enabled: f32,
     pub border_width: f32,
     pub preserve_source_alpha: f32,
-    pub _padding1: [f32; 3],
+    /// 1 blurs along each pixel's full frame-to-frame path with equal taps
+    /// and trails the shadow with the card; 0 keeps the fixed 21-tap kernels.
+    pub motion_blur_kernel: f32,
+    pub _padding1: [f32; 2],
     pub border_color: [f32; 4],
     /// Per-corner multipliers on `rounding_px` (top-left, top-right,
     /// bottom-left, bottom-right). All 1s = uniform rounding; the display
@@ -670,7 +813,8 @@ impl Default for CompositeVideoFrameUniforms {
             border_enabled: 0.0,
             border_width: 5.0,
             preserve_source_alpha: 0.0,
-            _padding1: [0.0; 3],
+            motion_blur_kernel: 0.0,
+            _padding1: [0.0; 2],
             border_color: [0.0, 0.0, 0.0, 0.0],
             corner_radii: [1.0; 4],
             color_adjust_a: [0.0; 4],
@@ -754,6 +898,93 @@ impl ColorGradeUniformParams {
 }
 
 impl CompositeVideoFrameUniforms {
+    pub(crate) fn scissor(&self, target: wgpu::Extent3d) -> Option<[u32; 4]> {
+        let [left, top, right, bottom] = self.target_bounds;
+        let [width, height] = self.target_size;
+        if self.motion_blur_params[0] != 0.0
+            || !self.target_bounds.into_iter().all(f32::is_finite)
+            || right <= left
+            || bottom <= top
+            || !self
+                .target_size
+                .into_iter()
+                .all(|v| v.is_finite() && v > 0.0)
+            || ![
+                self.border_width,
+                self.shadow,
+                self.shadow_size,
+                self.shadow_blur,
+                self.shadow_opacity,
+                self.rounding_px,
+            ]
+            .into_iter()
+            .all(|v| v.is_finite() && v >= 0.0)
+        {
+            return None;
+        }
+
+        // In composite-video-frame.wgsl, beyond border_width + 2 only the
+        // shadow can draw. Its falloff ends at shadow_size + shadow_blur,
+        // both percentages of the shorter half-side scaled by shadow strength.
+        // A moving card can trail a shadow beyond that, so keep its full draw.
+        let half_side = (right - left).min(bottom - top) * 0.5;
+        let strength = self.shadow / 100.0;
+        let shadow = strength * (self.shadow_size / 100.0) * half_side
+            + strength * (self.shadow_blur / 100.0) * half_side;
+        // A zero-width falloff divides by zero in the shader's smoothstep.
+        if !shadow.is_finite() || (self.shadow > 0.0 && shadow < f32::MIN_POSITIVE) {
+            return None;
+        }
+        let pad = self.border_width.max(shadow) + 2.0;
+        // WARP on Server 2022 can change pixels just inside an odd scissor edge.
+        // Round out to whole 2x2 pixel quads before clipping to the attachment.
+        let axis = |start: f32, end: f32, limit: u32| {
+            let min = (2.0 * ((start - pad) / 2.0).floor()) as u32;
+            let max = (2.0 * ((end + pad) / 2.0).ceil()) as u32;
+            (min.min(limit), max.min(limit))
+        };
+        let (x, end_x) = axis(left, right.max(left + width), target.width);
+        let (y, end_y) = axis(top, bottom.max(top + height), target.height);
+        (x != 0 || y != 0 || end_x != target.width || end_y != target.height).then_some([
+            x,
+            y,
+            end_x - x,
+            end_y - y,
+        ])
+    }
+
+    pub(crate) fn draw_in_bounds(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        target: wgpu::Extent3d,
+        draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+    ) {
+        // Keep rollout limited to the profiled Metal path.
+        if cfg!(target_os = "macos") {
+            self.draw_scissored(pass, target, draw);
+        } else {
+            draw(pass);
+        }
+    }
+
+    pub(crate) fn draw_scissored(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        target: wgpu::Extent3d,
+        draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+    ) {
+        let Some([x, y, width, height]) = self.scissor(target) else {
+            draw(pass);
+            return;
+        };
+        if width == 0 || height == 0 {
+            return;
+        }
+        pass.set_scissor_rect(x, y, width, height);
+        draw(pass);
+        pass.set_scissor_rect(0, 0, target.width, target.height);
+    }
+
     pub(crate) fn for_source_frame(mut self, source_size: XY<u32>) -> Self {
         let scale_x = source_size.x as f32 / self.frame_size[0].max(1.0);
         let scale_y = source_size.y as f32 / self.frame_size[1].max(1.0);
@@ -827,10 +1058,17 @@ impl CompositeVideoFrameUniforms {
     /// Zoom blur draws keep the full pipeline too: its taps are dithered by a
     /// sin() hash that amplifies the last bit, and the two compiles of that
     /// same maths left some pixels one level apart on WARP and NVIDIA.
+    ///
+    /// So do draws that blur with the path kernel (the newer screen motion
+    /// rules): the plain pipeline leaves its code out, which keeps it as
+    /// cheap as before on software renderers.
     pub fn uses_layer_filters(&self) -> bool {
         let plain_sample = self.enhance_params[0] <= 0.0 && self.enhance_params[1] < 0.5;
         let no_zoom_blur = self.motion_blur_params[0] < 1.5 || self.motion_blur_params[1] < 0.001;
-        if !plain_sample || !no_zoom_blur {
+        let no_path_blur = self.motion_blur_kernel < 0.5
+            || self.motion_blur_params[0] < 0.5
+            || self.motion_blur_params[1] < 0.001;
+        if !plain_sample || !no_zoom_blur || !no_path_blur {
             return true;
         }
         if self.preserve_source_alpha > 0.5 {
@@ -868,6 +1106,13 @@ pub fn plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
 /// on Apple GPUs.
 pub fn editor_plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
     adapter.device_type == wgpu::DeviceType::Cpu && plain_pipeline_enabled(adapter)
+}
+
+pub(crate) fn software_gl_preview(adapter: &wgpu::AdapterInfo) -> bool {
+    cfg!(target_os = "linux")
+        && adapter.backend == wgpu::Backend::Gl
+        && adapter.device_type == wgpu::DeviceType::Cpu
+        && adapter.name.starts_with("llvmpipe")
 }
 
 /// A layer's composite uniforms on the GPU and the pipeline their last write
@@ -917,8 +1162,11 @@ impl CompositeUniformsBuffer {
 /// begin <name>` and `// layer filters: end <name>` replaced by the section of
 /// composite-video-frame-plain.wgsl headed `// stand-in: <name>`.
 fn plain_composite_shader() -> String {
+    composite_shader_with(include_str!("shaders/composite-video-frame-plain.wgsl"))
+}
+
+fn composite_shader_with(stand_ins: &str) -> String {
     let mut shader = include_str!("shaders/composite-video-frame.wgsl").to_string();
-    let stand_ins = include_str!("shaders/composite-video-frame-plain.wgsl");
     for section in stand_ins.split("// stand-in: ").skip(1) {
         let (name, stand_in) = section.split_once('\n').expect("stand-in name line");
         let name = name.trim();
@@ -1047,7 +1295,30 @@ impl CompositeVideoFramePipeline {
         Self::build(device, plain, true)
     }
 
+    pub(crate) fn new_for_software_gl_preview(device: &wgpu::Device) -> Self {
+        Self::build_with_shader(device, false, false, || wgpu::ShaderModuleDescriptor {
+            label: Some("Composite software GL preview"),
+            source: wgpu::ShaderSource::Wgsl(
+                composite_shader_with(include_str!(
+                    "shaders/composite-video-frame-software-gl.wgsl"
+                ))
+                .into(),
+            ),
+        })
+    }
+
     fn build(device: &wgpu::Device, plain: bool, full_in_background: bool) -> Self {
+        Self::build_with_shader(device, plain, full_in_background, || {
+            include_wgsl!("shaders/composite-video-frame.wgsl")
+        })
+    }
+
+    fn build_with_shader(
+        device: &wgpu::Device,
+        plain: bool,
+        full_in_background: bool,
+        shader_source: fn() -> wgpu::ShaderModuleDescriptor<'static>,
+    ) -> Self {
         let pipeline_cache = load_pipeline_cache(device);
         let bind_group_layout = Self::bind_group_layout(device);
 
@@ -1082,8 +1353,7 @@ impl CompositeVideoFramePipeline {
             let layout = pipeline_layout.clone();
             let cache = pipeline_cache.clone();
             move || {
-                let shader = device
-                    .create_shader_module(include_wgsl!("shaders/composite-video-frame.wgsl"));
+                let shader = device.create_shader_module(shader_source());
                 let pipeline = create_composite_pipeline(
                     &device,
                     &layout,

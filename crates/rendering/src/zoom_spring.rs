@@ -26,11 +26,13 @@
 //! export matches playback by construction.
 
 use cap_project::{
-    Crop, CursorEvents, ProjectConfiguration, ScreenMovementSpring, TimelineConfiguration, XY,
-    ZoomMode, ZoomSegment,
+    Crop, CursorEvents, ProjectConfiguration, ScreenMovementSpring, TextLayout,
+    TimelineConfiguration, XY, ZoomMode, ZoomSegment, ZoomSide,
 };
 
 use crate::{
+    CAMERA_PADDING, ProjectUniforms, RenderOptions, camera_bubble_size, compute_camera_position,
+    scene::{InterpolatedScene, SceneSegmentsCursor},
     spring_mass_damper::{SpringMassDamperSimulation, SpringMassDamperSimulationConfig},
     zoom::{InterpolatedZoom, SegmentBounds},
 };
@@ -50,10 +52,50 @@ const INSTANT_SNAP_WINDOW_SECS: f64 = 0.1;
 /// bound moves the viewport by at most (bound - 1) of the card: sub-pixel.
 const CENTER_PREAIM_MAX_AMOUNT: f32 = 1.0005;
 
-/// Greedy click-cluster bounding-box limits, as a fraction of the visible
-/// zoomed viewport (50% width x 70% height).
-const CLUSTER_WIDTH_RATIO: f64 = 0.5;
-const CLUSTER_HEIGHT_RATIO: f64 = 0.7;
+/// How an auto zoom picks what to frame from the cursor's movement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FollowRule {
+    /// Clusters fit 50% x 70% of the visible view; each frames the middle of
+    /// its bounding box.
+    BoxMiddle,
+    /// Clusters fit 52% x 55% of the visible view; each frames where the
+    /// cursor spent its time, so a pass across the box barely moves the view
+    /// while a dwell pulls it over. Segments start on their first instant.
+    TimeWeighted,
+}
+
+impl FollowRule {
+    fn for_version(screen_motion_version: u32) -> Self {
+        if screen_motion_version >= cap_project::SCREEN_MOTION_VERSION {
+            Self::TimeWeighted
+        } else {
+            Self::BoxMiddle
+        }
+    }
+
+    /// Whether a segment starting at `start` is not active yet, so that it
+    /// can only be aimed at ahead of time. Each rule counts the first instant
+    /// of a segment the way its lookup of the active segment does.
+    fn not_yet_begun(self, timeline_secs: f64, start: f64) -> bool {
+        match self {
+            Self::BoxMiddle => timeline_secs <= start,
+            Self::TimeWeighted => timeline_secs < start,
+        }
+    }
+
+    /// Greedy cluster bounding-box limits, as a fraction of the visible
+    /// zoomed viewport (width, height).
+    fn cluster_ratios(self) -> (f64, f64) {
+        match self {
+            Self::BoxMiddle => (0.5, 0.7),
+            Self::TimeWeighted => (0.52, 0.55),
+        }
+    }
+}
+
+/// How long the last cursor sample of a cluster nobody left counts for in
+/// its time-weighted centre.
+const LAST_SAMPLE_WEIGHT_MS: f64 = 100.0;
 
 /// Fallback focus when a segment has no usable cursor data.
 const FALLBACK_FOCUS: (f64, f64) = (0.5, 0.5);
@@ -138,12 +180,9 @@ impl CursorCropMaps {
         let Some(timeline) = &project.timeline else {
             return maps;
         };
-        if timeline.style_segments.is_empty()
-            || !timeline
-                .zoom_segments
-                .iter()
-                .any(|segment| matches!(segment.mode, ZoomMode::Auto))
-        {
+        // Auto zooms read the pointer through these, and so does the wait
+        // for the pointer between two zooms of any kind.
+        if timeline.style_segments.is_empty() || timeline.zoom_segments.is_empty() {
             return maps;
         }
 
@@ -183,6 +222,255 @@ impl CursorCropMaps {
             .collect();
         maps
     }
+}
+
+/// The part of the screen an auto zoom keeps its focus in so the camera
+/// bubble does not cover it, piecewise over timeline time. Each entry is a
+/// rect `[x0, y0, x1, y1]` in fractions of the display content rect; the
+/// focus's on-screen position is scaled into it, so a centred focus lands in
+/// its middle and focus near the content's edges still reaches them.
+#[derive(Debug, Default, PartialEq)]
+struct CameraClearance {
+    starts: Vec<f64>,
+    free: Vec<[f64; 4]>,
+}
+
+const WHOLE_SCREEN: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
+
+impl CameraClearance {
+    fn from_project(
+        project: &ProjectConfiguration,
+        screen_size: XY<u32>,
+        camera_size: Option<XY<u32>>,
+    ) -> Option<Self> {
+        let camera_size = camera_size.filter(|size| size.x > 0 && size.y > 0)?;
+        if screen_size.x == 0
+            || screen_size.y == 0
+            || FollowRule::for_version(project.screen_motion_version) != FollowRule::TimeWeighted
+        {
+            return None;
+        }
+        let timeline = project.timeline.as_ref()?;
+        if !timeline
+            .zoom_segments
+            .iter()
+            .any(|segment| matches!(segment.mode, ZoomMode::Auto))
+        {
+            return None;
+        }
+
+        let mut breaks = vec![0.0];
+        for scene in &timeline.scene_segments {
+            breaks.extend([
+                scene.start - scene.transition_in.max(0.0),
+                scene.start,
+                scene.end - scene.transition_out.max(0.0),
+                scene.end,
+            ]);
+        }
+        for style in &timeline.style_segments {
+            if style.overrides.camera.is_some() || style.overrides.background.is_some() {
+                breaks.extend([style.start, style.end]);
+            }
+        }
+        for text in &timeline.text_segments {
+            if text.enabled && text.layout != TextLayout::Overlay {
+                breaks.extend([text.start, text.end]);
+            }
+        }
+        breaks.retain(|time| time.is_finite() && *time >= 0.0);
+        breaks.sort_by(f64::total_cmp);
+        breaks.dedup();
+
+        let options = RenderOptions {
+            camera_size: Some(camera_size),
+            screen_size,
+            preserve_screen_alpha: false,
+        };
+        let mut clearance = Self::default();
+        for (index, &start) in breaks.iter().enumerate() {
+            // A fade's later state wins its whole span, so the focus starts
+            // moving aside as the bubble appears and returns as it leaves.
+            let probe = breaks
+                .get(index + 1)
+                .map_or(start + 1.0, |&end| start + (end - start) * 0.75);
+            let free = camera_free_rect_at(project, &options, probe);
+            if clearance.free.last() != Some(&free) {
+                clearance.starts.push(start);
+                clearance.free.push(free);
+            }
+        }
+        clearance
+            .free
+            .iter()
+            .any(|free| *free != WHOLE_SCREEN)
+            .then_some(clearance)
+    }
+
+    fn free_at(&self, timeline_secs: f64) -> [f64; 4] {
+        let index = self.starts.partition_point(|&start| start <= timeline_secs);
+        index
+            .checked_sub(1)
+            .map_or(WHOLE_SCREEN, |index| self.free[index])
+    }
+
+    /// Moves a follow `center` so the focus lands inside the free rect.
+    fn clear_center(
+        &self,
+        timeline_secs: f64,
+        focus: (f64, f64),
+        center: (f64, f64),
+        amount: f64,
+    ) -> (f64, f64) {
+        let free = self.free_at(timeline_secs);
+        let axis = |focus: f64, center: f64, lo: f64, hi: f64| {
+            let on_screen = focus * amount - center * (amount - 1.0);
+            let cleared = lo + on_screen * (hi - lo);
+            (center + (on_screen - cleared) / (amount - 1.0)).clamp(0.0, 1.0)
+        };
+        (
+            axis(focus.0, center.0, free[0], free[2]),
+            axis(focus.1, center.1, free[1], free[3]),
+        )
+    }
+}
+
+/// The free rect at `time`: the whole screen unless the camera bubble sits
+/// over the screen then.
+fn camera_free_rect_at(
+    project: &ProjectConfiguration,
+    options: &RenderOptions,
+    time: f64,
+) -> [f64; 4] {
+    let none = WHOLE_SCREEN;
+    let styled = project.style_at(time);
+    if styled.camera.hide {
+        return none;
+    }
+    let timeline = project.timeline.as_ref();
+    let scene = InterpolatedScene::new(SceneSegmentsCursor::new(
+        time,
+        timeline.map_or(&[], |timeline| timeline.scene_segments.as_slice()),
+    ));
+    if scene.regular_camera_transition_opacity() < 0.5 || scene.split_factor >= 0.5 {
+        return none;
+    }
+    if timeline.is_some_and(|timeline| {
+        crate::takeover::InterpolatedTakeover::sample(time, &timeline.text_segments).is_some()
+    }) {
+        return none;
+    }
+    let Some(camera_size) = options.camera_size else {
+        return none;
+    };
+
+    let (base_w, base_h) = ProjectUniforms::get_base_size(options, project);
+    let resolution_base = XY::new(base_w, base_h);
+    let output_size = ProjectUniforms::get_output_size(options, project, resolution_base);
+    let layout = ProjectUniforms::styled_or_base_display_layout(
+        options,
+        project,
+        styled.as_ref(),
+        output_size,
+        resolution_base,
+        options.screen_size,
+    );
+    let output = [output_size.0 as f32, output_size.1 as f32];
+    let camera_padding = CAMERA_PADDING * output[1] / 1080.0;
+    let scale =
+        styled.camera.size / 100.0 * styled.camera.scale_during_zoom * scene.camera_scale as f32;
+    let size = camera_bubble_size(
+        styled.camera.shape,
+        [camera_size.x as f32, camera_size.y as f32],
+        output[0].min(output[1]),
+        scale,
+        camera_padding,
+    );
+    let position = compute_camera_position(&styled.camera, output, size, camera_padding);
+
+    let area = [
+        layout.content_offset.x.max(0.0),
+        layout.content_offset.y.max(0.0),
+        (layout.content_offset.x + layout.content_size.x).min(f64::from(output[0])),
+        (layout.content_offset.y + layout.content_size.y).min(f64::from(output[1])),
+    ];
+    let camera = [
+        f64::from(position[0]),
+        f64::from(position[1]),
+        f64::from(position[0] + size[0]),
+        f64::from(position[1] + size[1]),
+    ];
+    let Some(free) = free_strip(area, camera, f64::from(camera_padding)) else {
+        return none;
+    };
+    let size = XY::new(
+        layout.content_size.x.max(1.0),
+        layout.content_size.y.max(1.0),
+    );
+    let offset = layout.content_offset;
+    let frees_x = free[0] != area[0] || free[2] != area[2];
+    if frees_x {
+        [
+            (free[0] - offset.x) / size.x,
+            0.0,
+            (free[2] - offset.x) / size.x,
+            1.0,
+        ]
+    } else {
+        [
+            0.0,
+            (free[1] - offset.y) / size.y,
+            1.0,
+            (free[3] - offset.y) / size.y,
+        ]
+    }
+}
+
+/// The largest strip of `area` left of, right of, above or below `camera`
+/// grown by `margin`, or `None` when the camera misses the area (or covers
+/// all of it).
+fn free_strip(area: [f64; 4], camera: [f64; 4], margin: f64) -> Option<[f64; 4]> {
+    let camera = [
+        camera[0] - margin,
+        camera[1] - margin,
+        camera[2] + margin,
+        camera[3] + margin,
+    ];
+    let (width, height) = (area[2] - area[0], area[3] - area[1]);
+    if !(width > 0.0 && height > 0.0)
+        || camera[0] >= area[2]
+        || camera[2] <= area[0]
+        || camera[1] >= area[3]
+        || camera[3] <= area[1]
+    {
+        return None;
+    }
+    let strips = [
+        (
+            (camera[0] - area[0]) * height,
+            [area[0], area[1], camera[0], area[3]],
+        ),
+        (
+            (area[2] - camera[2]) * height,
+            [camera[2], area[1], area[2], area[3]],
+        ),
+        (
+            (camera[1] - area[1]) * width,
+            [area[0], area[1], area[2], camera[1]],
+        ),
+        (
+            (area[3] - camera[3]) * width,
+            [area[0], camera[3], area[2], area[3]],
+        ),
+    ];
+    strips
+        .into_iter()
+        .filter(|(size, _)| *size > 0.0)
+        .fold(None::<(f64, [f64; 4])>, |best, strip| match best {
+            Some(best) if best.0 >= strip.0 => Some(best),
+            _ => Some(strip),
+        })
+        .map(|(_, strip)| strip)
 }
 
 struct ClusterCenters {
@@ -244,6 +532,7 @@ impl ZoomClusters {
         recording_end: f64,
         segment: &ZoomSegment,
         crops: &CursorCropMaps,
+        rule: FollowRule,
     ) -> Self {
         let build = |crop| {
             ClusterCenters::new(build_clusters(
@@ -253,6 +542,7 @@ impl ZoomClusters {
                 recording_end,
                 segment.amount,
                 crop,
+                rule,
             ))
         };
         let base = build(crops.base);
@@ -321,6 +611,16 @@ pub(crate) struct ClickCluster {
     max_y: f64,
     start_time_ms: f64,
     last_time_ms: f64,
+    /// Latest sample, weighted once the next one (or the cluster's end) says
+    /// how long the cursor stayed there.
+    last_x: f64,
+    last_y: f64,
+    /// Time-weighted centre, set by [`Self::finish`] under
+    /// [`FollowRule::TimeWeighted`].
+    weighted_center: Option<(f64, f64)>,
+    weight_ms: f64,
+    weighted_x: f64,
+    weighted_y: f64,
 }
 
 impl ClickCluster {
@@ -332,7 +632,36 @@ impl ClickCluster {
             max_y: y,
             start_time_ms: time_ms,
             last_time_ms: time_ms,
+            last_x: x,
+            last_y: y,
+            weighted_center: None,
+            weight_ms: 0.0,
+            weighted_x: 0.0,
+            weighted_y: 0.0,
         }
+    }
+
+    /// Counts the latest sample for as long as the cursor stayed on it.
+    fn weigh_last(&mut self, until_ms: f64) {
+        let weight = (until_ms - self.last_time_ms).max(0.0);
+        self.weight_ms += weight;
+        self.weighted_x += self.last_x * weight;
+        self.weighted_y += self.last_y * weight;
+    }
+
+    /// Closes the cluster at `end_ms` (when the next one starts, or a short
+    /// hold after its last sample) and fixes its time-weighted centre.
+    fn finish(&mut self, end_ms: f64) {
+        self.weigh_last(end_ms);
+        let center = if self.weight_ms > 0.0 {
+            (
+                self.weighted_x / self.weight_ms,
+                self.weighted_y / self.weight_ms,
+            )
+        } else {
+            (self.last_x, self.last_y)
+        };
+        self.weighted_center = (center.0.is_finite() && center.1.is_finite()).then_some(center);
     }
 
     fn can_add(&self, x: f64, y: f64, max_w: f64, max_h: f64) -> bool {
@@ -342,18 +671,21 @@ impl ClickCluster {
     }
 
     fn add(&mut self, x: f64, y: f64, time_ms: f64) {
+        self.weigh_last(time_ms);
         self.min_x = self.min_x.min(x);
         self.max_x = self.max_x.max(x);
         self.min_y = self.min_y.min(y);
         self.max_y = self.max_y.max(y);
         self.last_time_ms = time_ms;
+        self.last_x = x;
+        self.last_y = y;
     }
 
     fn center(&self) -> (f64, f64) {
-        (
+        self.weighted_center.unwrap_or((
             (self.min_x + self.max_x) / 2.0,
             (self.min_y + self.max_y) / 2.0,
-        )
+        ))
     }
 }
 
@@ -371,11 +703,14 @@ pub(crate) fn build_clusters(
     segment_end_secs: f64,
     zoom_amount: f64,
     crop: Option<CursorCropMap>,
+    rule: FollowRule,
 ) -> Vec<ClickCluster> {
     let start_ms = segment_start_secs * 1000.0;
     let end_ms = segment_end_secs * 1000.0;
-    let cluster_w = CLUSTER_WIDTH_RATIO / zoom_amount.max(1.0);
-    let cluster_h = CLUSTER_HEIGHT_RATIO / zoom_amount.max(1.0);
+    let (width_ratio, height_ratio) = rule.cluster_ratios();
+    let cluster_w = width_ratio / zoom_amount.max(1.0);
+    let cluster_h = height_ratio / zoom_amount.max(1.0);
+    let time_weighted = rule == FollowRule::TimeWeighted;
     // Clustering happens in CONTENT UV space: dead-zone box limits are
     // fractions of the visible (cropped) viewport, so raw display UVs must be
     // remapped before distances mean what the constants say they mean.
@@ -385,7 +720,7 @@ pub(crate) fn build_clusters(
     // must never reach the cluster math: NaN propagates through min/max and
     // clamp, which would poison the spring targets for the whole timeline.
     let finite = |m: &&cap_project::CursorMoveEvent| {
-        m.x.is_finite() && m.y.is_finite() && m.time_ms.is_finite()
+        !m.is_visibility_break() && m.x.is_finite() && m.y.is_finite() && m.time_ms.is_finite()
     };
 
     // The narrowed slices only drop moves the filters below would reject, so
@@ -428,7 +763,11 @@ pub(crate) fn build_clusters(
 
         if let Some(evt) = fallback {
             let (x, y) = map_uv(evt.x, evt.y);
-            return vec![ClickCluster::new(x, y, evt.time_ms)];
+            let mut cluster = ClickCluster::new(x, y, evt.time_ms);
+            if time_weighted {
+                cluster.finish(evt.time_ms + LAST_SAMPLE_WEIGHT_MS);
+            }
+            return vec![cluster];
         }
         return vec![];
     }
@@ -440,16 +779,29 @@ pub(crate) fn build_clusters(
     let mut clusters = Vec::new();
     let first = events.next().unwrap();
     let (first_x, first_y) = map_uv(first.x, first.y);
-    let mut current = ClickCluster::new(first_x, first_y, first.time_ms);
+    // Under the time-weighted rule a position held from before the segment
+    // counts from the segment's start, not from whenever it was reached.
+    let first_time = if time_weighted {
+        first.time_ms.max(start_ms - 1.0)
+    } else {
+        first.time_ms
+    };
+    let mut current = ClickCluster::new(first_x, first_y, first_time);
 
     for evt in events {
         let (x, y) = map_uv(evt.x, evt.y);
         if current.can_add(x, y, cluster_w, cluster_h) {
             current.add(x, y, evt.time_ms);
         } else {
+            if time_weighted {
+                current.finish(evt.time_ms);
+            }
             clusters.push(current);
             current = ClickCluster::new(x, y, evt.time_ms);
         }
+    }
+    if time_weighted {
+        current.finish(current.last_time_ms + LAST_SAMPLE_WEIGHT_MS);
     }
     clusters.push(current);
 
@@ -732,14 +1084,255 @@ struct PrecomputeState {
     /// Last center target while a segment was active. Held during zoom-out so
     /// the outgoing framing stays anchored instead of re-aiming mid-flight.
     held_center_target: XY<f32>,
+    /// `None` unless a zoom has an in or out speed of its own or cuts on one
+    /// side. Without it every step is the arithmetic from before zoom speeds
+    /// existed, so those projects keep their exact samples.
+    pace: Option<Pace>,
 }
 
 struct StepTargets {
     amount: f32,
     center: XY<f32>,
     activity: f32,
-    segment_active: bool,
+    /// The segment aimed at: the active one, or the one the camera is led
+    /// into ahead of its start.
+    segment: Option<usize>,
     snap: bool,
+}
+
+/// How the camera moves into and out of one zoom segment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SegmentTransition {
+    /// Time multiplier of the move into the segment, from the full frame or
+    /// from another segment.
+    into: f32,
+    /// Time multiplier once the segment has ended, until another is aimed at.
+    after: f32,
+    /// From this time on, a slower zoom about to start takes the gap over at
+    /// `yield_rate`; never, when the next zoom is no slower or takes over in
+    /// one move.
+    yield_secs: f64,
+    yield_rate: f32,
+    cut_in: bool,
+    cut_out: bool,
+    /// How far ahead of its start the camera begins moving to the segment:
+    /// an early zoom's lead, or the part of the gap after a zoom too close
+    /// for a rest between the two that the pointer has left that zoom's
+    /// picture for. Negative for a segment never moved to ahead of its start.
+    lead_secs: f64,
+    /// How far ahead of its start the zoom before it is kept on screen after
+    /// ending, until the camera moves on: the gap between two zooms too close
+    /// for a rest. Negative when nothing is kept.
+    hold_secs: f64,
+    /// When the segment itself begins: before it, the segment can only be
+    /// aimed at ahead of its start.
+    start: f64,
+}
+
+fn requests_pacing(segment: &ZoomSegment) -> bool {
+    !segment.cuts_both_sides()
+        && [ZoomSide::In, ZoomSide::Out]
+            .into_iter()
+            .any(|side| segment.cuts(side) || segment.transition_speed(side) != 1.0)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs the step without the cut an instant out makes under a lead-in, so
+    /// a test can show that nothing else depends on it.
+    static WITHOUT_CUT_OUT_UNDER_LEAD: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+struct Pace {
+    /// The part of the framing centre that is a move from one segment's
+    /// framing to the next. `center_sim` keeps following its own target at
+    /// normal speed and the shown centre is the two added: the springs are
+    /// linear, so the sum is the move one spring would make, with only the
+    /// move between framings retimed and nothing to switch once it lands.
+    pan_sim: SpringMassDamperSimulation,
+    /// Time multiplier `aux_sim` and `pan_sim` ran at on the previous step.
+    rate: f32,
+    /// Multiplier wanted while no segment is aimed at, and the slower one it
+    /// gives way to from `gap_yield_secs` on.
+    gap_rate: f32,
+    gap_yield_secs: f64,
+    gap_yield_rate: f32,
+    /// Segment aimed at on the previous step.
+    segment: Option<usize>,
+    /// Most the rate may grow or shrink by in one step.
+    slew: f32,
+    follow: FollowRule,
+}
+
+impl Pace {
+    /// A rate change that moves the on-screen velocity by less than this, in
+    /// units per second, is taken in one step: a zoom starting from rest runs
+    /// at its own speed from its first step.
+    const UNSEEN_VELOCITY_CHANGE: f32 = 0.01;
+
+    fn new(
+        config: SpringMassDamperSimulationConfig,
+        segment: Option<usize>,
+        transitions: &[SegmentTransition],
+        follow: FollowRule,
+    ) -> Self {
+        let rate = segment.map_or(1.0, |index| transitions[index].into);
+        // The spring's own rate of change per step. A rate that follows it
+        // changes the on-screen velocity no faster than the spring itself
+        // does, so a hand-over between speeds reads as part of the motion.
+        let slew =
+            ((config.tension / config.mass.max(0.001)).sqrt() * (STEP_MS / 1000.0) as f32).exp();
+        let mut pace = Self {
+            pan_sim: SpringMassDamperSimulation::new(config),
+            rate,
+            gap_rate: 1.0,
+            gap_yield_secs: f64::INFINITY,
+            gap_yield_rate: 1.0,
+            segment,
+            slew: if slew.is_finite() && slew > 1.0 {
+                slew
+            } else {
+                f32::INFINITY
+            },
+            follow,
+        };
+        if let Some(index) = segment {
+            pace.leave_at(&transitions[index]);
+        }
+        pace
+    }
+
+    fn leave_at(&mut self, transition: &SegmentTransition) {
+        self.gap_rate = transition.after;
+        self.gap_yield_secs = transition.yield_secs;
+        self.gap_yield_rate = transition.yield_rate;
+    }
+
+    /// Advances the springs by one step. Returns whether the step was a cut.
+    // Out of line: a project without speeds never gets here, and inlined
+    // this only widens the step such a project runs.
+    #[inline(never)]
+    fn advance(
+        &mut self,
+        center_sim: &mut SpringMassDamperSimulation,
+        aux_sim: &mut SpringMassDamperSimulation,
+        targets: &StepTargets,
+        transitions: &[SegmentTransition],
+        timeline_secs: f64,
+    ) -> bool {
+        let previous = std::mem::replace(&mut self.segment, targets.segment);
+        let changed = previous != targets.segment;
+        let wanted = match targets.segment {
+            Some(index) => {
+                self.leave_at(&transitions[index]);
+                transitions[index].into
+            }
+            None if timeline_secs >= self.gap_yield_secs => self.gap_yield_rate,
+            None => self.gap_rate,
+        };
+        let still = XY::new(0.0, 0.0);
+
+        // A zoom that cuts on its way out cuts even when an early zoom
+        // already aims at the next segment, which would otherwise take it
+        // over as one eased move: the picture goes to the full frame and the
+        // next zoom moves in from there at its own speed.
+        let follow = self.follow;
+        let cuts_out_under_lead = changed
+            && previous.is_some_and(|left| transitions[left].cut_out)
+            && targets.segment.is_some_and(|aimed_at| {
+                follow.not_yet_begun(timeline_secs, transitions[aimed_at].start)
+            });
+        #[cfg(test)]
+        let cuts_out_under_lead =
+            cuts_out_under_lead && !WITHOUT_CUT_OUT_UNDER_LEAD.with(std::cell::Cell::get);
+        if cuts_out_under_lead {
+            center_sim.set_target_position(targets.center);
+            center_sim.set_position(targets.center);
+            center_sim.set_velocity(still);
+            aux_sim.set_target_position(XY::new(targets.amount, targets.activity));
+            aux_sim.set_position(XY::new(1.0, 0.0));
+            aux_sim.set_velocity(still);
+            self.pan_sim.set_position(still);
+            self.pan_sim.set_velocity(still);
+            self.rate = wanted;
+            return true;
+        }
+        let cut = targets.snap
+            || (changed
+                && match (targets.segment, previous) {
+                    (Some(entered), _) => transitions[entered].cut_in,
+                    (None, Some(left)) => transitions[left].cut_out,
+                    (None, None) => false,
+                });
+
+        let framing_jump = XY::new(
+            targets.center.x - center_sim.target_position.x,
+            targets.center.y - center_sim.target_position.y,
+        );
+        center_sim.set_target_position(targets.center);
+        aux_sim.set_target_position(XY::new(targets.amount, targets.activity));
+
+        if cut {
+            center_sim.set_position(targets.center);
+            center_sim.set_velocity(still);
+            aux_sim.set_position(XY::new(targets.amount, targets.activity));
+            aux_sim.set_velocity(still);
+            self.pan_sim.set_position(still);
+            self.pan_sim.set_velocity(still);
+            self.rate = wanted;
+            return true;
+        }
+
+        if aux_sim.position.x <= CENTER_PREAIM_MAX_AMOUNT {
+            center_sim.set_position(targets.center);
+            center_sim.set_velocity(still);
+            self.pan_sim.set_position(still);
+            self.pan_sim.set_velocity(still);
+        } else if changed && targets.segment.is_some() {
+            center_sim.set_position(XY::new(
+                center_sim.position.x + framing_jump.x,
+                center_sim.position.y + framing_jump.y,
+            ));
+            self.pan_sim.set_position(XY::new(
+                self.pan_sim.position.x - framing_jump.x,
+                self.pan_sim.position.y - framing_jump.y,
+            ));
+        }
+        center_sim.run(STEP_MS as f32);
+
+        if self.rate != wanted {
+            self.rate = self.rate_toward(wanted, aux_sim);
+        }
+        let scaled_step = (STEP_MS * f64::from(self.rate)) as f32;
+        aux_sim.run(scaled_step);
+        self.pan_sim.run(scaled_step);
+        false
+    }
+
+    // A spring stepped in scaled time holds a scaled velocity, and the
+    // on-screen velocity is that times the rate. Switching the rate in one
+    // step is a hard brake or a kick on screen; rescaling the velocity instead
+    // carries a slower zoom past its amount. Leaving the velocity alone and
+    // easing the rate keeps the spring on the path it would take at any one
+    // speed, so it cannot overshoot, and the screen never sees a step.
+    fn rate_toward(&self, wanted: f32, aux_sim: &SpringMassDamperSimulation) -> f32 {
+        let fastest = [
+            aux_sim.velocity.x,
+            aux_sim.velocity.y,
+            self.pan_sim.velocity.x,
+            self.pan_sim.velocity.y,
+        ]
+        .into_iter()
+        .fold(0.0f32, |fastest, velocity| fastest.max(velocity.abs()));
+        if fastest * (wanted - self.rate).abs() <= Self::UNSEEN_VELOCITY_CHANGE {
+            wanted
+        } else if wanted > self.rate {
+            (self.rate * self.slew).min(wanted)
+        } else {
+            (self.rate / self.slew).max(wanted)
+        }
+    }
 }
 
 /// Segments with a NaN bound can never be active, so they are left out of the
@@ -759,7 +1352,7 @@ impl ZoomSegmentIndex {
         let mut index = Self::default();
         let mut max_end = f64::NEG_INFINITY;
         for (i, segment) in zoom_segments.iter().enumerate() {
-            if segment.instant_animation {
+            if segment.cuts_both_sides() {
                 index.instant_windows.push((
                     segment.start - INSTANT_SNAP_WINDOW_SECS,
                     segment.end + INSTANT_SNAP_WINDOW_SECS,
@@ -782,6 +1375,15 @@ impl ZoomSegmentIndex {
         let first_reaching = self
             .max_ends
             .partition_point(|&max_end| max_end < timeline_secs);
+        (first_reaching < started).then(|| self.ordered[first_reaching])
+    }
+
+    /// Active over [start, end): a segment counts from its first instant.
+    fn active_from(&self, timeline_secs: f64) -> Option<usize> {
+        let started = self.starts.partition_point(|&start| start <= timeline_secs);
+        let first_reaching = self
+            .max_ends
+            .partition_point(|&max_end| max_end <= timeline_secs);
         (first_reaching < started).then(|| self.ordered[first_reaching])
     }
 
@@ -811,6 +1413,11 @@ pub struct ZoomTransformTimeline {
     state: Option<PrecomputeState>,
     zoom_segments: Vec<ZoomSegment>,
     segment_index: ZoomSegmentIndex,
+    /// Parallel to `zoom_segments` (see [`segment_transitions`]).
+    transitions: Vec<SegmentTransition>,
+    /// The longest `lead_secs` of any segment, 0 when none is moved to ahead
+    /// of its start.
+    longest_lead_secs: f64,
     /// Parallel to `zoom_segments`: prebuilt clusters (RECORDING-time ms) for
     /// Auto segments, `None` for Manual ones.
     clusters: Vec<Option<ZoomClusters>>,
@@ -819,6 +1426,8 @@ pub struct ZoomTransformTimeline {
     recording_clip: Option<u32>,
     prefer_outgoing: bool,
     lead_in_secs: f64,
+    follow: FollowRule,
+    camera_clearance: Option<CameraClearance>,
     /// Total number of samples covering [0, duration] plus one lerp partner.
     total_samples: usize,
 }
@@ -851,9 +1460,12 @@ impl ZoomTransformTimeline {
                 recording_clip: None,
                 prefer_outgoing: false,
             },
+            FollowRule::BoxMiddle,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_for_recording_clip(
         zoom_segments: &[ZoomSegment],
         timeline: Option<&TimelineConfiguration>,
@@ -862,12 +1474,17 @@ impl ZoomTransformTimeline {
         duration_secs: f64,
         crops: CursorCropMaps,
         selection: RecordingClipSelection,
+        follow: FollowRule,
+        camera_clearance: Option<CameraClearance>,
     ) -> Self {
         let RecordingClipSelection {
             recording_clip,
             prefer_outgoing,
         } = selection;
         let mut zoom_segments = zoom_segments.to_vec();
+        // A clip overlap can collapse a zoom to a point. Even without an active
+        // frame it could attract an early start or slow the previous zoom out.
+        zoom_segments.retain(|segment| can_play(segment) || !requests_pacing(segment));
         zoom_segments.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)));
         let segment_index = ZoomSegmentIndex::new(&zoom_segments);
         let moves_time_ordered = zoom_segments
@@ -913,6 +1530,7 @@ impl ZoomTransformTimeline {
                         recording_end,
                         segment,
                         &crops,
+                        follow,
                     ))
                 }
                 ZoomMode::Manual { .. } => None,
@@ -932,18 +1550,31 @@ impl ZoomTransformTimeline {
         } else {
             0.0
         };
+        let (transitions, paced) = segment_transitions(&zoom_segments, spring, lead_in_secs);
+        let longest_lead_secs = transitions.iter().fold(0.0f64, |longest, transition| {
+            longest.max(transition.lead_secs)
+        });
+        // The lookup for a segment to lead into is switched on by this being
+        // positive. A hand-over leads into the next zoom whether or not zooms
+        // start early, so it counts here too; without one this is the early
+        // start's own lead.
+        let lead_in_secs = lead_in_secs.max(longest_lead_secs);
         if zoom_segments.is_empty() {
             return Self {
                 samples: Vec::new(),
                 state: None,
                 zoom_segments,
                 segment_index,
+                transitions,
+                longest_lead_secs,
                 clusters,
                 time_map,
                 time_map_ordered,
                 recording_clip,
                 prefer_outgoing,
                 lead_in_secs,
+                follow,
+                camera_clearance,
                 total_samples: 1,
             };
         }
@@ -959,14 +1590,20 @@ impl ZoomTransformTimeline {
             state: None,
             zoom_segments,
             segment_index,
+            transitions,
+            longest_lead_secs,
             clusters,
             time_map,
             time_map_ordered,
             recording_clip,
             prefer_outgoing,
             lead_in_secs,
+            follow,
+            camera_clearance,
             total_samples,
         };
+
+        timeline.wait_for_the_pointer(cursor_events, &crops, spring);
 
         // Seed the simulations at rest on the t=0 target so the very first
         // frame is already correct and `samples` is never empty.
@@ -992,10 +1629,19 @@ impl ZoomTransformTimeline {
             activity: initial.activity.clamp(0.0, 1.0),
             snapped: false,
         });
+        let pace = paced.then(|| {
+            Pace::new(
+                spring_config,
+                initial.segment,
+                &timeline.transitions,
+                timeline.follow,
+            )
+        });
         timeline.state = Some(PrecomputeState {
             center_sim,
             aux_sim,
             held_center_target: initial.center,
+            pace,
         });
         timeline
     }
@@ -1006,6 +1652,7 @@ impl ZoomTransformTimeline {
         before: &ProjectConfiguration,
         after: &ProjectConfiguration,
         screen_size: XY<u32>,
+        camera_size: Option<XY<u32>>,
     ) -> bool {
         let before_timeline = before.timeline.as_ref();
         let after_timeline = after.timeline.as_ref();
@@ -1026,11 +1673,15 @@ impl ZoomTransformTimeline {
         }
 
         before.screen_movement_spring == after.screen_movement_spring
+            && FollowRule::for_version(before.screen_motion_version)
+                == FollowRule::for_version(after.screen_motion_version)
             && before_timeline.map(TimelineConfiguration::duration)
                 == after_timeline.map(TimelineConfiguration::duration)
             && build_time_map(before_timeline) == build_time_map(after_timeline)
             && CursorCropMaps::from_project(before, screen_size)
                 == CursorCropMaps::from_project(after, screen_size)
+            && CameraClearance::from_project(before, screen_size, camera_size)
+                == CameraClearance::from_project(after, screen_size, camera_size)
     }
 
     /// Convenience constructor pulling zoom segments, edit mapping, spring
@@ -1050,15 +1701,20 @@ impl ZoomTransformTimeline {
             duration_secs,
             screen_size,
             None,
+            None,
             false,
         )
     }
 
+    /// `camera_size` is the recorded camera's size in px
+    /// (`RenderOptions::camera_size`); auto zooms keep their focus clear of
+    /// the camera bubble when it is set.
     pub fn from_project_for_clip(
         project: &ProjectConfiguration,
         cursor_events: &CursorEvents,
         duration_secs: f64,
         screen_size: XY<u32>,
+        camera_size: Option<XY<u32>>,
         recording_clip: u32,
     ) -> Self {
         Self::from_project_for_recording_clip(
@@ -1066,6 +1722,7 @@ impl ZoomTransformTimeline {
             cursor_events,
             duration_secs,
             screen_size,
+            camera_size,
             Some(recording_clip),
             false,
         )
@@ -1076,6 +1733,7 @@ impl ZoomTransformTimeline {
         cursor_events: &CursorEvents,
         duration_secs: f64,
         screen_size: XY<u32>,
+        camera_size: Option<XY<u32>>,
         recording_clip: u32,
     ) -> Self {
         Self::from_project_for_recording_clip(
@@ -1083,6 +1741,7 @@ impl ZoomTransformTimeline {
             cursor_events,
             duration_secs,
             screen_size,
+            camera_size,
             Some(recording_clip),
             true,
         )
@@ -1093,6 +1752,7 @@ impl ZoomTransformTimeline {
         cursor_events: &CursorEvents,
         duration_secs: f64,
         screen_size: XY<u32>,
+        camera_size: Option<XY<u32>>,
         recording_clip: Option<u32>,
         prefer_outgoing: bool,
     ) -> Self {
@@ -1111,6 +1771,8 @@ impl ZoomTransformTimeline {
                 recording_clip,
                 prefer_outgoing,
             },
+            FollowRule::for_version(project.screen_motion_version),
+            CameraClearance::from_project(project, screen_size, camera_size),
         )
     }
 
@@ -1201,10 +1863,52 @@ impl ZoomTransformTimeline {
             return;
         };
 
-        if targets.segment_active {
+        if targets.segment.is_some() {
             state.held_center_target = targets.center;
         }
 
+        let snapped = if let Some(pace) = state.pace.as_mut() {
+            pace.advance(
+                &mut state.center_sim,
+                &mut state.aux_sim,
+                &targets,
+                &self.transitions,
+                step_secs,
+            )
+        } else {
+            Self::advance_unpaced(state, &targets);
+            targets.snap
+        };
+
+        // Geometric safety: a sprung amount below 1 would show out-of-bounds
+        // background ("bounce-out"), so clamp and kill velocity on that axis
+        // only. Centers are clamped per-sample instead (the spring target is
+        // always in-band, so overshoot is transient and tiny).
+        if state.aux_sim.position.x < 1.0 {
+            state.aux_sim.position.x = 1.0;
+            state.aux_sim.velocity.x = 0.0;
+        }
+
+        let center = match &state.pace {
+            Some(pace) => XY::new(
+                state.center_sim.position.x + pace.pan_sim.position.x,
+                state.center_sim.position.y + pace.pan_sim.position.y,
+            ),
+            None => state.center_sim.position,
+        };
+        self.samples.push(TimelineSample {
+            amount: state.aux_sim.position.x,
+            center: XY::new(center.x.clamp(0.0, 1.0), center.y.clamp(0.0, 1.0)),
+            activity: state.aux_sim.position.y.clamp(0.0, 1.0),
+            snapped,
+        });
+
+        if self.samples.len() >= self.total_samples {
+            self.state = None;
+        }
+    }
+
+    fn advance_unpaced(state: &mut PrecomputeState, targets: &StepTargets) {
         state.center_sim.set_target_position(targets.center);
         state
             .aux_sim
@@ -1236,28 +1940,126 @@ impl ZoomTransformTimeline {
             state.center_sim.run(STEP_MS as f32);
             state.aux_sim.run(STEP_MS as f32);
         }
+    }
 
-        // Geometric safety: a sprung amount below 1 would show out-of-bounds
-        // background ("bounce-out"), so clamp and kill velocity on that axis
-        // only. Centers are clamped per-sample instead (the spring target is
-        // always in-band, so overshoot is transient and tiny).
-        if state.aux_sim.position.x < 1.0 {
-            state.aux_sim.position.x = 1.0;
-            state.aux_sim.velocity.x = 0.0;
+    /// Between two zooms too close for a rest the camera makes one move from
+    /// the first to the second. Starting it as the first ends would leave a
+    /// pointer still working there out of the picture, so the first zoom's
+    /// framing is kept until the pointer leaves it, and at the latest until
+    /// the second zoom starts. Without the pointer's path through the gap,
+    /// because the recording has none or a split or a transition between
+    /// clips falls inside it, the move starts as the first zoom ends.
+    fn wait_for_the_pointer(
+        &mut self,
+        cursor_events: &CursorEvents,
+        crops: &CursorCropMaps,
+        spring: ScreenMovementSpring,
+    ) {
+        let moves = &cursor_events.moves;
+        if moves.is_empty()
+            || !self.transitions.iter().any(|next| next.hold_secs > 0.0)
+            || !moves.is_sorted_by(|a, b| a.time_ms <= b.time_ms)
+        {
+            return;
         }
+        let step_secs = STEP_MS / 1000.0;
+        for index in 1..self.transitions.len() {
+            let across = self.transitions[index].hold_secs;
+            let (ends, starts) = (
+                self.zoom_segments[index - 1].end,
+                self.zoom_segments[index].start,
+            );
+            // One stretch of one recording has to run through the whole gap:
+            // across a split or inside a transition between clips the
+            // pointer's path is not the picture's.
+            let mut spans = self
+                .time_map
+                .iter()
+                .filter(|clip| clip.timeline_start < starts && clip.timeline_end > ends);
+            let one_clip = self.time_map.is_empty()
+                || matches!(
+                    (spans.next(), spans.next()),
+                    (Some(clip), None) if clip.timeline_start <= ends && starts <= clip.timeline_end
+                );
+            if across <= 0.0 || !one_clip {
+                continue;
+            }
+            // Asked for with nothing led into, the targets part-way through
+            // the gap are the framing the camera keeps.
+            let join_lead = std::mem::replace(&mut self.transitions[index].lead_secs, -1.0);
+            let kept = self.targets_at(ends + across / 2.0, XY::new(0.5, 0.5));
+            if kept.segment != Some(index - 1) {
+                self.transitions[index].lead_secs = join_lead;
+                continue;
+            }
+            let picture = KeptPicture::new(&kept);
+            let leaves = (0..(across / step_secs).ceil() as usize)
+                .map(|step| ends + step as f64 * step_secs)
+                .find(|secs| {
+                    self.pointer_at(moves, crops, *secs)
+                        .is_some_and(|pointer| !picture.keeps(pointer))
+                });
+            let lead = leaves.map_or(0.0, |secs| (starts - secs).clamp(0.0, across));
+            let next = &self.zoom_segments[index];
+            let chosen = next.transition_speed(ZoomSide::In);
+            if chosen < 1.0 {
+                // The move in has from where it starts to the end of the
+                // segment to land in.
+                let to_land = spring_landing_secs(spring) / (next.end - next.start + lead);
+                self.transitions[index].into = chosen.max(to_land.min(1.0)) as f32;
+            }
+            self.transitions[index].lead_secs = lead;
+        }
+    }
 
-        self.samples.push(TimelineSample {
-            amount: state.aux_sim.position.x,
-            center: XY::new(
-                state.center_sim.position.x.clamp(0.0, 1.0),
-                state.center_sim.position.y.clamp(0.0, 1.0),
-            ),
-            activity: state.aux_sim.position.y.clamp(0.0, 1.0),
-            snapped: targets.snap,
-        });
+    /// Where the recorded pointer is at a time on the timeline, in the
+    /// picture's own coordinates.
+    fn pointer_at(
+        &self,
+        moves: &[cap_project::CursorMoveEvent],
+        crops: &CursorCropMaps,
+        timeline_secs: f64,
+    ) -> Option<(f64, f64)> {
+        let recording_ms = map_timeline_to_recording_secs(
+            time_map_at(&self.time_map, timeline_secs, self.time_map_ordered),
+            timeline_secs,
+            self.recording_clip,
+            self.prefer_outgoing,
+        ) * 1000.0;
+        let after = moves.partition_point(|event| event.time_ms <= recording_ms);
+        let event = moves.get(after.saturating_sub(1))?;
+        if event.is_visibility_break() {
+            return None;
+        }
+        let crop = crops
+            .styles
+            .iter()
+            .rev()
+            .find(|style| timeline_secs >= style.start && timeline_secs < style.end)
+            .map_or(crops.base, |style| style.crop);
+        Some(crop.map_or((event.x, event.y), |crop| crop.map(event.x, event.y)))
+    }
 
-        if self.samples.len() >= self.total_samples {
-            self.state = None;
+    /// A segment aimed at while none is active, and the moment it is framed
+    /// as. A zoom led into ahead of its start is aimed at as it opens: an
+    /// early zoom, whose lead stretches with a slower spring so that it still
+    /// lands as the segment opens, or a zoom taking over from one too close
+    /// before it. Until such a take-over begins, the zoom before stays on
+    /// screen as it closed. Kept out of line: the step runs this only between
+    /// zooms, and only when something leads into a zoom.
+    #[inline(never)]
+    fn led_into(&self, timeline_secs: f64) -> Option<(usize, f64)> {
+        let next = self
+            .segment_index
+            .starting_within(timeline_secs, self.longest_lead_secs)?;
+        let until_start = self.zoom_segments[next].start - timeline_secs;
+        if until_start <= self.transitions[next].lead_secs {
+            Some((next, timeline_secs.max(self.zoom_segments[next].start)))
+        } else if until_start <= self.transitions[next].hold_secs {
+            let before = next.checked_sub(1)?;
+            Some((before, self.zoom_segments[before].end))
+        } else {
+            None
         }
     }
 
@@ -1272,23 +2074,20 @@ impl ZoomTransformTimeline {
         lead_in_secs: f64,
     ) -> StepTargets {
         let snap = self.segment_index.snaps_at(timeline_secs);
-        let active = self.segment_index.active_at(timeline_secs).or_else(|| {
-            // An early zoom aims at the upcoming segment's framing; instant
-            // segments keep their cut.
+        let active = match self.follow {
+            FollowRule::BoxMiddle => self.segment_index.active_at(timeline_secs),
+            FollowRule::TimeWeighted => self.segment_index.active_from(timeline_secs),
+        };
+        // An active segment is framed as it is now.
+        let active = active.map(|index| (index, timeline_secs)).or_else(|| {
             (lead_in_secs > 0.0 && !snap)
-                .then(|| {
-                    self.segment_index
-                        .starting_within(timeline_secs, lead_in_secs)
-                })
+                .then(|| self.led_into(timeline_secs))
                 .flatten()
-                .filter(|&index| !self.zoom_segments[index].instant_animation)
         });
 
         match active {
-            Some(index) => {
+            Some((index, timeline_secs)) => {
                 let segment = &self.zoom_segments[index];
-                // During the lead-in, frame the segment as it opens.
-                let timeline_secs = timeline_secs.max(segment.start);
                 let amount = if segment.amount.is_finite() {
                     segment.amount.max(1.0)
                 } else {
@@ -1309,10 +2108,15 @@ impl ZoomTransformTimeline {
                             .as_ref()
                             .and_then(|clusters| clusters.center_at(timeline_secs, recording_ms))
                             .unwrap_or(FALLBACK_FOCUS);
-                        SegmentBounds::calculate_follow_center(
-                            (focus.0.clamp(0.0, 1.0), focus.1.clamp(0.0, 1.0)),
-                            segment.edge_snap_ratio,
-                        )
+                        let focus = (focus.0.clamp(0.0, 1.0), focus.1.clamp(0.0, 1.0));
+                        let center =
+                            SegmentBounds::calculate_follow_center(focus, segment.edge_snap_ratio);
+                        match &self.camera_clearance {
+                            Some(clearance) if amount > 1.0 => {
+                                clearance.clear_center(timeline_secs, focus, center, amount)
+                            }
+                            _ => center,
+                        }
                     }
                 };
 
@@ -1320,7 +2124,7 @@ impl ZoomTransformTimeline {
                     amount: amount as f32,
                     center: XY::new(center.0 as f32, center.1 as f32),
                     activity: 1.0,
-                    segment_active: true,
+                    segment: Some(index),
                     snap,
                 }
             }
@@ -1330,12 +2134,262 @@ impl ZoomTransformTimeline {
                 // outgoing shot stays anchored (irrelevant once amount = 1).
                 center: held_center,
                 activity: 0.0,
-                segment_active: false,
+                segment: None,
                 snap,
             },
         }
     }
 }
+
+/// Works out each segment's moves in and out.
+///
+/// A slowed move in that has no room to land by the end of its segment
+/// speeds back up just enough to land inside it, never past normal. An early
+/// start counts as room, as far back as the zoom before it leaves free, and
+/// so does the gap a zoom takes over across. A segment that cuts on both
+/// sides plays as released versions play it and has no speeds of its own.
+///
+/// Between two zooms that both ease, the gap has one of two shapes and
+/// nothing in between. With room for the zoom-out to settle at the full
+/// frame and rest there, it does, and the next zoom starts from the full
+/// frame. With less, the picture would go part of the way out and turn
+/// round, so the next zoom is led into from the moment this one ends and the
+/// camera makes one move from one framing to the other; a zoom that touches
+/// the one before it or starts while an earlier zoom is still on screen has
+/// no gap before it and keeps what it did before. Where the recording
+/// has the pointer, that move waits until the pointer leaves the first
+/// zoom's picture. A zoom-out slower
+/// than normal is not given more than a normal one to do it in: in a gap a
+/// normal zoom-out could land and rest in, it speeds up just enough to do the
+/// same, never past normal, so the camera never leaves for the next zoom
+/// earlier than it would after a normal zoom-out. A zoom of no length
+/// never plays, so nothing is handed to it or from it. Only a project that
+/// already has a speed or a one-sided cut somewhere gets this: one without
+/// keeps the motion it has always had. Whether the project has one is
+/// returned with the moves: it is read off the speeds the zooms ask for, so
+/// a short slow zoom sped up to land and a zoom-out refitted to normal speed
+/// still count.
+///
+/// A zoom-out faster than the zoom after it eases down to that zoom's speed
+/// just before it starts: a zoom that began while the gap still ran faster
+/// would lurch in at that speed before settling to its own.
+fn segment_transitions(
+    zoom_segments: &[ZoomSegment],
+    spring: ScreenMovementSpring,
+    lead_in_secs: f64,
+) -> (Vec<SegmentTransition>, bool) {
+    let mut normal_landing_secs = None;
+    let mut landing_secs =
+        || *normal_landing_secs.get_or_insert_with(|| spring_landing_secs(spring));
+
+    let mut free_from = 0.0f64;
+    let mut transitions: Vec<SegmentTransition> = zoom_segments
+        .iter()
+        .map(|segment| {
+            let cut_in = segment.cuts(ZoomSide::In);
+            let cut_out = segment.cuts(ZoomSide::Out);
+            let length = segment.end - segment.start;
+            let room_before = if lead_in_secs > 0.0 {
+                (segment.start - free_from).max(0.0)
+            } else {
+                0.0
+            };
+            // A zoom that cuts on both sides holds off early starts until its
+            // snap window has passed.
+            free_from = free_from.max(if segment.cuts_both_sides() {
+                segment.end + INSTANT_SNAP_WINDOW_SECS
+            } else {
+                segment.end
+            });
+            let into = match segment.transition_speed(ZoomSide::In) {
+                _ if cut_in => 1.0,
+                speed if speed < 1.0 && length.is_finite() && length > 0.0 => {
+                    let landing = landing_secs();
+                    let with_full_lead = (landing - lead_in_secs).max(0.0) / length;
+                    let with_room_before = landing / (length + room_before);
+                    speed.max(with_full_lead.max(with_room_before).min(1.0))
+                }
+                speed => speed,
+            };
+            let after = if cut_out {
+                1.0
+            } else {
+                segment.transition_speed(ZoomSide::Out)
+            };
+            let released_cut = segment.cuts_both_sides();
+            let (into, after) = (into as f32, after as f32);
+            SegmentTransition {
+                into,
+                after,
+                yield_secs: f64::INFINITY,
+                yield_rate: into,
+                cut_in: cut_in && !released_cut,
+                cut_out: cut_out && !released_cut,
+                lead_secs: if lead_in_secs > 0.0 && !cut_in {
+                    lead_in_secs / f64::from(into)
+                } else {
+                    -1.0
+                },
+                hold_secs: -1.0,
+                start: segment.start,
+            }
+        })
+        .collect();
+
+    let paced = zoom_segments
+        .iter()
+        .any(|segment| can_play(segment) && requests_pacing(segment));
+    let mut settled_secs = None;
+    let omega = f64::from((spring.stiffness / spring.mass.max(0.001)).sqrt());
+    // The latest end of any zoom so far; a bound that is not a number is
+    // passed over.
+    let mut reach = f64::NEG_INFINITY;
+    for index in 1..transitions.len() {
+        let (before, after) = (&zoom_segments[index - 1], &zoom_segments[index]);
+        reach = reach.max(before.end);
+        if before.cuts(ZoomSide::Out) || after.cuts(ZoomSide::In) {
+            continue;
+        }
+        if after.start - reach <= 0.0 {
+            // A zoom that touches the zoom before it, or starts while an
+            // earlier zoom is still on screen, has no gap before it. The pair
+            // keeps the hand-over it had before gaps were given their shapes:
+            // a zoom-out a slower zoom catches runs at that zoom's speed,
+            // blending back to its own as the room grows.
+            let (out, next) = (transitions[index - 1].after, transitions[index]);
+            if next.into < out {
+                let slower = f64::from(next.into);
+                let moves_from = after.start - next.lead_secs.max(0.0);
+                let settle = landing_secs() / f64::from(out);
+                let own_share = ((moves_from - before.end) / settle - 1.0).clamp(0.0, 1.0);
+                if !own_share.is_nan() {
+                    let blended = (slower * (f64::from(out) / slower).powf(own_share)) as f32;
+                    transitions[index - 1].after = blended;
+                    let easing_secs = (f64::from(blended) / slower).ln() / omega;
+                    if easing_secs.is_finite() && easing_secs > 0.0 {
+                        transitions[index - 1].yield_secs =
+                            moves_from - easing_secs - STEP_MS / 1000.0;
+                        transitions[index - 1].yield_rate = next.into;
+                    }
+                }
+            }
+            continue;
+        }
+        let mut out_rate = f64::from(transitions[index - 1].after);
+        let moves_from = after.start - transitions[index].lead_secs.max(0.0);
+        let free_secs = moves_from - before.end;
+        if paced && can_play(before) && can_play(after) {
+            let settled =
+                *settled_secs.get_or_insert_with(|| spring_secs_to_cover(spring, SETTLED_FRACTION));
+            let to_rest = settled / out_rate + REST_SECS;
+            let to_rest_at_normal = settled + REST_SECS;
+            if free_secs < to_rest.min(to_rest_at_normal) {
+                let across = after.start - before.end;
+                transitions[index].lead_secs = transitions[index].lead_secs.max(across);
+                transitions[index].hold_secs = across;
+                // The move in starts as the zoom before ends, so that gap is
+                // room for a slowed zoom to land in, as an early start is.
+                let chosen = after.transition_speed(ZoomSide::In);
+                if lead_in_secs <= 0.0
+                    && across > 0.0
+                    && chosen < f64::from(transitions[index].into)
+                {
+                    let to_land = landing_secs() / (after.end - after.start + across);
+                    transitions[index].into = chosen.max(to_land.min(1.0)) as f32;
+                }
+                continue;
+            }
+            if free_secs < to_rest {
+                // Room for a normal zoom-out to land and rest, but not for
+                // one this slow: it runs at the speed that just fits.
+                out_rate = settled / (free_secs - REST_SECS);
+                transitions[index - 1].after = out_rate as f32;
+            }
+        }
+        let slower = f64::from(transitions[index].into);
+        let easing_secs = (out_rate / slower).ln() / omega;
+        if easing_secs.is_finite() && easing_secs > 0.0 {
+            transitions[index - 1].yield_secs = moves_from - easing_secs - STEP_MS / 1000.0;
+            transitions[index - 1].yield_rate = transitions[index].into;
+        }
+    }
+    (transitions, paced)
+}
+
+/// Share of the way from the middle of a kept picture to its edge that the
+/// pointer may go before the camera leaves for the next zoom. Under one, so
+/// that the move begins before the pointer reaches the edge.
+const KEPT_PICTURE_SHARE: f64 = 0.8;
+
+/// The part of the frame a zoom's framing shows, as the renderer lays it out
+/// from the amount and the centre.
+struct KeptPicture {
+    middle: (f64, f64),
+    reach: f64,
+}
+
+impl KeptPicture {
+    fn new(targets: &StepTargets) -> Self {
+        let amount = f64::from(targets.amount).max(1.0);
+        let middle = |center: f32| (f64::from(center) * (amount - 1.0) + 0.5) / amount;
+        Self {
+            middle: (middle(targets.center.x), middle(targets.center.y)),
+            reach: 0.5 / amount * KEPT_PICTURE_SHARE,
+        }
+    }
+
+    fn keeps(&self, pointer: (f64, f64)) -> bool {
+        (pointer.0 - self.middle.0).abs() <= self.reach
+            && (pointer.1 - self.middle.1).abs() <= self.reach
+    }
+}
+
+/// Whether a segment is ever active: one that ends where it starts or before,
+/// or has a bound that is not a number, is not.
+fn can_play(segment: &ZoomSegment) -> bool {
+    segment.end > segment.start
+}
+
+/// Share of a zoom that counts as landed for the slow-segment clamp.
+const LANDING_FRACTION: f32 = 0.9;
+
+/// Share of a zoom-out after which the picture reads as still: within a
+/// fifth of a percent of the way, two pixels of a 1080p frame's edge for a
+/// zoom from 2x.
+const SETTLED_FRACTION: f32 = 0.998;
+
+/// How long the full frame has to hold, once the zoom-out has settled, for
+/// the gap between two zooms to read as a rest and not as a bounce.
+const REST_SECS: f64 = 0.2;
+
+fn spring_landing_secs(spring: ScreenMovementSpring) -> f64 {
+    spring_secs_to_cover(spring, LANDING_FRACTION)
+}
+
+/// Seconds the project's zoom spring takes, at normal speed, to cover
+/// `fraction` of a step from rest, measured on the same 8 ms steps the
+/// timeline integrates with.
+fn spring_secs_to_cover(spring: ScreenMovementSpring, fraction: f32) -> f64 {
+    const MAX_STEPS: usize = 2_000;
+    let mut sim = SpringMassDamperSimulation::new(SpringMassDamperSimulationConfig {
+        tension: spring.stiffness,
+        mass: spring.mass,
+        friction: spring.damping,
+    });
+    sim.set_position(XY::new(0.0, 0.0));
+    sim.set_velocity(XY::new(0.0, 0.0));
+    sim.set_target_position(XY::new(1.0, 0.0));
+    for step in 1..=MAX_STEPS {
+        sim.run(STEP_MS as f32);
+        if sim.position.x >= fraction {
+            return step as f64 * STEP_MS / 1000.0;
+        }
+    }
+    MAX_STEPS as f64 * STEP_MS / 1000.0
+}
+
+#[cfg(test)]
+mod curves;
 
 #[cfg(test)]
 mod tests {
@@ -1358,6 +2412,11 @@ mod tests {
             glide_direction: GlideDirection::default(),
             glide_speed: 0.5,
             instant_animation: false,
+            in_speed: 1.0,
+            out_speed: 1.0,
+            instant_in: false,
+            instant_out: false,
+            separate_transition_speeds: false,
             edge_snap_ratio: 0.25,
         }
     }
@@ -1454,14 +2513,117 @@ mod tests {
         (first as f64 * STEP_MS / 1000.0 - start, peak)
     }
 
+    fn timeline_with_rule(
+        segments: &[ZoomSegment],
+        cursor: &CursorEvents,
+        spring: ScreenMovementSpring,
+        duration: f64,
+        rule: FollowRule,
+    ) -> ZoomTransformTimeline {
+        let mut timeline = ZoomTransformTimeline::new_for_recording_clip(
+            segments,
+            None,
+            cursor,
+            spring,
+            duration,
+            CursorCropMaps {
+                base: None,
+                styles: Vec::new(),
+            },
+            RecordingClipSelection {
+                recording_clip: None,
+                prefer_outgoing: false,
+            },
+            rule,
+            None,
+        );
+        timeline.precompute();
+        timeline
+    }
+
+    #[test]
+    fn cursor_visibility_break_does_not_aim_zoom_at_the_hidden_marker() {
+        let cursor = CursorEvents {
+            moves: vec![move_event(0.0, 0.999, 0.8), move_event(1000.0, -1.0, -1.0)],
+            clicks: vec![],
+        };
+        for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+            let clusters = build_clusters(&cursor, true, 0.0, 2.0, 2.0, None, rule);
+            assert_eq!(clusters.len(), 1);
+            assert!((clusters[0].center().0 - 0.999).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn time_weighted_follow_frames_where_the_cursor_dwells() {
+        // The cursor rests at x 0.30 for two seconds and flicks to 0.40 and
+        // back in a tenth of a second, all inside one cluster box. The box
+        // middle sits halfway; the time-weighted centre stays at the rest.
+        let cursor = CursorEvents {
+            moves: vec![
+                move_event(0.0, 0.30, 0.5),
+                move_event(2000.0, 0.40, 0.5),
+                move_event(2100.0, 0.30, 0.5),
+            ],
+            clicks: vec![],
+        };
+        let middle = build_clusters(&cursor, true, 0.5, 4.0, 2.0, None, FollowRule::BoxMiddle);
+        let weighted = build_clusters(&cursor, true, 0.5, 4.0, 2.0, None, FollowRule::TimeWeighted);
+        assert_eq!((middle.len(), weighted.len()), (1, 1));
+        assert!((middle[0].center().0 - 0.35).abs() < 1e-9);
+        // 0.30 from 0.5 s to 2.0 s and from 2.1 s for the 100 ms hold; 0.40
+        // for 100 ms.
+        let expected = (0.30 * 1600.0 + 0.40 * 100.0) / 1700.0;
+        assert!(
+            (weighted[0].center().0 - expected).abs() < 1e-3,
+            "weighted centre {:?}",
+            weighted[0].center()
+        );
+    }
+
+    #[test]
+    fn time_weighted_follow_boxes_are_about_half_the_view() {
+        // At 2x the view shows half the frame. A 0.30 tall sweep fits the
+        // 0.35 tall box of the box-middle rule but not the 0.275 tall
+        // time-weighted box, which re-aims instead.
+        let cursor = CursorEvents {
+            moves: vec![move_event(0.0, 0.5, 0.35), move_event(1000.0, 0.5, 0.65)],
+            clicks: vec![],
+        };
+        let middle = build_clusters(&cursor, true, 0.0, 3.0, 2.0, None, FollowRule::BoxMiddle);
+        let weighted = build_clusters(&cursor, true, 0.0, 3.0, 2.0, None, FollowRule::TimeWeighted);
+        assert_eq!(middle.len(), 1);
+        assert_eq!(weighted.len(), 2);
+        assert!((weighted[1].center().1 - 0.65).abs() < 1e-9);
+    }
+
+    #[test]
+    fn time_weighted_follow_starts_a_segment_on_its_first_instant() {
+        // 0.4 s is exactly a precompute step. Under the time-weighted rule
+        // the zoom is already moving on that step; the box-middle rule
+        // treats the start as exclusive and waits a step.
+        let segments = [manual_segment(0.4, 2.0, 2.0, 0.5, 0.5)];
+        let cursor = CursorEvents::default();
+        let spring = ScreenMovementSpring::NEW_PROJECT;
+        let middle = timeline_with_rule(&segments, &cursor, spring, 3.0, FollowRule::BoxMiddle);
+        let weighted =
+            timeline_with_rule(&segments, &cursor, spring, 3.0, FollowRule::TimeWeighted);
+        assert_eq!(amount_at(&middle, 0.4), 1.0);
+        assert!(amount_at(&weighted, 0.4) > 1.0);
+        assert!(
+            (amount_at(&weighted, 0.4) - amount_at(&middle, 0.408)).abs() < 1e-6,
+            "the response is the same, one step earlier"
+        );
+    }
+
     #[test]
     fn new_project_zoom_is_quicker_without_overshoot() {
-        // New projects reach 90% of a zoom by about 317 ms with no
+        // New projects reach 90% of a zoom by about 290 ms with no
         // overshoot; saved projects keep the old spring, about 383 ms.
         let segments = [manual_segment(0.5, 6.0, 2.0, 0.5, 0.5)];
         let fresh = precomputed(&segments, ScreenMovementSpring::NEW_PROJECT, 6.0);
         let (t90, peak) = rise(&fresh, 0.5, 2.0, 0.9);
-        assert!((0.30..=0.33).contains(&t90), "new project t90 {t90}");
+        assert!((0.28..=0.30).contains(&t90), "new project t90 {t90}");
         assert!(peak <= 2.0 + 2e-3, "new project overshoot {peak}");
 
         let saved = precomputed(&segments, ScreenMovementSpring::default(), 6.0);
@@ -1724,6 +2886,7 @@ mod tests {
                             &cursor,
                             duration,
                             XY::new(1920, 1080),
+                            None,
                             clip,
                         )
                     } else {
@@ -1732,6 +2895,7 @@ mod tests {
                             &cursor,
                             duration,
                             XY::new(1920, 1080),
+                            None,
                             clip,
                         )
                     }
@@ -1766,7 +2930,7 @@ mod tests {
             .rounding = 12.0;
         let screen = XY::new(1000, 1000);
         assert!(ZoomTransformTimeline::project_inputs_match(
-            &project, &edited, screen
+            &project, &edited, screen, None
         ));
 
         let cursor = CursorEvents {
@@ -1787,6 +2951,7 @@ mod tests {
                         &cursor,
                         duration,
                         screen,
+                        None,
                         Some(recording_clip),
                         outgoing,
                     )
@@ -1807,9 +2972,10 @@ mod tests {
     #[test]
     fn zoom_inputs_invalidate_when_framing_or_timing_changes() {
         let project = project_for_zoom_reuse();
-        let changes: [fn(&mut ProjectConfiguration); 9] = [
+        let changes: [fn(&mut ProjectConfiguration); 10] = [
             |project| project.timeline.as_mut().unwrap().zoom_segments[0].amount = 3.0,
             |project| project.screen_movement_spring.stiffness += 1.0,
+            |project| project.screen_motion_version = cap_project::SCREEN_MOTION_VERSION,
             |project| {
                 project.background.crop = Some(Crop {
                     position: XY::new(100, 0),
@@ -1851,7 +3017,8 @@ mod tests {
                 !ZoomTransformTimeline::project_inputs_match(
                     &project,
                     &edited,
-                    XY::new(1000, 1000)
+                    XY::new(1000, 1000),
+                    None
                 ),
                 "change {index} reused stale zoom samples"
             );
@@ -1867,17 +3034,18 @@ mod tests {
         let screen = XY::new(1000, 1000);
 
         assert!(!ZoomTransformTimeline::project_inputs_match(
-            &before, &after, screen
+            &before, &after, screen, None
         ));
         assert!(!ZoomTransformTimeline::project_inputs_match(
-            &after, &before, screen
+            &after, &before, screen, None
         ));
         let no_transitions = after.clone();
         after.background.padding = 24.0;
         assert!(ZoomTransformTimeline::project_inputs_match(
             &no_transitions,
             &after,
-            screen
+            screen,
+            None
         ));
     }
 
@@ -2081,6 +3249,7 @@ mod tests {
             &cursor,
             6.0,
             XY::new(1000, 1000),
+            None,
             0,
         );
         let outgoing = ZoomTransformTimeline::from_project_for_outgoing_clip(
@@ -2088,6 +3257,7 @@ mod tests {
             &cursor,
             6.0,
             XY::new(1000, 1000),
+            None,
             0,
         );
         assert_eq!(
@@ -2154,6 +3324,48 @@ mod tests {
             reference.precompute();
             assert_samples_identical(&styled, &reference);
         }
+    }
+
+    /// The wait for the pointer between two zooms reads the pointer in the
+    /// picture's own coordinates, through a style's crop as well, also when
+    /// no zoom in the project is an auto zoom.
+    #[test]
+    fn the_wait_for_the_pointer_reads_it_through_a_style_crop() {
+        let mut first = manual_segment(1.0, 3.0, 2.0, 0.5, 0.5);
+        first.set_transition_speed(ZoomSide::In, ZoomSegment::TRANSITION_SPEED_FAST);
+        let project = project_with_crop_styles(
+            vec![first, manual_segment(3.5, 6.0, 2.0, 0.5, 0.5)],
+            vec![crop_style(
+                0.0,
+                8.0,
+                0,
+                Some(Crop {
+                    position: XY::new(0, 0),
+                    size: XY::new(500, 1000),
+                }),
+            )],
+        );
+        // In the left half's picture the pointer sits at 0.64 across, inside
+        // the first zoom's kept picture, until it moves to 0.8 at 3.2 s.
+        let cursor = CursorEvents {
+            moves: vec![move_event(0.0, 0.32, 0.5), move_event(3200.0, 0.4, 0.5)],
+            clicks: Vec::new(),
+        };
+        let timeline =
+            ZoomTransformTimeline::from_project(&project, &cursor, 8.0, XY::new(1000, 1000));
+        let moves_on = (0..timeline.total_samples)
+            .position(|step| {
+                timeline
+                    .targets_at(step as f64 * STEP_MS / 1000.0, XY::new(0.5, 0.5))
+                    .segment
+                    == Some(1)
+            })
+            .unwrap();
+        let left = (3.2 * 1000.0 / STEP_MS).round() as usize;
+        assert!(
+            (left..=left + 1).contains(&moves_on),
+            "moved on at step {moves_on}, the pointer left the picture at {left}"
+        );
     }
 
     #[test]
@@ -2498,7 +3710,15 @@ mod tests {
             clicks: Vec::new(),
         };
         for ordered in [false, true] {
-            let clusters = build_clusters(&cursor, ordered, 2.0, 10.0, 2.0, None);
+            let clusters = build_clusters(
+                &cursor,
+                ordered,
+                2.0,
+                10.0,
+                2.0,
+                None,
+                FollowRule::BoxMiddle,
+            );
             assert_eq!(
                 ClusterCenters::new(clusters).center_at(2000.0),
                 Some((0.1, 0.1))
@@ -2534,6 +3754,7 @@ mod tests {
                 &cursor,
                 12.0,
                 XY::new(1920, 1080),
+                None,
                 0,
             );
             timeline.precompute();
@@ -2919,6 +4140,359 @@ mod tests {
         }
     }
 
+    const CAMERA_SCREEN: XY<u32> = XY::new(1920, 1080);
+    const CAMERA_FRAME: Option<XY<u32>> = Some(XY::new(1280, 720));
+
+    fn camera_project(zoom_segments: Vec<ZoomSegment>) -> ProjectConfiguration {
+        let mut project = project_with_crop_styles(zoom_segments, Vec::new());
+        project.screen_motion_version = cap_project::SCREEN_MOTION_VERSION;
+        project
+    }
+
+    fn scene(start: f64, end: f64, mode: cap_project::SceneMode) -> cap_project::SceneSegment {
+        cap_project::SceneSegment {
+            start,
+            end,
+            mode,
+            split_layout: None,
+            transition_in: 0.3,
+            transition_out: 0.3,
+        }
+    }
+
+    fn resting_cursor(x: f64, y: f64) -> CursorEvents {
+        CursorEvents {
+            moves: vec![move_event(0.0, x, y), move_event(10_000.0, x, y)],
+            clicks: Vec::new(),
+        }
+    }
+
+    fn camera_target(
+        project: &ProjectConfiguration,
+        camera: Option<XY<u32>>,
+        focus: (f64, f64),
+        time: f64,
+    ) -> XY<f32> {
+        ZoomTransformTimeline::from_project_for_clip(
+            project,
+            &resting_cursor(focus.0, focus.1),
+            10.0,
+            CAMERA_SCREEN,
+            camera,
+            0,
+        )
+        .targets_at(time, XY::new(0.5, 0.5))
+        .center
+    }
+
+    /// Where on screen (fraction of the content rect) a focus lands for a
+    /// travel-space center at `amount`.
+    fn on_screen(focus: f64, center: f32, amount: f64) -> f64 {
+        focus * amount - f64::from(center) * (amount - 1.0)
+    }
+
+    #[test]
+    fn free_strip_takes_the_largest_side_the_camera_leaves() {
+        let area = [0.0, 0.0, 1920.0, 1080.0];
+        let bubble = 300.0;
+        let at = |x: f64, y: f64| [x, y, x + bubble, y + bubble];
+        let cases = [
+            (
+                "bottom right",
+                at(1570.0, 730.0),
+                [0.0, 0.0, 1520.0, 1080.0],
+            ),
+            ("bottom left", at(50.0, 730.0), [400.0, 0.0, 1920.0, 1080.0]),
+            ("top right", at(1570.0, 50.0), [0.0, 0.0, 1520.0, 1080.0]),
+            ("top left", at(50.0, 50.0), [400.0, 0.0, 1920.0, 1080.0]),
+            ("bottom centre", at(810.0, 730.0), [0.0, 0.0, 1920.0, 680.0]),
+            ("top centre", at(810.0, 50.0), [0.0, 400.0, 1920.0, 1080.0]),
+            ("left centre", at(50.0, 390.0), [400.0, 0.0, 1920.0, 1080.0]),
+            (
+                "right centre",
+                at(1570.0, 390.0),
+                [0.0, 0.0, 1520.0, 1080.0],
+            ),
+        ];
+        for (name, camera, expected) in cases {
+            assert_eq!(free_strip(area, camera, 50.0), Some(expected), "{name}");
+        }
+
+        assert_eq!(
+            free_strip(area, [2000.0, 0.0, 2300.0, 300.0], 50.0),
+            None,
+            "a camera outside the area frees nothing"
+        );
+        assert_eq!(
+            free_strip(area, [-100.0, -100.0, 2100.0, 1200.0], 0.0),
+            None,
+            "a camera covering the area frees nothing"
+        );
+    }
+
+    #[test]
+    fn default_camera_moves_a_centred_focus_into_the_free_strip() {
+        let project = camera_project(vec![auto_segment(1.0, 9.0, 2.0)]);
+        let center = camera_target(&project, CAMERA_FRAME, (0.5, 0.5), 5.0);
+        let plain = camera_target(&project, None, (0.5, 0.5), 5.0);
+        assert_eq!(plain, follow_center((0.5, 0.5)));
+
+        // The default bubble while zoomed: 30% x 0.7 of the 1080 px short axis
+        // plus 50 px, inset 50 px from the bottom-right corner; the free strip
+        // ends a further 50 px left of it.
+        let bubble = 1080.0 * 0.3 * 0.7 + 50.0;
+        let strip_end = 1920.0 - 50.0 - bubble - 50.0;
+        let expected = strip_end / 2.0 / 1920.0;
+        let landed = on_screen(0.5, center.x, 2.0);
+        assert!(
+            (landed - expected).abs() < 1e-4,
+            "focus landed at {landed}, expected {expected}"
+        );
+        assert!((0.39..0.41).contains(&landed), "{landed}");
+        assert_eq!(center.y, plain.y, "a side strip only moves x");
+    }
+
+    #[test]
+    fn camera_clearance_keeps_the_view_clamp_near_edges() {
+        let project = camera_project(vec![auto_segment(1.0, 9.0, 2.0)]);
+        let centred_shift = f64::from(
+            camera_target(&project, CAMERA_FRAME, (0.5, 0.5), 5.0).x
+                - camera_target(&project, None, (0.5, 0.5), 5.0).x,
+        );
+        assert!(centred_shift > 0.09, "{centred_shift}");
+
+        let right = camera_target(&project, CAMERA_FRAME, (0.97, 0.5), 5.0);
+        assert_eq!(right.x, 1.0, "the clamp keeps the right edge reachable");
+        assert_eq!(right, camera_target(&project, None, (0.97, 0.5), 5.0));
+
+        let left_shift = f64::from(
+            camera_target(&project, CAMERA_FRAME, (0.03, 0.5), 5.0).x
+                - camera_target(&project, None, (0.03, 0.5), 5.0).x,
+        );
+        assert!(
+            (0.0..centred_shift / 4.0).contains(&left_shift),
+            "focus already clear of the camera barely moves: {left_shift}"
+        );
+    }
+
+    #[test]
+    fn camera_clearance_is_off_without_an_overlaid_camera() {
+        use cap_project::SceneMode;
+
+        let zoom = vec![auto_segment(1.0, 9.0, 2.0)];
+        let plain = camera_target(&camera_project(zoom.clone()), None, (0.5, 0.5), 5.0);
+        let assert_plain = |name: &str, project: &ProjectConfiguration, camera| {
+            assert_eq!(
+                camera_target(project, camera, (0.5, 0.5), 5.0),
+                plain,
+                "{name}"
+            );
+        };
+
+        assert_plain("no camera", &camera_project(zoom.clone()), None);
+
+        let mut hidden = camera_project(zoom.clone());
+        hidden.camera.hide = true;
+        assert_plain("hidden", &hidden, CAMERA_FRAME);
+
+        let mut saved = camera_project(zoom.clone());
+        saved.screen_motion_version = 0;
+        assert_eq!(
+            camera_target(&saved, CAMERA_FRAME, (0.5, 0.5), 5.0),
+            camera_target(&saved, None, (0.5, 0.5), 5.0),
+            "saved projects"
+        );
+
+        for mode in [
+            SceneMode::CameraOnly,
+            SceneMode::HideCamera,
+            SceneMode::SplitScreen,
+            SceneMode::Floating,
+        ] {
+            let mut project = camera_project(zoom.clone());
+            project.timeline.as_mut().unwrap().scene_segments = vec![scene(0.0, 10.0, mode)];
+            assert_plain(&format!("{mode:?} scene"), &project, CAMERA_FRAME);
+        }
+
+        let mut takeover = camera_project(zoom.clone());
+        takeover.timeline.as_mut().unwrap().text_segments.push(
+            serde_json::from_value(serde_json::json!({
+                "start": 0.0, "end": 10.0, "layout": "splitLeft"
+            }))
+            .unwrap(),
+        );
+        assert_plain("text takeover", &takeover, CAMERA_FRAME);
+
+        let mut styled = camera_project(zoom.clone());
+        styled
+            .timeline
+            .as_mut()
+            .unwrap()
+            .style_segments
+            .push(StyleSegment {
+                start: 4.0,
+                end: 6.0,
+                overrides: StyleOverrides {
+                    camera: Some(cap_project::Camera {
+                        hide: true,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        assert_plain("style hides the camera", &styled, CAMERA_FRAME);
+        assert_ne!(
+            camera_target(&styled, CAMERA_FRAME, (0.5, 0.5), 2.0),
+            plain,
+            "outside the style the camera is back"
+        );
+
+        let manual = camera_project(vec![manual_segment(1.0, 9.0, 2.0, 0.5, 0.5)]);
+        assert_eq!(
+            camera_target(&manual, CAMERA_FRAME, (0.5, 0.5), 5.0),
+            XY::new(0.5, 0.5),
+            "manual zoom keeps its position"
+        );
+    }
+
+    #[test]
+    fn camera_clearance_follows_the_camera_layout() {
+        use cap_project::{CameraXPosition, CameraYPosition};
+
+        let plain = camera_target(
+            &camera_project(vec![auto_segment(1.0, 9.0, 2.0)]),
+            None,
+            (0.5, 0.5),
+            5.0,
+        );
+        let centre = on_screen(0.5, plain.x, 2.0);
+        let landed = |x: CameraXPosition, y: CameraYPosition| {
+            let mut project = camera_project(vec![auto_segment(1.0, 9.0, 2.0)]);
+            project.camera.position = cap_project::CameraPosition { x, y };
+            camera_target(&project, CAMERA_FRAME, (0.5, 0.5), 5.0)
+        };
+        let center = landed(CameraXPosition::Left, CameraYPosition::Bottom);
+        assert!(on_screen(0.5, center.x, 2.0) > centre + 0.05 && center.y == plain.y);
+        let center = landed(CameraXPosition::Right, CameraYPosition::Top);
+        assert!(on_screen(0.5, center.x, 2.0) < centre - 0.05 && center.y == plain.y);
+        let center = landed(CameraXPosition::Center, CameraYPosition::Bottom);
+        assert!(on_screen(0.5, center.y, 2.0) < centre - 0.05 && center.x == plain.x);
+        let center = landed(CameraXPosition::Center, CameraYPosition::Top);
+        assert!(on_screen(0.5, center.y, 2.0) > centre + 0.05 && center.x == plain.x);
+
+        let mut manual = camera_project(vec![auto_segment(1.0, 9.0, 2.0)]);
+        manual.camera.manual_position = Some(XY::new(0.1, 0.5));
+        let center = camera_target(&manual, CAMERA_FRAME, (0.5, 0.5), 5.0);
+        assert!(on_screen(0.5, center.x, 2.0) > centre + 0.05);
+    }
+
+    #[test]
+    fn camera_appearing_mid_zoom_retargets_smoothly() {
+        let mut project = camera_project(vec![auto_segment(1.0, 9.0, 2.0)]);
+        project.timeline.as_mut().unwrap().scene_segments =
+            vec![scene(4.0, 6.0, cap_project::SceneMode::HideCamera)];
+        let mut timeline = ZoomTransformTimeline::from_project_for_clip(
+            &project,
+            &resting_cursor(0.5, 0.5),
+            10.0,
+            CAMERA_SCREEN,
+            CAMERA_FRAME,
+            0,
+        );
+        timeline.precompute();
+        let shown = timeline.sample(3.5).bounds;
+        let hidden = timeline.sample(5.5).bounds;
+        assert!(
+            shown.top_left.x < hidden.top_left.x - 0.05,
+            "the view moves back to centre while the camera is hidden"
+        );
+
+        let mut plain = ZoomTransformTimeline::from_project_for_clip(
+            &project,
+            &resting_cursor(0.5, 0.5),
+            10.0,
+            CAMERA_SCREEN,
+            None,
+            0,
+        );
+        plain.precompute();
+        let (jump, slope) = max_step_discontinuities(&timeline);
+        let (plain_jump, plain_slope) = max_step_discontinuities(&plain);
+        assert!(
+            jump <= plain_jump * 1.25 && slope <= plain_slope * 1.25,
+            "largest step {jump} / {slope} vs {plain_jump} / {plain_slope} without a camera"
+        );
+    }
+
+    #[test]
+    fn camera_layout_edits_invalidate_zoom_samples() {
+        let project = camera_project(vec![auto_segment(1.0, 9.0, 2.0)]);
+        let mut moved = project.clone();
+        moved.camera.position.x = cap_project::CameraXPosition::Left;
+        assert!(!ZoomTransformTimeline::project_inputs_match(
+            &project,
+            &moved,
+            CAMERA_SCREEN,
+            CAMERA_FRAME
+        ));
+        assert!(ZoomTransformTimeline::project_inputs_match(
+            &project,
+            &moved,
+            CAMERA_SCREEN,
+            None
+        ));
+        let mut mirrored = project.clone();
+        mirrored.camera.mirror = true;
+        assert!(ZoomTransformTimeline::project_inputs_match(
+            &project,
+            &mirrored,
+            CAMERA_SCREEN,
+            CAMERA_FRAME
+        ));
+    }
+
+    #[test]
+    fn saved_projects_sample_identically_with_a_camera() {
+        let mut project = camera_project(vec![auto_segment(1.0, 9.0, 2.0)]);
+        project.screen_motion_version = 0;
+        let cursor = CursorEvents {
+            moves: vec![
+                move_event(0.0, 0.2, 0.8),
+                move_event(3000.0, 0.7, 0.4),
+                move_event(6000.0, 0.9, 0.9),
+            ],
+            clicks: vec![click_event(2000.0)],
+        };
+        let build = |camera| {
+            let mut timeline = ZoomTransformTimeline::from_project_for_clip(
+                &project,
+                &cursor,
+                10.0,
+                CAMERA_SCREEN,
+                camera,
+                0,
+            );
+            timeline.precompute();
+            samples_hash(&timeline)
+        };
+        assert_eq!(build(CAMERA_FRAME), build(None));
+    }
+
+    /// `default_speed_fixture_hashes` on the timeline before zoom speeds,
+    /// recorded on Linux x86_64: the spring and fixture use platform `libm`,
+    /// so exact sample bits differ between targets. Default output on every
+    /// OS is compared against the base build by export frame checksums.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    const FROZEN_DEFAULT_SPEED_HASHES: [u64; 6] = [
+        9_367_272_121_506_955_226,
+        10_106_120_239_486_868_466,
+        9_318_353_290_706_520_432,
+        10_238_940_875_634_686_796,
+        14_459_853_183_869_699_693,
+        12_916_809_725_753_332_077,
+    ];
+
     fn samples_hash(timeline: &ZoomTransformTimeline) -> u64 {
         timeline
             .samples
@@ -2973,6 +4547,7 @@ mod tests {
                         &cursor,
                         duration_secs,
                         screen_size,
+                        None,
                         0,
                     );
                     let build_elapsed = build_start.elapsed();
@@ -3028,6 +4603,7 @@ mod tests {
                         },
                         8.0 / timescale,
                         XY::new(1920, 1080),
+                        None,
                         0,
                     );
                     timeline.precompute();
@@ -3069,6 +4645,7 @@ mod tests {
             },
             8.0,
             XY::new(1920, 1080),
+            None,
             0,
         );
         timeline.precompute();
@@ -3202,6 +4779,7 @@ mod tests {
                         &cursor,
                         12.0,
                         XY::new(1920, 1080),
+                        None,
                         0,
                     )
                 };
@@ -3224,6 +4802,7 @@ mod tests {
                     end,
                     segment,
                     &CursorCropMaps::from_project(&project, XY::new(1920, 1080)),
+                    FollowRule::BoxMiddle,
                 ));
                 actual.precompute();
                 original.precompute();
@@ -3554,10 +5133,15 @@ mod tests {
             (f64::NEG_INFINITY, f64::INFINITY),
         ];
         for (start, end) in bounds {
-            for amount in [1.0, 2.0, 4.0] {
-                for crop in [None, crop] {
-                    let ordered = build_clusters(&cursor, true, start, end, amount, crop);
-                    let scanned = build_clusters(&cursor, false, start, end, amount, crop);
+            for (amount, crop, rule) in [1.0, 2.0, 4.0].into_iter().flat_map(|amount| {
+                [None, crop].into_iter().flat_map(move |crop| {
+                    [FollowRule::BoxMiddle, FollowRule::TimeWeighted]
+                        .map(|rule| (amount, crop, rule))
+                })
+            }) {
+                {
+                    let ordered = build_clusters(&cursor, true, start, end, amount, crop, rule);
+                    let scanned = build_clusters(&cursor, false, start, end, amount, crop, rule);
                     assert_eq!(
                         format!("{ordered:?}"),
                         format!("{scanned:?}"),
@@ -3620,6 +5204,1011 @@ mod tests {
                         linear_cluster_center_at_time(&centers.clusters, time),
                         "clusters {:?}, time {time}",
                         centers.clusters
+                    );
+                }
+            }
+        }
+    }
+
+    fn speed_segment(start: f64, end: f64, amount: f64, speed: f64) -> ZoomSegment {
+        ZoomSegment {
+            in_speed: speed,
+            out_speed: speed,
+            ..manual_segment(start, end, amount, 0.5, 0.5)
+        }
+    }
+
+    fn into_speed(segment: ZoomSegment, spring: ScreenMovementSpring) -> f32 {
+        segment_transitions(&[segment], spring, 0.0).0[0].into
+    }
+
+    #[test]
+    fn only_a_playable_fast_zoom_can_pace_earlier_zooms_even_after_a_trim() {
+        let spring = ScreenMovementSpring::NEW_PROJECT;
+        let mut segments = [
+            manual_segment(0.1, 1.2, 1.75, 0.45, 0.44),
+            manual_segment(1.3, 2.5, 1.4, 0.62, 0.51),
+            ZoomSegment {
+                in_speed: 2.0,
+                ..auto_segment(9.8, 9.8, 2.1)
+            },
+        ];
+        let removed = precomputed(&segments[..2], spring, 18.6);
+        assert_samples_identical(&removed, &precomputed(&segments, spring, 18.6));
+
+        segments[2].end = 11.0;
+        let trimmed = precomputed(&segments, spring, 3.2);
+        let full = precomputed(&segments, spring, 20.0);
+        let differs = |timeline: &ZoomTransformTimeline| {
+            first_difference(&trimmed, &timeline.samples[..trimmed.samples.len()])
+        };
+        assert_eq!(differs(&full), None);
+        assert!(differs(&removed).is_some());
+    }
+
+    #[test]
+    fn an_empty_fast_zoom_has_no_early_start() {
+        let timeline = precomputed(
+            &[speed_segment(9.8, 9.8, 2.1, 2.0)],
+            early(ScreenMovementSpring::NEW_PROJECT),
+            18.6,
+        );
+        assert_eq!(timeline.sample(9.79).display_amount(), 1.0);
+    }
+
+    #[test]
+    fn an_empty_slow_zoom_cannot_slow_a_touching_zoom_out() {
+        let segments = [
+            speed_segment(1.0, 3.0, 2.0, 2.0),
+            speed_segment(3.0, 3.0, 1.5, 0.5),
+        ];
+        let spring = ScreenMovementSpring::NEW_PROJECT;
+        for spring in [spring, early(spring)] {
+            assert_samples_identical(
+                &precomputed(&segments[..1], spring, 5.0),
+                &precomputed(&segments, spring, 5.0),
+            );
+        }
+    }
+
+    #[test]
+    fn empty_one_sided_cuts_do_not_break_a_join() {
+        let segments = [
+            speed_segment(1.0, 3.0, 2.0, 2.0),
+            ZoomSegment {
+                instant_in: true,
+                ..auto_segment(3.1, 3.1, 2.0)
+            },
+            manual_segment(3.2, 5.0, 1.5, 0.7, 0.6),
+        ];
+        let spring = ScreenMovementSpring::NEW_PROJECT;
+        let kept = [segments[0].clone(), segments[2].clone()];
+        for spring in [spring, early(spring)] {
+            assert_samples_identical(
+                &precomputed(&kept, spring, 6.0),
+                &precomputed(&segments, spring, 6.0),
+            );
+        }
+    }
+
+    /// Segments, cursor and springs covering auto (both follow rules), manual,
+    /// instant, back-to-back and early zooms.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn default_speed_fixture_hashes() -> Vec<u64> {
+        let mut instant = manual_segment(9.0, 10.5, 2.2, 0.8, 0.2);
+        instant.instant_animation = true;
+        let segments = vec![
+            auto_segment(0.5, 3.0, 2.0),
+            manual_segment(3.0, 4.2, 1.6, 0.3, 0.7),
+            auto_segment(6.0, 6.3, 2.5),
+            instant,
+            auto_segment(10.5, 14.0, 1.8),
+        ];
+        let cursor = benchmark_cursor(16.0);
+        let mut hashes = Vec::new();
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+            early(ScreenMovementSpring::NEW_PROJECT),
+        ] {
+            for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+                let timeline = timeline_with_rule(&segments, &cursor, spring, 16.0, rule);
+                hashes.push(samples_hash(&timeline));
+            }
+        }
+        hashes
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn default_speed_samples_match_the_motion_before_speeds_existed() {
+        // Captured from the timeline before zoom speeds existed; a default
+        // segment must still produce these samples bit for bit.
+        assert_eq!(default_speed_fixture_hashes(), FROZEN_DEFAULT_SPEED_HASHES);
+    }
+
+    #[test]
+    fn transition_speed_scales_zoom_in_and_out_time() {
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            let landing = spring_landing_secs(spring);
+            let time_to = |speed: f64, from: f64, toward_out: bool| {
+                let timeline = precomputed(&[speed_segment(1.0, 4.0, 2.0, speed)], spring, 7.0);
+                let first = timeline.samples.iter().enumerate().position(|(i, s)| {
+                    let t = i as f64 * STEP_MS / 1000.0;
+                    t >= from
+                        && if toward_out {
+                            s.amount <= 1.1
+                        } else {
+                            s.amount >= 1.9
+                        }
+                });
+                first.unwrap() as f64 * STEP_MS / 1000.0 - from
+            };
+            let step = STEP_MS / 1000.0;
+            for (speed, factor) in [(0.5, 2.0), (2.0, 0.5), (4.0, 0.25), (0.25, 4.0)] {
+                for out in [false, true] {
+                    let from = if out { 4.0 } else { 1.0 };
+                    let normal = time_to(1.0, from, out);
+                    let scaled = time_to(speed, from, out);
+                    assert!(
+                        (scaled - normal * factor).abs() <= 2.0 * step * factor.max(1.0),
+                        "speed {speed} out={out}: {scaled} vs normal {normal}"
+                    );
+                }
+            }
+            let normal = time_to(1.0, 1.0, false);
+            assert!(
+                (normal - landing).abs() <= 2.0 * step,
+                "landing {landing} vs {normal}"
+            );
+        }
+    }
+
+    #[test]
+    fn transition_speed_never_overshoots_or_drops_below_identity() {
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            for speed in [0.25, 0.5, 1.0, 2.0, 4.0] {
+                let timeline = precomputed(&[speed_segment(1.0, 4.0, 2.0, speed)], spring, 14.0);
+                let (_, peak) = rise(&timeline, 1.0, 2.0, 0.9);
+                assert!(peak <= 2.0 + 1e-3, "speed {speed}: peak {peak}");
+                assert!(timeline.samples.iter().all(|s| s.amount >= 1.0));
+                let last = timeline.samples.last().unwrap();
+                assert_eq!(last.amount, 1.0, "speed {speed} never settled");
+                assert_eq!(last.activity, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn out_of_range_speeds_clamp_and_non_finite_reads_normal() {
+        let spring = ScreenMovementSpring::NEW_PROJECT;
+        let samples = |speed: f64| {
+            samples_hash(&precomputed(
+                &[speed_segment(1.0, 4.0, 2.0, speed)],
+                spring,
+                6.0,
+            ))
+        };
+        assert_eq!(samples(f64::NAN), samples(1.0));
+        assert_eq!(samples(f64::INFINITY), samples(1.0));
+        assert_eq!(samples(100.0), samples(ZoomSegment::TRANSITION_SPEED_MAX));
+        assert_eq!(samples(0.0), samples(ZoomSegment::TRANSITION_SPEED_MIN));
+        assert_eq!(samples(-3.0), samples(ZoomSegment::TRANSITION_SPEED_MIN));
+    }
+
+    /// A slow segment long enough for its transition stays slow, a shorter
+    /// one runs just fast enough to land and never faster than normal, and a
+    /// fast one is left alone however short.
+    #[test]
+    fn slow_segments_too_short_for_their_transition_speed_up_to_land() {
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            let landing = spring_landing_secs(spring);
+            let slow = ZoomSegment::TRANSITION_SPEED_SLOW;
+            let long = speed_segment(1.0, 1.0 + landing / slow * 1.5, 2.0, slow);
+            assert_eq!(into_speed(long, spring), slow as f32);
+            let length = landing / slow * 0.6;
+            let short = speed_segment(1.0, 1.0 + length, 2.0, slow);
+            let speed = f64::from(into_speed(short.clone(), spring));
+            assert!(speed > slow && speed <= 1.0, "{speed}");
+            assert!((speed - landing / length).abs() < 1e-6);
+            let timeline = precomputed(&[short], spring, 4.0);
+            let at_end = amount_at(&timeline, 1.0 + length);
+            assert!(at_end >= 1.85, "short slow zoom reached {at_end}");
+            let (_, peak) = rise(&timeline, 1.0, 2.0, 0.5);
+            assert!(peak <= 2.0 + 1e-3, "peak {peak}");
+            let tiny = speed_segment(1.0, 1.0 + landing * 0.5, 2.0, slow);
+            assert_eq!(into_speed(tiny, spring), 1.0);
+            let fast = speed_segment(1.0, 1.05, 2.0, ZoomSegment::TRANSITION_SPEED_FAST);
+            assert_eq!(into_speed(fast, spring), 2.0);
+        }
+    }
+
+    #[test]
+    fn an_early_start_is_room_for_a_short_slow_zoom_to_land() {
+        let slow = ZoomSegment::TRANSITION_SPEED_SLOW;
+        let lead = ScreenMovementSpring::EARLY_START_SECS;
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            let landing = spring_landing_secs(spring);
+            let short = speed_segment(3.0, 3.2, 2.0, slow);
+            let into = |segments: &[ZoomSegment], lead_in_secs: f64| {
+                f64::from(
+                    segment_transitions(segments, spring, lead_in_secs)
+                        .0
+                        .last()
+                        .unwrap()
+                        .into,
+                )
+            };
+            assert_eq!(into(&[short.clone()], 0.0), 1.0);
+            assert_eq!(into(&[short.clone()], lead), slow);
+
+            let before = |end: f64| speed_segment(1.0, end, 2.0, 1.0);
+            assert_eq!(into(&[before(3.0), short.clone()], lead), 1.0);
+            let some_room = into(&[before(2.9), short.clone()], lead);
+            let expected = (landing / 0.3).min(1.0);
+            assert!(
+                (some_room - expected).abs() < 1e-6 && some_room > slow,
+                "{some_room} with 0.1 s free before, expected {expected}"
+            );
+
+            let mut released_cut = before(2.6);
+            released_cut.instant_animation = true;
+            let after_cut = into(&[released_cut.clone(), short.clone()], lead);
+            let expected = (landing / 0.5).min(1.0);
+            assert!(
+                (after_cut - expected).abs() < 1e-6,
+                "{after_cut} after a cut zoom's snap window, expected {expected}"
+            );
+            let timeline = precomputed(&[released_cut, short.clone()], early(spring), 6.0);
+            let at_end = amount_at(&timeline, 3.2);
+            assert!(at_end >= 1.85, "after a cut zoom it only reached {at_end}");
+
+            let timeline = precomputed(&[short], early(spring), 6.0);
+            let at_end = amount_at(&timeline, 3.2);
+            assert!(at_end >= 1.9, "short early slow zoom reached {at_end}");
+            let moving_at = timeline
+                .samples
+                .iter()
+                .position(|sample| sample.amount > 1.0)
+                .unwrap() as f64
+                * STEP_MS
+                / 1000.0;
+            assert!(
+                (moving_at - (3.0 - lead / slow)).abs() <= 2.0 * STEP_MS / 1000.0,
+                "started moving at {moving_at}"
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_speed_back_to_back_segments_stay_continuous_and_bounded() {
+        let spring = ScreenMovementSpring::NEW_PROJECT;
+        let normal = precomputed(
+            &[
+                speed_segment(1.0, 2.0, 2.0, 1.0),
+                speed_segment(2.0, 3.5, 3.0, 1.0),
+            ],
+            spring,
+            6.0,
+        );
+        let (normal_jump, normal_slope) = max_step_discontinuities(&normal);
+        for (first, second) in [(2.0, 0.5), (0.5, 2.0), (4.0, 0.25), (0.25, 4.0)] {
+            for (a, b) in [(2.0, 3.0), (3.0, 1.5)] {
+                let timeline = precomputed(
+                    &[
+                        speed_segment(1.0, 2.0, a, first),
+                        speed_segment(2.0, 3.5, b, second),
+                    ],
+                    spring,
+                    6.0,
+                );
+                let top = a.max(b) as f32;
+                for sample in &timeline.samples {
+                    assert!(sample.amount >= 1.0 && sample.amount <= top + 1e-3);
+                }
+                let (jump, slope) = max_step_discontinuities(&timeline);
+                assert!(
+                    jump <= normal_jump * 4.5 && slope <= normal_slope * 16.5,
+                    "speeds {first}/{second} amounts {a}/{b}: jump {jump} slope {slope} vs {normal_jump} {normal_slope}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_slower_segment_taking_over_mid_zoom_never_passes_its_amount() {
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            let peak = |hand_over: f64, first: f64, second: f64| {
+                precomputed(
+                    &[
+                        speed_segment(1.0, hand_over, 2.0, first),
+                        speed_segment(hand_over, 4.0, 2.0, second),
+                    ],
+                    spring,
+                    6.0,
+                )
+                .samples
+                .iter()
+                .map(|sample| sample.amount)
+                .fold(f32::MIN, f32::max)
+            };
+            for hand_over in [1.05, 1.1, 1.2] {
+                // The spring's own overshoot at one speed is the most a
+                // hand-over between speeds may show.
+                let single_speed = peak(hand_over, 1.0, 1.0);
+                for (first, second) in [(2.0, 0.5), (4.0, 0.25), (2.0, 1.0), (1.0, 0.5)] {
+                    let mixed = peak(hand_over, first, second);
+                    assert!(
+                        mixed <= single_speed + 1e-3,
+                        "speeds {first}/{second} handing over at {hand_over}: peak {mixed} vs {single_speed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_faster_segment_taking_over_mid_zoom_moves_on_without_a_kink() {
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            let timeline = precomputed(
+                &[
+                    speed_segment(1.0, 1.2, 2.0, 1.0),
+                    speed_segment(1.2, 4.0, 2.0, 2.0),
+                ],
+                spring,
+                6.0,
+            );
+            let hand_over = (1.2 * 1000.0 / STEP_MS) as usize;
+            let moved: Vec<f32> = (hand_over - 3..hand_over + 4)
+                .map(|step| timeline.samples[step + 1].amount - timeline.samples[step].amount)
+                .collect();
+            for pair in moved.windows(2) {
+                assert!(
+                    pair[1] <= pair[0] * 1.3,
+                    "the zoom lurched across the hand-over: {moved:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn early_zooms_land_as_the_segment_opens_at_every_speed() {
+        for spring in [
+            early(ScreenMovementSpring::default()),
+            early(ScreenMovementSpring::NEW_PROJECT),
+        ] {
+            let at_start = |speed: f64| {
+                amount_at(
+                    &precomputed(&[speed_segment(2.0, 5.0, 2.0, speed)], spring, 6.0),
+                    2.0,
+                )
+            };
+            let normal = at_start(1.0);
+            for speed in [0.5, 2.0] {
+                let scaled = at_start(speed);
+                assert!(
+                    (scaled - normal).abs() < 0.02,
+                    "speed {speed}: {scaled} as the segment opens vs {normal}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_zoom_out_caught_by_a_segment_at_another_speed_stays_bounded() {
+        let largest_step = |timeline: &ZoomTransformTimeline| {
+            timeline
+                .samples
+                .windows(2)
+                .map(|pair| (pair[1].amount - pair[0].amount).abs())
+                .fold(0.0f32, f32::max)
+        };
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            for (first, second) in [(2.0, 0.5), (0.5, 2.0)] {
+                for (a, b) in [(2.0, 1.5), (1.5, 2.0)] {
+                    let timeline = precomputed(
+                        &[
+                            speed_segment(1.0, 3.0, a, first),
+                            speed_segment(3.1, 6.0, b, second),
+                        ],
+                        spring,
+                        8.0,
+                    );
+                    let top = f64::max(a, b);
+                    for sample in &timeline.samples {
+                        assert!(
+                            sample.amount >= 1.0 && sample.amount <= top as f32 + 1e-3,
+                            "speeds {first}/{second} amounts {a}/{b}: {}",
+                            sample.amount
+                        );
+                    }
+                    // The furthest the faster spring moves in one step alone.
+                    let alone = largest_step(&precomputed(
+                        &[speed_segment(1.0, 3.0, top, f64::max(first, second))],
+                        spring,
+                        8.0,
+                    ));
+                    let step = largest_step(&timeline);
+                    assert!(
+                        step <= alone * 1.05,
+                        "speeds {first}/{second} amounts {a}/{b}: step {step} vs {alone}"
+                    );
+                }
+            }
+
+            let mut instant = speed_segment(3.1, 4.0, 1.5, 0.5);
+            instant.instant_animation = true;
+            let timeline = precomputed(
+                &[
+                    speed_segment(1.0, 3.0, 2.0, 2.0),
+                    instant,
+                    speed_segment(4.3, 6.0, 2.0, 1.0),
+                ],
+                spring,
+                8.0,
+            );
+            for sample in &timeline.samples {
+                assert!(
+                    sample.amount >= 1.0 && sample.amount <= 2.0 + 1e-3,
+                    "slow instant between eased zooms: {}",
+                    sample.amount
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_out_keeps_the_speed_of_the_segment_it_leaves() {
+        let spring = ScreenMovementSpring::NEW_PROJECT;
+        // A slow segment followed by a gap then a fast one: the zoom-out of the
+        // slow segment stays slow.
+        let mixed = precomputed(
+            &[
+                speed_segment(1.0, 3.0, 2.0, 0.5),
+                speed_segment(5.0, 6.0, 2.0, 2.0),
+            ],
+            spring,
+            8.0,
+        );
+        let slow_only = precomputed(&[speed_segment(1.0, 3.0, 2.0, 0.5)], spring, 8.0);
+        for secs in [3.1, 3.4, 4.0, 4.9] {
+            assert_eq!(amount_at(&mixed, secs), amount_at(&slow_only, secs));
+        }
+    }
+
+    #[test]
+    fn speed_changes_only_the_zoom_not_cursor_following() {
+        let cursor = benchmark_cursor(10.0);
+        let build = |speed: f64| {
+            let segment = ZoomSegment {
+                in_speed: speed,
+                out_speed: speed,
+                ..auto_segment(1.0, 8.0, 2.0)
+            };
+            timeline_with_rule(
+                &[segment],
+                &cursor,
+                ScreenMovementSpring::NEW_PROJECT,
+                10.0,
+                FollowRule::TimeWeighted,
+            )
+        };
+        let normal = build(1.0);
+        for speed in [0.5, 2.0] {
+            let timeline = build(speed);
+            // Once the zoom has landed the framing follows the cursor the same
+            // way at every speed.
+            for secs in [3.0, 5.0, 7.5] {
+                let index = (secs * 1000.0 / STEP_MS) as usize;
+                let (a, b) = (timeline.samples[index], normal.samples[index]);
+                assert!((a.amount - b.amount).abs() < 1e-3);
+                assert!(
+                    (a.center.x - b.center.x).abs() < 2e-3
+                        && (a.center.y - b.center.y).abs() < 2e-3,
+                    "speed {speed} at {secs}: {:?} vs {:?}",
+                    a.center,
+                    b.center
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn instant_segments_ignore_speed_and_zoom_speed_ignores_glide() {
+        let cursor = CursorEvents::default();
+        let mut instant = manual_segment(1.0, 2.0, 2.5, 0.5, 0.5);
+        instant.instant_animation = true;
+        let mut base = timeline_for(&[instant.clone()], &cursor, 4.0);
+        base.precompute();
+        for speed in [0.5, 2.0] {
+            let segment = ZoomSegment {
+                in_speed: speed,
+                out_speed: speed,
+                ..instant.clone()
+            };
+            let mut timeline = timeline_for(&[segment], &cursor, 4.0);
+            timeline.precompute();
+            assert_samples_identical(&base, &timeline);
+        }
+
+        let spring = ScreenMovementSpring::default();
+        let normal = precomputed(&[speed_segment(1.0, 3.0, 2.0, 1.0)], spring, 5.0);
+        let glide = ZoomSegment {
+            glide_speed: 3.0,
+            glide_direction: GlideDirection::Left,
+            ..speed_segment(1.0, 3.0, 2.0, 1.0)
+        };
+        assert_samples_identical(&normal, &precomputed(&[glide], spring, 5.0));
+    }
+
+    #[test]
+    fn speeds_follow_timeline_time_across_clip_cuts() {
+        // A slow zoom spanning a cut between two clips moves exactly as it does
+        // on a single clip: transitions run in timeline time.
+        let segments = vec![speed_segment(1.0, 6.0, 2.0, 0.5)];
+        let single = project_with_crop_styles(segments.clone(), Vec::new());
+        let mut cut = single.clone();
+        cut.timeline.as_mut().unwrap().segments = [0.0, 10.0]
+            .into_iter()
+            .map(|start| TimelineSegment {
+                start,
+                end: start + 4.0,
+                timescale: 1.0,
+                ..Default::default()
+            })
+            .collect();
+        let build = |project: &ProjectConfiguration| {
+            let mut timeline = ZoomTransformTimeline::from_project_for_clip(
+                project,
+                &CursorEvents::default(),
+                8.0,
+                XY::new(1920, 1080),
+                None,
+                0,
+            );
+            timeline.precompute();
+            timeline
+        };
+        assert_samples_identical(&build(&single), &build(&cut));
+    }
+
+    struct TargetsBeforeZoomSpeeds {
+        amount: f32,
+        center: XY<f32>,
+        activity: f32,
+        segment_active: bool,
+        snap: bool,
+    }
+
+    /// The target rule of the timeline before zoom speeds existed, written
+    /// out again from that code. Never edit it to follow a change to the
+    /// shipping rule: it is what the shipping rule is held to.
+    fn targets_before_zoom_speeds(
+        timeline: &ZoomTransformTimeline,
+        timeline_secs: f64,
+        held_center: XY<f32>,
+        lead_in_secs: f64,
+    ) -> TargetsBeforeZoomSpeeds {
+        let snap = timeline.zoom_segments.iter().any(|segment| {
+            segment.instant_animation
+                && timeline_secs >= segment.start - INSTANT_SNAP_WINDOW_SECS
+                && timeline_secs <= segment.end + INSTANT_SNAP_WINDOW_SECS
+        });
+        let active = match timeline.follow {
+            FollowRule::BoxMiddle => timeline.segment_index.active_at(timeline_secs),
+            FollowRule::TimeWeighted => timeline.segment_index.active_from(timeline_secs),
+        };
+        let active = active.or_else(|| {
+            (lead_in_secs > 0.0 && !snap)
+                .then(|| {
+                    timeline
+                        .segment_index
+                        .starting_within(timeline_secs, lead_in_secs)
+                })
+                .flatten()
+                .filter(|&index| !timeline.zoom_segments[index].instant_animation)
+        });
+
+        match active {
+            Some(index) => {
+                let segment = &timeline.zoom_segments[index];
+                let timeline_secs = timeline_secs.max(segment.start);
+                let amount = if segment.amount.is_finite() {
+                    segment.amount.max(1.0)
+                } else {
+                    1.0
+                };
+                let center = match segment.mode {
+                    ZoomMode::Manual { x, y } => {
+                        (f64::from(x).clamp(0.0, 1.0), f64::from(y).clamp(0.0, 1.0))
+                    }
+                    ZoomMode::Auto => {
+                        let recording_ms = map_timeline_to_recording_secs(
+                            time_map_at(
+                                &timeline.time_map,
+                                timeline_secs,
+                                timeline.time_map_ordered,
+                            ),
+                            timeline_secs,
+                            timeline.recording_clip,
+                            timeline.prefer_outgoing,
+                        ) * 1000.0;
+                        let focus = timeline.clusters[index]
+                            .as_ref()
+                            .and_then(|clusters| clusters.center_at(timeline_secs, recording_ms))
+                            .unwrap_or(FALLBACK_FOCUS);
+                        let focus = (focus.0.clamp(0.0, 1.0), focus.1.clamp(0.0, 1.0));
+                        let center =
+                            SegmentBounds::calculate_follow_center(focus, segment.edge_snap_ratio);
+                        match &timeline.camera_clearance {
+                            Some(clearance) if amount > 1.0 => {
+                                clearance.clear_center(timeline_secs, focus, center, amount)
+                            }
+                            _ => center,
+                        }
+                    }
+                };
+                TargetsBeforeZoomSpeeds {
+                    amount: amount as f32,
+                    center: XY::new(center.0 as f32, center.1 as f32),
+                    activity: 1.0,
+                    segment_active: true,
+                    snap,
+                }
+            }
+            None => TargetsBeforeZoomSpeeds {
+                amount: 1.0,
+                center: held_center,
+                activity: 0.0,
+                segment_active: false,
+                snap,
+            },
+        }
+    }
+
+    /// Every step of the timeline before zoom speeds existed, from the same
+    /// inputs as `timeline` and with springs of its own. Like the rule above,
+    /// never edited to follow the shipping code.
+    fn samples_before_zoom_speeds(
+        timeline: &ZoomTransformTimeline,
+        spring: ScreenMovementSpring,
+    ) -> Vec<TimelineSample> {
+        let spring_config = SpringMassDamperSimulationConfig {
+            tension: spring.stiffness,
+            mass: spring.mass,
+            friction: spring.damping,
+        };
+        let initial = targets_before_zoom_speeds(timeline, 0.0, XY::new(0.5, 0.5), 0.0);
+        let mut center_sim = SpringMassDamperSimulation::new(spring_config);
+        center_sim.set_position(initial.center);
+        center_sim.set_velocity(XY::new(0.0, 0.0));
+        center_sim.set_target_position(initial.center);
+        let mut aux_sim = SpringMassDamperSimulation::new(spring_config);
+        aux_sim.set_position(XY::new(initial.amount, initial.activity));
+        aux_sim.set_velocity(XY::new(0.0, 0.0));
+        aux_sim.set_target_position(XY::new(initial.amount, initial.activity));
+
+        let mut samples = vec![TimelineSample {
+            amount: initial.amount.max(1.0),
+            center: XY::new(
+                initial.center.x.clamp(0.0, 1.0),
+                initial.center.y.clamp(0.0, 1.0),
+            ),
+            activity: initial.activity.clamp(0.0, 1.0),
+            snapped: false,
+        }];
+        let mut held_center = initial.center;
+        while samples.len() < timeline.total_samples {
+            let step_secs = samples.len() as f64 * STEP_MS / 1000.0;
+            let targets =
+                targets_before_zoom_speeds(timeline, step_secs, held_center, timeline.lead_in_secs);
+            if targets.segment_active {
+                held_center = targets.center;
+            }
+            center_sim.set_target_position(targets.center);
+            aux_sim.set_target_position(XY::new(targets.amount, targets.activity));
+            if targets.snap {
+                center_sim.set_position(targets.center);
+                center_sim.set_velocity(XY::new(0.0, 0.0));
+                aux_sim.set_position(XY::new(targets.amount, targets.activity));
+                aux_sim.set_velocity(XY::new(0.0, 0.0));
+            } else {
+                if aux_sim.position.x <= CENTER_PREAIM_MAX_AMOUNT {
+                    center_sim.set_position(targets.center);
+                    center_sim.set_velocity(XY::new(0.0, 0.0));
+                }
+                center_sim.run(STEP_MS as f32);
+                aux_sim.run(STEP_MS as f32);
+            }
+            if aux_sim.position.x < 1.0 {
+                aux_sim.position.x = 1.0;
+                aux_sim.velocity.x = 0.0;
+            }
+            samples.push(TimelineSample {
+                amount: aux_sim.position.x,
+                center: XY::new(
+                    center_sim.position.x.clamp(0.0, 1.0),
+                    center_sim.position.y.clamp(0.0, 1.0),
+                ),
+                activity: aux_sim.position.y.clamp(0.0, 1.0),
+                snapped: targets.snap,
+            });
+        }
+        samples
+    }
+
+    fn sample_bits(sample: &TimelineSample) -> [u32; 5] {
+        [
+            sample.amount.to_bits(),
+            sample.center.x.to_bits(),
+            sample.center.y.to_bits(),
+            sample.activity.to_bits(),
+            u32::from(sample.snapped),
+        ]
+    }
+
+    fn first_difference(
+        timeline: &ZoomTransformTimeline,
+        expected: &[TimelineSample],
+    ) -> Option<usize> {
+        if timeline.samples.len() != expected.len() {
+            return Some(timeline.samples.len().min(expected.len()));
+        }
+        timeline
+            .samples
+            .iter()
+            .zip(expected)
+            .position(|(got, want)| sample_bits(got) != sample_bits(want))
+    }
+
+    /// The frozen hashes above only build on Linux x86_64, because exact
+    /// sample bits follow each platform's `libm`. This holds every OS to the
+    /// same thing a different way: the shipping timeline against the old
+    /// arithmetic run in the same process, bit for bit, for projects whose
+    /// zooms have default speeds, released instant zooms among them.
+    #[test]
+    fn default_speed_samples_are_the_arithmetic_from_before_zoom_speeds() {
+        let cursor = benchmark_cursor(16.0);
+        let mut compared = 0;
+        for with_instant in [false, true] {
+            let mut fourth = manual_segment(9.0, 10.5, 2.2, 0.8, 0.2);
+            fourth.instant_animation = with_instant;
+            let mut sixth = auto_segment(14.3, 15.2, 3.0);
+            sixth.instant_animation = with_instant;
+            let segments = vec![
+                auto_segment(0.5, 3.0, 2.0),
+                manual_segment(3.0, 4.2, 1.6, 0.3, 0.7),
+                auto_segment(6.0, 6.3, 2.5),
+                fourth,
+                auto_segment(10.5, 14.0, 1.8),
+                sixth,
+            ];
+            for spring in [
+                ScreenMovementSpring::default(),
+                ScreenMovementSpring::NEW_PROJECT,
+                early(ScreenMovementSpring::default()),
+                early(ScreenMovementSpring::NEW_PROJECT),
+            ] {
+                for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+                    let timeline = timeline_with_rule(&segments, &cursor, spring, 16.0, rule);
+                    let expected = samples_before_zoom_speeds(&timeline, spring);
+                    assert_eq!(
+                        first_difference(&timeline, &expected),
+                        None,
+                        "instant {with_instant} {rule:?} early {}",
+                        spring.start_zooms_early
+                    );
+                    compared += expected.len();
+                }
+            }
+        }
+        assert!(compared >= 16 * 2_000, "only {compared} steps compared");
+
+        let mut project = camera_project(vec![
+            auto_segment(1.0, 4.0, 2.0),
+            manual_segment(5.0, 7.0, 1.8, 0.9, 0.1),
+        ]);
+        project.screen_movement_spring = early(ScreenMovementSpring::NEW_PROJECT);
+        let mut timeline = ZoomTransformTimeline::from_project_for_clip(
+            &project,
+            &resting_cursor(0.5, 0.5),
+            9.0,
+            CAMERA_SCREEN,
+            CAMERA_FRAME,
+            0,
+        );
+        timeline.precompute();
+        assert!(timeline.camera_clearance.is_some());
+        let expected = samples_before_zoom_speeds(&timeline, project.screen_movement_spring);
+        assert_eq!(
+            first_difference(&timeline, &expected),
+            None,
+            "with a camera"
+        );
+    }
+
+    /// The comparison above is only worth something while it can tell the
+    /// two apart: each speed and each one-sided cut moves the samples away
+    /// from the old arithmetic, and each default-valued spelling does not.
+    #[test]
+    fn only_a_speed_or_a_one_sided_cut_leaves_the_old_arithmetic() {
+        let spring = early(ScreenMovementSpring::NEW_PROJECT);
+        let differs = |change: &dyn Fn(&mut ZoomSegment)| {
+            let mut second = manual_segment(3.5, 5.0, 1.6, 0.3, 0.7);
+            change(&mut second);
+            let timeline = precomputed(
+                &[manual_segment(1.0, 3.0, 2.0, 0.7, 0.4), second],
+                spring,
+                8.0,
+            );
+            first_difference(&timeline, &samples_before_zoom_speeds(&timeline, spring)).is_some()
+        };
+        assert!(!differs(&|_| {}));
+        assert!(!differs(&|segment| {
+            segment.in_speed = 1.0;
+            segment.out_speed = 1.0;
+        }));
+        assert!(!differs(&|segment| segment.in_speed = f64::NAN));
+        assert!(!differs(&|segment| segment.out_speed = f64::INFINITY));
+        assert!(!differs(&|segment| segment.instant_animation = true));
+        assert!(!differs(&|segment| {
+            segment.instant_animation = true;
+            segment.in_speed = 0.5;
+            segment.out_speed = 2.0;
+        }));
+        assert!(!differs(&|segment| segment.in_speed = 1.00005));
+        assert!(!differs(&|segment| segment.out_speed = 0.99995));
+        assert!(differs(&|segment| segment.in_speed = 1.001));
+        assert!(differs(&|segment| segment.in_speed = 0.5));
+        assert!(differs(&|segment| segment.in_speed = 2.0));
+        assert!(differs(&|segment| segment.out_speed = 0.5));
+        assert!(differs(&|segment| segment.out_speed = 2.0));
+        assert!(differs(&|segment| segment.instant_in = true));
+        assert!(differs(&|segment| segment.instant_out = true));
+    }
+
+    /// A zoom that cuts on both sides plays as released versions play
+    /// `instant_animation`, however the two sides were spelled.
+    #[test]
+    fn a_cut_on_both_sides_is_the_released_instant_zoom() {
+        let cursor = benchmark_cursor(8.0);
+        let build = |change: &dyn Fn(&mut ZoomSegment)| {
+            let mut second = auto_segment(3.5, 5.0, 1.6);
+            change(&mut second);
+            timeline_with_rule(
+                &[manual_segment(1.0, 3.0, 2.0, 0.7, 0.4), second],
+                &cursor,
+                early(ScreenMovementSpring::NEW_PROJECT),
+                8.0,
+                FollowRule::TimeWeighted,
+            )
+        };
+        let released = build(&|segment| segment.instant_animation = true);
+        assert_samples_identical(
+            &released,
+            &build(&|segment| {
+                segment.instant_in = true;
+                segment.instant_out = true;
+            }),
+        );
+        assert_samples_identical(
+            &released,
+            &build(&|segment| {
+                segment.set_cut(ZoomSide::In, true);
+                segment.set_cut(ZoomSide::Out, true);
+            }),
+        );
+    }
+
+    /// The blend `sample` has always made between the two neighbouring steps,
+    /// written out again so a change to it shows.
+    fn blend_of_neighbouring_steps(
+        timeline: &ZoomTransformTimeline,
+        timeline_secs: f32,
+    ) -> InterpolatedZoom {
+        let last = timeline.samples.len() - 1;
+        let pos = (f64::from(timeline_secs).max(0.0)) * 1000.0 / STEP_MS;
+        let idx = (pos as usize).min(last);
+        let next = (idx + 1).min(last);
+        let frac = (pos - idx as f64).clamp(0.0, 1.0) as f32;
+        let a = timeline.samples[idx];
+        let b = timeline.samples[next];
+        let amount = a.amount + (b.amount - a.amount) * frac;
+        let center_x = a.center.x + (b.center.x - a.center.x) * frac;
+        let center_y = a.center.y + (b.center.y - a.center.y) * frac;
+        let activity = a.activity + (b.activity - a.activity) * frac;
+        InterpolatedZoom {
+            t: f64::from(activity).clamp(0.0, 1.0),
+            bounds: SegmentBounds::from_amount_center(
+                f64::from(amount),
+                XY::new(f64::from(center_x), f64::from(center_y)),
+            ),
+        }
+    }
+
+    fn zoom_bits(zoom: &InterpolatedZoom) -> [u64; 5] {
+        [
+            zoom.t.to_bits(),
+            zoom.bounds.top_left.x.to_bits(),
+            zoom.bounds.top_left.y.to_bits(),
+            zoom.bounds.bottom_right.x.to_bits(),
+            zoom.bounds.bottom_right.y.to_bits(),
+        ]
+    }
+
+    /// Frame times at every common export and playback rate, plus a fine
+    /// sweep that lands between every pair of steps.
+    fn frame_times(duration: f64) -> Vec<f32> {
+        let mut times = Vec::new();
+        for fps in [24.0, 25.0, 30.0, 50.0, 59.94, 60.0, 120.0, 1000.0] {
+            let mut frame = 0.0;
+            while frame / fps <= duration {
+                times.push((frame / fps) as f32);
+                frame += 1.0;
+            }
+        }
+        times
+    }
+
+    #[test]
+    fn every_frame_is_the_blend_of_its_two_neighbouring_steps() {
+        let cursor = benchmark_cursor(16.0);
+        for instant in [false, true] {
+            let mut fourth = manual_segment(9.005, 10.503, 2.2, 0.8, 0.2);
+            fourth.instant_animation = instant;
+            let segments = vec![
+                auto_segment(0.5, 3.0, 2.0),
+                manual_segment(3.0, 4.2, 1.6, 0.3, 0.7),
+                auto_segment(6.0, 6.3, 2.5),
+                fourth,
+                speed_segment(10.503, 12.0, 1.8, 0.5),
+                speed_segment(13.0, 14.0, 2.0, 2.0),
+            ];
+            for spring in [
+                ScreenMovementSpring::default(),
+                early(ScreenMovementSpring::NEW_PROJECT),
+            ] {
+                for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+                    let timeline = timeline_with_rule(&segments, &cursor, spring, 16.0, rule);
+                    let last = timeline.samples.len() - 1;
+                    let mut inside_instant_cuts = 0;
+                    for t in frame_times(16.0) {
+                        assert_eq!(
+                            zoom_bits(&timeline.sample(t)),
+                            zoom_bits(&blend_of_neighbouring_steps(&timeline, t)),
+                            "instant {instant} {rule:?} at {t}"
+                        );
+                        let pos = f64::from(t).max(0.0) * 1000.0 / STEP_MS;
+                        let idx = (pos as usize).min(last);
+                        let (a, b) = (timeline.samples[idx], timeline.samples[(idx + 1).min(last)]);
+                        if pos > idx as f64 && a.snapped && b.snapped && a.amount != b.amount {
+                            inside_instant_cuts += 1;
+                        }
+                    }
+                    assert!(
+                        !instant || inside_instant_cuts > 0,
+                        "{rule:?}: no frame falls between the two steps around an instant cut"
                     );
                 }
             }

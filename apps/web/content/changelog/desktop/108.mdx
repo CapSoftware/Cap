@@ -1,0 +1,28 @@
+---
+title: Fixes & Optimisations for Cap 0.7.0
+app: Cap Desktop
+publishedAt: "2026-12-13"
+version: 0.7.1
+image:
+---
+
+Cap 0.7.1 fixes a crash that prevented 0.7.0 from opening on Apple silicon Macs running macOS 15 or earlier. If you can't open Cap to update, [download it from cap.so](https://cap.so/download) and replace the copy in your Applications folder.
+
+## Recording
+
+- **Audio sync** - Fixed a bug that could put audio out of sync with video at the start of a recording. On macOS, a change in sample rate could also make audio jump ahead.
+- **Switching microphones** - Switching to a mic that uses a different audio format could cause distortion. Cap now skips any audio it can't convert.
+- **Camera and screen capture on Mac** - Fixed a crash with some camera formats. Recordings with an odd width or height now keep the right colours along the edges.
+- **System clock** - Cap no longer crashes if your computer sets its clock back during a recording.
+
+## Cap Notes
+
+- **Long transcripts** - Cap loaded a 1,500-line meeting transcript about 3x faster in our test on an Apple silicon Mac.
+- **Speaker labels** - Cap uses less CPU to work out who spoke when. We also fixed a crash during speaker detection.
+- **Editing notes** - Selecting text in long paragraphs and exporting plain text are faster.
+- **Screen readers on Mac** - Fixed a timing issue with meeting audio when you turn a screen reader on or off during a call.
+
+## Screenshots
+
+- **Redact** - Pixelating text is faster, especially when you select a large area.
+- **PNG export** - Saving a screenshot as a PNG is faster and produces the same image.

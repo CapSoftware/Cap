@@ -188,7 +188,9 @@ export class UsersOnboarding extends Effect.Service<UsersOnboarding>()(
 								]);
 								const fileExtension = allowedExt.get(contentType);
 								if (!fileExtension)
-									throw new Error("Unsupported icon content type");
+									return yield* Effect.fail(
+										new Error("Unsupported icon content type"),
+									);
 
 								yield* imageUploads.applyUpdate({
 									payload: Option.some({
@@ -280,7 +282,8 @@ export class UsersOnboarding extends Effect.Service<UsersOnboarding>()(
 					);
 
 					const shouldUsePlaceholder = !user.onboardingSteps?.welcome;
-					const userName = shouldUsePlaceholder ? "Your name" : user.name;
+					// The dashboard requires a name, so only fill one in when none is stored.
+					const userName = user.name?.trim() ? user.name : "Your name";
 					const orgName = shouldUsePlaceholder
 						? "Your Organization"
 						: `${user.name}'s organization`;
