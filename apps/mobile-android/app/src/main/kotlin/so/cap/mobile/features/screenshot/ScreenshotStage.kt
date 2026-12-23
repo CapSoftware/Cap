@@ -1,5 +1,7 @@
 package so.cap.mobile.features.screenshot
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -50,6 +52,7 @@ import so.cap.kit.AnnotationPoint
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
 import so.cap.kit.ScreenshotProject
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.features.studio.exportTextMeasurer
 
@@ -108,6 +111,15 @@ fun ScreenshotStage(
         }
     }
 
+    val presence =
+        animateFloatAsState(
+            if (model.leaving) LEAVING_ALPHA else 1f,
+            CapMotion.fade(),
+            label = "leaving",
+        )
+    val parting = remember(model.departed) { Animatable(presence.value) }
+    LaunchedEffect(parting) { parting.animateTo(0f, CapMotion.fade()) }
+
     val margin = with(density) { (if (cropping) CROP_MARGIN else MARGIN).toPx() }
     val typing = model.editingText != null
     LaunchedEffect(content, size, margin, typing) {
@@ -160,7 +172,16 @@ fun ScreenshotStage(
                 canvas.restore()
             }
         }
-        Canvas(Modifier.fillMaxSize()) { drawHeld(model.editingText) }
+        Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = presence.value }) {
+            drawHeld(model.editingText)
+        }
+        model.departed?.let { gone ->
+            Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = parting.value }) {
+                if (parting.value == 0f) return@Canvas
+                val scene = ScreenshotScene(gone.project, images, null, text)
+                drawShot(viewport, scene) { with(scene) { drawLive(gone.id, null) } }
+            }
+        }
         Canvas(
             Modifier.fillMaxSize().graphicsLayer {
                 compositingStrategy = CompositingStrategy.Offscreen
@@ -379,3 +400,5 @@ private const val FAST = 700f
 private const val HURRIED = 260f
 private const val CALM = 60f
 private const val RESTING_MILLIS = 130L
+
+private const val LEAVING_ALPHA = 0.35f

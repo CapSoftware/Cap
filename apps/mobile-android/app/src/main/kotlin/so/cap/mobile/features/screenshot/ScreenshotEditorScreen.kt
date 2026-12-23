@@ -2,6 +2,7 @@ package so.cap.mobile.features.screenshot
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -303,7 +304,10 @@ private fun Dock(model: ScreenshotEditorModel, images: ScreenshotImages) {
         Arrangement.spacedBy(2.dp),
         Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.widthIn(max = 640.dp)) {
+        Box(
+            Modifier.widthIn(max = 640.dp)
+                .animateContentSize(CapMotion.smooth(), Alignment.BottomCenter)
+        ) {
             when (model.tool) {
                 Tool.CROP -> CropPanel(model)
                 Tool.FRAME -> FramePanel(model, images)

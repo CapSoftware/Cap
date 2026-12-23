@@ -153,6 +153,12 @@ class ScreenshotEditorModel(
     val busy: Boolean
         get() = gesture != null
 
+    /** A mark as it stood when it was deleted, for the screen to fade out. */
+    class Departed(val project: ScreenshotProject, val id: String)
+
+    var departed: Departed? by mutableStateOf(null)
+        private set
+
     // These are derived so that a moving finger wakes only what it changes.
     val leaving: Boolean by derivedStateOf {
         val held = gesture as? Gesture.Moving
@@ -803,6 +809,7 @@ class ScreenshotEditorModel(
 
     fun delete(id: String) {
         val mark = project.annotations.firstOrNull { it.id == id } ?: return
+        departed = Departed(project, id)
         if (selected == id) selected = null
         editingText = editingText?.takeUnless { it == id }
         draft = null
