@@ -84,7 +84,7 @@ private fun ClipAccess(view: TimelineView, span: ClipSpan) {
     val split = stringResource(R.string.timeline_split_here)
     val earlier = stringResource(R.string.timeline_move_earlier)
     val later = stringResource(R.string.timeline_move_later)
-    val delete = stringResource(R.string.studio_delete_clip)
+    val delete = stringResource(R.string.studio_delete)
     val top = { view.ruler }
     val height = { view.filmHeight }
     Box(

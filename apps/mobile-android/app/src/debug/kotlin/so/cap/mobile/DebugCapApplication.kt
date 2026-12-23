@@ -3,6 +3,7 @@ package so.cap.mobile
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import androidx.core.content.edit
 import java.io.File
 import java.io.IOException
 import so.cap.kit.CapEnvironment
@@ -30,6 +31,7 @@ class DebugCapApplication :
 
     override fun onCreate() {
         super.onCreate()
+        remembered.getString(LaunchArguments.API_BASE_URL, null)?.let(::pointAt)
         registerActivityLifecycleCallbacks(this)
     }
 
@@ -40,6 +42,7 @@ class DebugCapApplication :
         onFailure: (SegmentWriterException) -> Unit,
         videoEndOfInput: VideoEndOfInput,
         onSegment: (Segment) -> Unit,
+        onStart: (Long) -> Unit,
     ): SegmentWriter =
         StudioWriterFactory.Default.writer(
             track,
@@ -58,14 +61,28 @@ class DebugCapApplication :
                     videoEndOfInput
                 },
             onSegment = onSegment,
+            onStart = onStart,
         )
+
+    private val remembered by lazy { getSharedPreferences("debug-launch", MODE_PRIVATE) }
+
+    private fun pointAt(url: String) {
+        CapEnvironment.parse(url, allowInsecureLocalhost = true)?.let(::pointAt)
+    }
 
     override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
         if (activity !is MainActivity && activity !is PatternRecorderActivity) return
         val intent = activity.intent
         intent
             .getStringExtra(LaunchArguments.API_BASE_URL)
-            ?.let { CapEnvironment.parse(it, allowInsecureLocalhost = true) }
+            ?.also { url ->
+                // Tiles, widgets and shortcuts can start the process without launch arguments.
+                if (intent.hasExtra(LaunchArguments.REMEMBER)) {
+                    remembered.edit(commit = true) {
+                        putString(LaunchArguments.API_BASE_URL, url)
+                    }
+                }
+            }
             ?.let(::pointAt)
         if (savedInstanceState != null) return
         val session =

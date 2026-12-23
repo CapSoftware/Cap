@@ -27,6 +27,7 @@ private enum class Intent {
  */
 internal suspend fun PointerInputScope.timelineGestures(view: TimelineView) {
     var tappedAt = 0L
+    var cut: Double? = null
     var tapped = Offset.Zero
     awaitEachGesture {
         val down = awaitFirstDown()
@@ -63,11 +64,12 @@ internal suspend fun PointerInputScope.timelineGestures(view: TimelineView) {
                         (down.position - tapped).getDistance() < viewConfiguration.touchSlop * 3
                     when {
                         stopped -> tappedAt = 0
-                        soon && near && hit is Hit.Clip -> {
-                            view.split(down.position.x)
+                        soon && near && cut != null -> {
+                            cut?.let(view::split)
                             tappedAt = 0
                         }
                         else -> {
+                            cut = if (hit is Hit.Clip) view.cutAt(down.position.x) else null
                             view.tap(hit, down.position.x)
                             tappedAt = down.uptimeMillis
                             tapped = down.position

@@ -48,19 +48,27 @@ internal fun Context.startScreenAudio(
     writer: SegmentWriter,
     microphone: Boolean,
     granted: Boolean,
+    feed: LiveRecordingFeed,
 ): ScreenAudio? =
     ScreenAudio.start(
-        microphone,
-        granted,
-        open = { control ->
-            val sink: (ByteArray, Long) -> Unit = { pcm, timeUs ->
-                control.process(pcm)
-                writer.appendAudio(pcm, timeUs)
+            microphone,
+            granted,
+            open = { control ->
+                val sink: (ByteArray, Long) -> Unit = { pcm, timeUs ->
+                    control.process(pcm)
+                    if (control.microphoneSource) feed.heard(pcm)
+                    writer.appendAudio(pcm, timeUs)
+                }
+                val input =
+                    if (control.microphoneSource) MicrophoneCapture(sink, feed::signalled)
+                    else ScreenCapture.appAudio(projection, sink)
+                if (input.start()) input::stop else null
+            },
+            warn = { Toast.makeText(this, it, Toast.LENGTH_LONG).show() },
+        )
+        .also { audio ->
+            when {
+                audio?.microphone != null -> feed.microphone(on = true)
+                microphone -> feed.live.microphone = MicrophoneStatus.UNAVAILABLE
             }
-            val input =
-                if (control.microphoneSource) MicrophoneCapture(sink)
-                else ScreenCapture.appAudio(projection, sink)
-            if (input.start()) input::stop else null
-        },
-        warn = { Toast.makeText(this, it, Toast.LENGTH_LONG).show() },
-    )
+        }

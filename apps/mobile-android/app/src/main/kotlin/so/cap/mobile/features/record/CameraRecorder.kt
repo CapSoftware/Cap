@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
@@ -16,6 +18,16 @@ import so.cap.media.SegmentTrack
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
 import so.cap.media.VideoFormat
+import so.cap.mobile.services.LiveRecordingFeed
+import so.cap.mobile.services.LiveRecordings
+import so.cap.mobile.services.MicrophoneStatus
+import so.cap.mobile.services.RecordingBlocker
+import so.cap.mobile.services.RecordingKind
+import so.cap.mobile.services.RecordingReadiness
+import so.cap.mobile.services.RecordingStage
+import so.cap.mobile.services.ScreenRecordingStop
+import so.cap.mobile.services.ScreenRecordingStops
+import so.cap.mobile.services.end
 
 class CameraRecorder(
     private val context: Context,
@@ -33,6 +45,9 @@ class CameraRecorder(
     private var paused = false
     private var pending = 0
     private var released = false
+    private val scope = MainScope()
+    private var feed: LiveRecordingFeed? = null
+    private var failure: SegmentWriterException.Reason? = null
 
     fun execute(command: RecorderCommand) {
         when (command) {
@@ -103,6 +118,20 @@ class CameraRecorder(
 
     private fun start(job: RecordingJob, microphoneEnabled: Boolean) {
         val renderer = renderer ?: return model.recordingCouldNotStart(UNAVAILABLE)
+        val live = LiveRecordings.begin(RecordingKind.CAMERA)
+        val feed =
+            LiveRecordingFeed(
+                live,
+                recordings.directory(job.id),
+                RecordingReadiness.forecast(RecordingKind.CAMERA),
+                scope,
+                onNoSpace = model::stop,
+            )
+        failure = null
+        RecordingReadiness.obstacle(context, RecordingKind.CAMERA)?.let {
+            LiveRecordings.refuse(live, it)
+            return model.recordingCouldNotStart(context.getString(it.message))
+        }
         val writer =
             try {
                 SegmentWriter(
@@ -115,6 +144,7 @@ class CameraRecorder(
                     ),
                     audio = job.hasAudio,
                     onSegment = { segment ->
+                        feed.recorded(segment)
                         recordings.add(
                             RecordedSegment(
                                 when (segment.track) {
@@ -129,14 +159,23 @@ class CameraRecorder(
                         )
                     },
                     onFailure = { failure ->
-                        main.post { model.recordingFailed(failure.reason.message) }
+                        main.post {
+                            this.failure = failure.reason
+                            model.recordingFailed(failure.reason.message)
+                        }
                     },
+                    onStart = live::started,
                 )
             } catch (failure: SegmentWriterException) {
+                LiveRecordings.refuse(live, RecordingBlocker.NO_ENCODER)
                 model.recordingCouldNotStart(failure.reason.message)
                 return
             }
         this.writer = writer
+        this.feed = feed
+        live.stage = RecordingStage.RECORDING
+        feed.watchSpace()
+        feed.followUpload(recordings, job.id)
         renderer.startEncoding(writer.inputSurface, job.format.width, job.format.height) {
             main.post { model.recordingFailed(SegmentWriterException.Reason.CANT_ENCODE.message) }
         }
@@ -144,14 +183,21 @@ class CameraRecorder(
         paused = false
         if (job.hasAudio) {
             microphone =
-                MicrophoneCapture { pcm, timeUs ->
-                    if (!microphoneOn) pcm.fill(0)
-                    writer.appendAudio(pcm, timeUs)
-                }
+                MicrophoneCapture(
+                        { pcm, timeUs ->
+                            if (!microphoneOn) pcm.fill(0)
+                            feed.heard(pcm)
+                            writer.appendAudio(pcm, timeUs)
+                        },
+                        feed::signalled,
+                    )
                     .takeIf { it.start() }
             if (microphone == null) {
                 microphoneOn = false
+                live.microphone = MicrophoneStatus.UNAVAILABLE
                 model.microphoneStartFailed(job.id)
+            } else {
+                feed.microphone(microphoneOn)
             }
         }
     }
@@ -161,11 +207,13 @@ class CameraRecorder(
         val writer = writer ?: return
         val nowUs = CaptureClock.nowUs()
         if (paused) writer.pause(nowUs) else writer.resume(nowUs)
+        feed?.live?.let { if (paused) it.paused(nowUs) else it.resumed(nowUs) }
         this.paused = paused
     }
 
     private fun setMicrophone(enabled: Boolean) {
         microphoneOn = enabled && microphone != null
+        if (microphone != null) feed?.microphone(microphoneOn)
     }
 
     private fun stop() {
@@ -175,10 +223,13 @@ class CameraRecorder(
         microphone?.stop()
         microphone = null
         pending++
+        val feed = feed
+        feed?.live?.stage = RecordingStage.SAVING
         renderer.stopEncoding {
             writer.finish(CaptureClock.nowUs()) { result ->
                 main.post {
                     pending--
+                    if (feed != null) end(feed, result)
                     model.recordingFinished(result)
                     settle()
                 }
@@ -193,6 +244,10 @@ class CameraRecorder(
         microphone?.stop()
         microphone = null
         pending++
+        feed?.let {
+            it.stop()
+            LiveRecordings.drop(it.live)
+        }
         renderer.stopEncoding {
             writer.cancel()
             main.post {
@@ -206,6 +261,19 @@ class CameraRecorder(
         if (!released || pending > 0) return
         renderer?.release()
         renderer = null
+        scope.cancel()
+    }
+
+    private fun end(feed: LiveRecordingFeed, result: Result<Double>) {
+        feed.stop()
+        val stop =
+            when {
+                failure != null -> ScreenRecordingStop.FAILED
+                feed.live.space?.seconds == 0L -> ScreenRecordingStop.NO_SPACE
+                else -> ScreenRecordingStop.APP
+            }
+        val kept = result.getOrDefault(0.0) >= ScreenRecordingStops.MINIMUM_SECONDS
+        LiveRecordings.end(feed.live, stop.end(failure), kept || failure != null)
     }
 
     private companion object {

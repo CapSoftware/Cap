@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.roundToLong
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -38,12 +39,12 @@ class StudioEditorModel(
 ) : TimelineEditing, PreviewListener {
     enum class Tool {
         BACKGROUND,
-        CAMERA,
         ZOOM,
-        FRAME,
-        REFRAME,
+        WORDS,
         CAPTIONS,
-        CLEANUP,
+        CAMERA,
+        HIDE,
+        SHAPE,
     }
 
     sealed interface ZoomAnalysis {
@@ -54,6 +55,11 @@ class StudioEditorModel(
         data class Finished(val found: Int) : ZoomAnalysis
 
         data object Failed : ZoomAnalysis
+    }
+
+    /** Something Cap did on its own, said once with a way back. */
+    sealed interface Note {
+        data class ZoomsAdded(val count: Int) : Note
     }
 
     var history by mutableStateOf(UndoHistory(initial))
@@ -70,11 +76,43 @@ class StudioEditorModel(
     var tool by mutableStateOf<Tool?>(null)
         private set
 
-    var selection: TimelineSelection by mutableStateOf(TimelineSelection.Nothing)
-        private set
+    private var chosen: TimelineSelection by mutableStateOf(TimelineSelection.Nothing)
+
+    val selection: TimelineSelection
+        get() =
+            when (val current = chosen) {
+                is TimelineSelection.Clip ->
+                    current.takeIf { it.index in displayedTimeline.clips.indices }
+                is TimelineSelection.Zoom ->
+                    current.takeIf { it.index in project.zoomSegments.indices }
+                TimelineSelection.Camera -> current.takeIf { project.recording.camera != null }
+                else -> current
+            } ?: TimelineSelection.Nothing
 
     val selectedZoom: Int?
         get() = (selection as? TimelineSelection.Zoom)?.index
+
+    override val selectedClip: Int?
+        get() = (selection as? TimelineSelection.Clip)?.index
+
+    /** The stretch of the edit that play repeats while something with a length is selected. */
+    val loop: EditRange?
+        get() =
+            when (val current = selection) {
+                is TimelineSelection.Clip -> {
+                    val start = timeline.outputStarts.getOrNull(current.index) ?: return null
+                    val end =
+                        timeline.outputStarts.getOrNull(current.index + 1)
+                            ?: timeline.outputDuration
+                    EditRange(start, end)
+                }
+                is TimelineSelection.Zoom ->
+                    project.zoomSegments[current.index].let { EditRange(it.start, it.end) }
+                else -> null
+            }
+
+    var note: Note? by mutableStateOf(null)
+        private set
 
     var reframe: SocialAspect? by mutableStateOf(null)
         private set
@@ -105,9 +143,6 @@ class StudioEditorModel(
     override var previewUnavailable by mutableStateOf(false)
         private set
 
-    override val selectedClip: Int?
-        get() = (selection as? TimelineSelection.Clip)?.index
-
     private var trimPreview: EditTimeline? by mutableStateOf(null)
     private var settling: Job? = null
     private var suggesting: Job? = null
@@ -122,7 +157,7 @@ class StudioEditorModel(
         get() = trimPreview ?: timeline
 
     override val activeClip: Int?
-        get() = selectedClip?.takeIf { it in timeline.clips.indices }
+        get() = selectedClip
 
     override val playheadSource: Double
         get() = displayedTimeline.sourceTime(outputTime)
@@ -150,43 +185,47 @@ class StudioEditorModel(
         get() = selectedClip?.let { timeline.deleting(it) } != null
 
     fun choose(tool: Tool) {
-        if (isPlaying) pause()
+        note = null
+        if (tool == Tool.CAMERA) {
+            select(TimelineSelection.Camera)
+            return
+        }
+        chosen = TimelineSelection.Nothing
         this.tool = tool
-        if (selection.tool != tool) selection = TimelineSelection.Nothing
     }
 
     fun closePanel() {
         tool = null
-        selection = TimelineSelection.Nothing
     }
 
-    /** Picks something on the timeline. A panel that is about something else closes. */
+    /**
+     * What is picked is brought under the playhead by the shortest way. A paused zoom is shown
+     * where it is fully in, so the picture says what it does.
+     */
     fun select(next: TimelineSelection) {
-        if (isPlaying) pause()
-        val opened = tool
-        when {
-            next == TimelineSelection.Nothing -> if (opened == selection.tool) tool = null
-            next == TimelineSelection.Camera || next is TimelineSelection.Caption ->
-                tool = next.tool
-            opened != null && opened != next.tool -> tool = null
-        }
-        selection = next
+        chosen = next
+        if (next != TimelineSelection.Nothing) tool = null
+        val range = loop ?: return
+        if (next is TimelineSelection.Zoom && !isPlaying) {
+            val settled = range.start + minOf(range.duration / 2, StudioLayout.ZOOM_RAMP)
+            if (outputTime < settled || outputTime > range.end - (settled - range.start))
+                seek(settled)
+        } else if (outputTime < range.start) seek(range.start)
+        else if (outputTime >= range.end)
+            seek(if (isPlaying) range.start else maxOf(range.start, range.end - FRAME))
     }
 
-    private val TimelineSelection.tool: Tool?
-        get() =
-            when (this) {
-                is TimelineSelection.Zoom -> Tool.ZOOM
-                TimelineSelection.Camera -> Tool.CAMERA
-                is TimelineSelection.Caption -> Tool.CAPTIONS
-                TimelineSelection.Nothing,
-                is TimelineSelection.Clip,
-                is TimelineSelection.Hidden -> null
-            }
+    fun dismissNote() {
+        note = null
+    }
 
-    private fun pickZoom(index: Int?) {
-        if (index != null) selection = TimelineSelection.Zoom(index)
-        else if (selection is TimelineSelection.Zoom) selection = TimelineSelection.Nothing
+    fun undoNote() {
+        when (note) {
+            is Note.ZoomsAdded ->
+                change(project.copy(zoomSegments = project.zoomSegments.filterNot { it.suggested }))
+            null -> Unit
+        }
+        note = null
     }
 
     fun change(next: StudioProject) {
@@ -219,17 +258,17 @@ class StudioEditorModel(
     fun addZoom() {
         val next = project.addingZoom(outputTime) ?: return
         change(next)
-        pickZoom(next.zoomSegments.indexOfFirst { it.contains(outputTime) }.takeIf { it >= 0 })
+        val added = next.zoomSegments.indexOfFirst { it.contains(outputTime) }
+        if (added >= 0) select(TimelineSelection.Zoom(added))
     }
 
-    fun selectZoom(index: Int?) {
-        pickZoom(index?.takeIf { it in project.zoomSegments.indices })
-        val zoom = selectedZoom?.let { project.zoomSegments[it] } ?: return
-        if (!zoom.contains(outputTime))
-            seek(zoom.start + minOf(zoom.duration / 2, StudioLayout.ZOOM_RAMP))
-    }
+    fun suggestZooms(find: suspend (report: (Float) -> Unit) -> List<ZoomSegment>) =
+        suggestZooms(find, opening = false)
 
-    fun suggestZooms(find: suspend (report: (Float) -> Unit) -> List<ZoomSegment>) {
+    private fun suggestZooms(
+        find: suspend (report: (Float) -> Unit) -> List<ZoomSegment>,
+        opening: Boolean,
+    ) {
         if (suggesting?.isActive == true) return
         analysis = ZoomAnalysis.Running(0f)
         suggesting = scope.launch {
@@ -244,19 +283,26 @@ class StudioEditorModel(
                     return@launch
                 }
             val selected = selectedZoom?.let { project.zoomSegments.getOrNull(it) }
-            val first = !history.current.zoomsSuggested
-            if (first) history = history.mapping { it.copy(zoomsSuggested = true) }
-            draft = draft?.copy(zoomsSuggested = true)?.suggestingZooms(found)
+            if (opening) {
+                history = history.mapping { it.suggestingZooms(found).copy(zoomsSuggested = true) }
+                onChange(history.current)
+            }
+            draft = draft?.suggestingZooms(found)?.copy(zoomsSuggested = true)
             val next = history.current.suggestingZooms(found)
-            if (next != history.current) commit(next) else if (first) onChange(history.current)
-            if (selected != null)
-                pickZoom(project.zoomSegments.indexOf(selected).takeIf { it >= 0 })
+            if (next != history.current) commit(next)
+            if (selected != null) {
+                val index = project.zoomSegments.indexOf(selected)
+                chosen =
+                    if (index >= 0) TimelineSelection.Zoom(index) else TimelineSelection.Nothing
+            }
+            val added = next.zoomSegments.count { it.suggested }
+            if (opening && added > 0) note = Note.ZoomsAdded(added)
             analysis = ZoomAnalysis.Finished(next.zoomSegments.count { it.suggested })
         }
     }
 
     fun suggestZoomsOnOpen(find: suspend (report: (Float) -> Unit) -> List<ZoomSegment>) {
-        if (!history.current.zoomsSuggested) suggestZooms(find)
+        if (!history.current.zoomsSuggested) suggestZooms(find, opening = true)
     }
 
     fun stopSuggesting() {
@@ -264,25 +310,20 @@ class StudioEditorModel(
         analysis = ZoomAnalysis.Idle
     }
 
-    fun keepZoom() {
-        val index = selectedZoom ?: return
-        change(project.keepingZoom(index))
-    }
-
-    fun keepAllZooms() {
-        if (project.zoomSegments.none { it.suggested }) return
-        change(project.copy(zoomSegments = project.zoomSegments.map { it.copy(suggested = false) }))
-    }
-
     fun deleteZoom() {
         val index = selectedZoom ?: return
-        pickZoom(null)
+        chosen = TimelineSelection.Nothing
         change(project.deletingZoom(index))
     }
 
     /** Moves or resizes a zoom while the finger is down; [finishAdjusting] makes it one step. */
     fun dragZoom(index: Int, start: Double, end: Double) {
         adjust(project.movingZoom(index, start, end))
+    }
+
+    fun adjustZoomAmount(amount: Double) {
+        val index = selectedZoom ?: return
+        adjust(project.replacingZoom(index, project.zoomSegments[index].copy(amount = amount)))
     }
 
     /** The clip a change of speed is for: the selected one, else the one under the playhead. */
@@ -303,21 +344,20 @@ class StudioEditorModel(
     fun speedUpQuietParts(silences: List<EditRange>, speed: Double = Studio.QUIET_SPEED) {
         val next = project.speedingUpQuietParts(silences, speed)
         if (next.clips == project.clips) return
-        clearSelection()
+        chosen = TimelineSelection.Nothing
         changeKeepingMoment(next)
     }
 
     private fun changeKeepingMoment(next: StudioProject) {
         if (next == project) return
         val source = playheadSource
-        pickZoom(null)
         edit(next.timeline, next.timeline.outputTime(source))
     }
 
     fun applyCuts(cuts: List<Cut>) {
         val next = project.cutting(cuts.map { it.range })
         if (next == project) return
-        selection = TimelineSelection.Nothing
+        chosen = TimelineSelection.Nothing
         change(next)
     }
 
@@ -346,9 +386,21 @@ class StudioEditorModel(
         if (isScrubbing || isTrimming) return
         outputTime = output.coerceIn(0.0, timeline.outputDuration)
         stopAt?.let { if (outputTime >= it) pause() }
+        if (stopAt == null) loop?.let { if (outputTime >= it.end) repeat(it) }
+    }
+
+    private fun repeat(range: EditRange) {
+        if (!isPlaying) return
+        seek(range.start)
+        playback?.play()
     }
 
     override fun ended() {
+        val range = loop
+        if (range != null && stopAt == null && isPlaying) {
+            repeat(range)
+            return
+        }
         pause()
         outputTime = timeline.outputDuration
     }
@@ -359,7 +411,8 @@ class StudioEditorModel(
             return
         }
         stopAt = null
-        if (outputTime >= timeline.outputDuration - END_SLACK) seek(0.0)
+        val range = loop ?: EditRange(0.0, timeline.outputDuration)
+        if (outputTime < range.start || outputTime >= range.end - END_SLACK) seek(range.start)
         playback?.play()
         isPlaying = true
     }
@@ -377,6 +430,12 @@ class StudioEditorModel(
         isPlaying = true
     }
 
+    /** Moves by whole frames, from the frame that is showing. */
+    fun step(frames: Int) {
+        if (isPlaying) pause()
+        seek(((outputTime / FRAME).roundToLong() + frames) * FRAME)
+    }
+
     fun seek(output: Double) {
         outputTime = output.coerceIn(0.0, timeline.outputDuration)
         playback?.seek(outputTime, exact = true)
@@ -385,13 +444,11 @@ class StudioEditorModel(
     override fun seekSource(time: Double) = seek(timeline.outputTime(time))
 
     override fun select(index: Int?) {
-        selection =
-            index?.takeIf { it in timeline.clips.indices }?.let(TimelineSelection::Clip)
-                ?: TimelineSelection.Nothing
+        select(index?.let { TimelineSelection.Clip(it) } ?: TimelineSelection.Nothing)
     }
 
     fun clearSelection() {
-        selection = TimelineSelection.Nothing
+        chosen = TimelineSelection.Nothing
     }
 
     /** Shows another moment while a block is dragged. The playhead stays where it is. */
@@ -467,21 +524,23 @@ class StudioEditorModel(
     fun splitAt(output: Double): Boolean {
         val next = timeline.splitting(output) ?: return false
         edit(next, outputTime)
-        select(next.locate(output)?.index)
+        chosen =
+            next.locate(output)?.let { TimelineSelection.Clip(it.index) }
+                ?: TimelineSelection.Nothing
         return true
     }
 
     fun moveClip(from: Int, to: Int) {
         val next = timeline.moving(from, to) ?: return
-        selection = TimelineSelection.Clip(to)
         edit(next, next.outputStarts[to])
+        chosen = TimelineSelection.Clip(to)
     }
 
     fun deleteSelected() {
         val index = selectedClip ?: return
         val next = timeline.deleting(index) ?: return
         val resumeAt = timeline.outputStarts[index]
-        selection = TimelineSelection.Nothing
+        chosen = TimelineSelection.Nothing
         edit(next, resumeAt)
     }
 
@@ -502,6 +561,7 @@ class StudioEditorModel(
     private fun edit(next: EditTimeline, seekTo: Double) {
         val previous = timeline
         draft = null
+        note = null
         history = history.applying(history.current.editing(next))
         onChange(history.current)
         show(next, previous, seekTo)
@@ -519,9 +579,9 @@ class StudioEditorModel(
         val source = current.sourceTime(outputTime)
         draft = null
         history = next
-        val zoom = selectedZoom
-        if (zoom == null || zoom !in next.current.zoomSegments.indices)
-            selection = TimelineSelection.Nothing
+        if (next.current.timeline.clips != current.clips && chosen is TimelineSelection.Clip) {
+            chosen = TimelineSelection.Nothing
+        }
         onChange(next.current)
         show(next.current.timeline, current, next.current.timeline.outputTime(source))
     }

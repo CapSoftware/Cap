@@ -165,7 +165,7 @@ fun StudioModePanel(
                     recording =
                         PanelProject.recording.copy(camera = if (camera) PanelCamera else null)
                 ),
-            zoom = StudioZoom.NONE,
+            zoom = { StudioZoom.NONE },
             modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth().aspectRatio(0.62f),
             camera = cameraPreview,
         ) {

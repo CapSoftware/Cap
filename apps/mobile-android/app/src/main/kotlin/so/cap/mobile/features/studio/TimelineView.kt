@@ -288,14 +288,16 @@ internal class TimelineView(
     }
 
     private fun show(block: TimelineBlock) {
-        if (time in block.start..block.end) return
+        if (model.outputTime in block.start..block.end) return
         model.seek(block.start + min((block.end - block.start) / 2, INTO_BLOCK))
     }
 
-    fun split(x: Float) {
-        val near = abs(x - centre) < SPLIT_REACH * density
-        if (model.splitAt(if (near) model.outputTime else timeAt(x))) haptics.confirm()
-        else haptics.reject()
+    /** The moment a second tap at [x] would cut at. The hand is easier to hit than to miss. */
+    fun cutAt(x: Float): Double =
+        if (abs(x - centre) < SPLIT_REACH * density) model.outputTime else timeAt(x)
+
+    fun split(at: Double) {
+        if (model.splitAt(at)) haptics.confirm() else haptics.reject()
     }
 
     /**
@@ -422,7 +424,8 @@ internal class TimelineView(
     fun hold(hit: Hit.Block, x: Float): Boolean {
         val lane = shownLanes[hit.lane]
         val editing = lane.editing ?: return false
-        model.select(lane.selection(hit.index))
+        val picked = lane.selection(hit.index)
+        if (model.selection != picked) model.select(picked)
         haptics.detent()
         take(BlockGrip(lane, editing, hit.index, hit.part, x), x)
         return true

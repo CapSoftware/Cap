@@ -15,7 +15,15 @@ enum class CaptionStyle {
 data class CaptionSettings(
     val enabled: Boolean = false,
     val style: CaptionStyle = CaptionStyle.CLEAN,
-)
+    /** The space under the captions, as a share of the video's height. */
+    val lift: Double = DEFAULT_LIFT,
+) {
+    companion object {
+        const val DEFAULT_LIFT = 0.1
+        const val MIN_LIFT = 0.04
+        const val MAX_LIFT = 0.84
+    }
+}
 
 data class CaptionWord(val text: String, val start: Double, val end: Double)
 

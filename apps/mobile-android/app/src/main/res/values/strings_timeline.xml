@@ -4,9 +4,6 @@
     <string name="timeline_zooms">Zooms</string>
     <string name="timeline_zoom_label">Zoom, %1$s</string>
     <string name="timeline_suggested_zoom_label">Suggested zoom, %1$s</string>
-    <string name="timeline_suggested_zoom">Suggested zoom</string>
-    <string name="timeline_adjust_zoom">Adjust</string>
-    <string name="timeline_delete_zoom">Delete zoom</string>
     <string name="timeline_split_here">Split at the playhead</string>
     <string name="timeline_move_earlier">Move earlier</string>
     <string name="timeline_move_later">Move later</string>

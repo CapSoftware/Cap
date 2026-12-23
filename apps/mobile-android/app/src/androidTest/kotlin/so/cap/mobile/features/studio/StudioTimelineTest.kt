@@ -205,7 +205,7 @@ class StudioTimelineTest {
                 .orEmpty()
         }
         assertEquals(
-            listOf("Move later", "Delete clip"),
+            listOf("Move later", "Delete"),
             actions("Clip 1").map { it.label },
         )
         compose.runOnIdle { model.seek(4.0) }
