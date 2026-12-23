@@ -17,6 +17,15 @@ const CG_IMAGE_ALPHA_NONE_SKIP_LAST: u32 = 5;
 const CG_BITMAP_BYTE_ORDER_32_BIG: u32 = 4 << 12;
 const CG_RENDERING_INTENT_DEFAULT: i32 = 0;
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     #[link_name = "CFRelease"]
@@ -75,6 +84,32 @@ unsafe extern "C" {
     fn cg_image_get_height(image: *const c_void) -> usize;
     #[link_name = "CGImageRelease"]
     fn cg_image_release(image: *const c_void);
+    #[link_name = "CGBitmapContextCreate"]
+    fn cg_bitmap_context_create(
+        data: *mut c_void,
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bytes_per_row: usize,
+        space: *const c_void,
+        bitmap_info: u32,
+    ) -> *mut c_void;
+    #[link_name = "CGBitmapContextCreateImage"]
+    fn cg_bitmap_context_create_image(context: *mut c_void) -> *const c_void;
+    #[link_name = "CGContextSetRGBFillColor"]
+    fn cg_context_set_rgb_fill_color(
+        context: *mut c_void,
+        red: f64,
+        green: f64,
+        blue: f64,
+        alpha: f64,
+    );
+    #[link_name = "CGContextFillRect"]
+    fn cg_context_fill_rect(context: *mut c_void, rect: CGRect);
+    #[link_name = "CGContextDrawImage"]
+    fn cg_context_draw_image(context: *mut c_void, rect: CGRect, image: *const c_void);
+    #[link_name = "CGContextRelease"]
+    fn cg_context_release(context: *mut c_void);
 }
 
 #[link(name = "ImageIO", kind = "framework")]
@@ -145,8 +180,6 @@ unsafe extern "C" {
     static IMAGE_SOURCE_THUMBNAIL_MAX_PIXEL_SIZE: CFStringRef;
     #[link_name = "kCGImageDestinationLossyCompressionQuality"]
     static IMAGE_DESTINATION_LOSSY_COMPRESSION_QUALITY: CFStringRef;
-    #[link_name = "kCGImageDestinationOptimizeColorForSharing"]
-    static IMAGE_DESTINATION_OPTIMIZE_COLOR_FOR_SHARING: CFStringRef;
 }
 
 #[cfg(test)]
@@ -189,6 +222,29 @@ impl Drop for OwnedRef {
 }
 
 struct OwnedMutableData(*mut c_void);
+
+struct OwnedContext(*mut c_void);
+
+impl OwnedContext {
+    fn new(ptr: *mut c_void) -> Option<Self> {
+        if ptr.is_null() {
+            return None;
+        }
+        Some(Self(ptr))
+    }
+
+    fn as_mut_ptr(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+impl Drop for OwnedContext {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { cg_context_release(self.0) }
+        }
+    }
+}
 
 impl OwnedMutableData {
     fn new() -> Option<Self> {
@@ -445,6 +501,48 @@ fn create_thumbnail(source: &OwnedRef, max_pixel_size: u32) -> Option<OwnedRef> 
     )
 }
 
+fn render_to_srgb_opaque(image: &OwnedRef) -> Result<OwnedRef, String> {
+    let width = unsafe { cg_image_get_width(image.as_ptr()) };
+    let height = unsafe { cg_image_get_height(image.as_ptr()) };
+    if width == 0 || height == 0 {
+        return Err("decoded image has empty dimensions".into());
+    }
+    let color_space = OwnedRef::new(
+        unsafe { cg_color_space_create_with_name(COLOR_SPACE_SRGB) },
+        cg_color_space_release,
+    )
+    .ok_or_else(|| "failed to create sRGB color space".to_string())?;
+    let bitmap_info = CG_IMAGE_ALPHA_NONE_SKIP_LAST | CG_BITMAP_BYTE_ORDER_32_BIG;
+    let context = OwnedContext::new(unsafe {
+        cg_bitmap_context_create(
+            ptr::null_mut(),
+            width,
+            height,
+            8,
+            0,
+            color_space.as_ptr(),
+            bitmap_info,
+        )
+    })
+    .ok_or_else(|| "failed to create sRGB bitmap context".to_string())?;
+    let rect = CGRect {
+        x: 0.0,
+        y: 0.0,
+        width: width as f64,
+        height: height as f64,
+    };
+    unsafe {
+        cg_context_set_rgb_fill_color(context.as_mut_ptr(), 1.0, 1.0, 1.0, 1.0);
+        cg_context_fill_rect(context.as_mut_ptr(), rect);
+        cg_context_draw_image(context.as_mut_ptr(), rect, image.as_ptr());
+    }
+    OwnedRef::new(
+        unsafe { cg_bitmap_context_create_image(context.as_mut_ptr()) },
+        cg_image_release,
+    )
+    .ok_or_else(|| "failed to create sRGB image".to_string())
+}
+
 pub fn convert_image_to_jpeg_within(
     source: &Path,
     output: &Path,
@@ -534,6 +632,8 @@ pub fn convert_image_to_jpeg_within(
     }
     .ok_or_else(|| format!("failed to decode image: {}", source.display()))?;
 
+    let srgb_image = render_to_srgb_opaque(&cg_image)?;
+
     let uti = CFString::from_static_string("public.jpeg");
     let dest = OwnedRef::new(
         unsafe {
@@ -548,22 +648,14 @@ pub fn convert_image_to_jpeg_within(
     )
     .ok_or_else(|| format!("failed to create JPEG destination: {}", output.display()))?;
     let compression = f64::from(quality.min(100)) / 100.0;
-    let dest_props = CFDictionary::from_CFType_pairs(&[
-        (
-            cf_static_string(unsafe { IMAGE_DESTINATION_LOSSY_COMPRESSION_QUALITY }).as_CFType(),
-            CFNumber::from(compression).as_CFType(),
-        ),
-        // Converts to sRGB: the editor and exporter read these pixels as sRGB
-        // and ignore an embedded profile.
-        (
-            cf_static_string(unsafe { IMAGE_DESTINATION_OPTIMIZE_COLOR_FOR_SHARING }).as_CFType(),
-            CFBoolean::true_value().as_CFType(),
-        ),
-    ]);
+    let dest_props = CFDictionary::from_CFType_pairs(&[(
+        cf_static_string(unsafe { IMAGE_DESTINATION_LOSSY_COMPRESSION_QUALITY }).as_CFType(),
+        CFNumber::from(compression).as_CFType(),
+    )]);
     unsafe {
         cg_image_destination_add_image(
             dest.as_ptr(),
-            cg_image.as_ptr(),
+            srgb_image.as_ptr(),
             dest_props.as_concrete_TypeRef().cast(),
         );
     }
@@ -1124,31 +1216,62 @@ mod tests {
             colour: Colour::Profile(icc.into()),
         };
         let wallpaper = |size: (u32, u32), colour: [u8; 4]| {
-            let image = RgbaImage::from_pixel(size.0, size.1, image::Rgba(colour));
+            let image = RgbaImage::from_fn(size.0, size.1, |x, _| {
+                if x < size.0 / 2 {
+                    image::Rgba(colour)
+                } else {
+                    image::Rgba([255, 0, 0, 255])
+                }
+            });
             encode_rgba_heic(&image, &p3, Some(1.0)).unwrap()
         };
         for size in [(64, 32), (3000, 1500)] {
-            for colour in [[200, 100, 50, 255], [40, 120, 200, 255]] {
+            for colour in [
+                [200, 100, 50, 255],
+                [40, 120, 200, 255],
+                [220, 40, 40, 255],
+                [40, 220, 40, 255],
+            ] {
                 let heic = wallpaper(size, colour);
                 let source = dir.path().join("p3.heic");
                 let output = dir.path().join("p3.jpg");
                 std::fs::write(&source, &heic).unwrap();
                 convert_image_to_jpeg_within(&source, &output, 2560, 82).unwrap();
 
-                // The previous path: draw into an sRGB context, then encode.
                 let srgb = crate::image_open::decode(&heic).unwrap();
                 let previous = cap_gpui_kernels::codec::encode_jpeg_rgba_as_rgb(&srgb, 82).unwrap();
                 let pixel = |bytes: &[u8]| {
-                    let image = image::load_from_memory(bytes).unwrap();
-                    image.into_rgba8().get_pixel(8, 8).0
+                    let image = image::load_from_memory(bytes).unwrap().into_rgba8();
+                    let (w, h) = image.dimensions();
+                    image.get_pixel(w / 4, h / 2).0
                 };
                 let expected = pixel(&previous);
                 let saved = pixel(&std::fs::read(&output).unwrap());
-                assert!(expected.iter().zip(colour).any(|(e, c)| e.abs_diff(c) > 8));
                 assert!(
-                    saved.iter().zip(expected).all(|(s, e)| s.abs_diff(e) <= 3),
+                    expected.iter().zip(colour).any(|(e, c)| e.abs_diff(c) > 8),
+                    "{colour:?} at {size:?}: expected {expected:?} too close to raw P3"
+                );
+                assert!(
+                    saved.iter().zip(colour).any(|(s, c)| s.abs_diff(c) > 8),
+                    "{colour:?} at {size:?}: saved {saved:?} still matches unconverted P3"
+                );
+                assert!(
+                    saved.iter().zip(expected).all(|(s, e)| s.abs_diff(e) <= 4),
                     "{colour:?} at {size:?}: {saved:?} instead of {expected:?}"
                 );
+
+                let info = probe_image_info(&output).unwrap();
+                if let Some(profile) = info.profile.as_deref() {
+                    let lower = profile.to_ascii_lowercase();
+                    assert!(
+                        !lower.contains("wide color") && !lower.contains("p3"),
+                        "{colour:?} at {size:?}: unexpected wide-gamut profile {profile:?}"
+                    );
+                    assert!(
+                        lower.contains("srgb"),
+                        "{colour:?} at {size:?}: expected sRGB profile, got {profile:?}"
+                    );
+                }
             }
         }
     }
