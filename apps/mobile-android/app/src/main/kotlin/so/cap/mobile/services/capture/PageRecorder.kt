@@ -1,6 +1,5 @@
 package so.cap.mobile.services.capture
 
-import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -295,18 +294,4 @@ internal class RecordedPage(val spool: PageSpool, val top: Int, val end: Int) :
 
     val rows: Int
         get() = end - top
-
-    /** At most the first [rows] rows as a picture. */
-    fun beginning(rows: Int): Bitmap {
-        val count = minOf(rows, this.rows)
-        val rgb = spool.rgb(top, count)
-        val pixels =
-            IntArray(width * count) {
-                (0xFF shl 24) or
-                    (rgb[it * 3].toInt() and 0xFF shl 16) or
-                    (rgb[it * 3 + 1].toInt() and 0xFF shl 8) or
-                    (rgb[it * 3 + 2].toInt() and 0xFF)
-            }
-        return Bitmap.createBitmap(pixels, width, count, Bitmap.Config.ARGB_8888)
-    }
 }

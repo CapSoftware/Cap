@@ -15,6 +15,7 @@ import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import so.cap.kit.PngReader
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
@@ -43,6 +44,22 @@ class CaptureNotices(
     }
 
     suspend fun picture(jobId: String): Bitmap? = notifications.art.latest(jobId)
+
+    /** A whole page, shown by its beginning. Call it off the main thread. */
+    fun page(id: String) {
+        val beginning =
+            try {
+                PngReader.open(screenshots.source(id).inputStream())?.use {
+                    val rows = minOf(it.width, it.height)
+                    val pixels = IntArray(it.width * rows)
+                    it.read(pixels, rows)
+                    Bitmap.createBitmap(pixels, it.width, rows, Bitmap.Config.ARGB_8888)
+                }
+            } catch (_: IOException) {
+                null
+            } ?: return notifications.post(SCREENSHOT, notifications.screenshotReady(id))
+        screenshot(id, beginning)
+    }
 
     /** Copies the picture to where other apps can read it, so call it off the main thread. */
     fun screenshot(id: String, picture: Bitmap) {

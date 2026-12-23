@@ -53,8 +53,8 @@ internal class LongScreenshot(
     private val onEnd: (End) -> Unit,
 ) {
     sealed interface End {
-        /** [byControl] is false if it was ended from somewhere Cap may not open itself from. */
-        data class Page(val page: RecordedPage, val byControl: Boolean) : End
+        /** Cap [mayOpen] by itself unless this was ended from outside Cap. */
+        data class Page(val page: RecordedPage, val mayOpen: Boolean) : End
 
         data object Cancelled : End
 
@@ -88,7 +88,7 @@ internal class LongScreenshot(
                     CapTheme(dark) {
                         val surface = controlColour().toArgb()
                         SideEffect { colour = surface }
-                        ScrollControl(state, { end(byControl = true) }, ::cancel)
+                        ScrollControl(state, { end(mayOpen = true) }, ::cancel)
                     }
                 }
                 .apply {
@@ -118,7 +118,7 @@ internal class LongScreenshot(
             }
             state.says = ScrollSays.Scroll
             if (shown) drawn()
-            haptics?.start()
+            haptics?.detent()
             onStart()
             watch(shown)
         }
@@ -177,7 +177,7 @@ internal class LongScreenshot(
                     if (!step.still) say()
                 }
             }
-            PageStep.Full -> end(byControl = true)
+            PageStep.Full -> end(mayOpen = true)
             PageStep.Failed -> conclude(End.NoRoom)
         }
     }
@@ -188,13 +188,16 @@ internal class LongScreenshot(
             else ScrollSays.Scroll
     }
 
-    /** Ends it with the page as it is. */
-    fun end(byControl: Boolean) {
+    /**
+     * Ends it with the page as it is. [atLast] is whether what is on screen now, with the control
+     * out of the way, is still the page.
+     */
+    fun end(mayOpen: Boolean, atLast: Boolean = mayOpen) {
         val recording = recorder ?: return cancel()
         if (ending) return
         ending = true
         scope.launch {
-            if (byControl) {
+            if (atLast) {
                 control?.root?.visibility = View.INVISIBLE
                 recording.finish()
             }
@@ -203,7 +206,7 @@ internal class LongScreenshot(
             warned?.cancel()
             state.says = ScrollSays.Joining
             control?.root?.visibility = View.VISIBLE
-            onEnd(if (page == null) End.Failed else End.Page(page, byControl))
+            onEnd(if (page == null) End.Failed else End.Page(page, mayOpen && control != null))
         }
     }
 

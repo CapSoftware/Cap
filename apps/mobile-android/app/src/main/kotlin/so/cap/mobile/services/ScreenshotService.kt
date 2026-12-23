@@ -76,7 +76,7 @@ class ScreenshotService : Service() {
         object : MediaProjection.Callback() {
             override fun onStop() {
                 val page = long
-                if (page != null) page.end(byControl = false)
+                if (page != null) page.end(mayOpen = false)
                 else if (state.value is ScreenshotState.Counting) finish(failed = false)
             }
         }
@@ -90,7 +90,7 @@ class ScreenshotService : Service() {
         when (intent?.action) {
             ACTION_START -> start(intent)
             ACTION_DISCARD -> discard()
-            ACTION_DONE -> long?.end(byControl = false)
+            ACTION_DONE -> long?.end(mayOpen = false)
             ACTION_CANCEL -> long?.cancel()
         }
         return START_NOT_STICKY
@@ -100,7 +100,7 @@ class ScreenshotService : Service() {
         super.onConfigurationChanged(newConfig)
         // The page is a different width now, so what there is of it is all there will be.
         if (state.value == ScreenshotState.Scrolling && isTurned() != turned)
-            long?.end(byControl = true)
+            long?.end(mayOpen = true, atLast = false)
     }
 
     override fun onDestroy() {
@@ -179,12 +179,10 @@ class ScreenshotService : Service() {
         services.notifications.post(NOTIFICATION_ID, services.captureNotices.joining())
         saving = scope.launch {
             val picture = File(cacheDir, "whole-page.png")
-            val beginning: Bitmap
             val id =
                 try {
                     withContext(Dispatchers.IO) {
                         end.page.use { page ->
-                            beginning = page.beginning(resources.displayMetrics.heightPixels)
                             picture.outputStream().use { page.spool.save(page.top, page.end, it) }
                             services.screenshotProjects
                                 .create(page.width, page.rows) { out ->
@@ -199,20 +197,21 @@ class ScreenshotService : Service() {
                     picture.delete()
                 }
             state.value = ScreenshotState.Captured(id)
-            if (capOnScreen()) {
+            if (capOnScreen() || end.mayOpen) {
                 services.notifications.post(
                     READY_NOTIFICATION_ID,
                     services.notifications.screenshotReady(id),
                 )
-            } else if (end.byControl) {
+            } else {
+                withContext(Dispatchers.IO) { services.captureNotices.page(id) }
+            }
+            if (end.mayOpen && !capOnScreen()) {
                 startActivity(
                     Intent(this@ScreenshotService, MainActivity::class.java)
                         .setAction(MainActivity.OPEN_SCREENSHOT)
                         .putExtra(MainActivity.OPEN_SCREENSHOT, id)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
-            } else {
-                withContext(Dispatchers.IO) { services.captureNotices.screenshot(id, beginning) }
             }
             release()
             stopForeground(STOP_FOREGROUND_REMOVE)
