@@ -15,9 +15,12 @@ class FramePacerTest {
     private class Screen(private val pacer: FramePacer) {
         val encoded = ArrayList<Long>()
 
-        fun frame(timeNs: Long, nowNs: Long = timeNs) {
-            if (pacer.repeats) repeatMissed(nowNs)
-            if (pacer.admit(timeNs)) encode(timeNs)
+        fun frame(timeNs: Long) {
+            if (pacer.admit(timeNs)) {
+                val at = pacer.after(timeNs)
+                encoded += at
+                pacer.encoded(at, repeated = false)
+            }
         }
 
         suspend fun hold(now: () -> Long, untilNs: Long) {
@@ -25,18 +28,10 @@ class FramePacerTest {
                 delay(pacer.holdDelayMillis(now()))
                 val time = now()
                 if (time >= untilNs) return
-                repeatMissed(time)
+                if (!pacer.holds(time)) continue
+                encoded += time
+                pacer.encoded(time, repeated = true)
             }
-        }
-
-        private fun repeatMissed(nowNs: Long) {
-            pacer.repeatMissed({ nowNs }, ::encode)
-        }
-
-        private fun encode(timeNs: Long): Boolean {
-            encoded += timeNs
-            pacer.encoded(timeNs)
-            return true
         }
     }
 
@@ -99,8 +94,12 @@ class FramePacerTest {
         val screen = Screen(FramePacer(30))
         screen.frame(0)
         screen.hold({ nowNs() }, 10_000 * MS)
-        assertEquals(List(20) { it * 500 * MS }, screen.encoded)
-        assertEquals(List(5) { 180_000L }, segments(screen.encoded, 10_000 * MS))
+        val held = listOf(0L, 100, 300) + List(19) { 700L + it * 500 }
+        assertEquals(held.map { it * MS }, screen.encoded)
+        assertEquals(
+            listOf(198_000L, 180_000, 180_000, 180_000, 162_000),
+            segments(screen.encoded, 10_000 * MS),
+        )
     }
 
     @Test
@@ -118,7 +117,7 @@ class FramePacerTest {
         assertEquals(31, busy.size)
         assertTrue(busy.zipWithNext { a, b -> b - a }.all { it >= 32 * MS })
         assertEquals(
-            List(18) { busy.last() + (it + 1) * 500 * MS },
+            (listOf(100L, 300) + List(17) { 700L + it * 500 }).map { busy.last() + it * MS },
             screen.encoded.drop(busy.size),
         )
         val segments = segments(screen.encoded, 10_000 * MS)
@@ -128,100 +127,26 @@ class FramePacerTest {
     }
 
     @Test
-    fun aRepeatingPacerFillsAStillScreenAtThirtyFramesASecond() = runTest {
-        val screen = Screen(FramePacer(30, repeatsStillFrames = true))
+    fun aPictureThatWasOnItsWayWhileTheLastOneWasHeldIsKept() = runTest {
+        val screen = Screen(FramePacer(30))
         screen.frame(0)
-        screen.hold({ nowNs() }, 1_000 * MS)
-        assertEquals(List(30) { it * 33_333_333L }, screen.encoded)
+        screen.hold({ nowNs() }, 150 * MS)
+        screen.frame(95 * MS)
+        assertEquals(listOf(0, 100 * MS, 101 * MS), screen.encoded)
     }
 
     @Test
-    fun aRepeatingPacerNeverDoublesAFrameAndFillsTheScreenOnceItStops() = runTest {
-        val screen = Screen(FramePacer(30, repeatsStillFrames = true))
-        val source = launch {
-            while (testScheduler.currentTime < 1_000) {
-                screen.frame(nowNs())
-                delay(16)
-            }
-        }
-        screen.hold({ nowNs() }, 2_000 * MS)
-        source.join()
-        val gaps = screen.encoded.zipWithNext { a, b -> b - a }
-        assertTrue(gaps.all { it in 25 * MS..48 * MS })
-        val still = screen.encoded.filter { it > 1_000 * MS }
-        assertEquals(29, still.size)
-        assertTrue(still.zipWithNext { a, b -> b - a }.all { it == 33_333_333L })
-    }
-
-    @Test
-    fun aRepeatingPacerWaitsForAFirstFrameThatArrivesLate() = runTest {
-        val pacer = FramePacer(30, repeatsStillFrames = true)
-        val screen = Screen(pacer)
-        delay(10_000)
-        assertEquals(FramePacer.IDLE_MILLIS, pacer.holdDelayMillis(nowNs()))
-        screen.hold({ nowNs() }, 11_000 * MS)
-        assertEquals(emptyList<Long>(), screen.encoded)
-        screen.frame(nowNs())
-        screen.hold({ nowNs() }, 12_000 * MS)
-        assertEquals(11_000 * MS, screen.encoded.first())
-        assertTrue(screen.encoded.zipWithNext { a, b -> b - a }.all { it in 25 * MS..34 * MS })
-        assertEquals(30, screen.encoded.size)
-    }
-
-    @Test
-    fun aRealFrameAfterAStallRepeatsTheSlotsItMissedFirst() = runTest {
-        val screen = Screen(FramePacer(30, repeatsStillFrames = true))
+    fun aChangeAfterALongStillIsHeldShortlyAgain() = runTest {
+        val screen = Screen(FramePacer(30))
         screen.frame(0)
-        screen.hold({ nowNs() }, 1_000 * MS)
-        delay(STALL_MILLIS)
-        screen.frame(nowNs() - 5 * MS, nowNs())
-        screen.hold({ nowNs() }, 2_000 * MS)
-        val gaps = screen.encoded.zipWithNext { a, b -> b - a }
-        assertTrue("${gaps.max()}", gaps.all { it in 1..48 * MS })
-    }
-
-    @Test
-    fun slotsThatFallDueWhileRepeatingAreFilledBeforeTheNextFrame() {
-        val pacer = FramePacer(30, repeatsStillFrames = true)
-        pacer.admit(0)
-        pacer.encoded(0)
-        var nowNs = 200 * MS
-        val repeated = ArrayList<Long>()
-        pacer.repeatMissed({ nowNs }) { slot ->
-            repeated += slot
-            pacer.encoded(slot)
-            nowNs += 20 * MS
-            true
-        }
-        assertTrue("${repeated.size} repeats", repeated.size in 9..16)
-        assertTrue(
-            "${(nowNs - repeated.last()) / MS} ms after the last repeat",
-            nowNs - repeated.last() < 50 * MS,
+        screen.hold({ nowNs() }, 3_000 * MS)
+        val changed = nowNs()
+        screen.frame(changed)
+        screen.hold({ nowNs() }, changed + 1_000 * MS)
+        assertEquals(
+            listOf(0L, 100, 300, 700).map { changed + it * MS },
+            screen.encoded.filter { it >= changed },
         )
-    }
-
-    @Test
-    fun aRenderThreadThatCannotKeepUpSkipsSlotsInsteadOfFallingFurtherBehind() {
-        val pacer = FramePacer(30, repeatsStillFrames = true)
-        pacer.admit(0)
-        pacer.encoded(0)
-        var nowNs = 400 * MS
-        var last = 0L
-        val perWake =
-            List(20) {
-                var count = 0
-                pacer.repeatMissed({ nowNs }) { slot ->
-                    check(count < 200) { "still repeating at $nowNs" }
-                    count += 1
-                    last = slot
-                    pacer.encoded(slot)
-                    nowNs += 110 * MS
-                    true
-                }
-                count
-            }
-        assertTrue("$perWake", perWake.all { it <= 16 })
-        assertTrue("${(nowNs - last) / MS} ms behind", nowNs - last < 2_000 * MS)
     }
 
     @Test
@@ -231,14 +156,15 @@ class FramePacerTest {
     }
 
     @Test
-    fun theHoldWaitsForHalfASecondAfterTheLastFrame() {
-        val pacer = FramePacer(30)
+    fun aCameraIsHeldOnlyAfterHalfASecondBecauseTheDarkSlowsItDown() {
+        val pacer = FramePacer(null)
         assertEquals(500L, pacer.holdDelayMillis(7 * MS))
-        pacer.encoded(100 * MS)
+        pacer.encoded(100 * MS, repeated = false)
         assertEquals(400L, pacer.holdDelayMillis(200 * MS))
-        assertFalse(pacer.idle(599 * MS))
-        assertTrue(pacer.idle(600 * MS))
+        assertFalse(pacer.holds(599 * MS))
+        assertTrue(pacer.holds(600 * MS))
         assertEquals(0L, pacer.holdDelayMillis(700 * MS))
+        assertEquals(90 * MS, pacer.after(90 * MS))
     }
 
     @Test
@@ -253,7 +179,6 @@ class FramePacerTest {
 
     private companion object {
         const val MS = 1_000_000L
-        const val STALL_MILLIS = 150L
         val SPS = byteArrayOf(0x67, 0x64, 0x00, 0x28, 0x11, 0x22)
         val PPS = byteArrayOf(0x68, 0x33, 0x44)
         val SAMPLE = byteArrayOf(0, 0, 0, 1, 0x65)

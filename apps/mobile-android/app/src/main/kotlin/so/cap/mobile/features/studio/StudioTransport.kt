@@ -8,8 +8,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -28,6 +29,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.floor
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
@@ -99,15 +101,17 @@ private fun Clock(model: StudioEditorModel, modifier: Modifier) {
     val total = exactTime(model.timeline.outputDuration).dropLast(3)
     val quiet = CapTheme.colors.onCanvasSecondary
     val spoken = stringResource(R.string.studio_time_spoken, now, total)
-    Text(
+    val style = CapType.secondary.monospacedDigit().copy(color = Color.White)
+    BasicText(
         buildAnnotatedString {
             append(now)
             withStyle(SpanStyle(color = quiet)) { append("  $total") }
         },
         modifier.semantics { contentDescription = spoken }.testTag("studio-time"),
-        color = Color.White,
-        style = CapType.secondary.monospacedDigit(),
+        style = style,
         maxLines = 1,
+        // At the largest text sizes both times still have to fit beside the player's buttons.
+        autoSize = TextAutoSize.StepBased(SMALLEST_CLOCK, style.fontSize),
     )
 }
 
@@ -138,3 +142,5 @@ private fun TransportButton(
         )
     }
 }
+
+private val SMALLEST_CLOCK = 9.sp
