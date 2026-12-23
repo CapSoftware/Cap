@@ -128,7 +128,7 @@ class CameraRecorder(
         val feed =
             LiveRecordingFeed(
                 live,
-                context.noBackupFilesDir,
+                recordings.directory(job.id),
                 RecordingReadiness.forecast(RecordingKind.CAMERA),
                 scope,
                 onNoSpace = model::stop,
@@ -232,6 +232,7 @@ class CameraRecorder(
         pending++
         val feed = feed
         feed?.live?.stage = RecordingStage.SAVING
+        feed?.saving()
         renderer.stopEncoding {
             writer.finish(CaptureClock.nowUs()) { result ->
                 main.post {

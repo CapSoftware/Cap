@@ -343,7 +343,7 @@ class StudioRecordingService : Service() {
         val feed =
             LiveRecordingFeed(
                 status,
-                noBackupFilesDir,
+                projects.directory(id),
                 RecordingReadiness.forecast(
                     RecordingKind.STUDIO,
                     bitrate + (cameraFormat?.bitrate ?: 0),
@@ -582,6 +582,7 @@ class StudioRecordingService : Service() {
             current != null -> current.stops.stop(reason)
             preparing == null -> if (state.value == StudioRecordingState.Idle) stopSelf()
             reason == ScreenRecordingStop.FAILED -> fail(RecordingBlocker.NO_ENCODER)
+            reason == ScreenRecordingStop.SYSTEM -> fail(RecordingBlocker.CONSENT_LOST)
             else -> cancelCountdown()
         }
     }
@@ -623,6 +624,7 @@ class StudioRecordingService : Service() {
         dismissOverlay()
         state.value = StudioRecordingState.Saving
         status?.stage = RecordingStage.SAVING
+        current.feed.saving()
         unregisterReceiver(screenOff)
         services.notifications.post(
             NOTIFICATION_ID,

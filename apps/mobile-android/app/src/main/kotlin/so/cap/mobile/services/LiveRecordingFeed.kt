@@ -18,8 +18,7 @@ import so.cap.media.SegmentTrack
 
 internal class LiveRecordingFeed(
     val live: LiveRecording,
-    // Outlives every recording. A recording's own folder can be discarded between two looks.
-    private val storage: File,
+    private val directory: File,
     private val forecast: RecordingSpace,
     private val scope: CoroutineScope,
     private val onNoSpace: () -> Unit,
@@ -27,15 +26,17 @@ internal class LiveRecordingFeed(
     private val sound = SoundLevel(AudioSource.SAMPLE_RATE) { live.level = it }
     private val jobs = mutableListOf<Job>()
 
+    private var spaceWatch: Job? = null
+
     @Volatile private var muted = false
     @Volatile private var signal = MicrophoneSignal.LIVE
 
     fun watchSpace() {
-        jobs += scope.launch {
+        spaceWatch = scope.launch {
             while (true) {
                 val space =
                     withContext(Dispatchers.IO) {
-                        synchronized(forecast) { RecordingReadiness.spaceLeft(storage, forecast) }
+                        synchronized(forecast) { RecordingReadiness.spaceLeft(directory, forecast) }
                     }
                 live.space = space
                 if (space.seconds == 0L) onNoSpace()
@@ -88,7 +89,12 @@ internal class LiveRecordingFeed(
         show()
     }
 
+    fun saving() {
+        spaceWatch?.cancel()
+    }
+
     fun stop() {
+        saving()
         jobs.forEach(Job::cancel)
         jobs.clear()
     }

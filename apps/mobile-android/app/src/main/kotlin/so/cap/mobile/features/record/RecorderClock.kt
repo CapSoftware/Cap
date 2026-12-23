@@ -33,7 +33,9 @@ internal sealed interface DialClock {
 internal fun DialClock.seconds(): Long =
     when (this) {
         is DialClock.Resting -> seconds.toLong()
-        is DialClock.Counting -> (leftMillis() + 999) / 1000
+        // It holds at one until the recording really begins, which a slow phone takes a moment
+        // over.
+        is DialClock.Counting -> ((leftMillis() + 999) / 1000).coerceAtLeast(1)
         is DialClock.Running -> elapsedMillis() / 1000
         is DialClock.Filling -> seconds
     }

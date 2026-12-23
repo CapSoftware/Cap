@@ -303,7 +303,7 @@ class ScreenRecordingService : Service() {
         val feed =
             LiveRecordingFeed(
                 live,
-                noBackupFilesDir,
+                directory,
                 RecordingReadiness.forecast(RecordingKind.INSTANT, bitrate),
                 scope,
                 onNoSpace = { stop(ScreenRecordingStop.NO_SPACE) },
@@ -525,6 +525,7 @@ class ScreenRecordingService : Service() {
             current != null -> current.stops.stop(reason)
             preparing == null -> if (state.value == ScreenRecordingState.Idle) stopSelf()
             reason == ScreenRecordingStop.FAILED -> fail(RecordingBlocker.NO_ENCODER)
+            reason == ScreenRecordingStop.SYSTEM -> fail(RecordingBlocker.CONSENT_LOST)
             else -> cancelCountdown()
         }
     }
@@ -563,6 +564,7 @@ class ScreenRecordingService : Service() {
         dismissOverlay()
         state.value = ScreenRecordingState.Saving
         live?.stage = RecordingStage.SAVING
+        current.feed.saving()
         unregisterReceiver(screenOff)
         notifications.post(
             NOTIFICATION_ID,
