@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
@@ -65,7 +64,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
@@ -77,22 +75,18 @@ import so.cap.mobile.designsystem.drawCapHand
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 
-internal val COMMENT_FIELD_HEIGHT = 56.dp
+private val COMMENT_FIELD_HEIGHT = 56.dp
 internal val COMMENT_PADDING = 8.dp
-
-internal fun canStackComposerRows(height: Dp): Boolean =
-    height >= COMMENT_FIELD_HEIGHT + CapTheme.touchTarget
 
 @Composable
 internal fun ConversationComposer(
     model: CapDetailModel,
     player: CapPlayer?,
     modifier: Modifier = Modifier,
-    onFocusChange: (Boolean) -> Unit = {},
 ) {
     if (model.commentsEnabled) {
         if (model.currentSection == CapDetailModel.Section.Comments) {
-            CommentComposer(model, player, onFocusChange, modifier)
+            CommentComposer(model, player, modifier)
         }
     } else if (model.reactionsEnabled) {
         Row(
@@ -115,10 +109,7 @@ internal fun ConversationComposer(
 internal fun CommentComposer(
     model: CapDetailModel,
     player: CapPlayer?,
-    onFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    compactReply: Boolean = false,
-    editorOnly: Boolean = false,
 ) {
     val colors = CapTheme.colors
     val focusManager = LocalFocusManager.current
@@ -184,11 +175,10 @@ internal fun CommentComposer(
     Column(
         modifier
             .fillMaxWidth()
-            .then(if (editorOnly) Modifier.fillMaxHeight() else Modifier)
             .background(colors.canvas)
             .padding(
-                horizontal = if (editorOnly) 8.dp else 12.dp,
-                vertical = if (editorOnly) 0.dp else COMMENT_PADDING,
+                horizontal = 12.dp,
+                vertical = COMMENT_PADDING,
             ),
         verticalArrangement = Arrangement.Center,
     ) {
@@ -199,15 +189,15 @@ internal fun CommentComposer(
                 .border(if (focused) 2.dp else 1.dp, ring, shape)
         ) {
             AnimatedVisibility(
-                visible = answers && !compactReply && !editorOnly,
+                visible = answers,
                 enter = expandVertically(CapMotion.smooth()) + fadeIn(CapMotion.snappy()),
                 exit = shrinkVertically(CapMotion.smooth()) + fadeOut(CapMotion.snappy()),
             ) {
                 ComposerContext(model)
             }
-            if (showsPin && largeText && !editorOnly) pin()
+            if (showsPin && largeText) pin()
             Row(verticalAlignment = Alignment.Bottom) {
-                if (showsPin && (!largeText || editorOnly)) pin()
+                if (showsPin && !largeText) pin()
                 BasicTextField(
                     state = model.composerText,
                     modifier =
@@ -225,16 +215,13 @@ internal fun CommentComposer(
                                 }
                             }
                             focused = state.isFocused
-                            onFocusChange(state.isFocused)
                         },
                     textStyle = CapType.bodyText.copy(color = colors.onCanvas),
                     keyboardOptions =
                         KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     cursorBrush = SolidColor(colors.link),
                     inputTransformation = CommentLimit,
-                    lineLimits =
-                        if (editorOnly || compactReply) TextFieldLineLimits.SingleLine
-                        else TextFieldLineLimits.MultiLine(maxHeightInLines = MAX_LINES),
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = MAX_LINES),
                     decorator = { inner ->
                         Box(
                             Modifier.heightIn(min = COMMENT_FIELD_HEIGHT)
