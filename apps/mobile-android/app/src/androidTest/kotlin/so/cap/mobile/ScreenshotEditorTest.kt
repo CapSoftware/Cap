@@ -530,6 +530,40 @@ class ScreenshotEditorTest {
         }
     }
 
+    @Test
+    fun aFingerScrollsALongPageUntilAToolIsPickedAndItsRailNeverDraws() {
+        val images = ScreenshotImages.of(createBitmap(200, 4000).apply { eraseColor(Color.WHITE) })
+        showing(images) { model ->
+            fun top() =
+                compose.onNodeWithTag("screenshot-canvas").fetchSemanticsNode().positionInRoot.y
+            val editor = compose.onNodeWithTag("screenshot-editor")
+            fun swipeUp() = editor.performTouchInput {
+                swipe(center, Offset(centerX, height * 0.25f), 300)
+            }
+            compose.onNodeWithText("Swipe to scroll, or pick a tool").assertIsDisplayed()
+
+            val opened = top()
+            swipeUp()
+            val scrolled = top()
+            assertTrue("$opened to $scrolled", scrolled < opened - 100)
+
+            choose(Tool.HIDE)
+            compose.onNodeWithTag("screenshot-rail").performTouchInput {
+                down(center)
+                moveBy(Offset(-60f, 40f))
+                moveBy(Offset(-60f, 40f))
+                up()
+            }
+            assertTrue(top() < scrolled)
+            compose.runOnIdle { assertTrue(model.project.annotations.isEmpty()) }
+
+            editor.performTouchInput {
+                swipe(Offset(width * 0.3f, centerY), Offset(width * 0.6f, height * 0.35f), 300)
+            }
+            compose.runOnIdle { assertEquals(1, model.project.annotations.size) }
+        }
+    }
+
     private fun everyMark(): List<Annotation> =
         listOf(
             Annotation("spot", AnnotationType.SPOTLIGHT, 20.0, 20.0, 360.0, 340.0),

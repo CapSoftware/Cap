@@ -56,6 +56,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.kit.Rgb
@@ -75,13 +76,17 @@ fun ToolRow(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
     val tools = Tool.entries
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val least = 44.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val slot = ((maxWidth - 16.dp) / tools.size).coerceIn(least, 88.dp)
+        val slot = ((maxWidth - 16.dp) / tools.size).coerceAtMost(88.dp).coerceAtLeast(least)
         val dim = colors.onCanvasSecondary.copy(alpha = UNCHOSEN)
+        var last by remember { mutableStateOf(model.tool ?: model.taste.tool) }
+        model.tool?.let { last = it }
         val chosen by
+            animateFloatAsState(last.ordinal.toFloat(), CapMotion.snappy(), label = "tool")
+        val held by
             animateFloatAsState(
-                model.tool.ordinal.toFloat(),
-                CapMotion.snappy(),
-                label = "tool",
+                if (model.tool == null) 0f else 1f,
+                CapMotion.fade(),
+                label = "in hand",
             )
         Box(
             Modifier.align(Alignment.Center).sideways().padding(horizontal = 8.dp).drawBehind {
@@ -91,6 +96,7 @@ fun ToolRow(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
                     Offset(slot.toPx() * (chosen + 0.5f) - bar.width / 2, size.height - bar.height),
                     bar,
                     CornerRadius(bar.height / 2),
+                    alpha = held,
                 )
             }
         ) {
@@ -151,9 +157,9 @@ private fun ScreenshotEditorModel.icon(tool: Tool): Int =
 /** One line for the tool in hand. Its height never changes, so the picture never moves for it. */
 @Composable
 fun OptionLine(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
-    val kind = model.kind ?: return
-    val tool = Tool.of(kind)
-    val kinds = tool.kinds
+    val kind = model.kind
+    val tool = kind?.let(Tool::of)
+    val kinds = tool?.kinds.orEmpty()
     var inks by remember(tool, model.selected) { mutableStateOf(kinds.size == 1) }
     if (kinds.size > 1 && kinds.none { it.type.coloured || it.type.size != null } && inks)
         inks = false
@@ -164,7 +170,15 @@ fun OptionLine(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
         label = "options",
     ) { (shown, colours) ->
-        if (colours) InkLine(model, kind) { if (shown.kinds.size > 1) inks = false }
+        if (shown == null || kind == null)
+            Text(
+                stringResource(R.string.screenshot_nothing_in_hand),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                color = CapTheme.colors.onCanvasSecondary,
+                textAlign = TextAlign.Center,
+                style = CapType.secondary,
+            )
+        else if (colours) InkLine(model, kind) { if (shown.kinds.size > 1) inks = false }
         else
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp),
@@ -205,7 +219,7 @@ private fun InkLine(model: ScreenshotEditorModel, kind: MarkKind, onPicked: () -
     val names = COLOUR_NAMES.map { stringResource(it) }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
         // The size gives way first, so every colour is whole on a narrow phone.
-        val spare = maxWidth - DOT * Screenshots.COLORS.size - 8.dp
+        val spare = maxWidth - DOT * Screenshots.COLORS.size - 12.dp
         Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
             Row(Modifier.weight(1f, fill = false).sideways()) {
                 Screenshots.COLORS.forEachIndexed { index, colour ->

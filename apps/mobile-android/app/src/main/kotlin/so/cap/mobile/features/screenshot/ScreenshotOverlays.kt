@@ -1,11 +1,12 @@
 package so.cap.mobile.features.screenshot
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,7 +30,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -51,6 +51,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -72,6 +74,8 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
@@ -379,7 +383,7 @@ fun MarkNodes(
 ) {
     val finished = model.finished
     val marks = if (hidden) emptyList() else finished.annotations
-    val kind = model.taste.kind(model.tool)
+    val kind = model.tool?.let(model.taste::kind)
     val name = kind?.let { stringResource(it.label).lowercase() }
     val actions: List<Pair<String, () -> Unit>> =
         when {
@@ -512,8 +516,9 @@ private val Trims =
 fun BoxScope.PictureRail(viewport: ScreenshotViewport) {
     val long by remember { derivedStateOf { viewport.portion in 0f..0.5f && viewport.hidden > 0f } }
     if (!long) return
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    var held by remember { mutableStateOf(false) }
+    val width by animateDpAsState(if (held) 9.dp else 5.dp, CapMotion.snappy(), label = "rail")
     fun length(): Float =
         with(density) { max(48.dp.toPx(), viewport.stage.height * viewport.portion) }
     Box(
@@ -524,22 +529,37 @@ fun BoxScope.PictureRail(viewport: ScreenshotViewport) {
                     (viewport.scrolled * (viewport.stage.height - length())).roundToInt(),
                 )
             }
-            .size(width = 28.dp, height = with(density) { length().toDp() })
+            .size(width = 36.dp, height = with(density) { length().toDp() })
             .systemGestureExclusion()
             .testTag("screenshot-rail")
-            .draggable(
-                rememberDraggableState { moved ->
-                    val room = viewport.stage.height - length()
-                    if (room > 0f)
-                        scope.launch { viewport.scrollTo(viewport.scrolled + moved / room) }
-                },
-                Orientation.Vertical,
-            )
+            // Taken from the first touch, so the tool in hand never gets to draw here.
+            .pointerInput(viewport) {
+                coroutineScope {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        held = true
+                        try {
+                            verticalDrag(down.id) {
+                                val moved = it.positionChange().y
+                                it.consume()
+                                val room = viewport.stage.height - length()
+                                if (room > 0f)
+                                    launch(start = CoroutineStart.UNDISPATCHED) {
+                                        viewport.scrollTo(viewport.scrolled + moved / room)
+                                    }
+                            }
+                        } finally {
+                            held = false
+                        }
+                    }
+                }
+            }
     ) {
         Box(
             Modifier.align(Alignment.CenterEnd)
                 .padding(end = 4.dp, top = 6.dp, bottom = 6.dp)
-                .width(5.dp)
+                .width(width)
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.35f), CircleShape)
                 .padding(1.dp)

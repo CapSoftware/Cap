@@ -144,7 +144,7 @@ private fun Looks(model: ScreenshotEditorModel, images: ScreenshotImages) {
     val track = CapTheme.colors.onCanvasSecondary.copy(alpha = UNCHOSEN)
     BoxWithConstraints(Modifier.fillMaxWidth(), Alignment.Center) {
         val least = 54.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val slot = ((maxWidth - 16.dp) / looks.size).coerceIn(least, 72.dp)
+        val slot = ((maxWidth - 16.dp) / looks.size).coerceAtMost(72.dp).coerceAtLeast(least)
         Row(Modifier.sideways().selectableGroup().padding(horizontal = 8.dp)) {
             for (look in looks) {
                 val background =

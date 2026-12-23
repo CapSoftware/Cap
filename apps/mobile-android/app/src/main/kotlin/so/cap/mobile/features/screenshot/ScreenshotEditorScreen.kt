@@ -87,12 +87,14 @@ fun ScreenshotEditorScreen(
     onClose: () -> Unit,
     output: ScreenshotOutput,
 ) {
-    var undone by remember { mutableStateOf<Pair<Int, EditName>?>(null) }
+    var undone by remember { mutableStateOf<Pair<Int, EditName?>?>(null) }
     fun note(text: Int, name: EditName?) {
         if (name != null) undone = text to name
     }
     val undo = { note(R.string.screenshot_undone, model.undo()) }
     val redo = { note(R.string.screenshot_redone, model.redo()) }
+    val drawing = model.long && model.tool?.kinds?.isNotEmpty() == true
+    LaunchedEffect(drawing) { if (drawing) undone = R.string.screenshot_two_fingers to null }
     BackHandler(enabled = model.editingText != null || model.selected != null) {
         if (model.editingText != null) model.finishText() else model.select(null)
     }
@@ -268,7 +270,7 @@ private fun More(model: ScreenshotEditorModel, output: ScreenshotOutput) {
 @Composable
 private fun BoxScope.StageNote(
     model: ScreenshotEditorModel,
-    undone: Pair<Int, EditName>?,
+    undone: Pair<Int, EditName?>?,
     onRead: () -> Unit,
 ) {
     LaunchedEffect(undone) {
@@ -307,7 +309,7 @@ private fun Dock(model: ScreenshotEditorModel, images: ScreenshotImages) {
         Alignment.CenterHorizontally,
     ) {
         AnimatedContent(
-            model.tool.takeIf { it.kinds.isEmpty() },
+            model.tool?.takeIf { it.kinds.isEmpty() },
             Modifier.widthIn(max = 640.dp),
             transitionSpec = {
                 fadeIn(CapMotion.fade()) togetherWith

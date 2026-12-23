@@ -72,6 +72,42 @@ class ScreenshotEditorModelTest {
     }
 
     @Test
+    fun aLongPageScrollsUntilAToolIsPickedAndAgainOnceItIsPutDown() {
+        val page = editor(ScreenshotProject("p", 400, 3000), ScreenshotTaste(Tool.HIDE))
+        assertNull(page.tool)
+
+        assertFalse(page.stroke(at(200.0, 900.0), at(200.0, 300.0)))
+        page.tap(at(200.0, 900.0), REACH)
+        assertEquals(emptyList<Annotation>(), page.project.annotations)
+
+        page.choose(Tool.ARROW)
+        assertTrue(page.stroke(at(100.0, 900.0), at(300.0, 700.0)))
+        page.choose(Tool.ARROW)
+        assertNull(page.tool)
+        assertFalse(page.stroke(at(100.0, 900.0), at(300.0, 700.0)))
+
+        page.tap(page.project.annotations.single().end, REACH)
+        assertEquals("a1", page.selected)
+        assertEquals(1, page.project.annotations.size)
+        assertEquals(
+            Tool.HIDE,
+            editor(ScreenshotProject("s", 400, 800), ScreenshotTaste(Tool.HIDE)).tool,
+        )
+    }
+
+    @Test
+    fun aBoxWithoutWidthIsNotKept() {
+        for (kind in listOf(MarkKind.BLUR, MarkKind.BOX)) {
+            model.choose(Tool.of(kind))
+            model.choose(kind)
+            model.stroke(at(200.0, 300.0), at(200.0, 600.0))
+        }
+
+        assertTrue(model.project.annotations.isEmpty())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
     fun aDragTooShortToSeeAddsNothing() {
         model.choose(MarkKind.BOX)
         model.choose(Tool.SHAPE)
