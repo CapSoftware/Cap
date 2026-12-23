@@ -77,8 +77,14 @@ internal fun NothingWatched(
     onOpenCap: (String) -> Unit,
 ) {
     val last = lastWatched(model)
-    val title = stringResource(R.string.analytics_empty_title)
     val scope = model.scope
+    val wasWatched =
+        if (scope is AnalyticsScope.Cap) (session.knownCap(scope.id.rawValue)?.viewCount ?: 0) > 0
+        else session.recentCaps.any { it.viewCount > 0 }
+    val title =
+        stringResource(
+            if (wasWatched) R.string.analytics_empty_recent else R.string.analytics_empty_title
+        )
     if (scope is AnalyticsScope.Cap) {
         val context = LocalContext.current
         val environment = LocalCapEnvironment.current

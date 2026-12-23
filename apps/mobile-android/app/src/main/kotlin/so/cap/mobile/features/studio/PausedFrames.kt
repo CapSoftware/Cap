@@ -158,7 +158,7 @@ class PausedFrames(
                 )
             }
         private var decoder: FrameDecoder? = null
-        private var broken = false
+        private var failures = 0
         private var group = Long.MIN_VALUE
 
         /** Landing in another group of frames, its first one is there long before the exact one. */
@@ -174,21 +174,28 @@ class PausedFrames(
         fun at(time: Double): StillFrame? = reading { it.follow(micros(time), sampler) }
 
         private fun reading(read: (FrameDecoder) -> Bitmap?): StillFrame? = using { open ->
-            read(open)?.let { StillFrame(it.asImageBitmap(), open.position.toDouble() / MICROS) }
+            read(open)?.let {
+                failures = 0
+                StillFrame(it.asImageBitmap(), open.position.toDouble() / MICROS)
+            }
         }
 
         private fun <T> using(use: (FrameDecoder) -> T): T? {
-            if (broken) return null
-            return try {
-                val open = decoder ?: FrameDecoder.open(file, spare = false).also { decoder = it }
-                broken = open == null
-                open?.let(use)
-            } catch (failure: IllegalStateException) {
-                Log.w(TAG, "The moving preview stopped", failure)
-                release()
-                broken = true
-                null
+            while (failures < MOST_FAILURES) {
+                try {
+                    val open =
+                        decoder
+                            ?: FrameDecoder.open(file, spare = failures > 0).also { decoder = it }
+                    if (open != null) return use(open)
+                    failures = MOST_FAILURES
+                } catch (failure: IllegalStateException) {
+                    Log.w(TAG, "The moving preview stopped", failure)
+                    failures++
+                    group = Long.MIN_VALUE
+                    release()
+                }
             }
+            return null
         }
 
         fun release() {
@@ -233,6 +240,7 @@ class PausedFrames(
     private companion object {
         const val TAG = "PausedFrames"
         const val MICROS = 1_000_000
+        const val MOST_FAILURES = 3
         const val LAST_FRAME = 0.05
         const val MOVING_LONG_EDGE = 800
         const val MOVING_CAMERA_EDGE = 240
