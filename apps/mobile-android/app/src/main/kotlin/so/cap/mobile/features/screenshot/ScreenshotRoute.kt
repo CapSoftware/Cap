@@ -5,7 +5,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import androidx.activity.compose.ReportDrawn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
@@ -51,6 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
+import so.cap.mobile.LocalFirstFrame
 import so.cap.mobile.R
 import so.cap.mobile.app.MediaProbe
 import so.cap.mobile.app.ScreenshotProjects
@@ -82,20 +85,20 @@ private sealed interface Opening {
 fun ScreenshotRoute(
     id: String,
     projects: ScreenshotProjects,
+    ahead: ScreenshotAhead,
     uploads: UploadCenter,
     toasts: ToastCenter,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val firstFrame = LocalFirstFrame.current
     val preferences = remember(context) { ScreenshotPreferences(context) }
     val opening by
         produceState<Opening>(Opening.Reading, id) {
             value =
                 withContext(Dispatchers.IO) {
                     val project = projects.load(id) ?: return@withContext Opening.Missing
-                    val images =
-                        ScreenshotImages.open(projects.source(id))
-                            ?: return@withContext Opening.Missing
+                    val images = ahead.take(id) ?: return@withContext Opening.Missing
                     project.annotations.firstNotNullOfOrNull { it.maskType }?.let(images::cover)
                     Opening.Ready(project, images, preferences.taste)
                 }
@@ -105,9 +108,11 @@ fun ScreenshotRoute(
             val found = opening
             AnimatedVisibility(
                 found != Opening.Reading,
-                enter = fadeIn(CapMotion.smooth()),
+                enter = if (firstFrame.held) EnterTransition.None else fadeIn(CapMotion.smooth()),
                 exit = ExitTransition.None,
             ) {
+                ReportDrawn()
+                firstFrame.Shows(id)
                 if (found is Opening.Ready)
                     ScreenshotSession(found, preferences, projects, uploads, toasts, onClose)
                 else MissingScreenshot(onClose)

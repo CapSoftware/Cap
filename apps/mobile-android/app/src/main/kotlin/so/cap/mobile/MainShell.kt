@@ -4,8 +4,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +44,7 @@ import androidx.lifecycle.withResumed
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.ui.NavDisplay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -101,6 +105,7 @@ import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.record.AfterScreen
 import so.cap.mobile.features.record.RecordScreen
 import so.cap.mobile.features.record.RecorderLaunchRequests
+import so.cap.mobile.features.screenshot.ScreenshotAhead
 import so.cap.mobile.features.screenshot.ScreenshotRoute
 import so.cap.mobile.features.settings.SettingsDestination
 import so.cap.mobile.features.settings.SettingsDetail
@@ -168,12 +173,23 @@ fun MainShell(
     onSignOut: () -> Unit,
     studioProjects: StudioProjects,
     screenshotProjects: ScreenshotProjects,
+    screenshotAhead: ScreenshotAhead,
     mediaClient: OkHttpClient,
     speechModels: SpeechModels,
     storage: PhoneStorage,
 ) {
     val recorderLaunches = remember { RecorderLaunchRequests() }
-    val backStack = rememberNavBackStack(Route.Main)
+    val opensOn = remember {
+        listOfNotNull(
+                Route.Main,
+                (ScreenshotService.current.value as? ScreenshotState.Captured)?.let {
+                    Route.Screenshot(it.id)
+                },
+            )
+            .toTypedArray()
+    }
+    val backStack = rememberNavBackStack(*opensOn)
+    val firstFrame = LocalFirstFrame.current
     val top = backStack.lastOrNull()
     val editing = top.isEditor()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -196,6 +212,7 @@ fun MainShell(
                 ?: return@LaunchedEffect
         val destination = Route.Screenshot(captured.id)
         if (backStack.lastOrNull().isEditor() && backStack.lastOrNull() != destination) {
+            firstFrame.release()
             return@LaunchedEffect
         }
         ScreenshotService.opened(captured.id)
@@ -489,11 +506,14 @@ fun MainShell(
                             onClose = { backStack.remove(route) },
                         )
                     }
-                    entry<Route.Screenshot>(metadata = CapNavMotion.rise) { route ->
+                    entry<Route.Screenshot>(
+                        metadata = { if (firstFrame.held) AT_ONCE else CapNavMotion.rise }
+                    ) { route ->
                         CapPageEdge(CapTheme.colors.viewer)
                         ScreenshotRoute(
                             id = route.id,
                             projects = screenshotProjects,
+                            ahead = screenshotAhead,
                             uploads = uploads,
                             toasts = session.toasts,
                             onClose = { backStack.remove(route) },
@@ -618,6 +638,11 @@ fun MainShell(
 
 // Android hands over the link or notice that brought Cap back after onStart and before onResume,
 // and what it asks for comes before a capture that opens by itself.
+// Android's own opening is still running, and a page that moved inside it would arrive twice.
+private val AT_ONCE =
+    CapNavMotion.rise +
+        NavDisplay.transitionSpec { EnterTransition.None togetherWith ExitTransition.None }
+
 private suspend fun <T> StateFlow<T>.onceOpened(lifecycle: Lifecycle): T {
     lifecycle.withResumed {}
     return value

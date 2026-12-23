@@ -38,6 +38,7 @@ import so.cap.mobile.features.cap.PlaybackService
 import so.cap.mobile.features.cap.WatchedCache
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.screenshot.ScreenshotAhead
 import so.cap.mobile.features.studio.StudioExports
 import so.cap.mobile.services.RecorderWidgetProvider
 import so.cap.mobile.services.RecordingUploadWorker
@@ -124,6 +125,8 @@ class AppServices(
             context.noBackupFilesDir.resolve("screenshots"),
             context.cacheDir.resolve("exports/screenshots"),
         )
+
+    val screenshotAhead = ScreenshotAhead(screenshotProjects)
 
     val captureCards by lazy {
         CaptureCards(context, screenshotProjects, captureNotices, settings.appearance)
