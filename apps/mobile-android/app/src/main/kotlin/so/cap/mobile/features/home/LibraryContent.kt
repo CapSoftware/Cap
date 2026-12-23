@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -360,6 +363,13 @@ internal fun LibraryContent(
 
         val job = uploads.visibleJob
         val jobs = uploads.jobs
+        val ownFrames = remember { mutableStateMapOf<String, ImageBitmap>() }
+        val sent = jobs.mapNotNull { it.capId }
+        LaunchedEffect(sent) {
+            sent
+                .filter { it !in ownFrames }
+                .forEach { id -> uploads.picture(id)?.let { ownFrames[id] = it.asImageBitmap() } }
+        }
         val shownIds = remember(entries) { entries.mapTo(mutableSetOf()) { it.cap.id } }
         val waiting = job?.takeIf {
             !searching &&
@@ -378,6 +388,7 @@ internal fun LibraryContent(
                 isOpen = opened?.selected == cap.id,
                 isLifted = peek.entry?.cap?.id == cap.id,
                 opensFromHere = !opensFolder,
+                ownFrame = ownFrames[cap.id],
             )
         }
 
@@ -540,6 +551,7 @@ internal fun LibraryContent(
                         wide("upload:${waiting.id}") {
                             UploadTile(
                                 waiting,
+                                ownFrame = waiting.capId?.let(ownFrames::get),
                                 onChooseFile =
                                     if (showsAdd) ({ onAdd(AddAction.UploadFiles) }) else null,
                                 onDismiss = { uploads.dismiss(waiting) },

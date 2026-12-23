@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -54,6 +55,7 @@ internal data class CapItemState(
     val isOpen: Boolean = false,
     val isLifted: Boolean = false,
     val opensFromHere: Boolean = true,
+    val ownFrame: ImageBitmap? = null,
 )
 
 @Stable
@@ -187,6 +189,7 @@ private fun PictureFrame(
         CapPicture(
             cap = entry.cap,
             pixels = pixels,
+            ownFrame = state.ownFrame,
             modifier =
                 Modifier.fillMaxWidth()
                     .aspectRatio(16f / 9f)

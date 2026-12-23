@@ -1,6 +1,7 @@
 package so.cap.mobile.features.home
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,8 +27,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -75,6 +78,7 @@ internal fun CapPicture(
     progress: CapProgress? = null,
     showsLabels: Boolean = true,
     labels: Modifier = Modifier,
+    ownFrame: ImageBitmap? = null,
 ) {
     val environment = LocalCapEnvironment.current
     val request =
@@ -96,7 +100,11 @@ internal fun CapPicture(
             Modifier.fillMaxSize().pictureProgress(progress),
             onError = { isMissing = true },
         ) {
-            BlankPicture(showsDial = isMissing)
+            if (ownFrame == null) {
+                BlankPicture(showsDial = isMissing)
+            } else {
+                Image(ownFrame, contentDescription = null, contentScale = ContentScale.Crop)
+            }
         }
         Box(Modifier.matchParentSize().border(1.dp, pictureEdge(), PictureShape))
         if (showsLabels) PictureLabels(cap, progress, labels.align(Alignment.BottomEnd))
