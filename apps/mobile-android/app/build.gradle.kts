@@ -113,6 +113,12 @@ android {
         }
     }
 
+    // Cap is only in English. Without this the libraries' own words ship in 85 other languages, and
+    // a phone set to one of them would mix them into Cap's English.
+    androidResources {
+        localeFilters += "en"
+    }
+
     buildFeatures {
         buildConfig = true
         compose = true
@@ -131,6 +137,15 @@ kotlin {
     jvmToolchain(17)
     compilerOptions {
         allWarningsAsErrors = true
+    }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+    // -PcomposeReports writes which composables can be skipped and why not to app/build/compose.
+    if (providers.gradleProperty("composeReports").isPresent) {
+        reportsDestination = layout.buildDirectory.dir("compose")
+        metricsDestination = layout.buildDirectory.dir("compose")
     }
 }
 
