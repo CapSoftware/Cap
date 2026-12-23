@@ -14,6 +14,12 @@ private constructor(
     val canRedo: Boolean
         get() = redoStack.isNotEmpty()
 
+    val previous: T?
+        get() = undoStack.lastOrNull()
+
+    val next: T?
+        get() = redoStack.lastOrNull()
+
     fun applying(next: T): UndoHistory<T> =
         if (next == current) this
         else UndoHistory(next, (undoStack + current).takeLast(LIMIT), emptyList())

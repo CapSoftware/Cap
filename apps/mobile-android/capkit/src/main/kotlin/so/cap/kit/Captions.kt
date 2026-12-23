@@ -61,12 +61,15 @@ class CaptionTrack(
     }
 
     private fun placed(words: List<SpokenWord>, timeline: EditTimeline): List<CaptionWord> {
-        val placed = words.mapNotNull { word ->
-            val middle = (word.start + word.end) / 2
-            if (timeline.clipIndex(middle) == null) return@mapNotNull null
-            val start = timeline.outputTime(word.start)
-            CaptionWord(word.text, start, maxOf(start, timeline.outputTime(word.end)))
-        }
+        val placed =
+            words
+                .mapNotNull { word ->
+                    val middle = (word.start + word.end) / 2
+                    if (timeline.clipIndex(middle) == null) return@mapNotNull null
+                    val start = timeline.outputTime(word.start)
+                    CaptionWord(word.text, start, maxOf(start, timeline.outputTime(word.end)))
+                }
+                .sortedBy { it.start }
         return placed.mapIndexed { index, word ->
             val next = placed.getOrNull(index + 1)
             if (word.end > word.start || next == null) word
