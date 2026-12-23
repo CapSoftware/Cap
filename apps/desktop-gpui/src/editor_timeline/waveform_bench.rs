@@ -87,7 +87,7 @@ fn waveform_zoom_benchmark() {
                 for frame in 0..120 {
                     let progress = frame as f64 / 119.;
                     let zoom = duration * (3.0_f64 / duration).powf(progress);
-                    let position = (duration - zoom) * 0.5;
+                    let position = (duration - zoom) * 0.49;
                     let clip_duration = duration / clips as f64;
                     for index in 0..clips {
                         let full_width = clip_duration / zoom * 1200.;
