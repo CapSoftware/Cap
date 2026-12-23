@@ -1177,7 +1177,9 @@ class OverlayTest {
     }
 
     private fun startFromTheTile() {
-        shell("am start -n ${app.packageName}/${RecorderStartActivity::class.java.name}")
+        app.startActivity(
+            Intent(app, RecorderStartActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
         acceptCaptureConsent()
     }
 
