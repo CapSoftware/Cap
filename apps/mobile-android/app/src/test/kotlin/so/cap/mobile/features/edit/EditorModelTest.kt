@@ -24,6 +24,7 @@ import so.cap.mobile.app.Samples
 class EditorModelTest {
     private val clock = ModelClock()
     private var server: ApiServer? = null
+    private val accepted = mutableListOf<Pair<EditSaves.Request, Double>>()
 
     @After
     fun stopTheServer() {
@@ -32,9 +33,14 @@ class EditorModelTest {
 
     private fun model(
         duration: Double = 60.0,
+        moments: List<Double> = emptyList(),
+        now: String = AVAILABLE,
         handler: (RecordedRequest) -> Reply = { json(MP4) },
     ): EditorModel {
-        val started = ApiServer(handler)
+        val started = ApiServer { request ->
+            if (request.method == "GET" && request.path.endsWith("/edit")) json(now)
+            else handler(request)
+        }
         server = started
         val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
         val state = CapEditState(CapEditState.Status.AVAILABLE, duration, hasEdits = false)
@@ -44,8 +50,17 @@ class EditorModelTest {
             state,
             api,
             clock.scope,
+            moments = { moments },
+            onAccepted = { request, before -> accepted += request to before },
         )
     }
+
+    private fun EditorModel.cutTheStart() {
+        seek(20.0)
+        startHere()
+    }
+
+    private fun posts() = checkNotNull(server).requests.filter { it.method == "POST" }
 
     @Test
     fun theEditorStaysOpenWhileASaveOrRestoreIsSending() = runBlocking {
@@ -59,8 +74,7 @@ class EditorModelTest {
             }
         }
         assertEquals(EditorModel.Leaving.Now, model.leaving())
-        model.seek(20.0)
-        model.split()
+        model.cutTheStart()
         assertEquals(EditorModel.Leaving.AskFirst, model.leaving())
 
         val save = checkNotNull(model.save())
@@ -84,8 +98,7 @@ class EditorModelTest {
         val model = model { request ->
             if (request.method == "POST") saving.answer() else json(MP4)
         }
-        model.seek(20.0)
-        model.split()
+        model.cutTheStart()
 
         val save = checkNotNull(model.save())
         saving.arrived.await()
@@ -171,20 +184,82 @@ class EditorModelTest {
     }
 
     @Test
-    fun deletingNeedsASelectedClipAndResumesWhereItWas() {
+    fun removingNeedsASelectedPartAndKeepsTheHandOnItsPicture() {
         val model = model()
         model.seek(20.0)
         model.split()
+        model.seek(45.0)
 
-        assertFalse(model.canDelete)
+        assertFalse(model.canRemove)
         model.select(0)
-        assertTrue(model.canDelete)
-        model.deleteSelected()
+        assertTrue(model.canRemove)
+        model.removeSelected()
 
         assertEquals(listOf(EditRange(20.0, 60.0)), model.timeline.clips)
-        assertEquals(0.0, model.outputTime, 0.0)
-        assertNull(model.selectedClip)
+        assertEquals(25.0, model.outputTime, 1e-9)
+        assertNull(model.selection)
         assertTrue(model.hasChanges)
+    }
+
+    @Test
+    fun aSecondSplitPicksOutThePartBetweenTheTwo() {
+        val model = model()
+        model.seek(20.0)
+        model.split()
+        assertNull(model.selection)
+
+        model.seek(30.0)
+        model.split()
+        assertEquals(EditorModel.Selection.Part(1), model.selection)
+        model.removeSelected()
+
+        assertEquals(listOf(EditRange(0.0, 20.0), EditRange(30.0, 60.0)), model.timeline.clips)
+        assertEquals(20.0, model.outputTime, 1e-9)
+    }
+
+    @Test
+    fun theStartAndEndAreCutWhereTheHandIs() {
+        val model = model()
+        assertFalse(model.canStartHere)
+
+        model.seek(10.0)
+        model.startHere()
+        assertEquals(0.0, model.outputTime, 0.0)
+        model.seek(30.0)
+        model.endHere()
+
+        assertEquals(listOf(EditRange(10.0, 40.0)), model.timeline.clips)
+        assertEquals(30.0, model.outputTime, 0.0)
+    }
+
+    @Test
+    fun aRemovedPartCanBePutBack() {
+        val model = model()
+        model.seek(10.0)
+        model.split()
+        model.seek(30.0)
+        model.split()
+        model.removeSelected()
+
+        model.select(model.seams.single())
+        assertEquals(EditorModel.Selection.Cut(EditRange(10.0, 30.0)), model.selection)
+        model.bringBack()
+
+        assertEquals(listOf(EditRange(0.0, 60.0)), model.timeline.clips)
+        assertEquals(10.0, model.outputTime, 0.0)
+        assertFalse(model.hasChanges)
+        model.undo()
+        assertEquals(2, model.timeline.clips.size)
+    }
+
+    @Test
+    fun commentsOnRemovedPartsAreCounted() {
+        val model = model(moments = listOf(2.0, 5.0, 30.0))
+        assertEquals(0, model.lostMoments)
+
+        model.cutTheStart()
+
+        assertEquals(2, model.lostMoments)
     }
 
     @Test
@@ -194,8 +269,7 @@ class EditorModelTest {
         model.split()
         model.seek(30.0)
         model.split()
-        model.select(1)
-        model.deleteSelected()
+        model.removeSelected()
         model.seek(15.0)
 
         model.undo()
@@ -220,35 +294,45 @@ class EditorModelTest {
     @Test
     fun aTrimIsOneStepWhenTheFingerLifts() {
         val model = model()
+        model.seek(30.0)
 
-        model.beginTrim()
-        model.trim(0, TrimEdge.END, 50.0)
-        model.trim(0, TrimEdge.END, 45.0)
+        model.beginTrim(0, TrimEdge.END, 60.0)
+        model.trim(50.0)
+        model.trim(45.0)
         assertEquals(EditRange(0.0, 45.0), model.displayedTimeline.clips[0])
         assertEquals(EditRange(0.0, 60.0), model.timeline.clips[0])
-        model.endTrim(0, TrimEdge.END)
+        model.endTrim()
 
         assertEquals(EditRange(0.0, 45.0), model.timeline.clips[0])
-        assertTrue(model.canUndo)
-        assertEquals(44.95, model.outputTime, 1e-9)
+        assertEquals(30.0, model.outputTime, 1e-9)
         model.undo()
         assertTrue(model.timeline.isUnchanged)
+        assertFalse(model.canUndo)
+    }
+
+    @Test
+    fun trimmingTheStartKeepsTheHandOnItsPicture() {
+        val model = model()
+        model.seek(30.0)
+
+        model.beginTrim(0, TrimEdge.START, 0.0)
+        model.trim(12.0)
+        assertEquals(18.0, model.outputTime, 1e-9)
+        model.endTrim()
+
+        assertEquals(listOf(EditRange(12.0, 60.0)), model.timeline.clips)
+        assertEquals(18.0, model.outputTime, 1e-9)
     }
 
     @Test
     fun savingPostsTheKeptRanges() = runBlocking {
-        val model = model { request ->
-            if (request.method == "POST") json("""{"success":true}""") else json(MP4)
-        }
-        model.seek(20.0)
-        model.split()
-        model.select(0)
-        model.deleteSelected()
+        val model = model { json("""{"success":true}""") }
+        model.cutTheStart()
 
         checkNotNull(model.save()).join()
 
         assertEquals(EditorOutcome.Saved, model.outcome)
-        val body = checkNotNull(server).requests.single { it.method == "POST" }
+        val body = posts().single()
         assertEquals("/api/mobile/caps/cap_a/edit", body.path)
         assertEquals(
             CapJson.json.parseToJsonElement(
@@ -257,32 +341,74 @@ class EditorModelTest {
             CapJson.json.parseToJsonElement(body.body),
         )
         assertFalse(model.isSaving)
+        assertEquals(listOf(EditSaves.Request.Cut(model.timeline) to 60.0), accepted)
     }
 
     @Test
-    fun anUnchangedEditIsNotSaved() = runBlocking {
+    fun aSplitAloneIsNothingToSave() = runBlocking {
         val model = model()
+        model.seek(20.0)
+        model.split()
 
         assertNull(model.save())
 
-        assertEquals(0, checkNotNull(server).count("POST", "/api/mobile/caps/cap_a/edit"))
+        assertEquals(EditorModel.Leaving.Now, model.leaving())
+        assertTrue(posts().isEmpty())
     }
 
     @Test
-    fun anEditAlreadyRenderingIsExplained() = runBlocking {
-        val model = model { json("{}", status = 409) }
-        model.seek(20.0)
-        model.split()
-        model.select(1)
-        model.deleteSelected()
+    fun anEditAlreadyRunningIsExplainedAndKeepsTheCuts() = runBlocking {
+        val model = model(now = """{"status":"busy","duration":60,"hasEdits":false}""")
+        model.cutTheStart()
 
         checkNotNull(model.save()).join()
 
+        assertEquals(EditorModel.Problem.Busy, model.problem)
         assertNull(model.outcome)
-        assertEquals(
-            "An edit is already processing for this Cap. Try again when it's finished.",
-            model.errorMessage,
-        )
+        assertTrue(posts().isEmpty())
+        assertTrue(model.hasChanges)
+    }
+
+    @Test
+    fun anEditThatStartsWhileOursIsSentIsExplained() = runBlocking {
+        val model = model { json("{}", status = 409) }
+        model.cutTheStart()
+
+        checkNotNull(model.save()).join()
+
+        assertEquals(EditorModel.Problem.Busy, model.problem)
+        assertTrue(accepted.isEmpty())
+    }
+
+    @Test
+    fun cutsAreNotSavedOntoAVideoThatChanged() = runBlocking {
+        val model =
+            model(now = """{"status":"available","duration":42.5,"hasEdits":true}""") { json(MP4) }
+        model.cutTheStart()
+
+        checkNotNull(model.save()).join()
+        assertEquals(EditorModel.Problem.Changed, model.problem)
+        assertTrue(posts().isEmpty())
+
+        checkNotNull(model.startOver()).join()
+        assertNull(model.problem)
+        assertEquals(EditorModel.Phase.Ready, model.phase)
+        assertEquals(42.5, model.timeline.outputDuration, 0.0)
+        assertTrue(model.state.hasEdits)
+        assertFalse(model.canUndo)
+    }
+
+    @Test
+    fun withoutAConnectionTheCutsStay() = runBlocking {
+        val model = model()
+        model.cutTheStart()
+        checkNotNull(server).close()
+
+        checkNotNull(model.save()).join()
+
+        assertEquals(EditorModel.Problem.Offline, model.problem)
+        assertEquals(EditorModel.Leaving.AskFirst, model.leaving())
+        assertFalse(model.isSaving)
     }
 
     @Test
@@ -294,11 +420,13 @@ class EditorModelTest {
         assertEquals(EditorOutcome.Restored, model.outcome)
         val request = checkNotNull(server).requests.single()
         assertEquals("POST", request.method)
+        assertEquals(listOf(EditSaves.Request.Restore to 60.0), accepted)
         assertEquals("/api/mobile/caps/cap_a/edit/restore", request.path)
         assertEquals("", request.body)
     }
 
     private companion object {
+        const val AVAILABLE = """{"status":"available","duration":60,"hasEdits":false}"""
         const val MP4 =
             """{"kind":"mp4","url":"https://cdn.cap.so/cap_a/result.mp4","transcriptUrl":null}"""
     }
