@@ -3,6 +3,7 @@ package so.cap.mobile.services
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
 import android.text.format.DateUtils
 import android.view.View
@@ -19,7 +20,6 @@ import so.cap.mobile.app.LatestCap
 import so.cap.mobile.app.capLink
 import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.RecorderSurfaceStatus
-import so.cap.mobile.features.record.recordingClock
 
 internal class RecorderWidget(
     private val context: Context,
@@ -85,18 +85,13 @@ internal class RecorderWidget(
                 "setBackgroundResource",
                 if (filled) R.drawable.widget_filled else R.drawable.widget_quiet,
             )
-            views.setInt(
+            views.textColor(
                 ids.label,
-                "setTextColor",
-                context.getColor(if (filled) R.color.widget_on_primary else R.color.widget_text),
+                if (filled) R.color.widget_on_primary else R.color.widget_text,
             )
-            views.setInt(
+            views.textColor(
                 ids.detail,
-                "setTextColor",
-                context.getColor(
-                    if (filled) R.color.widget_on_primary_secondary
-                    else R.color.widget_text_secondary
-                ),
+                if (filled) R.color.widget_on_primary_secondary else R.color.widget_text_secondary,
             )
             views.setViewVisibility(ids.detail, if (shape.details) View.VISIBLE else View.GONE)
             views.setContentDescription(ids.start, startDescription(mode))
@@ -154,7 +149,7 @@ internal class RecorderWidget(
             null,
             running,
         )
-        views.setTextViewText(R.id.widget_clock, recordingClock(elapsed / 1000))
+        views.setTextViewText(R.id.widget_clock, DateUtils.formatElapsedTime(elapsed / 1000))
     }
 
     private fun recents(views: RemoteViews, count: Int) {
@@ -257,6 +252,14 @@ internal class RecorderWidget(
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+
+    private fun RemoteViews.textColor(view: Int, color: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            setColor(view, "setTextColor", color)
+        } else {
+            setTextColor(view, context.getColor(color))
+        }
+    }
 
     private fun layout(id: Int) = RemoteViews(context.packageName, id)
 

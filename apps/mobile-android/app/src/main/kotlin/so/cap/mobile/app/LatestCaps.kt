@@ -41,8 +41,11 @@ class LatestCaps(
     private val cache: SnapshotCache,
     private val images: ImageLoader,
     private val userId: () -> String?,
+    private val takenHere: (capId: String) -> Bitmap?,
+    private val wanted: () -> Int,
 ) {
     private val loading = Mutex()
+    private var published: Pair<String, String>? = null
 
     @Volatile
     var shown: List<LatestCap>? = null
@@ -55,7 +58,7 @@ class LatestCaps(
         val user = userId()
         if (user == null) {
             shown = emptyList()
-        } else if (shown.isNullOrEmpty()) {
+        } else if ((shown?.size ?: 0) < wanted()) {
             show(cache.read(CapsPage.serializer(), user, KEY) ?: fromLibrary(user), user)
         }
     }
@@ -78,14 +81,32 @@ class LatestCaps(
         keep(page, user)
     }
 
-    fun forget() {
+    suspend fun pictured(count: Int): List<LatestCap> = loading.withLock {
+        val user = userId() ?: return@withLock emptyList()
+        val ready = shown.orEmpty()
+        if (ready.size >= count) return@withLock ready.take(count)
+        val page = cache.read(CapsPage.serializer(), user, KEY) ?: fromLibrary(user)
+        page?.caps.orEmpty().take(count).map { LatestCap(it, picture(it)) }
+    }
+
+    suspend fun forget() = loading.withLock {
         shown = null
+        published = null
+        forgetShortcuts(context)
     }
 
     private suspend fun keep(page: CapsPage, user: String) {
         val short = page.copy(folders = emptyList(), caps = page.caps.take(COUNT))
         cache.write(CapsPage.serializer(), short, user, KEY)
         show(short, user)
+        short.caps.firstOrNull()?.let { publish(it) }
+    }
+
+    private suspend fun publish(cap: CapSummary) {
+        val now = cap.id to cap.title + cap.thumbnailKey
+        if (published == now) return
+        publishLatestCap(context, cap, cover(cap))
+        published = now
     }
 
     private suspend fun fromLibrary(user: String): CapsPage? {
@@ -105,7 +126,7 @@ class LatestCaps(
             page
                 ?.caps
                 .orEmpty()
-                .take(COUNT)
+                .take(wanted())
                 .map { cap ->
                     async {
                         val known = before[cap.id]
@@ -122,6 +143,19 @@ class LatestCaps(
     }
 
     private suspend fun picture(cap: CapSummary): Bitmap? {
+        val density = context.resources.displayMetrics.density
+        return cover(cap)
+            ?.rounded(
+                (WIDTH_DP * density).roundToInt(),
+                (HEIGHT_DP * density).roundToInt(),
+                RADIUS_DP * density,
+                density,
+            )
+    }
+
+    private suspend fun cover(cap: CapSummary): Bitmap? = served(cap) ?: takenHere(cap.id)
+
+    private suspend fun served(cap: CapSummary): Bitmap? {
         val url = SafeUrl.media(cap.thumbnailUrl, environment) ?: return null
         val key = "${cap.thumbnailKey}@$THUMBNAIL"
         val result =
@@ -135,15 +169,7 @@ class LatestCaps(
                     .allowHardware(false)
                     .build()
             )
-        val density = context.resources.displayMetrics.density
-        return (result as? SuccessResult)
-            ?.image
-            ?.toBitmap()
-            ?.rounded(
-                (WIDTH_DP * density).roundToInt(),
-                (HEIGHT_DP * density).roundToInt(),
-                RADIUS_DP * density,
-            )
+        return (result as? SuccessResult)?.image?.toBitmap()
     }
 
     private val CapSummary.thumbnailKey: String
@@ -159,7 +185,9 @@ class LatestCaps(
     }
 }
 
-private fun Bitmap.rounded(width: Int, height: Int, radius: Float): Bitmap {
+private const val EDGE = 0x33808A9A
+
+private fun Bitmap.rounded(width: Int, height: Int, radius: Float, density: Float): Bitmap {
     val scale = max(width.toFloat() / this.width, height.toFloat() / this.height)
     val shader = BitmapShader(this, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
     shader.setLocalMatrix(
@@ -169,12 +197,24 @@ private fun Bitmap.rounded(width: Int, height: Int, radius: Float): Bitmap {
         }
     )
     val rounded = createBitmap(width, height)
-    Canvas(rounded)
-        .drawRoundRect(
-            RectF(0f, 0f, width.toFloat(), height.toFloat()),
-            radius,
-            radius,
-            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.shader = shader },
-        )
+    val canvas = Canvas(rounded)
+    val edges = RectF(0f, 0f, width.toFloat(), height.toFloat())
+    canvas.drawRoundRect(
+        edges,
+        radius,
+        radius,
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.shader = shader },
+    )
+    edges.inset(density / 2, density / 2)
+    canvas.drawRoundRect(
+        edges,
+        radius - density / 2,
+        radius - density / 2,
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = density
+            color = EDGE
+        },
+    )
     return rounded
 }
