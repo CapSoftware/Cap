@@ -159,7 +159,8 @@ internal class PageRecorder(
         val usable = if (ending != null) area.height() else page.usable
         val frame =
             ScrollFrame.of(screen.width, usable) { row, into ->
-                pixels.get((row + area.top) * stride, into)
+                pixels.position((row + area.top) * stride)
+                pixels.get(into)
             }
         val step = if (ending != null) page.finish(frame) else page.add(frame)
         if (keep(step, plane.buffer, plane.rowStride)) report(step, page)
@@ -206,6 +207,8 @@ internal class PageRecorder(
                 StitchStep.Outcome.LOST -> {
                     // A page with something moving on it is never still, so time tells as well.
                     if (!page.scrolled && now - lostSince > SETTLED_MILLIS) work.post(settled)
+                    // A page pulled past its end stretches, which is over sooner than this.
+                    if (now - lostSince < STRETCH_MILLIS) return
                     PageStep.Lost(still = false)
                 }
                 StitchStep.Outcome.PLAIN -> return
@@ -247,7 +250,8 @@ internal class PageRecorder(
                 val pageRow = ((y + part.toFloat() / PARTS) * smallStep).toInt()
                 val from =
                     (pageRow - copy.pageTop).coerceIn(0, copy.rows - 1) + copy.frameTop + area.top
-                pixels.get(from * stride, row)
+                pixels.position(from * stride)
+                pixels.get(row)
                 for (x in 0 until width) {
                     for (sample in 0 until PARTS) {
                         val pixel = row[((x + sample.toFloat() / PARTS) * across).toInt()]
@@ -274,6 +278,7 @@ internal class PageRecorder(
         const val PARTS = 4
         const val STILL_MILLIS = 250L
         const val SETTLED_MILLIS = 900L
+        const val STRETCH_MILLIS = 450L
         const val START_MILLIS = 2_000L
         const val LAST_MILLIS = 700L
 

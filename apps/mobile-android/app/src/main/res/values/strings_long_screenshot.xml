@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="long_screenshot_whole_page">Whole page</string>
-    <string name="long_screenshot_whole_page_detail">Scroll, and get it as one tall screenshot</string>
     <string name="long_screenshot_title">Whole page screenshot</string>
     <string name="long_screenshot_starts">Starts in %1$d</string>
     <string name="long_screenshot_scroll">Scroll down the page</string>
@@ -10,7 +9,7 @@
         <item quantity="other">%d screens so far</item>
     </plurals>
     <string name="long_screenshot_slower">Scroll a little slower</string>
-    <string name="long_screenshot_go_back">Scroll back to your page</string>
+    <string name="long_screenshot_go_back">Scroll back up a little</string>
     <string name="long_screenshot_joining">Putting it together</string>
     <string name="long_screenshot_done">Done</string>
     <string name="long_screenshot_cancel">Cancel the screenshot</string>
