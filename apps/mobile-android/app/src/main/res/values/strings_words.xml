@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="words_pause">%1$.1f s</string>
+    <string name="words_search">Search the words</string>
+    <string name="words_search_previous">Previous match</string>
+    <string name="words_search_next">Next match</string>
+    <string name="words_search_count">%1$d of %2$d</string>
+    <string name="words_search_none">Not found</string>
+    <string name="words_show">Show words</string>
+    <string name="words_show_cost">Works offline. %1$s, once.</string>
+    <string name="words_show_cost_mobile">Works offline. %1$s of mobile data, once.</string>
+    <string name="words_show_cost_offline">Needs a connection once, for %1$s. Then it works offline.</string>
+    <string name="words_getting_ready">Getting ready, %1$d%%</string>
+    <string name="words_waiting_wifi">Waiting for Wi-Fi</string>
+    <string name="words_use_mobile_data">Use mobile data</string>
+    <string name="words_download_failed">The download stopped.</string>
+    <string name="words_try_again">Try again</string>
+    <string name="words_listening">Listening</string>
+    <string name="words_reading">Reading</string>
+    <string name="words_none">Nobody speaks in this recording.</string>
+    <string name="words_no_sound">This recording has no sound.</string>
+    <string name="words_unsupported">This phone can’t read speech. You can still shorten pauses.</string>
+    <string name="words_cut">Cut</string>
+    <string name="words_shorten">Shorten</string>
+    <string name="words_fix">Fix</string>
+    <string name="words_hear">Hear it without these</string>
+    <string name="words_hear_stop">Stop</string>
+    <string name="words_cancel">Cancel</string>
+    <string name="words_restore">Restore</string>
+    <string name="words_go_here">Go here</string>
+    <string name="words_cut_paragraph">Cut this paragraph</string>
+    <string name="words_already_cut">Already cut</string>
+    <string name="words_no_time">No clear start or end, so it can’t be cut</string>
+    <string name="words_all">Something has to stay</string>
+    <string name="words_fix_label">What was said</string>
+    <plurals name="words_fix_all">
+        <item quantity="one">Fix %d</item>
+        <item quantity="other">Fix all %d</item>
+    </plurals>
+    <plurals name="words_picked">
+        <item quantity="one">%d word</item>
+        <item quantity="other">%d words</item>
+    </plurals>
+    <plurals name="words_seconds">
+        <item quantity="one">%1$s second</item>
+        <item quantity="other">%1$s seconds</item>
+    </plurals>
+    <plurals name="words_fillers">
+        <item quantity="one">%d filler word</item>
+        <item quantity="other">%d filler words</item>
+    </plurals>
+    <plurals name="words_pauses">
+        <item quantity="one">%d long pause</item>
+        <item quantity="other">%d long pauses</item>
+    </plurals>
+    <plurals name="words_remove_fillers">
+        <item quantity="one">Remove %d filler word</item>
+        <item quantity="other">Remove %d filler words</item>
+    </plurals>
+    <plurals name="words_shorten_pauses">
+        <item quantity="one">Shorten %d long pause</item>
+        <item quantity="other">Shorten %d long pauses</item>
+    </plurals>
+    <plurals name="words_restore_fillers">
+        <item quantity="one">Restore %d filler word</item>
+        <item quantity="other">Restore %d filler words</item>
+    </plurals>
+    <plurals name="words_restore_pauses">
+        <item quantity="one">Restore %d long pause</item>
+        <item quantity="other">Restore %d long pauses</item>
+    </plurals>
+</resources>
