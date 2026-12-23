@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -271,7 +272,7 @@ private fun Exporting(exports: StudioExportModel) {
                         progress.index + 1,
                         progress.files.size,
                     )
-                else stringResource(R.string.export_keep_open),
+                else exportTimeLeft(LocalResources.current, progress.remaining),
                 style = CapType.secondary,
                 color = CapTheme.colors.onCanvasSecondary,
             )

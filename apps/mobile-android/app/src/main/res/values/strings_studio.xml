@@ -75,7 +75,13 @@
     <string name="export_link">Get link</string>
     <string name="export_copy_link">Copy link</string>
     <string name="export_stop">Stop</string>
-    <string name="export_keep_open">Keep Cap open until it\'s done</string>
+    <string name="export_notification_title">Exporting your video</string>
+    <string name="export_stopped">Export stopped</string>
+    <string name="export_time_unknown">Working out the time left</string>
+    <plurals name="export_time_seconds">
+        <item quantity="one">About %d second left</item>
+        <item quantity="other">About %d seconds left</item>
+    </plurals>
     <string name="export_which">%1$s, %2$d of %3$d</string>
     <string name="export_ready">Your video is ready</string>
     <string name="export_made">%1$s, %2$s</string>
@@ -118,6 +124,11 @@
     <string name="studio_back_to_tools">Back to tools</string>
     <string name="studio_split">Split</string>
     <string name="studio_speed">Speed</string>
+    <string name="studio_speed_quiet">Speed up the quiet parts</string>
+    <plurals name="studio_speed_quiet_saves">
+        <item quantity="one">Saves %1$d second</item>
+        <item quantity="other">Saves %1$d seconds</item>
+    </plurals>
     <string name="studio_delete">Delete</string>
     <string name="studio_seconds">%1$.1f s</string>
     <string name="studio_step_back">Previous frame</string>
