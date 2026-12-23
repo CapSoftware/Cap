@@ -106,6 +106,7 @@ import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioAssembly
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
+import so.cap.mobile.services.offerTile
 
 @Serializable
 sealed interface Route : NavKey {
@@ -584,7 +585,11 @@ fun MainShell(
         )
         val dismissAfter = {
             recordings.dismissAfter()
-            if (afterItem != null && afterItem.status !is RecentStatus.Failed) askForNotifications()
+            if (afterItem != null && afterItem.status !is RecentStatus.Failed) {
+                if (RuntimeAppPermission.Notifications.granted(context))
+                    offerTile(context, firstRun)
+                askForNotifications()
+            }
         }
         AnimatedVisibility(
             visible = afterItem != null && !editing,

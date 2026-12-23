@@ -160,7 +160,15 @@ class AppServices(
         )
 
     val latestCaps =
-        LatestCaps(context, environment, api, cache, images) { vault.credentials?.userId }
+        LatestCaps(
+            context,
+            environment,
+            api,
+            cache,
+            images,
+            userId = { vault.credentials?.userId },
+            wanted = { RecorderWidgetProvider.capsShown(context) },
+        )
 
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -176,7 +184,6 @@ class AppServices(
     }
 
     suspend fun refreshLatestCaps() {
-        if (!RecorderWidgetProvider.recentsShown(context)) return
         latestCaps.refresh()
         RecorderWidgetProvider.redraw(context, this)
     }

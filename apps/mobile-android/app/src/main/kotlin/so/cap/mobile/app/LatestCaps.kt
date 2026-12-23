@@ -41,8 +41,10 @@ class LatestCaps(
     private val cache: SnapshotCache,
     private val images: ImageLoader,
     private val userId: () -> String?,
+    private val wanted: () -> Int,
 ) {
     private val loading = Mutex()
+    private var published: Pair<String, String>? = null
 
     @Volatile
     var shown: List<LatestCap>? = null
@@ -55,7 +57,7 @@ class LatestCaps(
         val user = userId()
         if (user == null) {
             shown = emptyList()
-        } else if (shown.isNullOrEmpty()) {
+        } else if ((shown?.size ?: 0) < wanted()) {
             show(cache.read(CapsPage.serializer(), user, KEY) ?: fromLibrary(user), user)
         }
     }
@@ -78,14 +80,24 @@ class LatestCaps(
         keep(page, user)
     }
 
-    fun forget() {
+    suspend fun forget() = loading.withLock {
         shown = null
+        published = null
+        forgetShortcuts(context)
     }
 
     private suspend fun keep(page: CapsPage, user: String) {
         val short = page.copy(folders = emptyList(), caps = page.caps.take(COUNT))
         cache.write(CapsPage.serializer(), short, user, KEY)
         show(short, user)
+        short.caps.firstOrNull()?.let { publish(it) }
+    }
+
+    private suspend fun publish(cap: CapSummary) {
+        val now = cap.id to cap.title + cap.thumbnailKey
+        if (published == now) return
+        publishLatestCap(context, cap, cover(cap))
+        published = now
     }
 
     private suspend fun fromLibrary(user: String): CapsPage? {
@@ -105,7 +117,7 @@ class LatestCaps(
             page
                 ?.caps
                 .orEmpty()
-                .take(COUNT)
+                .take(wanted())
                 .map { cap ->
                     async {
                         val known = before[cap.id]
@@ -122,6 +134,16 @@ class LatestCaps(
     }
 
     private suspend fun picture(cap: CapSummary): Bitmap? {
+        val density = context.resources.displayMetrics.density
+        return cover(cap)
+            ?.rounded(
+                (WIDTH_DP * density).roundToInt(),
+                (HEIGHT_DP * density).roundToInt(),
+                RADIUS_DP * density,
+            )
+    }
+
+    private suspend fun cover(cap: CapSummary): Bitmap? {
         val url = SafeUrl.media(cap.thumbnailUrl, environment) ?: return null
         val key = "${cap.thumbnailKey}@$THUMBNAIL"
         val result =
@@ -135,15 +157,7 @@ class LatestCaps(
                     .allowHardware(false)
                     .build()
             )
-        val density = context.resources.displayMetrics.density
-        return (result as? SuccessResult)
-            ?.image
-            ?.toBitmap()
-            ?.rounded(
-                (WIDTH_DP * density).roundToInt(),
-                (HEIGHT_DP * density).roundToInt(),
-                RADIUS_DP * density,
-            )
+        return (result as? SuccessResult)?.image?.toBitmap()
     }
 
     private val CapSummary.thumbnailKey: String
