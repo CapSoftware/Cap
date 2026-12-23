@@ -155,6 +155,7 @@ class LongScreenshotTest {
         compose.onNode(hasText("Whole page")).performClick()
         compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
+        awaiting { ScreenshotService.current.value != ScreenshotState.Idle }
     }
 
     private fun scroll() {
