@@ -56,6 +56,7 @@
     <string name="library_upload_failed">Upload failed. %1$s</string>
     <string name="library_today">Today</string>
     <string name="library_yesterday">Yesterday</string>
+    <string name="library_recent">Recent</string>
     <string name="library_this_week">This week</string>
     <string name="library_search_all">Search your library</string>
     <string name="library_search_none">Nothing called “%1$s”</string>

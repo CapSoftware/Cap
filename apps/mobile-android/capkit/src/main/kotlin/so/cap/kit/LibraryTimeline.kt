@@ -19,6 +19,9 @@ sealed interface LibraryPeriod {
 
     data object ThisWeek : LibraryPeriod
 
+    /** Today, yesterday and this week as one, where each on its own would be too short. */
+    data object Recent : LibraryPeriod
+
     data class Month(val month: YearMonth) : LibraryPeriod
 }
 
@@ -57,6 +60,7 @@ class LibraryTimeline(
             LibraryPeriod.Yesterday -> time.format(moment)
             LibraryPeriod.ThisWeek ->
                 moment.dayOfWeek.getDisplayName(TextStyle.FULL_STANDALONE, locale)
+            LibraryPeriod.Recent -> stamp(created)
             is LibraryPeriod.Month -> day.format(moment)
         }
     }
@@ -66,7 +70,8 @@ class LibraryTimeline(
         return when (period(created)) {
             LibraryPeriod.Today -> recent(created) ?: "Today"
             LibraryPeriod.Yesterday -> "Yesterday"
-            LibraryPeriod.ThisWeek ->
+            LibraryPeriod.ThisWeek,
+            LibraryPeriod.Recent ->
                 moment.dayOfWeek.getDisplayName(TextStyle.FULL_STANDALONE, locale)
             is LibraryPeriod.Month ->
                 (if (moment.year == today.year) day else dayAndYear).format(moment)

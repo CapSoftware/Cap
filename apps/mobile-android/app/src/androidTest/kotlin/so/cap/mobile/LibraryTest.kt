@@ -514,9 +514,10 @@ class LibraryTest {
     @Test
     fun severalCapsAreSelectedByDraggingAndTheirLinksAreCopied() {
         launch()
-        val titles = relay.capTitles
-        val from = compose.onNode(card(titles[1])).fetchSemanticsNode().boundsInRoot.center
-        val to = compose.onNode(card(titles[2])).fetchSemanticsNode().boundsInRoot.center
+        val titles =
+            listOf("Walkthrough: the new Cap 0.6.2 editor", "Instant mode, recorded on iPhone")
+        val from = compose.onNode(card(titles.first())).fetchSemanticsNode().boundsInRoot.center
+        val to = compose.onNode(card(titles.last())).fetchSemanticsNode().boundsInRoot.center
         val origin = compose.onNode(list).fetchSemanticsNode().boundsInRoot.topLeft
         compose.onNode(list).performTouchInput {
             down(from - origin)
@@ -526,8 +527,8 @@ class LibraryTest {
             up()
         }
         compose.onNode(hasText("2 selected")).assertIsDisplayed()
-        compose.onNode(card(titles[1])).assertIsSelected()
-        compose.onNode(card(titles[2])).assertIsSelected()
+        compose.onNode(card(titles.first())).assertIsSelected()
+        compose.onNode(card(titles.last())).assertIsSelected()
 
         compose.onNode(hasText("Copy links")).performClick()
         awaitToast("2 links copied")

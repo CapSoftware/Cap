@@ -250,7 +250,7 @@ private fun Modifier.capClick(
     return clickable(onClickLabel = label, role = Role.Button) { actions.open(cap) }
         .semantics {
             stateDescription = visibility
-            if (state.isChoosing) selected = state.isChosen
+            if (state.isChoosing) selected = state.isChosen else if (state.isOpen) selected = true
             if (!state.isChoosing) {
                 onLongClick(hold) {
                     actions.peek(cap)

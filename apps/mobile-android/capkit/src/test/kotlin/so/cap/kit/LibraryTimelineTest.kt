@@ -94,6 +94,17 @@ class LibraryTimelineTest {
     }
 
     @Test
+    fun underOneRecentHeadingTheStampNamesTheDay() {
+        fun stamp(created: String) =
+            timeline.stampUnder(LibraryPeriod.Recent, Instant.parse(created))
+
+        assertEquals("42 min ago", stamp("2026-12-23T11:18:00Z"))
+        assertEquals("Today", stamp("2026-12-23T09:05:00Z"))
+        assertEquals("Yesterday", stamp("2026-12-22T09:05:00Z"))
+        assertEquals("Monday", stamp("2026-12-21T09:05:00Z"))
+    }
+
+    @Test
     fun aShortFinishedGroupNeverEndsBesideAHole() {
         for (count in 1..LibraryTimeline.SMALL_PERIOD) {
             for (leads in listOf(true, false)) {

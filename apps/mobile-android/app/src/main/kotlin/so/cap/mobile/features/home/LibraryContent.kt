@@ -298,13 +298,14 @@ internal fun LibraryContent(
         val pairs = pictureColumns(maxWidth - margin * 2) == 2 && !large
         val byTime = library.sort.isByTime
         val groups =
-            remember(rows, timeline, byTime, pairs, library.hasMore, searching) {
+            remember(rows, timeline, byTime, pairs, columns >= 3, library.hasMore, searching) {
                 libraryGroups(
                     rows.caps,
                     timeline,
                     byTime && !searching,
                     pairs && !searching,
                     finished = !library.hasMore,
+                    joinsRecent = columns >= 3,
                 )
             }
         val entries = remember(groups) { groups.flatMap { it.entries } }
@@ -740,6 +741,7 @@ private fun PeriodHeader(group: LibraryGroup, morph: LibraryMorph) {
         group.name
             ?: stringResource(
                 when (group.period) {
+                    LibraryPeriod.Recent -> R.string.library_recent
                     LibraryPeriod.Yesterday -> R.string.library_yesterday
                     LibraryPeriod.ThisWeek -> R.string.library_this_week
                     else -> R.string.library_today

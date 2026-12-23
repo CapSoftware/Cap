@@ -83,6 +83,7 @@ internal fun libraryGroups(
     byTime: Boolean,
     pairs: Boolean,
     finished: Boolean,
+    joinsRecent: Boolean = false,
 ): List<LibraryGroup> {
     if (caps.isEmpty()) return emptyList()
     if (!byTime) {
@@ -91,7 +92,17 @@ internal fun libraryGroups(
         }
         return listOf(LibraryGroup(period = null, name = null, entries))
     }
-    val periods = caps.groupBy { (_, cap) -> timeline.period(cap.createdAt) }
+    val exact = caps.groupBy { (_, cap) -> timeline.period(cap.createdAt) }
+    // Across a wide screen, a day with one Cap would leave most of its row empty.
+    val joins = joinsRecent && exact.keys.count { it !is LibraryPeriod.Month } > 1
+    val periods =
+        if (!joins) exact
+        else
+            caps.groupBy { (_, cap) ->
+                timeline.period(cap.createdAt).let {
+                    it as? LibraryPeriod.Month ?: LibraryPeriod.Recent
+                }
+            }
     val last = periods.keys.last()
     return periods.map { (period, members) ->
         val wide =
