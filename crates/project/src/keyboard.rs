@@ -969,6 +969,7 @@ pub fn synchronize_legacy_keyboard(
         };
         if let [key] = segment.keys.as_slice()
             && matches!(key.key.as_str(), "Space" | "Backspace")
+            && !(source.keys.is_empty() && is_manual_shortcut_text(&source.display_text))
             && !source
                 .keys
                 .iter()
@@ -2673,10 +2674,9 @@ mod timing_tests {
         assert!(project_has_keyboard_capture(&meta));
     }
 
-    #[test]
-    fn an_editing_shortcut_does_not_inherit_the_lingering_letters_color() {
+    fn migrated_editing_shortcut(keys: &[(&str, f64)]) -> Vec<KeyboardTrackSegment> {
         let directory = tempfile::tempdir().unwrap();
-        let captured = events(&[("a", 1.0), ("LControl", 1.1), ("Backspace", 1.2)]);
+        let captured = events(keys);
         captured
             .write_to_file(&directory.path().join("keyboard.bin"))
             .unwrap();
@@ -2696,15 +2696,33 @@ mod timing_tests {
             true,
             EditingShortcuts::Legacy,
         );
-        assert_eq!(timeline.keyboard_segments.len(), 1);
-        timeline.keyboard_segments[0].color_override = Some("#123456".into());
+        timeline
+            .keyboard_segments
+            .last_mut()
+            .unwrap()
+            .color_override = Some("#123456".into());
         let mut project = crate::ProjectConfiguration {
             keyboard: Some(crate::KeyboardData { settings }),
             timeline: Some(timeline),
             ..Default::default()
         };
         synchronize_legacy_keyboard(&meta, &mut project);
-        let segments = &project.timeline.as_ref().unwrap().keyboard_segments;
+        project.timeline.unwrap().keyboard_segments
+    }
+
+    #[test]
+    fn backspace_keeps_the_style_of_a_legacy_modifier_label_without_keys() {
+        let segments =
+            migrated_editing_shortcut(&[("LControl", 1.0), ("LShift", 1.1), ("Backspace", 1.2)]);
+        let shortcut = segments.last().unwrap();
+        assert_eq!(shortcut.display_text, "⌃⇧⌫");
+        assert_eq!(shortcut.color_override.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn an_editing_shortcut_does_not_inherit_the_lingering_letters_color() {
+        let segments =
+            migrated_editing_shortcut(&[("a", 1.0), ("LControl", 1.1), ("Backspace", 1.2)]);
         assert_eq!(segments.len(), 2);
         assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
         assert_eq!(segments[1].display_text, "⌃⌫");
