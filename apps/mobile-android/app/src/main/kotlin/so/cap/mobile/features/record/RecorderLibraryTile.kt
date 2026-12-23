@@ -7,10 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -59,7 +57,6 @@ fun rememberLatestCap(session: SessionModel): CapSummary? {
 @Composable
 internal fun RecorderLibraryTile(
     latest: CapSummary?,
-    saved: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -98,16 +95,6 @@ internal fun RecorderLibraryTile(
                         }
                     }
                 }
-            }
-            if (saved) {
-                Box(
-                    Modifier.align(Alignment.TopEnd)
-                        .offset(x = 3.dp, y = (-3).dp)
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(colors.action)
-                        .testTag("recorder-library-new")
-                )
             }
         }
         Text(
