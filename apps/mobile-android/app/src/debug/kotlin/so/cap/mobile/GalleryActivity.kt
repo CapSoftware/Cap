@@ -313,6 +313,12 @@ enum class GallerySection(
     ),
     StudioWords("Studio editor, words", true, { StudioWordsSample() }),
     StudioWordsUnread("Studio editor, words not read yet", true, { StudioWordsUnreadSample() }),
+    StudioWordsWaiting(
+        "Studio editor, words waiting for Wi-Fi",
+        true,
+        { StudioWordsUnreadSample(SpeechModelStatus.Waiting) },
+    ),
+    StudioWordsSilent("Studio editor, nobody speaks", true, { StudioWordsSilentSample() }),
     CaptionSettings(
         "Caption settings",
         true,

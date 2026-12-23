@@ -119,7 +119,9 @@ fun StudioEditorSample(
     device: DeviceStyle = DeviceStyle(),
     captions: StageCaptions? = null,
     captionsTray: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
-    words: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
+    words: @Composable (StudioEditorModel, Modifier) -> Unit = { model, modifier ->
+        SampleWords(model, modifier)
+    },
     prepareExport: (StudioExportModel) -> Unit = {},
     prepare: (StudioEditorModel) -> Unit = {},
 ) {
@@ -428,39 +430,50 @@ private val sampleSpeech =
     )
 
 @Composable
+private fun SampleWords(
+    model: StudioEditorModel,
+    modifier: Modifier,
+    modelStatus: SpeechModelStatus = SpeechModelStatus.Ready,
+    analysis: SpeechAnalysis = sampleSpeech,
+) {
+    WordsPanel(
+        words = remember(model) { WordsModel(model) },
+        editor = model,
+        analysis = analysis,
+        state = StudioSpeech.State.Idle,
+        modelStatus = modelStatus,
+        modelBytes = SpeechCatalogue.BASE_EN.bytes,
+        connection = Connection.FREE,
+        onShowWords = {},
+        onUseMobileData = {},
+        onTryAgain = {},
+        onDone = model::closePanel,
+        modifier = modifier,
+    )
+}
+
+@Composable
 fun StudioWordsSample(
-    state: StudioSpeech.State = StudioSpeech.State.Idle,
     modelStatus: SpeechModelStatus = SpeechModelStatus.Ready,
     analysis: SpeechAnalysis = sampleSpeech,
 ) {
     StudioEditorSample(
         StudioEditorModel.Tool.WORDS,
-        words = { model, modifier ->
-            WordsPanel(
-                words = remember(model) { WordsModel(model) },
-                editor = model,
-                analysis = analysis,
-                state = state,
-                modelStatus = modelStatus,
-                modelBytes = SpeechCatalogue.BASE_EN.bytes,
-                connection = Connection.FREE,
-                onShowWords = {},
-                onUseMobileData = {},
-                onTryAgain = {},
-                onDone = {},
-                modifier = modifier,
-            )
-        },
+        words = { model, modifier -> SampleWords(model, modifier, modelStatus, analysis) },
         prepare = { it.seek(6.4) },
     )
 }
 
 @Composable
-fun StudioWordsUnreadSample() =
+fun StudioWordsUnreadSample(modelStatus: SpeechModelStatus = SpeechModelStatus.Absent) =
     StudioWordsSample(
-        modelStatus = SpeechModelStatus.Absent,
+        modelStatus = modelStatus,
         analysis = sampleSpeech.copy(transcript = null, heardUntil = 0.0),
     )
+
+@Composable
+fun StudioWordsSilentSample() =
+    StudioWordsSample(analysis = SpeechAnalysis(silences = emptyList(), heardUntil = 0.0))
 
 @Composable
 fun CaptionSettingsSample(status: SpeechModelStatus) {

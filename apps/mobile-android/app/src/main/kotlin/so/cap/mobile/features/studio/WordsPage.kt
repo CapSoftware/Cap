@@ -245,6 +245,7 @@ internal class WordsPageState(
 
     fun begin(from: IntRange, at: Offset) {
         anchor = from
+        following = false
         drag(at)
     }
 
@@ -367,6 +368,7 @@ private suspend fun AwaitPointerEventScope.pickWords(
     val handle = state.end(down.position, HANDLE_REACH.toPx())
     if (handle != null) {
         down.consume()
+        editor.pause()
         state.begin(handle, down.position)
         follow(down.id, state, onWord)
         return
@@ -375,6 +377,7 @@ private suspend fun AwaitPointerEventScope.pickWords(
     val touch = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { touch(down) }
     if (wasScrolling || touch == Touch.SCROLL) return
     if (touch != Touch.TAP) {
+        editor.pause()
         state.begin(start.tokens, down.position)
         onWord()
         follow(down.id, state, onWord)
@@ -741,8 +744,9 @@ private fun DrawScope.words(
 }
 
 private fun DrawScope.mark(box: FlowBox, style: WordsStyle, color: Color, alpha: Float) {
-    val width = 3.dp.toPx()
-    val height = style.line * 0.5f
+    // Taller than any letter, or it reads as an I.
+    val width = 2.dp.toPx()
+    val height = style.line * 0.8f
     drawRoundRect(
         color,
         Offset(box.middle - width / 2, box.line * style.line + (style.line - height) / 2),
