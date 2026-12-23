@@ -124,7 +124,7 @@ export async function transcribeVideoWorkflow(
 					message: "Transcription is unavailable for this account",
 				};
 			}
-			aiGenerationEnabled = owner.aiGenerationEnabled;
+			aiGenerationEnabled &&= owner.aiGenerationEnabled;
 		}
 	} catch (error) {
 		await markError(videoId);

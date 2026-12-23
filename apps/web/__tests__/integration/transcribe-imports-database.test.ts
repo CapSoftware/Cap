@@ -326,6 +326,18 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(fixture.startAiGeneration).not.toHaveBeenCalled();
 		});
 
+		it("adds no summary when only a transcript was requested", async () => {
+			const workspaceId = await createWorkspace();
+			const [imported] = await createImports(workspaceId, 1);
+			if (!imported) throw new Error("Missing import.");
+
+			await transcribeVideo(imported, workspaceId, false);
+			await runStartedWorkflows();
+
+			expect(fixture.transcribe).toHaveBeenCalledTimes(1);
+			expect(fixture.startAiGeneration).not.toHaveBeenCalled();
+		});
+
 		it("leaves the work to the latest run when an import is queued again", async () => {
 			const workspaceId = await createWorkspace();
 			const imports = await createImports(workspaceId, 1);
