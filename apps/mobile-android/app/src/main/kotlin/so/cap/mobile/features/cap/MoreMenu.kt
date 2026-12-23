@@ -119,6 +119,7 @@ private fun MoreMenu(
     val context = LocalContext.current
     val cap = detail.cap
     val link = SafeUrl.web(cap.shareUrl)
+    val canChange = model.detail != null
     var open by remember { mutableStateOf(false) }
 
     @Composable
@@ -148,13 +149,17 @@ private fun MoreMenu(
                         Item(
                             R.string.cap_action_edit,
                             CapIcons.Trim,
-                            enabled = !cap.isProcessing && !model.isOpeningEditor,
+                            enabled = canChange && !cap.isProcessing && !model.isOpeningEditor,
                         ) {
                             player?.player?.pause()
                             model.openEditor(onEdit)
                         }
                     }
-                    Item(R.string.cap_action_rename, CapIcons.Edit) {
+                    Item(
+                        R.string.cap_action_rename,
+                        CapIcons.Edit,
+                        enabled = canChange,
+                    ) {
                         onDialog(DetailDialog.Rename)
                     }
                     Item(R.string.cap_action_analytics, CapIcons.Chart) { onAnalytics(cap) }
@@ -166,15 +171,15 @@ private fun MoreMenu(
                 }
                 CapMenuDivider()
                 if (model.isOwner) {
-                    Item(R.string.cap_action_delete_this_cap, CapIcons.Delete) {
+                    Item(R.string.cap_action_delete_this_cap, CapIcons.Delete, canChange) {
                         onDialog(DetailDialog.Delete)
                     }
                 } else {
-                    Item(R.string.cap_action_report, CapIcons.Flag) {
+                    Item(R.string.cap_action_report, CapIcons.Flag, canChange) {
                         onDialog(DetailDialog.Report)
                     }
                     if (cap.ownerId != null) {
-                        Item(R.string.cap_action_block_owner, CapIcons.Block) {
+                        Item(R.string.cap_action_block_owner, CapIcons.Block, canChange) {
                             onDialog(DetailDialog.Block)
                         }
                     }

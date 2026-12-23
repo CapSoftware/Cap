@@ -62,6 +62,7 @@ import so.cap.kit.CapEditState
 import so.cap.kit.CapFormat
 import so.cap.kit.CapSummary
 import so.cap.kit.PictureFrame
+import so.cap.kit.alone
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapIconButton
@@ -98,7 +99,7 @@ fun CapDetailScreen(
                     modifier = Modifier.padding(start = 2.dp),
                 )
                 Spacer(Modifier.weight(1f))
-                val detail = model.detail
+                val detail = model.detail ?: model.preview?.takeIf { model.isOutOfReach }?.alone()
                 if (detail != null) {
                     // Hidden, not removed: the sheets and dialogs these open belong to them.
                     Row(Modifier.placedWhile { viewer?.isStrip != true }) {
@@ -158,9 +159,10 @@ private fun Viewer(
     onBack: () -> Unit,
 ) {
     val viewer = rememberViewerState(player)
-    val poster = rememberPoster(model.knownCap)
+    val poster = rememberPoster(model.id, model.knownCap)
     val detail = model.detail
     val problem = problemFor(model.content)
+    val showsPicture = problem == null || (model.isOutOfReach && poster.image != null)
     val inPane = LocalCapSelection.current != null
     val playable = player?.takeUnless {
         model.playbackFailed ||
@@ -170,7 +172,7 @@ private fun Viewer(
     }
     val shape =
         when {
-            problem != null -> WIDE
+            !showsPicture -> WIDE
             playable?.knowsAspect == true -> playable.videoAspect
             else -> poster.aspect?.let { if (PictureFrame.isPage(it)) PAGE else it } ?: WIDE
         }.coerceIn(TALLEST, WIDEST)
@@ -194,7 +196,7 @@ private fun Viewer(
             bar = { Box(Modifier.placedWhile { !viewer.isFull }) { bar(viewer) } },
             stage = {
                 CapMediaTheme {
-                    if (problem != null) {
+                    if (problem != null && !showsPicture) {
                         ProblemFrame(problem.icon, problem.isMissing)
                     } else {
                         Stage(

@@ -84,7 +84,8 @@ internal fun ShareSheet(
         remember(context, images) {
             images?.let { DevicePictures(context.applicationContext, it) }
         }
-    LaunchedEffect(management) { if (model.isOwner) management.loadSharingAudience() }
+    val manages = model.isOwner && model.detail != null
+    LaunchedEffect(management) { if (manages) management.loadSharingAudience() }
     CapSheet(
         onDismiss = onDismiss,
         title = stringResource(R.string.cap_action_share),
@@ -92,7 +93,7 @@ internal fun ShareSheet(
     ) {
         val link = SafeUrl.web(cap.shareUrl)
         if (link != null) LinkBlock(model, player, detail, link, toasts)
-        if (model.isOwner) {
+        if (manages) {
             CapListGroup(
                 Modifier.padding(top = 24.dp),
                 title = stringResource(R.string.cap_share_who_can_watch),

@@ -25,6 +25,7 @@ import coil3.request.SuccessResult
 import coil3.size.Scale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import so.cap.kit.CapId
 import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.mobile.designsystem.CapTheme
@@ -48,15 +49,18 @@ internal class Poster(image: LoadedImage?) {
 }
 
 @Composable
-internal fun rememberPoster(cap: CapSummary?): Poster {
+internal fun rememberPoster(id: CapId, cap: CapSummary?): Poster {
     val loader = LocalImageLoader.current
     val context = LocalContext.current
     val width = LocalWindowInfo.current.containerSize.width
-    val key = cap?.pictureKey
-    val url = SafeUrl.media(cap?.thumbnailUrl, LocalCapEnvironment.current)
-    val poster = remember(cap?.id) { Poster(key?.let { loader?.drawn(it) }) }
+    // A Cap this phone knows nothing about yet still has a picture, and a list that showed it has
+    // it.
+    val key = cap?.pictureKey ?: "cap-thumbnail:${id.rawValue}:latest"
+    val address = if (cap != null) cap.thumbnailUrl else "/api/mobile/caps/${id.rawValue}/thumbnail"
+    val url = SafeUrl.media(address, LocalCapEnvironment.current)
+    val poster = remember(id) { Poster(loader?.drawn(key)) }
     LaunchedEffect(poster, loader, url, key, width) {
-        if (loader == null || url == null || key == null) {
+        if (loader == null || url == null) {
             poster.failed = cap != null
             return@LaunchedEffect
         }
