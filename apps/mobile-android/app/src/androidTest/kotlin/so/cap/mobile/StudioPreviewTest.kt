@@ -146,7 +146,7 @@ class StudioPreviewTest {
         clean.assertIsOff().performClick()
         apply.performScrollTo().performClick()
         clean.assertIsOn()
-        compose.onNode(hasContentDescription("Undo")).performClick()
+        compose.onNode(hasContentDescription("Undo frame change")).performClick()
         clean.assertIsOff()
         apply.assertDoesNotExist()
     }

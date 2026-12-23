@@ -160,13 +160,7 @@ fun StudioEditorSample(
             ),
         slots =
             StudioSlots(
-                timeline = {
-                    StudioTimeline(
-                        model = model,
-                        big = true,
-                        modifier = it.padding(horizontal = 20.dp),
-                    )
-                },
+                timeline = { StudioTimeline(model, it, interactive = !exports.isOpen) },
                 words = { words(model, it) },
                 captions = { captionsTray(model, it.padding(horizontal = 20.dp)) },
                 export = { modifier ->
