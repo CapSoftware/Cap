@@ -10,9 +10,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -23,6 +23,8 @@ import androidx.core.graphics.createBitmap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.log2
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import so.cap.kit.BackgroundSource
@@ -139,11 +141,9 @@ private fun DrawScope.drawDesignWallpaper(wallpaper: DesignWallpaper, clouds: Sk
             )
             if (clouds != SkyClouds.NONE && size.width >= 1f && size.height >= 1f) {
                 drawImage(
-                    SkyCloudBitmaps.get(
-                        size.width.roundToInt().coerceAtLeast(1),
-                        size.height.roundToInt().coerceAtLeast(1),
-                        clouds,
-                    )
+                    SkyCloudBitmaps.get(size.width / size.height, clouds),
+                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                    filterQuality = FilterQuality.Medium,
                 )
             }
         }
@@ -162,16 +162,29 @@ private fun DrawScope.drawDesignWallpaper(wallpaper: DesignWallpaper, clouds: Sk
     }
 }
 
+/**
+ * The clouds are soft, so one small picture per shape serves every size. A picture that is being
+ * resized would otherwise blur them again for each frame.
+ */
 private object SkyCloudBitmaps {
-    private val cache =
-        object : LruCache<Key, ImageBitmap>(32 * 1024 * 1024) {
-            override fun sizeOf(key: Key, value: ImageBitmap): Int =
-                value.asAndroidBitmap().byteCount
-        }
+    private const val LONG_EDGE = 640
+    private const val SHAPES_PER_DOUBLING = 12
+    private val cache = LruCache<Key, ImageBitmap>(12)
 
-    fun get(width: Int, height: Int, clouds: SkyClouds): ImageBitmap {
-        val key = Key(width, height, clouds)
-        return cache.get(key) ?: render(width, height, clouds).also { cache.put(key, it) }
+    fun get(shape: Float, clouds: SkyClouds): ImageBitmap {
+        val key = Key((log2(shape) * SHAPES_PER_DOUBLING).roundToInt(), clouds)
+        return cache.get(key) ?: render(key).also { cache.put(key, it) }
+    }
+
+    private fun render(key: Key): ImageBitmap {
+        val shape = 2f.pow(key.shape / SHAPES_PER_DOUBLING.toFloat())
+        val width = LONG_EDGE * minOf(1f, shape)
+        val height = LONG_EDGE / maxOf(1f, shape)
+        return render(
+            width.roundToInt().coerceAtLeast(1),
+            height.roundToInt().coerceAtLeast(1),
+            key.clouds,
+        )
     }
 
     private fun render(width: Int, height: Int, clouds: SkyClouds): ImageBitmap {
@@ -243,7 +256,7 @@ private object SkyCloudBitmaps {
         return bitmap.asImageBitmap()
     }
 
-    private data class Key(val width: Int, val height: Int, val clouds: SkyClouds)
+    private data class Key(val shape: Int, val clouds: SkyClouds)
 
     private const val DESIGN_WIDTH = 194f
     private const val DESIGN_HEIGHT = 344f
