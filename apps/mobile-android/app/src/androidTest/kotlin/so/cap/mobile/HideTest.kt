@@ -1,33 +1,16 @@
 package so.cap.mobile
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.util.Log
 import androidx.core.graphics.createBitmap
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.Crop
-import androidx.media3.effect.MatrixTransformation
-import androidx.media3.transformer.Composition
-import androidx.media3.transformer.DefaultEncoderFactory
-import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.EditedMediaItemSequence
-import androidx.media3.transformer.Effects
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.Transformer
-import androidx.media3.transformer.VideoEncoderSettings
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -84,29 +67,7 @@ class HideTest {
     private fun area(style: HideStyle, at: HideBox = box) =
         HiddenArea("a", 0.0, 60.0, listOf(HideKey(0.0, at, placed = true)), style, Rgb(9, 99, 199))
 
-    private fun page(random: Random = Random(1)): Bitmap =
-        createBitmap(WIDTH, HEIGHT).also { drawRows(it, random) }
-
-    private fun drawRows(into: Bitmap, random: Random) {
-        val canvas = Canvas(into)
-        canvas.drawColor(Color.WHITE)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        for (top in 0 until into.height step ROW) {
-            paint.color = Color.rgb(random.nextInt(200), random.nextInt(200), random.nextInt(200))
-            canvas.drawCircle(60f, top + ROW / 2f, 28f, paint)
-            paint.color = Color.BLACK
-            paint.textSize = 30f
-            canvas.drawText("Person ${random.nextInt(100, 999)}", 120f, top + 40f, paint)
-            paint.color = Color.DKGRAY
-            paint.textSize = 24f
-            canvas.drawText(
-                "0${random.nextLong(7_000_000_000, 7_999_999_999)}",
-                120f,
-                top + 74f,
-                paint,
-            )
-        }
-    }
+    private fun page(): Bitmap = createBitmap(WIDTH, HEIGHT).also { drawList(it, Random(1)) }
 
     @Test
     fun nothingOutsideTheBoxChangesAndTheTextInsideIsGone() {
@@ -197,13 +158,12 @@ class HideTest {
         val scroll = { time: Double ->
             (420 - 420 * kotlin.math.cos(time * Math.PI / SECONDS * 2)).roundToInt()
         }
-        val sheet = createBitmap(WIDTH, HEIGHT * 3).also { drawRows(it, Random(3)) }
-        scrollingVideo(app, sheet, HEIGHT, SECONDS, scroll, screen)
+        listVideo(app, screen, 3 * HEIGHT / LIST_ROW, SECONDS, scroll)
         val row = 9
         fun place(time: Double) =
             HideBox(
                 0.2,
-                (row * ROW + 12.0 - scroll(time)) / HEIGHT,
+                (row * LIST_ROW + 12.0 - scroll(time)) / HEIGHT,
                 0.5,
                 72.0 / HEIGHT,
             )
@@ -385,84 +345,9 @@ class HideTest {
 
     private companion object {
         const val TAG = "HideTest"
-        const val WIDTH = 540
-        const val HEIGHT = 1080
-        const val ROW = 90
+        const val WIDTH = LIST_WIDTH
+        const val HEIGHT = LIST_HEIGHT
         const val SECONDS = 4
         const val ATTEMPTS = 60
     }
-}
-
-/** A recording of [page] seen through a window [height] tall that scrolls by whole pixels. */
-@UnstableApi
-private fun scrollingVideo(
-    context: Context,
-    page: Bitmap,
-    height: Int,
-    seconds: Int,
-    scroll: (Double) -> Int,
-    out: File,
-) {
-    val image = File(context.cacheDir, "page.png")
-    image.outputStream().use { page.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    val move = MatrixTransformation { timeUs ->
-        Matrix().apply { setTranslate(0f, 2f * scroll(timeUs / 1_000_000.0) / page.height) }
-    }
-    val item =
-        EditedMediaItem.Builder(
-                MediaItem.Builder()
-                    .setUri(Uri.fromFile(image))
-                    .setImageDurationMs(seconds * 1000L)
-                    .build()
-            )
-            .setFrameRate(30)
-            .setEffects(
-                Effects(
-                    emptyList(),
-                    listOf(move, Crop(-1f, 1f, 1f - 2f * height / page.height, 1f)),
-                )
-            )
-            .build()
-    val done = CompletableDeferred<ExportException?>()
-    InstrumentationRegistry.getInstrumentation().runOnMainSync {
-        Transformer.Builder(context)
-            .setVideoMimeType(MimeTypes.VIDEO_H264)
-            .setEncoderFactory(
-                DefaultEncoderFactory.Builder(context)
-                    .setRequestedVideoEncoderSettings(
-                        VideoEncoderSettings.Builder()
-                            .setBitrate(8_000_000)
-                            .setiFrameIntervalSeconds(1f)
-                            .build()
-                    )
-                    .build()
-            )
-            .addListener(
-                object : Transformer.Listener {
-                    override fun onCompleted(composition: Composition, result: ExportResult) {
-                        done.complete(null)
-                    }
-
-                    override fun onError(
-                        composition: Composition,
-                        result: ExportResult,
-                        exception: ExportException,
-                    ) {
-                        done.complete(exception)
-                    }
-                }
-            )
-            .build()
-            .start(
-                Composition.Builder(
-                        EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                            .addItem(item)
-                            .build()
-                    )
-                    .build(),
-                out.path,
-            )
-    }
-    runBlocking { done.await() }?.let { throw it }
-    image.delete()
 }
