@@ -73,6 +73,10 @@ vi.mock("@/app/embed/[videoId]/_components/EmbedVideo", () => ({
 vi.mock("@/app/embed/[videoId]/_components/PasswordOverlay", () => ({
 	PasswordOverlay: () => null,
 }));
+vi.mock("@/app/embed/[videoId]/_components/TranscriptionRequest", () => ({
+	TranscriptionRequest: ({ videoId }: { videoId: string }) =>
+		`transcription requested for ${videoId}`,
+}));
 
 import type { EmbedVideo } from "@/app/embed/[videoId]/_components/EmbedVideo";
 import EmbedVideoPage from "@/app/embed/[videoId]/page";
@@ -190,6 +194,7 @@ beforeEach(() => {
 	mocks.canView.mockReturnValue(Effect.void);
 	mocks.resolveImage.mockReset().mockImplementation(async (key: string) => key);
 	mocks.getCurrentUser.mockReset().mockResolvedValue({ id: "viewer" });
+	mocks.transcribe.mockReset().mockResolvedValue({ success: true });
 });
 
 describe("embed page server load", () => {
@@ -257,6 +262,35 @@ describe("embed page server load", () => {
 			viewerSettings: { disableChapters: true },
 		});
 		expect(mocks.resolveImage).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps asking for the transcript of an import on its first view only", async () => {
+		videoData = {
+			...recording,
+			transcriptionStatus: null,
+			metadata: { transcribeOnView: true },
+		};
+		expect(renderToStaticMarkup(await loadContent())).toBe(
+			"transcription requested for video-1",
+		);
+
+		videoData = { ...videoData, transcriptionStatus: "PROCESSING" };
+		expect(renderToStaticMarkup(await loadContent())).toBe("");
+
+		videoData = { ...recording, transcriptionStatus: null };
+		expect(renderToStaticMarkup(await loadContent())).toBe("");
+		expect(mocks.transcribe).toHaveBeenCalledTimes(2);
+	});
+
+	it("stays viewable when transcription cannot be started", async () => {
+		videoData = { ...recording, transcriptionStatus: null };
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		mocks.transcribe.mockRejectedValue(new Error("database unavailable"));
+		expect((await loadContent()).props.comments).toHaveLength(30);
+		expect(log).toHaveBeenCalledWith(
+			"[EmbedVideoPage] Error transcribing video video-1:",
+			expect.any(Error),
+		);
 	});
 
 	it("keeps missing owners and empty comments viewable", async () => {

@@ -52,6 +52,7 @@ import { withoutCreatorClient } from "@/lib/viewer-video-metadata";
 import { isAiGenerationEnabled } from "@/utils/flags";
 import { EmbedVideo } from "./_components/EmbedVideo";
 import { PasswordOverlay } from "./_components/PasswordOverlay";
+import { TranscriptionRequest } from "./_components/TranscriptionRequest";
 
 export async function generateMetadata(
 	props: PageProps<"/embed/[videoId]">,
@@ -271,16 +272,23 @@ async function EmbedContent({
 		ownerIsProUser = userIsPro(videoOwner);
 	}
 
-	if (
+	const needsTranscription =
 		video.isScreenshot !== true &&
 		!rules.settings.disableTranscript &&
 		video.transcriptionStatus !== "COMPLETE" &&
 		video.transcriptionStatus !== "PROCESSING" &&
 		video.transcriptionStatus !== "SKIPPED" &&
 		video.transcriptionStatus !== "NO_AUDIO" &&
-		video.transcriptionStatus !== "ERROR"
-	) {
-		transcribeVideo(video.id, video.ownerId, aiGenerationEnabled);
+		video.transcriptionStatus !== "ERROR";
+	if (needsTranscription) {
+		transcribeVideo(video.id, video.ownerId, aiGenerationEnabled).catch(
+			(error) => {
+				console.error(
+					`[EmbedVideoPage] Error transcribing video ${video.id}:`,
+					error,
+				);
+			},
+		);
 	}
 
 	const currentMetadata = (video.metadata as VideoMetadata) || {};
@@ -469,7 +477,7 @@ async function EmbedContent({
 
 	const { orgSettings: _orgSettings, ...embedData } = video;
 
-	return (
+	const player = (
 		<EmbedVideo
 			data={embedData}
 			branding={ownerIsProUser && !options.showBranding ? null : branding}
@@ -504,6 +512,14 @@ async function EmbedContent({
 					: null
 			}
 		/>
+	);
+	if (!needsTranscription || !currentMetadata.transcribeOnView) return player;
+
+	return (
+		<>
+			{player}
+			<TranscriptionRequest videoId={video.id} />
+		</>
 	);
 }
 
