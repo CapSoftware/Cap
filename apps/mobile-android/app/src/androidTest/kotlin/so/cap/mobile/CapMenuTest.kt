@@ -126,13 +126,23 @@ class CapMenuTest {
     }
 
     private fun shareSheetIsOpen(): Boolean =
-        compose.onAllNodes(hasText("Done")).fetchSemanticsNodes().isNotEmpty()
+        compose.onAllNodes(hasText("Copy link")).fetchSemanticsNodes().isNotEmpty()
 
     private fun labelled(text: String) = hasText(text)
 
     private fun openShareSheet() {
         compose.onNode(labelled("Share") and hasClickAction()).performClick()
-        compose.onNode(hasText("Done")).assertIsDisplayed()
+        compose.onNode(hasText("Copy link")).assertIsDisplayed()
+    }
+
+    private fun openMenu() {
+        compose.onNode(hasContentDescription("More options")).performClick()
+        compose.onNode(hasText("Open in browser")).assertIsDisplayed()
+    }
+
+    private fun chooseInMenu(item: String) {
+        openMenu()
+        compose.onNode(hasText(item) and hasClickAction()).performClick()
     }
 
     private fun choose(item: String) {
@@ -244,7 +254,7 @@ class CapMenuTest {
         val original = model.cap.title
         val long = "R".repeat(300)
 
-        choose("Rename")
+        chooseInMenu("Rename")
         compose.onNode(hasText("Rename Cap")).assertIsDisplayed()
         compose
             .onNode(hasContentDescription("Title") and hasSetTextAction())
@@ -258,13 +268,12 @@ class CapMenuTest {
         )
         assertEquals(long.take(255), model.cap.title)
 
-        choose("Rename")
+        chooseInMenu("Rename")
         compose
             .onNode(hasContentDescription("Title") and hasSetTextAction())
             .performTextReplacement(original)
         compose.onNode(hasText("Save") and hasClickAction()).performClick()
         awaitToast("Title updated")
-        compose.onNode(hasText("Done") and hasClickAction()).performClick()
         assertEquals(original, model.cap.title)
     }
 
@@ -329,7 +338,7 @@ class CapMenuTest {
 
         compose.onNode(hasText(title) and hasClickAction()).performClick()
         loaded(Route.Cap(id))
-        choose("Delete this Cap")
+        chooseInMenu("Delete this Cap")
         compose.onNode(hasText("Delete this Cap?")).assertIsDisplayed()
         compose.onNode(hasText("Delete Cap")).performClick()
         awaitToast("Cap deleted")
@@ -340,12 +349,27 @@ class CapMenuTest {
     }
 
     @Test
+    fun theLinkCanStartWhereTheVideoIs() {
+        launch(Intent(Intent.ACTION_VIEW, Uri.parse("cap://s/cap_london?t=4")))
+        loaded(Route.Cap("cap_london", startTime = 4.0))
+
+        openShareSheet()
+        compose.onNode(hasContentDescription("Start at 0:04") and hasClickAction()).performClick()
+
+        compose.onNode(hasText("t=4", substring = true)).assertIsDisplayed()
+        compose.onNode(hasText("Copy link") and hasClickAction()).performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText("Copied")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
     fun aTeamMemberWithDownloadPermissionKeepsDownload() {
         open("cap_stress")
 
         openShareSheet()
 
-        compose.onNode(hasText("Delete this Cap")).assertDoesNotExist()
+        compose.onNode(hasText("Who can watch")).assertDoesNotExist()
         compose.onNode(hasText("Download to this phone") and hasClickAction()).assertIsDisplayed()
     }
 
@@ -377,7 +401,7 @@ class CapMenuTest {
     fun reportingSomeoneElsesCapSendsTheReason() {
         open("cap_stress")
 
-        openShareSheet()
+        openMenu()
         compose.onNode(hasText("Rename")).assertDoesNotExist()
         compose.onNode(hasText("Delete this Cap")).assertDoesNotExist()
         compose.onNode(labelled("Report Cap") and hasClickAction()).performClick()
@@ -392,7 +416,7 @@ class CapMenuTest {
     fun blockingTheOwnerClosesThePage() {
         open("cap_stress")
 
-        choose("Block owner")
+        chooseInMenu("Block owner")
         compose.onNode(hasText("Block Samantha Rivera-Oyelaran de la Cruz?")).assertIsDisplayed()
         compose
             .onNode(hasText("You won't see their Caps or comments in Cap for Android."))
