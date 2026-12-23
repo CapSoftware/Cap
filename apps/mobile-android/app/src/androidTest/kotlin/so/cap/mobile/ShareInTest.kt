@@ -82,7 +82,7 @@ class ShareInTest {
         compose.onNode(hasText(FOLDER)).performClick()
         compose.onNode(hasText("Upload and copy link")).performClick()
 
-        await { checkNotNull(sheet).state == Lifecycle.State.DESTROYED }
+        compose.waitUntil(UI_TIMEOUT) { checkNotNull(sheet).state == Lifecycle.State.DESTROYED }
         val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
         assertTrue(created, "\"fileName\":\"Whiteboard.jpg\"" in created)
         assertTrue(created, "\"folderId\":\"folder_support\"" in created)

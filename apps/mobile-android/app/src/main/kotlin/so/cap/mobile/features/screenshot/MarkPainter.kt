@@ -249,7 +249,7 @@ class MarkPainter(
 private val PIXELS = Density(1f)
 private val Dark = Color(0xFF0A0C10)
 private const val TEXT_WIDTH = 0.92
-internal const val TEXT_RIM = 0.034
+internal const val TEXT_RIM = 0.08
 
 // Light ink gets a dark rim and dark ink a white one, so a mark holds on any picture without a box
 // behind it.

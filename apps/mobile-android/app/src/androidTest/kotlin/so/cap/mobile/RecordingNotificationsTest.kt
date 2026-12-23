@@ -25,12 +25,17 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.mobile.app.LiveKind
+import so.cap.mobile.app.LivePhase
+import so.cap.mobile.app.LiveState
 
 @RunWith(AndroidJUnit4::class)
 class RecordingNotificationsTest {
@@ -128,6 +133,17 @@ class RecordingNotificationsTest {
             "Paused at 1:24. Nothing is being recorded.",
             timed.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString(),
         )
+    }
+
+    @Test
+    fun aLiveCaptureIsNeverBundledWithFinishedUploads() {
+        val notifications = app.services.notifications
+        fun upload(phase: LivePhase) =
+            notifications.upload("Demo", LiveKind.Recording, LiveState(phase), stale = false)
+        val live = notifications.recording(0, withCamera = false, stopping = false).group
+        assertNotNull(live)
+        assertEquals(live, upload(LivePhase.Uploading).group)
+        assertNull(upload(LivePhase.Done).group)
     }
 
     @Test
