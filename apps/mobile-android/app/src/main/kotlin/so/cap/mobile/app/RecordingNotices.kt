@@ -1,7 +1,9 @@
 package so.cap.mobile.app
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class NoticeSlot {
     var owner: String? = null
@@ -49,7 +51,12 @@ class RecordingNotices(
         val finished = update.capId ?: update.jobId
         if (state == null) {
             notifications.cancel(finished)
-        } else if (state.phase == LivePhase.Failed || !onScreen()) {
+            return finish(update)
+        }
+        if (state.phase == LivePhase.Done && state.artKey != null) {
+            withContext(Dispatchers.IO) { notifications.art.share(state.artKey, finished) }
+        }
+        if (state.phase == LivePhase.Failed || !onScreen()) {
             notifications.post(
                 finished,
                 notifications.upload(
@@ -61,6 +68,10 @@ class RecordingNotices(
                 ),
             )
         }
+        finish(update)
+    }
+
+    private fun finish(update: RecordingUploadUpdate) {
         notifications.cancel(update.jobId)
         if (slot.release(update.jobId)) notifications.cancel(Notifications.CAPTURE)
     }

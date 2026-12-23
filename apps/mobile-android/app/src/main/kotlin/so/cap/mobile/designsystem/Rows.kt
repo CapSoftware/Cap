@@ -1,7 +1,6 @@
 package so.cap.mobile.designsystem
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,19 +13,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -62,28 +55,6 @@ fun CapTopBar(
 @Composable
 fun CapHairline(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(CapTheme.hairline).background(CapTheme.colors.hairline))
-}
-
-@Composable
-fun ScreenTitleBlock(
-    title: String,
-    modifier: Modifier = Modifier,
-    description: String? = null,
-) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = title,
-            color = MaterialTheme.colorScheme.onBackground,
-            style = CapType.panelHeading,
-        )
-        if (description != null) {
-            Text(
-                text = description,
-                color = CapTheme.colors.onCanvasSecondary,
-                style = CapType.bodyText,
-            )
-        }
-    }
 }
 
 @Composable
@@ -165,51 +136,5 @@ fun CapScopeSegmentedControl(
     modifier: Modifier = Modifier,
     trailing: @Composable () -> Unit = {},
 ) {
-    Box(modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier =
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()).selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
-            ) {
-                val underline = CapTheme.colors.focus
-                options.forEachIndexed { index, label ->
-                    val selected = index == selectedIndex
-                    Text(
-                        text = label,
-                        modifier =
-                            Modifier.defaultMinSize(
-                                    minWidth = CapTheme.touchTarget,
-                                    minHeight = CapTheme.touchTarget,
-                                )
-                                .selectable(
-                                    selected = selected,
-                                    onClick = { onSelected(index) },
-                                    role = Role.Tab,
-                                )
-                                .drawBehind {
-                                    if (selected) {
-                                        drawRect(
-                                            color = underline,
-                                            topLeft = Offset(0f, size.height - 3.dp.toPx()),
-                                            size = Size(size.width, 3.dp.toPx()),
-                                        )
-                                    }
-                                }
-                                .wrapContentSize(Alignment.Center),
-                        color =
-                            if (selected) MaterialTheme.colorScheme.onSurface
-                            else CapTheme.colors.onCanvasSecondary,
-                        style = if (selected) CapType.control else CapType.bodyText,
-                    )
-                }
-            }
-            trailing()
-        }
-        CapHairline(Modifier.align(Alignment.BottomCenter))
-    }
+    CapTabs(options, selectedIndex, onSelected, modifier, trailing)
 }

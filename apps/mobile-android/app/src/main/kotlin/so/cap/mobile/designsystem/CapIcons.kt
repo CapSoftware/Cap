@@ -37,6 +37,8 @@ object CapIcons {
     @DrawableRes val Crop: Int = R.drawable.ic_crop
     @DrawableRes val Cursor: Int = R.drawable.ic_cursor
     @DrawableRes val Cut: Int = R.drawable.ic_cut
+    @DrawableRes val CutEnd: Int = R.drawable.ic_cut_end
+    @DrawableRes val CutStart: Int = R.drawable.ic_cut_start
     @DrawableRes val Delete: Int = R.drawable.ic_delete
     @DrawableRes val Document: Int = R.drawable.ic_document
     @DrawableRes val Download: Int = R.drawable.ic_download
@@ -56,6 +58,7 @@ object CapIcons {
     @DrawableRes val Frame: Int = R.drawable.ic_frame
     @DrawableRes val Fullscreen: Int = R.drawable.ic_fullscreen
     @DrawableRes val Globe: Int = R.drawable.ic_globe
+    @DrawableRes val Grid: Int = R.drawable.ic_grid
     @DrawableRes val Grip: Int = R.drawable.ic_grip
     @DrawableRes val Help: Int = R.drawable.ic_help
     @DrawableRes val Highlight: Int = R.drawable.ic_highlight
@@ -66,7 +69,9 @@ object CapIcons {
     @DrawableRes val Info: Int = R.drawable.ic_info
     @DrawableRes val Instant: Int = R.drawable.ic_instant
     @DrawableRes val Library: Int = R.drawable.ic_library
+    @DrawableRes val Line: Int = R.drawable.ic_line
     @DrawableRes val Link: Int = R.drawable.ic_link
+    @DrawableRes val List: Int = R.drawable.ic_list
     @DrawableRes val Lock: Int = R.drawable.ic_lock
     @DrawableRes val LongScreenshot: Int = R.drawable.ic_long_screenshot
     @DrawableRes val Mail: Int = R.drawable.ic_mail
@@ -105,7 +110,11 @@ object CapIcons {
     @DrawableRes val Sort: Int = R.drawable.ic_sort
     @DrawableRes val Speed: Int = R.drawable.ic_speed
     @DrawableRes val Split: Int = R.drawable.ic_split
+    @DrawableRes val Spotlight: Int = R.drawable.ic_spotlight
     @DrawableRes val Square: Int = R.drawable.ic_square
+    @DrawableRes val Step: Int = R.drawable.ic_step
+    @DrawableRes val StepBack: Int = R.drawable.ic_step_back
+    @DrawableRes val StepForward: Int = R.drawable.ic_step_forward
     @DrawableRes val Stop: Int = R.drawable.ic_stop
     @DrawableRes val Studio: Int = R.drawable.ic_studio
     @DrawableRes val Style: Int = R.drawable.ic_style
@@ -116,6 +125,7 @@ object CapIcons {
     @DrawableRes val Undo: Int = R.drawable.ic_undo
     @DrawableRes val Unlock: Int = R.drawable.ic_unlock
     @DrawableRes val Upload: Int = R.drawable.ic_upload
+    @DrawableRes val Upright: Int = R.drawable.ic_upright
     @DrawableRes val Volume: Int = R.drawable.ic_volume
     @DrawableRes val Warning: Int = R.drawable.ic_warning
     @DrawableRes val Waveform: Int = R.drawable.ic_waveform

@@ -67,6 +67,9 @@ fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
             onChange = settings::setRecordingMicrophoneOn,
         )
         QuietRecordingToggle(settings)
+        Spacer(Modifier.height(12.dp))
+        SettingsLabel(stringResource(R.string.show_taps_heading))
+        ShowTapsGuide()
     }
 }
 

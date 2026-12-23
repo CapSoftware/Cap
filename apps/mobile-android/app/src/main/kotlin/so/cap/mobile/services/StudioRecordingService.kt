@@ -454,9 +454,11 @@ class StudioRecordingService : Service() {
                         this,
                         services.capture,
                         scope,
-                        clock,
+                        status,
+                        mutedLevel = { prepared.audio?.microphone?.mutedLevel ?: 0f },
                         onPauseToggle = ::togglePause,
                         onStop = { stop(ScreenRecordingStop.OVERLAY) },
+                        onMicrophoneToggle = ::toggleMicrophone,
                     )
                     .takeIf { it.show(withCamera = false) }
         }
