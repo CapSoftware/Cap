@@ -763,11 +763,12 @@ internal fun RecordScreen(
                 overlay =
                     OverlayControls(
                         screenCamera = screenCamera && cameraGranted,
-                        overlayOff = !overlayGranted,
+                        overlayOff = !overlayGranted && firstRun.hasRecorded(),
                         onToggleScreenCamera = toggleScreenCamera,
                         onTurnOnOverlay = { askForOverlay(null) },
                     ),
                 capture = capture,
+                firstRun = firstRun,
                 permissions = permissions,
                 askForCamera = askForCamera,
                 refreshPermissions = refreshPermissions,
