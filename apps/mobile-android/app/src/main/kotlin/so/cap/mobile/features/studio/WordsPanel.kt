@@ -9,12 +9,10 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.PluralsRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -31,15 +29,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,7 +56,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -146,6 +145,9 @@ internal fun WordsPanel(
     onTryAgain: () -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Nobody has cut words on this phone yet, so the page says how. */
+    isNew: Boolean = false,
+    onCut: () -> Unit = {},
     onPage: (WordsPageState) -> Unit = {},
 ) {
     val fixes = editor.history.current.wordFixes
@@ -176,16 +178,13 @@ internal fun WordsPanel(
     val notice = notice(analysis, state, modelStatus)
     val offered = bar(words, analysis, state, modelStatus)
     BoxWithConstraints(modifier.testTag("studio-words")) {
-        // Where there is room for only a few lines, the suggestions share the title's row.
-        val tight = maxHeight < TIGHT
-        val inHeader = tight && offered == Bar.READY
         Column(Modifier.fillMaxSize()) {
             if (words.fixing == null)
                 WordsHeader(
                     words,
                     status(state, modelStatus),
                     progress(state, modelStatus),
-                    inHeader,
+                    isNew,
                     onDone,
                 )
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
@@ -220,8 +219,9 @@ internal fun WordsPanel(
                         editor,
                         PaddingValues(
                             top = 8.dp,
-                            bottom = with(density) { bar.toDp() } + 24.dp,
+                            bottom = with(density) { bar.toDp() } + 28.dp,
                         ),
+                        { bar },
                         Modifier.fillMaxSize(),
                     )
                 } else if (notice != null) {
@@ -237,12 +237,13 @@ internal fun WordsPanel(
                 WordsBar(
                     words,
                     editor,
-                    if (inHeader) Bar.NONE else offered,
+                    offered,
                     modelBytes,
                     connection,
                     onShowWords,
                     onUseMobileData,
                     onTryAgain,
+                    onCut,
                     Modifier.align(Alignment.BottomCenter).onSizeChanged { bar = it.height },
                 )
             }
@@ -332,7 +333,7 @@ private fun WordsHeader(
     words: WordsModel,
     status: String?,
     progress: Float?,
-    suggests: Boolean,
+    isNew: Boolean,
     onDone: () -> Unit,
 ) {
     val fill = CapTheme.colors.link
@@ -357,29 +358,24 @@ private fun WordsHeader(
             return@Row
         }
         BackButton(onDone)
-        if (suggests) {
-            Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Suggestions(words)
+        Text(
+            stringResource(R.string.studio_tool_words),
+            Modifier.semantics { heading() },
+            color = Color.White,
+            style = CapType.control,
+        )
+        val hint =
+            stringResource(R.string.words_hint).takeIf {
+                isNew && words.page.hasWords && words.picked.isEmpty()
             }
-        } else {
-            Text(
-                stringResource(R.string.studio_tool_words),
-                Modifier.semantics { heading() },
-                color = Color.White,
-                style = CapType.control,
-            )
-            Text(
-                status.orEmpty(),
-                Modifier.weight(1f).padding(horizontal = 12.dp).testTag("words-status"),
-                color = CapTheme.colors.onCanvasSecondary,
-                style = CapType.secondary.monospacedDigit(),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            status ?: hint.orEmpty(),
+            Modifier.weight(1f).padding(horizontal = 12.dp).testTag("words-status"),
+            color = CapTheme.colors.onCanvasSecondary,
+            style = CapType.secondary.monospacedDigit(),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (words.page.hasWords) {
             EditorIcon(
                 CapIcons.Search,
@@ -456,27 +452,12 @@ private fun WordsBar(
     onShowWords: () -> Unit,
     onUseMobileData: () -> Unit,
     onTryAgain: () -> Unit,
+    onCut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val canvas = CapTheme.colors.canvas
-    val ground by
-        animateFloatAsState(if (bar == Bar.NONE) 0f else 1f, CapMotion.fade(), label = "words bar")
     AnimatedContent(
         bar,
-        modifier.fillMaxWidth().drawBehind {
-            val fade = 24.dp.toPx()
-            drawRect(
-                Brush.verticalGradient(listOf(canvas.copy(alpha = 0f), canvas), 0f, fade),
-                size = size.copy(height = minOf(fade, size.height)),
-                alpha = ground,
-            )
-            drawRect(
-                canvas,
-                Offset(0f, fade),
-                size.copy(height = maxOf(0f, size.height - fade)),
-                ground,
-            )
-        },
+        modifier.fillMaxWidth(),
         transitionSpec = {
             fadeIn(CapMotion.fade()) togetherWith
                 fadeOut(CapMotion.fade()) using
@@ -492,11 +473,11 @@ private fun WordsBar(
         Column(
             Modifier.fillMaxWidth()
                 .pointerInput(Unit) {}
-                .padding(start = SIDE, end = SIDE, top = 24.dp, bottom = 12.dp)
+                .padding(start = SIDE, end = SIDE, top = 4.dp, bottom = 12.dp)
         ) {
             when (shown) {
                 Bar.FIX -> FixBar(words)
-                Bar.PICKED -> PickedBar(words, editor)
+                Bar.PICKED -> PickedBar(words, editor, onCut)
                 Bar.SHOW -> ShowBar(modelBytes, connection, onShowWords)
                 Bar.WAITING ->
                     AskBar(
@@ -569,31 +550,41 @@ private fun ReadyBar(words: WordsModel) {
     FlowRow(
         Modifier.fillMaxWidth().offset(x = (-4).dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
+        maxLines = 1,
     ) {
         Suggestions(words)
     }
 }
 
+/** What is still to do comes first, because a narrow phone has room for one. */
 @Composable
 private fun Suggestions(words: WordsModel) {
-    Suggestion(
-        words.fillers.size,
-        words.cutFillers.size,
-        R.plurals.words_remove_fillers,
-        R.plurals.words_restore_fillers,
-        "words-fillers",
-        { words.pick(WordsModel.Suggestion.FILLERS) },
-        { words.restore(WordsModel.Suggestion.FILLERS) },
-    )
-    Suggestion(
-        words.pauses.size,
-        words.cutPauses.size,
-        R.plurals.words_shorten_pauses,
-        R.plurals.words_restore_pauses,
-        "words-pauses",
-        { words.pick(WordsModel.Suggestion.PAUSES) },
-        { words.restore(WordsModel.Suggestion.PAUSES) },
-    )
+    val fillers: @Composable () -> Unit = {
+        Suggestion(
+            words.fillers.size,
+            words.cutFillers.size,
+            R.plurals.words_remove_fillers,
+            R.plurals.words_restore_fillers,
+            "words-fillers",
+            { words.pick(WordsModel.Suggestion.FILLERS) },
+            { words.restore(WordsModel.Suggestion.FILLERS) },
+        )
+    }
+    val pauses: @Composable () -> Unit = {
+        Suggestion(
+            words.pauses.size,
+            words.cutPauses.size,
+            R.plurals.words_shorten_pauses,
+            R.plurals.words_restore_pauses,
+            "words-pauses",
+            { words.pick(WordsModel.Suggestion.PAUSES) },
+            { words.restore(WordsModel.Suggestion.PAUSES) },
+        )
+    }
+    val pausesFirst = words.fillers.isEmpty() && words.pauses.isNotEmpty()
+    for (suggestion in if (pausesFirst) listOf(pauses, fillers) else listOf(fillers, pauses)) {
+        suggestion()
+    }
 }
 
 @Composable
@@ -617,7 +608,7 @@ private fun Suggestion(
 }
 
 @Composable
-private fun PickedBar(words: WordsModel, editor: StudioEditorModel) {
+private fun PickedBar(words: WordsModel, editor: StudioEditorModel, onCut: () -> Unit) {
     val haptics = rememberCapHaptics()
     val resources = LocalResources.current
     val picked = words.picked
@@ -693,6 +684,7 @@ private fun PickedBar(words: WordsModel, editor: StudioEditorModel) {
                 {
                     haptics.confirm()
                     words.cut()
+                    onCut()
                 },
                 Modifier.testTag("words-cut"),
                 enabled = possible,
@@ -718,29 +710,37 @@ private fun ColumnScope.FixBar(words: WordsModel) {
     val label = stringResource(R.string.words_fix_label)
     val text = typed.text.toString().trim()
     val changed = text.isNotEmpty() && text != heard
+    // The word comes selected, ready to be typed over. Handles on it would hang over the keyboard.
+    val untouched = typed.text.contentEquals(heard) && !typed.selection.collapsed
+    val selecting = LocalTextSelectionColors.current
+    val colors =
+        if (untouched) TextSelectionColors(Color.Transparent, selecting.backgroundColor)
+        else selecting
     Row(verticalAlignment = Alignment.CenterVertically) {
         EditorIcon(CapIcons.Close, stringResource(R.string.words_cancel), true, words::cancelFix)
-        BasicTextField(
-            state = typed,
-            modifier =
-                Modifier.weight(1f)
-                    .padding(horizontal = 8.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CapTheme.colors.selectedTray)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .focusRequester(focus)
-                    .semantics { contentDescription = label }
-                    .testTag("words-fix-field"),
-            lineLimits = TextFieldLineLimits.SingleLine,
-            textStyle = CapType.reading.copy(color = Color.White),
-            cursorBrush = SolidColor(CapTheme.colors.link),
-            keyboardOptions =
-                KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    imeAction = ImeAction.Done,
-                ),
-            onKeyboardAction = { if (changed) words.fix(text, false) else words.cancelFix() },
-        )
+        CompositionLocalProvider(LocalTextSelectionColors provides colors) {
+            BasicTextField(
+                state = typed,
+                modifier =
+                    Modifier.weight(1f)
+                        .padding(horizontal = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CapTheme.colors.selectedTray)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .focusRequester(focus)
+                        .semantics { contentDescription = label }
+                        .testTag("words-fix-field"),
+                lineLimits = TextFieldLineLimits.SingleLine,
+                textStyle = CapType.reading.copy(color = Color.White),
+                cursorBrush = SolidColor(CapTheme.colors.link),
+                keyboardOptions =
+                    KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        imeAction = ImeAction.Done,
+                    ),
+                onKeyboardAction = { if (changed) words.fix(text, false) else words.cancelFix() },
+            )
+        }
         EditorAction(
             stringResource(R.string.words_fix),
             { words.fix(text, false) },
@@ -771,4 +771,3 @@ private fun seconds(resources: Resources, value: Double): String {
 
 private const val WORTH_SAYING = 60L
 private val SIDE = 20.dp
-private val TIGHT = 240.dp

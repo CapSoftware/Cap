@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
@@ -38,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -53,6 +55,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import so.cap.kit.StudioFrame
@@ -96,7 +99,7 @@ private val StudioEditorModel.Tool.tray: StudioTraySize
         when (this) {
             StudioEditorModel.Tool.BACKGROUND,
             StudioEditorModel.Tool.SHAPE -> StudioTraySize.COVER
-            StudioEditorModel.Tool.WORDS -> StudioTraySize.TALL
+            StudioEditorModel.Tool.WORDS -> StudioTraySize.TEXT
             StudioEditorModel.Tool.ZOOM,
             StudioEditorModel.Tool.CAPTIONS,
             StudioEditorModel.Tool.CAMERA,
@@ -155,11 +158,9 @@ fun StudioEditorScreen(
                         tray,
                         LocalDensity.current.fontScale,
                         full,
-                        StudioLayout.baseSize(model.shown)
-                            .let { (it.width / it.height).toFloat() }
-                            .takeIf {
-                                model.tool == StudioEditorModel.Tool.WORDS && !export.isOpen
-                            },
+                        StudioLayout.baseSize(model.shown).let {
+                            (it.width / it.height).toFloat()
+                        },
                     )
                 val bottom by
                     animateDpAsState(plan.bottom, CapMotion.smooth(), label = "studio bench")
@@ -215,8 +216,7 @@ fun StudioEditorScreen(
                     if (plan.beside) {
                         Column(Modifier.width(plan.pane).fillMaxHeight()) {
                             Header(model, export, back, onExport, Modifier.height(plan.header))
-                            if (plan.filmBesidePicture)
-                                slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
+                            if (plan.filmBesidePicture) SideFilm(plan.timeline, slots.timeline)
                             bench(Modifier.fillMaxWidth().weight(1f))
                         }
                     }
@@ -224,6 +224,18 @@ fun StudioEditorScreen(
             }
         }
     }
+}
+
+/** The timeline beside the picture, which folds away for the words. */
+@Composable
+private fun SideFilm(height: Dp, timeline: @Composable (Modifier) -> Unit) {
+    val shown by animateDpAsState(height, CapMotion.smooth(), label = "studio side film")
+    var full by remember { mutableStateOf(height) }
+    if (height > 0.dp) full = height
+    if (shown > 0.dp)
+        Box(Modifier.fillMaxWidth().height(shown).clipToBounds()) {
+            timeline(Modifier.fillMaxWidth().requiredHeight(full))
+        }
 }
 
 @Composable

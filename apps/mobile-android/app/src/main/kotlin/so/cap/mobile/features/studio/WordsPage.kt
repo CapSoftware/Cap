@@ -5,6 +5,10 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.TextPaint
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
@@ -17,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -26,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -33,6 +39,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
@@ -63,10 +71,12 @@ import kotlinx.coroutines.flow.collectLatest
 import so.cap.kit.FlowBand
 import so.cap.kit.FlowBox
 import so.cap.kit.FlowMetrics
+import so.cap.kit.FoldedBox
 import so.cap.kit.PageToken
 import so.cap.kit.Script
 import so.cap.kit.SpokenPage
 import so.cap.kit.WordFlow
+import so.cap.kit.WordFold
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
@@ -89,11 +99,20 @@ internal class WordsStyle(
     val line = with(density) { 36.sp.toPx() }
     private val size = with(density) { 22.sp.toPx() }
     private val small = with(density) { 14.sp.toPx() }
-    val pauseRoom = small / 2
+    private val restWidth = small * 0.18f
+    private val restGap = small * 0.2f
+
+    /** The two bars before the length of a pause, and the room around both. */
+    val rest = Size(restWidth * 2 + restGap, small * 0.62f)
+    val restSpace = small * 0.4f
+    val pauseRoom = rest.width + restSpace + small / 2
+    val fold = Size(size * 1.1f, size * 0.7f)
+    val middle = size * 0.25f
     private val second = with(density) { 118.dp.toPx() } * density.fontScale
     private val shortest = with(density) { 8.dp.toPx() }
     val spacing = with(density) { 20.dp.toPx() }
-    val metrics = FlowMetrics(width, words().measureText(" "), with(density) { 16.dp.toPx() })
+    val metrics =
+        FlowMetrics(width, words().measureText(" "), fold.width + with(density) { 10.dp.toPx() })
     val baseline = words().run { (line - fontMetrics.descent - fontMetrics.ascent) / 2 }
 
     fun words() =
@@ -169,6 +188,7 @@ internal class WordsColors(
     val quiet: Color,
     val bar: Color,
     val mark: Color,
+    val fold: Color,
     val now: Color,
     val picked: Color,
     val found: Color,
@@ -183,6 +203,7 @@ internal fun wordsColors() =
             quiet = onCanvasSecondary,
             bar = Color(0xFF36558A),
             mark = link,
+            fold = link.copy(alpha = 0.2f),
             now = selectedTray,
             picked = action,
             found = link.copy(alpha = 0.28f),
@@ -295,8 +316,12 @@ internal class WordsPageState(
         val top = item?.let { it.offset + line * view.style.line }
         val comfortable = top != null && top >= 0f && top + view.style.line <= height * 0.66f
         if (comfortable) return
-        val rest = height * 0.24f
-        list.animateScrollToItem(paragraph, (line * view.style.line - rest).roundToInt())
+        var first = paragraph
+        var above = line
+        repeat((height * 0.24f / view.style.line).toInt()) {
+            if (above > 0) above-- else if (first > 0) above = view.flows[--first].lines - 1
+        }
+        list.animateScrollToItem(first, (above * view.style.line).roundToInt())
     }
 }
 
@@ -305,6 +330,8 @@ internal fun WordsPage(
     state: WordsPageState,
     editor: StudioEditorModel,
     padding: PaddingValues,
+    /** What the bar covers at the foot of the page, in pixels. */
+    covered: () -> Int,
     modifier: Modifier = Modifier,
 ) {
     val words = state.words
@@ -348,7 +375,7 @@ internal fun WordsPage(
         if (words.suggestion != null) words.picked.firstOrNull()?.let { state.reveal(it.first) }
     }
     LazyColumn(
-        modifier.testTag("studio-words-page").pointerInput(state) {
+        modifier.testTag("studio-words-page").fadedEdges(state.list, covered).pointerInput(state) {
             awaitEachGesture {
                 pickWords(state, editor) {
                     haptics.tick()
@@ -361,6 +388,35 @@ internal fun WordsPage(
         items(view.flows.size, key = { it }, contentType = { "words" }) { index ->
             Paragraph(index, view, words, editor, now, colors, state.margin)
         }
+    }
+}
+
+/** Lines go out of sight softly, so none is ever cut through. */
+@Composable
+private fun Modifier.fadedEdges(list: LazyListState, covered: () -> Int): Modifier {
+    val canvas = CapTheme.colors.canvas
+    return drawWithContent {
+        drawContent()
+        val soft =
+            arrayOf(0f to canvas, 0.3f to canvas.copy(alpha = 0.86f), 1f to canvas.copy(alpha = 0f))
+        val above = TOP_FADE.toPx()
+        val scrolled =
+            if (list.firstVisibleItemIndex > 0) 1f
+            else (list.firstVisibleItemScrollOffset / above).coerceAtMost(1f)
+        if (scrolled > 0f)
+            drawRect(
+                Brush.verticalGradient(*soft, startY = 0f, endY = above),
+                size = Size(size.width, above),
+                alpha = scrolled,
+            )
+        val foot = size.height - covered()
+        val below = FOOT_FADE.toPx()
+        drawRect(
+            Brush.verticalGradient(*soft, startY = foot, endY = foot - below),
+            Offset(0f, foot - below),
+            Size(size.width, below),
+        )
+        drawRect(canvas, Offset(0f, foot), Size(size.width, size.height - foot))
     }
 }
 
@@ -446,75 +502,64 @@ private suspend fun AwaitPointerEventScope.follow(
     }
 }
 
-/** Where every word of a paragraph is while it moves from one setting to the next. */
+/** Where every word of a paragraph is, at rest and while it closes over a cut. */
 @Stable
 private class ParagraphMotion(view: WordsView, flow: WordFlow) {
-    class Frame(val view: WordsView, val flow: WordFlow, val lines: Float = flow.lines.toFloat())
+    private class Fold(val from: WordFlow, val steps: WordFold)
 
-    var from: Frame? by mutableStateOf(null)
+    private val time = Animatable(1f)
+    private var fold: Fold? by mutableStateOf(null)
+
+    var view by mutableStateOf(view)
         private set
 
-    var to by mutableStateOf(Frame(view, flow))
+    var flow by mutableStateOf(flow)
         private set
 
-    val progress = Animatable(1f)
-
-    suspend fun move(view: WordsView, flow: WordFlow) {
-        if (to.flow === flow) {
-            to = Frame(view, flow)
-            return
-        }
-        val folds = to.view.page.tokens.size == view.page.tokens.size
-        val before = if (folds) standing() else null
-        if (before != null) shifts = shifts(before.flow, flow)
-        from = before
-        to = Frame(view, flow)
-        if (folds) {
-            progress.snapTo(0f)
-            progress.animateTo(1f, CapMotion.smooth())
-        }
-        from = null
-    }
-
-    /** How far each word travels along its line. One new to a line comes in with its neighbour. */
-    var shifts = FloatArray(0)
-        private set
-
-    private fun shifts(before: WordFlow, after: WordFlow): FloatArray {
-        var line = -1
-        var shift = 0f
-        return FloatArray(after.boxes.size) { index ->
-            val box = after.boxes[index]
-            val old = before.box(box.tokens.first)
-            if (line != box.line) shift = 0f
-            line = box.line
-            if (old != null && !old.cut && !box.cut && old.line == box.line)
-                shift = old.left - box.left
-            shift
-        }
-    }
-
-    /** Where everything is right now, so a change that comes mid-way starts from there. */
-    private fun standing(): Frame {
-        val before = from ?: return to
-        val moved = progress.value
-        val boxes =
-            to.flow.boxes.mapIndexed { index, box ->
-                val old = before.flow.box(box.tokens.first)
-                when {
-                    old == null || old.cut || box.cut -> box
-                    old.line != box.line && moved < ARRIVE -> old
-                    else -> box.copy(left = box.left + shifts[index] * (1 - moved))
-                }
-            }
-        return Frame(to.view, WordFlow(boxes, to.flow.lines, to.flow.rightToLeft), lines)
-    }
+    val isMoving: Boolean
+        get() = fold != null
 
     val lines: Float
-        get() {
-            val start = from ?: return to.lines
-            return start.lines + (to.lines - start.lines) * progress.value
+        get() = fold?.steps?.lines(time.value) ?: flow.lines.toFloat()
+
+    /** What is left of the marking under words that were just cut. */
+    val waning: Float
+        get() = if (fold == null) 1f else (1 - time.value / WANE).coerceAtLeast(0f)
+
+    fun boxes(): List<FoldedBox> =
+        fold?.steps?.at(time.value) ?: flow.boxes.map { FoldedBox(it, 1f) }
+
+    /** Where the hand is on [token]: it travels with the words, so it is never out of sight. */
+    fun hand(token: Int, through: Float): Offset? {
+        val to = flow.box(token)?.let { place(it, through) }
+        val fold = fold ?: return to
+        val from = fold.from.box(token)?.let { place(it, through) } ?: return to
+        return lerp(from, to ?: return from, fold.steps.slide(time.value))
+    }
+
+    private fun place(box: FlowBox, through: Float): Offset {
+        val at = if (box.cut) 0.5f else through
+        val x = if (flow.rightToLeft) box.right - box.width * at else box.left + box.width * at
+        return Offset(x, box.line.toFloat())
+    }
+
+    suspend fun move(view: WordsView, flow: WordFlow) {
+        if (this.flow === flow) {
+            this.view = view
+            return
         }
+        if (fold != null) time.animateTo(1f, tween(HURRY_MILLIS, easing = LinearEasing))
+        val folds = this.view.page.tokens.size == view.page.tokens.size
+        val from = this.flow
+        if (folds) time.snapTo(0f)
+        Snapshot.withMutableSnapshot {
+            fold = if (folds) Fold(from, WordFold(from, flow)) else null
+            this.view = view
+            this.flow = flow
+        }
+        if (folds) time.animateTo(1f, tween(WordFold.MILLIS, easing = LinearEasing))
+        fold = null
+    }
 }
 
 @Composable
@@ -543,6 +588,14 @@ private fun Paragraph(
             }
         }
     val here by remember(paragraph) { derivedStateOf { now.value?.takeIf { it in paragraph } } }
+    val lastPicked = remember { mutableStateOf(emptyList<FlowBand>()) }
+    if (picked.isNotEmpty()) SideEffect { lastPicked.value = picked }
+    val marked by
+        animateFloatAsState(
+            if (picked.isEmpty()) 0f else 1f,
+            if (picked.isEmpty()) CapMotion.fade() else snap(),
+            label = "words picked",
+        )
     val ends by
         remember(flow) {
             derivedStateOf {
@@ -592,43 +645,48 @@ private fun Paragraph(
                 layout(placeable.width, height) { placeable.place(0, 0) }
             }
             .drawWithContent {
-                val moving = motion.from != null
-                if (!moving) {
-                    translate(margin) {
-                        here?.let { token ->
-                            val box = motion.to.flow.box(token)
-                            if (
-                                box != null &&
-                                    !box.cut &&
-                                    picked.isEmpty() &&
-                                    motion.to.view.page.tokens[token].kind != PageToken.Kind.SPEECH
-                            ) {
-                                band(
-                                    FlowBand(box.line, box.left, box.right),
-                                    style.line,
-                                    colors.now,
-                                )
-                            }
-                        }
+                translate(margin) {
+                    val token = here
+                    val box = token?.let { now ->
+                        motion.boxes().firstOrNull { !it.box.cut && now in it.box.tokens }
+                    }
+                    if (
+                        box != null &&
+                            picked.isEmpty() &&
+                            motion.view.page.tokens[token].kind != PageToken.Kind.SPEECH
+                    ) {
+                        val place = box.box
+                        band(
+                            FlowBand(place.line, place.left, place.right),
+                            style.line,
+                            colors.now,
+                            box.alpha,
+                        )
+                    }
+                    if (!motion.isMoving) {
                         found.forEach { (band, strong) ->
                             band(band, style.line, if (strong) colors.mark else colors.found)
                         }
-                        picked.forEach { band(it, style.line, colors.picked) }
+                    }
+                    lastPicked.value.forEach {
+                        band(it, style.line, colors.picked, marked * motion.waning)
                     }
                 }
                 drawContent()
-                if (!moving) {
-                    translate(margin) {
+                translate(margin) {
+                    if (!motion.isMoving) {
                         ends.first?.let {
-                            handle(it.left, it.line * style.line + 2.dp.toPx(), colors)
+                            handle(it.left - BAND_REACH.toPx(), it.line * style.line, colors)
                         }
                         ends.second?.let {
-                            handle(it.right, (it.line + 1) * style.line - 2.dp.toPx(), colors)
-                        }
-                        here?.let {
-                            hand(it, motion.to.flow, motion.to.view.page, editor, style, colors)
+                            handle(
+                                it.right + BAND_REACH.toPx(),
+                                (it.line + 1) * style.line,
+                                colors,
+                            )
                         }
                     }
+                    here?.let { hand(it, motion, editor, style, colors) }
                 }
             }
             // The words have a layer of their own, so the hand moves over them without them being
@@ -637,12 +695,22 @@ private fun Paragraph(
             .drawBehind {
                 translate(margin) {
                     val strong = found.filter { it.second }.map { it.first }
-                    words(motion, ink, colors) { box ->
-                        when {
-                            strong.any { it.covers(box) } -> DARK_ON_FOUND
-                            picked.any { it.covers(box) } -> colors.text
-                            else -> null
-                        }
+                    for (place in motion.boxes()) {
+                        val box = place.box
+                        if (box.cut) fold(box, style, colors, place.alpha)
+                        else
+                            word(
+                                motion.view,
+                                place,
+                                ink,
+                                colors,
+                                when {
+                                    motion.isMoving -> null
+                                    strong.any { it.covers(box) } -> DARK_ON_FOUND
+                                    picked.any { it.covers(box) } -> colors.text
+                                    else -> null
+                                },
+                            )
                     }
                 }
             }
@@ -655,40 +723,39 @@ private fun FlowBand.covers(box: FlowBox) =
 private fun WordFlow.bandsIn(paragraph: IntRange, run: IntRange): List<FlowBand> =
     if (run.last < paragraph.first || run.first > paragraph.last) emptyList() else bands(run)
 
-private fun DrawScope.band(band: FlowBand, line: Float, color: Color) {
-    val reach = 5.dp.toPx()
+private fun DrawScope.band(band: FlowBand, line: Float, color: Color, alpha: Float = 1f) {
+    if (alpha <= 0f) return
+    val reach = BAND_REACH.toPx()
     val inset = 2.dp.toPx()
     drawRoundRect(
         color,
         Offset(band.left - reach, band.line * line + inset),
         Size(band.right - band.left + reach * 2, line - inset * 2),
         CornerRadius(7.dp.toPx()),
+        alpha = alpha,
     )
 }
 
+/** On the corner of the marking, clear of the first and last letters. */
 private fun DrawScope.handle(x: Float, y: Float, colors: WordsColors) {
-    drawCircle(Color.White, 7.dp.toPx(), Offset(x, y))
+    drawCircle(Color.White, 6.5.dp.toPx(), Offset(x, y))
     drawCircle(colors.picked, 4.dp.toPx(), Offset(x, y))
 }
 
 private fun DrawScope.hand(
     token: Int,
-    flow: WordFlow,
-    page: SpokenPage,
+    motion: ParagraphMotion,
     editor: StudioEditorModel,
     style: WordsStyle,
     colors: WordsColors,
 ) {
-    val box = flow.box(token) ?: return
-    val word = page.tokens[token]
+    val word = motion.view.page.tokens[token]
     val through =
-        if (box.cut || !word.timed) 0.5f
+        if (!word.timed) 0.5f
         else ((editor.playheadSource - word.start) / word.duration).coerceIn(0.0, 1.0).toFloat()
-    val backwards = flow.rightToLeft
-    val x = if (backwards) box.right - box.width * through else box.left + box.width * through
-    val top = box.line * style.line
+    val at = motion.hand(token, through) ?: return
     drawCapHand(
-        tip = Offset(x, top + style.line - 1.dp.toPx()),
+        tip = Offset(at.x, (at.y + 1) * style.line - 1.dp.toPx()),
         length = style.line + 1.dp.toPx(),
         color = colors.hand,
         headWidth = 9.dp,
@@ -702,90 +769,34 @@ private class WordsInk(val style: WordsStyle) {
     fun paint(token: PageToken) = if (token.kind == PageToken.Kind.PAUSE) pauses else words
 }
 
-private fun DrawScope.words(
-    motion: ParagraphMotion,
-    ink: WordsInk,
-    colors: WordsColors,
-    tint: (FlowBox) -> Color?,
-) {
-    val from = motion.from
-    val to = motion.to
-    val view = to.view
-    val progress = if (from == null) 1f else motion.progress.value
-    for ((index, box) in to.flow.boxes.withIndex()) {
-        val token = box.tokens.first
-        val before = from?.flow?.box(token)
-        if (box.cut) {
-            val known = from == null || (before?.cut == true && before.tokens == box.tokens)
-            mark(box, ink.style, colors.mark, if (known) 1f else progress)
-            if (from == null) continue
-            for (gone in box.tokens) {
-                val old = from.flow.box(gone)?.takeUnless { it.cut } ?: continue
-                word(
-                    view,
-                    gone,
-                    old.copy(left = old.left + (box.middle - old.left) * progress),
-                    ink,
-                    colors,
-                    alpha = (1 - progress * 1.4f).coerceAtLeast(0f),
-                    squeeze = 1 - progress,
-                )
-            }
-            continue
-        }
-        when {
-            before == null -> word(view, token, box, ink, colors, tint(box))
-            before.cut ->
-                word(
-                    view,
-                    token,
-                    box.copy(left = before.middle + (box.left - before.middle) * progress),
-                    ink,
-                    colors,
-                    alpha = progress,
-                    squeeze = progress,
-                )
-            before.line != box.line && progress < LEAVE ->
-                word(view, token, before, ink, colors, alpha = 1 - progress / LEAVE)
-            before.line != box.line && progress < ARRIVE -> Unit
-            else ->
-                word(
-                    view,
-                    token,
-                    box.copy(left = box.left + motion.shifts[index] * (1 - progress)),
-                    ink,
-                    colors,
-                    alpha = if (before.line == box.line) 1f else (progress - ARRIVE) / (1 - ARRIVE),
-                )
-        }
-    }
-}
-
-private fun DrawScope.mark(box: FlowBox, style: WordsStyle, color: Color, alpha: Float) {
-    // Taller than any letter, or it reads as an I.
-    val width = 2.dp.toPx()
-    val height = style.line * 0.8f
+/** Three dots in a pill: something is folded away here. */
+private fun DrawScope.fold(box: FlowBox, style: WordsStyle, colors: WordsColors, alpha: Float) {
+    val width = minOf(style.fold.width, box.width)
+    val height = style.fold.height
+    val middle = Offset(box.middle, box.line * style.line + style.baseline - style.middle)
     drawRoundRect(
-        color,
-        Offset(box.middle - width / 2, box.line * style.line + (style.line - height) / 2),
+        colors.fold,
+        middle - Offset(width / 2, height / 2),
         Size(width, height),
-        CornerRadius(width / 2),
+        CornerRadius(height / 2),
         alpha = alpha,
     )
+    val dot = height * 0.1f
+    for (step in -1..1) {
+        drawCircle(colors.mark, dot, middle + Offset(step * width * 0.22f, 0f), alpha = alpha)
+    }
 }
 
 private fun DrawScope.word(
     view: WordsView,
-    index: Int,
-    box: FlowBox,
+    place: FoldedBox,
     ink: WordsInk,
     colors: WordsColors,
-    tint: Color? = null,
-    alpha: Float = 1f,
-    squeeze: Float = 1f,
+    tint: Color?,
 ) {
-    if (alpha <= 0f || squeeze <= 0f) return
     val style = ink.style
+    val box = place.box
+    val index = box.tokens.first
     val token = view.page.tokens[index]
     val top = box.line * style.line
     if (token.kind == PageToken.Kind.SPEECH) {
@@ -801,19 +812,37 @@ private fun DrawScope.word(
     val pause = token.kind == PageToken.Kind.PAUSE
     val text = view.labels[index]
     val paint = ink.paint(token)
-    val base = tint ?: if (pause) colors.quiet else colors.text
-    paint.color = base.copy(alpha = alpha).toArgb()
+    val color = (tint ?: if (pause) colors.quiet else colors.text).copy(alpha = place.alpha)
+    paint.color = color.toArgb()
     val natural = view.natural(index)
-    val room = if (natural > box.width && natural > 0f) box.width / natural else 1f
-    paint.textScaleX = (squeeze * room).coerceAtLeast(0.01f)
+    var left = box.left
+    var baseline = top + style.baseline
+    var room = box.width
+    if (pause) {
+        baseline -= 1.dp.toPx()
+        val before = (style.rest.width + style.restSpace) * place.squeeze
+        val start = box.left + (box.width - before - natural * place.squeeze) / 2
+        val bar = style.rest.width * 0.32f * place.squeeze
+        for (edge in listOf(start, start + style.rest.width * place.squeeze - bar)) {
+            drawRoundRect(
+                color,
+                Offset(edge, baseline - style.rest.height - 1.dp.toPx()),
+                Size(bar, style.rest.height),
+                CornerRadius(bar / 2),
+            )
+        }
+        left = start + before
+        room = natural * place.squeeze
+    }
+    paint.textScaleX = if (natural > room && natural > 0f) (room / natural) else 1f
     drawContext.canvas.nativeCanvas.drawTextRun(
         text,
         0,
         text.length,
         0,
         text.length,
-        if (pause) box.left + (box.width - natural * squeeze) / 2 else box.left,
-        top + style.baseline - if (pause) 1.dp.toPx() else 0f,
+        left,
+        baseline,
         Script.direction(text) == Script.Direction.RIGHT_TO_LEFT,
         paint,
     )
@@ -821,8 +850,11 @@ private fun DrawScope.word(
 }
 
 private const val SCROLL_LINES = 9f
-private const val LEAVE = 0.3f
-private const val ARRIVE = 0.4f
+private const val WANE = 0.26f
+private const val HURRY_MILLIS = 90
+private val BAND_REACH = 5.dp
+private val TOP_FADE = 32.dp
+private val FOOT_FADE = 40.dp
 private val DARK_ON_FOUND = Color(0xFF081A3D)
 private val HANDLE_REACH = 24.dp
 private val MARK_REACH = 14.dp
