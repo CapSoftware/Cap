@@ -2637,6 +2637,9 @@ impl CaptionDisplayOffsets {
 #[derive(Type, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
+    // An untouched neighbour supplies the original outer edge when two clips merge.
+    #[serde(skip)]
+    pub projected_clip: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_offsets: Option<CaptionDisplayOffsets>,
     pub id: String,

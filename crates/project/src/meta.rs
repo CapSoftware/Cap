@@ -383,6 +383,7 @@ impl RecordingMeta {
                     .segments
                     .iter()
                     .map(|seg| crate::CaptionTrackSegment {
+                        projected_clip: None,
                         display_offsets: None,
                         id: seg.id.clone(),
                         start: seg.start as f64,

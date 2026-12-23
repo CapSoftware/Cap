@@ -424,6 +424,11 @@ pub fn restore_hole(
                 ..Default::default()
             });
         for track in &mut next.caption_segments {
+            if let Some(clip) = &mut track.projected_clip
+                && *clip >= index
+            {
+                *clip += 1;
+            }
             if let Some(offset) = &mut track.display_offsets
                 && offset.clip_index >= index
             {

@@ -1977,6 +1977,29 @@ fn a_trim_made_on_the_timeline_stays_put_when_word_timings_are_refined() {
 }
 
 #[test]
+fn refining_a_gap_after_a_caption_moved_before_it_keeps_the_edit() {
+    let durations = [5.16];
+    let mut cut = project(&FIRST_PASS, &durations);
+    let input = cut.captions.as_ref().unwrap().segments.clone();
+    let mut words = REFINED;
+    words[5] = ("very", 2.0, 2.04);
+    let refined = crate::transcription::RefinedCaptions::new(&input, captions(&words).segments);
+    cut_words(&mut cut, &durations, &[(3, 4)]);
+    cap_project::synchronize_captions(&mut cut, &durations);
+    let track = &mut timeline_mut(&mut cut).caption_segments[1];
+    (track.start, track.end) = (0.1, 0.6);
+    assert!(cut.save_caption_display_timing(1, &durations));
+    let mut landing = super::RefinementLanding::new(&refined, &durations, &[], None);
+    assert_eq!(landing.land(&mut cut), Some(1));
+    let track = timeline(&cut)
+        .caption_segments
+        .iter()
+        .find(|t| t.text == "works very")
+        .unwrap();
+    assert_eq!(track.display_offsets.unwrap().clip_index, 1);
+}
+
+#[test]
 fn refinement_keeps_caption_timing_when_a_cut_moves_across_recordings() {
     let durations = [1.65, 3.51];
     let mut cut = project(&FIRST_PASS, &durations);

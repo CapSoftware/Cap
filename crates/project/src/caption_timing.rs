@@ -665,6 +665,7 @@ pub fn derive_caption_track_segments(
                 offset.applied = Some([segment.start - start, segment.end - end]);
             }
             CaptionTrackSegment {
+                projected_clip: Some(segment.clip_index),
                 display_offsets,
                 id: segment.id,
                 start: segment.start,

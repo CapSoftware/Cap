@@ -3307,6 +3307,7 @@ mod gpu_tests {
                 });
                 if let Some(timeline) = project.timeline.as_mut() {
                     timeline.caption_segments = vec![cap_project::CaptionTrackSegment {
+                        projected_clip: None,
                         display_offsets: None,
                         id: caption.id.clone(),
                         start: 0.0,
