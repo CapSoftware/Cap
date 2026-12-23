@@ -1968,6 +1968,31 @@ fn a_trim_made_on_the_timeline_stays_put_when_word_timings_are_refined() {
 }
 
 #[test]
+fn refining_a_cut_keeps_the_correction_on_the_words_after_it() {
+    for durations in [&[5.16][..], &[1.65, 3.51]] {
+        let mut cut = project(&FIRST_PASS, durations);
+        let input = cut.captions.as_ref().unwrap().segments.clone();
+        let refined =
+            crate::transcription::RefinedCaptions::new(&input, captions(&REFINED).segments);
+        cut_words(&mut cut, durations, &[(3, 4)]);
+        cap_project::synchronize_captions(&mut cut, durations);
+        let index = timeline(&cut)
+            .caption_segments
+            .iter()
+            .position(|track| track.text.ends_with("very"))
+            .unwrap();
+        timeline_mut(&mut cut).caption_segments[index].text = "Works Very".into();
+        crate::transcription::write_caption_edit_to_source(&mut cut, index, durations);
+        let mut landing = super::RefinementLanding::new(&refined, durations, &[], None);
+        assert_eq!(landing.land(&mut cut), Some(1));
+        let tracks = &timeline(&cut).caption_segments;
+        assert_eq!(tracks[0].text, "feels the same,");
+        assert_eq!(tracks[1].text, "Works Very");
+        assert_eq!(tracks[1].piece_clip, Some(1));
+    }
+}
+
+#[test]
 fn landing_a_refinement_moves_the_cut_in_the_project_and_in_undo_entries_that_have_it() {
     let durations = [5.16];
     let uncut = project(&FIRST_PASS, &durations);

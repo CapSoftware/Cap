@@ -500,6 +500,7 @@ mod tests {
     fn track(text: &str, words: &[(&str, f32, f32)]) -> CaptionTrackSegment {
         CaptionTrackSegment {
             id: "caption".into(),
+            projected_clip: None,
             piece_clip: None,
             start: f64::from(words.first().map_or(0.0, |w| w.1)),
             end: f64::from(words.last().map_or(1.0, |w| w.2)),

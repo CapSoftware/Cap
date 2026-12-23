@@ -4111,6 +4111,63 @@ mod tests {
     }
 
     #[test]
+    fn merging_neighbouring_clips_keeps_both_sides_of_a_corrected_caption() {
+        use crate::editor_edits::{ClipMergeDirection, merge_clip_segments};
+        for (left, right) in [(true, false), (false, true), (true, true)] {
+            let mut p = cut_caption_project(
+                &[(0., 5., 1.), (5., 10., 1.)],
+                &[("one", 1., 2.), ("two", 7., 8.)],
+            );
+            if left {
+                edit_caption_piece(&mut p, 0, |t| t.text = "One".into());
+            }
+            if right {
+                edit_caption_piece(&mut p, 1, |t| t.text = "Two".into());
+            }
+            let expected = shown_pieces(&p)
+                .iter()
+                .map(|p| p.0.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(
+                merge_clip_segments(p.timeline.as_mut().unwrap(), 0, ClipMergeDirection::Next),
+                Some(0)
+            );
+            cap_project::synchronize_captions(&mut p, &[10.]);
+            assert_eq!(
+                shown_pieces(&p),
+                [(expected, 1., 8., vec![(1., 2.), (7., 8.)])]
+            );
+        }
+    }
+
+    #[test]
+    fn cuts_keep_only_corrected_words_on_retained_audio() {
+        use crate::editor_edits::{RangeCut, cut_clip_range};
+        for (start, end, expected) in [
+            (0., 2., "Two"),
+            (2., 5., "One"),
+            (2., 4., "One"),
+            (0.75, 2., "Two"),
+        ] {
+            let mut p = cut_caption_project(
+                &[(0., 5., 1.), (6., 10., 1.)],
+                &[("one", 1., 1.5), ("two", 2.25, 2.5), ("three", 7., 8.)],
+            );
+            edit_caption_piece(&mut p, 0, |t| t.text = "One Two".into());
+            assert_eq!(
+                cut_clip_range(p.timeline.as_mut().unwrap(), 0, start, end),
+                RangeCut::Applied
+            );
+            cap_project::synchronize_captions(&mut p, &[10.]);
+            let shown = shown_pieces(&p);
+            assert_eq!(shown.len(), 2);
+            assert_eq!(shown[0].0, expected);
+            assert_eq!(shown[1].0, "three");
+        }
+    }
+
+    #[test]
     fn piece_edits_follow_the_clip_but_do_not_survive_new_transcription() {
         let mut project = cut_caption_project(
             &[(0., 5., 1.), (6., 10., 1.)],

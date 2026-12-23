@@ -393,6 +393,7 @@ fn baseline_derivation(
             let overrides = overrides_by_source_id.get(source_caption_id(&segment.id));
             CaptionTrackSegment {
                 id: segment.id.clone(),
+                projected_clip: None,
                 piece_clip: None,
                 start: segment.start,
                 end: segment.end,

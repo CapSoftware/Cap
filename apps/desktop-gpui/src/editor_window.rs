@@ -3821,7 +3821,35 @@ impl EditorWindow {
         if !force && self.caption_sync_signature == signature {
             return;
         }
+        let selected = self
+            .selection
+            .as_ref()
+            .filter(|selection| !force && selection.track == TrackKind::Caption)
+            .and_then(|selection| {
+                let tracks = &self.project.timeline.as_ref()?.caption_segments;
+                selection
+                    .indices
+                    .iter()
+                    .map(|&index| Some(tracks.get(index)?.id.clone()))
+                    .collect::<Option<Vec<_>>>()
+            });
         cap_project::synchronize_captions(&mut self.project, &self.clip_display_durations);
+        if let (Some(ids), Some(selection), Some(timeline)) =
+            (selected, &mut self.selection, &self.project.timeline)
+        {
+            selection.indices = ids
+                .iter()
+                .filter_map(|id| {
+                    timeline
+                        .caption_segments
+                        .iter()
+                        .position(|track| &track.id == id)
+                })
+                .collect();
+            if selection.indices.is_empty() {
+                self.selection = None;
+            }
+        }
         self.caption_sync_signature = self.caption_projection_signature();
     }
 
@@ -3841,6 +3869,13 @@ impl EditorWindow {
                 word.text.hash(&mut hasher);
                 word.start.to_bits().hash(&mut hasher);
                 word.end.to_bits().hash(&mut hasher);
+            }
+        }
+        for track in &timeline.caption_segments {
+            if let Some(clip) = track.piece_clip {
+                track.id.hash(&mut hasher);
+                clip.hash(&mut hasher);
+                track.text.hash(&mut hasher);
             }
         }
         for segment in &timeline.segments {
@@ -5092,6 +5127,7 @@ impl EditorWindow {
                 let word_step = caption_step * 0.08;
                 cap_project::CaptionTrackSegment {
                     id: format!("bench-caption-{index}"),
+                    projected_clip: None,
                     piece_clip: None,
                     start,
                     end: start + caption_step * 0.8,
@@ -7486,8 +7522,25 @@ impl EditorWindow {
                 if segment.start == draft.start && segment.end == draft.end {
                     return false;
                 }
-                segment.start = draft.start;
-                segment.end = draft.end;
+                let start_delta = (draft.start - segment.start) / segment.timescale;
+                let end_delta = (draft.end - segment.start) / segment.timescale;
+                if (draft.start > segment.start || draft.end < segment.end)
+                    && timeline
+                        .caption_segments
+                        .iter()
+                        .any(|track| track.piece_clip == Some(draft.index))
+                {
+                    let offset = timeline::clip_timeline_offsets(timeline)[draft.index];
+                    let holds = timeline.hold_windows();
+                    edits::trim_caption_clip(
+                        timeline,
+                        draft.index,
+                        edits::effective_to_output(&holds, offset + start_delta),
+                        edits::effective_to_output_end(&holds, offset + end_delta),
+                    );
+                }
+                timeline.segments[draft.index].start = draft.start;
+                timeline.segments[draft.index].end = draft.end;
                 true
             },
             window,
@@ -7776,7 +7829,16 @@ fn prepare_caption_trim(
     if previous.next().is_some() {
         return None;
     }
-    let piece = projected.into_iter().find(|piece| piece.id == track.id)?;
+    let mut piece = projected.into_iter().find(|piece| piece.id == track.id)?;
+    if track.piece_clip.is_some() {
+        let mut kept = track.clone();
+        match side {
+            edits::TrimSide::Start => kept.retain_display_words(playhead, f64::INFINITY),
+            edits::TrimSide::End => kept.retain_display_words(f64::NEG_INFINITY, playhead),
+        }
+        piece.text = kept.text;
+        piece.words = kept.words;
+    }
     let trimmed = match side {
         edits::TrimSide::Start => piece.start > track.start && piece.end == track.end,
         edits::TrimSide::End => piece.end < track.end && piece.start == track.start,
@@ -18187,6 +18249,7 @@ mod tests {
         ];
         let track = cap_project::CaptionTrackSegment {
             id: "spoken".into(),
+            projected_clip: None,
             piece_clip: None,
             start: 1.0,
             end: 4.0,
@@ -18443,6 +18506,46 @@ mod tests {
                 assert_eq!((key.time, key.value), pair);
             }
         }
+    }
+
+    #[test]
+    fn caption_split_partitions_retyped_words_at_the_cut_and_keeps_other_pieces() {
+        let mut project = project_with_spoken_caption();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[0].end = 5.;
+        let mut next = timeline.segments[0].clone();
+        next.start = 6.;
+        next.end = 10.;
+        timeline.segments.push(next);
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words.reverse();
+        source.words.extend(
+            [("one", 7., 8.), ("two", 9., 10.)].map(|(text, start, end)| {
+                cap_project::CaptionWord {
+                    text: text.into(),
+                    start,
+                    end,
+                }
+            }),
+        );
+        source.end = 10.;
+        source.text = caption_text_from_words(&source.words);
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        for (index, text) in ["World Hello", "a b c d e f"].into_iter().enumerate() {
+            project.timeline.as_mut().unwrap().caption_segments[index].text = text.into();
+            crate::transcription::write_caption_edit_to_source(&mut project, index, &[10.]);
+        }
+        assert!(split_caption_segment(&mut project, 1, 1.5, &[10.]));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let shown = project
+            .timeline
+            .as_ref()
+            .unwrap()
+            .caption_segments
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(shown, ["World Hello", "a b c", "d e f"]);
     }
 
     #[test]
@@ -19775,6 +19878,89 @@ mod tests {
                 transition(&editor, cx).map(|t| t.duration),
                 Some(made.duration)
             );
+        }
+
+        #[gpui::test]
+        fn correcting_unordered_words_resorts_and_keeps_the_selected_caption(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = split_clip(cx);
+            editor.update(cx, |editor, _| {
+                editor.project = project_with_spoken_caption();
+                editor.clip_display_durations = vec![10.];
+                let timeline = editor.project.timeline.as_mut().unwrap();
+                timeline.segments[0].end = 5.;
+                let mut tail = timeline.segments[0].clone();
+                tail.start = 6.;
+                tail.end = 10.;
+                timeline.segments.push(tail);
+                let sources = &mut editor.project.captions.as_mut().unwrap().segments;
+                let spoken = &mut sources[0];
+                spoken.words.reverse();
+                spoken.words[1].end = 3.5;
+                spoken.words.push(cap_project::CaptionWord {
+                    text: "again".into(),
+                    start: 7.,
+                    end: 8.,
+                });
+                spoken.end = 8.;
+                spoken.text = caption_text_from_words(&spoken.words);
+                sources.push(cap_project::CaptionSegment {
+                    id: "other".into(),
+                    start: 2.,
+                    end: 2.5,
+                    text: "other".into(),
+                    words: vec![cap_project::CaptionWord {
+                        text: "other".into(),
+                        start: 2.,
+                        end: 2.5,
+                    }],
+                    recording_clip: None,
+                });
+                editor.synchronize_caption_track(true);
+                let tracks = &mut editor.project.timeline.as_mut().unwrap().caption_segments;
+                assert_eq!(tracks[1].text, "world hello");
+                editor.selection = Some(Selection::single(TrackKind::Caption, 1));
+                tracks[1].text = "World Hello".into();
+                crate::transcription::write_caption_edit_to_source(&mut editor.project, 1, &[10.]);
+                editor.synchronize_caption_track(false);
+                let tracks = &editor.project.timeline.as_ref().unwrap().caption_segments;
+                assert_eq!(tracks[0].text, "World Hello");
+                assert_eq!(editor.selection.as_ref().unwrap().indices, [0]);
+            });
+        }
+
+        #[gpui::test]
+        fn repeated_clip_swap_reprojects_corrections_immediately(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = split_clip(cx);
+            editor.update(cx, |editor, _| {
+                editor.project = project_with_spoken_caption();
+                editor.clip_display_durations = vec![10.];
+                let timeline = editor.project.timeline.as_mut().unwrap();
+                timeline.segments.push(timeline.segments[0].clone());
+                editor.synchronize_caption_track(true);
+                for (index, text) in ["First", "Second"].into_iter().enumerate() {
+                    editor.project.timeline.as_mut().unwrap().caption_segments[index].text =
+                        text.into();
+                    crate::transcription::write_caption_edit_to_source(
+                        &mut editor.project,
+                        index,
+                        &[10.],
+                    );
+                }
+                editor.synchronize_caption_track(false);
+                assert!(crate::editor_clips::move_clip(
+                    editor.project.timeline.as_mut().unwrap(),
+                    0,
+                    2
+                ));
+                editor.synchronize_caption_track(false);
+                let shown = &editor.project.timeline.as_ref().unwrap().caption_segments;
+                assert_eq!(
+                    (shown[0].text.as_str(), shown[1].text.as_str()),
+                    ("Second", "First")
+                );
+            });
         }
 
         /// A caption is stored in recording time and projected onto the

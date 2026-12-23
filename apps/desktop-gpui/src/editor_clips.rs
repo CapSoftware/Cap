@@ -430,8 +430,8 @@ pub(crate) fn move_clip(
         timeline.segments[to..=from].rotate_right(1);
     }
     for track in &mut timeline.caption_segments {
-        if let Some(clip) = &mut track.piece_clip {
-            *clip = moved_clip_index(*clip, from, to);
+        if let Some(clip) = track.projected_clip.or(track.piece_clip) {
+            track.remap_clip(Some(moved_clip_index(clip, from, to)));
         }
     }
     timeline.transitions = kept;

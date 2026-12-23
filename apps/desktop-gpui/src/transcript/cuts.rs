@@ -424,10 +424,10 @@ pub fn restore_hole(
                 ..Default::default()
             });
         for track in &mut next.caption_segments {
-            if let Some(clip) = &mut track.piece_clip
-                && *clip >= index
+            if let Some(clip) = track.projected_clip.or(track.piece_clip)
+                && clip >= index
             {
-                *clip += 1;
+                track.remap_clip(Some(clip + 1));
             }
         }
         next.segments.insert(

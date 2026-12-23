@@ -484,6 +484,24 @@ fn map_captions_to_edited_timeline(
     result
 }
 
+impl CaptionTrackSegment {
+    pub fn remap_clip(&mut self, clip: Option<usize>) {
+        self.projected_clip = clip;
+        if self.piece_clip.is_some() {
+            self.piece_clip = clip;
+        }
+    }
+
+    pub fn retain_display_words(&mut self, start: f64, end: f64) {
+        let previous = self.words.len();
+        self.words
+            .retain(|word| f64::from(word.end) > start && f64::from(word.start) < end);
+        if self.words.len() != previous {
+            self.text = caption_text_from_words(&self.words);
+        }
+    }
+}
+
 impl MappedCaption {
     fn correct_text(&mut self, text: &str) {
         for word in &self.words {
@@ -513,6 +531,7 @@ impl TimelineConfiguration {
             return;
         };
         let track = &mut self.caption_segments[index];
+        track.projected_clip = Some(base.clip_index);
         track.piece_clip = (base.text != track.text).then_some(base.clip_index);
         if track.piece_clip.is_some() {
             base.correct_text(&track.text);
@@ -574,6 +593,17 @@ fn project_caption_tracks(
         .iter()
         .filter_map(|track| Some(((source_caption_id(&track.id), track.piece_clip?), track)))
         .collect();
+    let split = cut_source.and_then(|_| {
+        let [head, tail] = source_segments else {
+            return None;
+        };
+        Some((
+            head,
+            tail,
+            build_source_to_edited_mappings(timeline, recording_durations),
+            timeline.hold_windows(),
+        ))
+    });
     let mut tracks: Vec<_> =
         map_captions_to_edited_timeline(source_segments, timeline, recording_durations)
             .into_iter()
@@ -584,19 +614,25 @@ fn project_caption_tracks(
                     .as_ref()
                     .and_then(|by_id| by_id.get(source));
                 let piece_clip = edits.get(&(source, segment.clip_index)).map(|track| {
-                    if cut_source.is_some()
-                        && (segment.start > track.start || segment.end < track.end)
+                    // Replacement words can occupy the silence between two original words.
+                    // Divide them at the actual cut, even when the projected words stop short.
+                    if let Some((head, tail, mappings, holds)) = &split
+                        && let Some(mapping) = mappings.get(segment.clip_index)
+                        && f64::from(head.end) > mapping.source_start
+                        && f64::from(head.end) < mapping.source_end
                     {
-                        let kept = track
-                            .words
-                            .iter()
-                            .filter(|word| {
-                                f64::from(word.start) < segment.end
-                                    && f64::from(word.end) > segment.start
-                            })
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        segment.correct_text(&caption_text_from_words(&kept));
+                        let cut = effective_to_output(
+                            holds,
+                            mapping.edited_start
+                                + (f64::from(head.end) - mapping.source_start) / mapping.timescale,
+                        );
+                        let mut kept = (*track).clone();
+                        if source_caption_id(&id) == tail.id {
+                            kept.retain_display_words(cut, f64::INFINITY);
+                        } else {
+                            kept.retain_display_words(f64::NEG_INFINITY, cut);
+                        }
+                        segment.correct_text(&kept.text);
                     } else {
                         segment.correct_text(&track.text);
                     }
@@ -604,6 +640,7 @@ fn project_caption_tracks(
                 });
                 CaptionTrackSegment {
                     id,
+                    projected_clip: Some(segment.clip_index),
                     piece_clip,
                     start: segment.start,
                     end: segment.end,

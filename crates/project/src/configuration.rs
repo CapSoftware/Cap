@@ -2611,6 +2611,9 @@ pub enum TimelineFrameMapping<'a> {
 #[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
     pub id: String,
+    // Rebuilt from the edit list, including for unedited neighbours of a correction.
+    #[serde(skip)]
+    pub projected_clip: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece_clip: Option<usize>,
     pub start: f64,
