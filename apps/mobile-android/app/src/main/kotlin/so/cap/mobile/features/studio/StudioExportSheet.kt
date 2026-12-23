@@ -140,16 +140,18 @@ private fun Choosing(
 ) {
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val strip = (maxHeight - 132.dp * fontScale).coerceIn(100.dp, 176.dp)
+        val above = if (sizesFitHeader()) 0.dp else 56.dp * fontScale
+        val strip = (maxHeight - 76.dp - above).coerceIn(100.dp, 200.dp)
         Column(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                Row(
-                    Modifier.fillMaxWidth().padding(end = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BackButton(exports::dismiss)
-                    QualityChoice(exports, Modifier.weight(1f))
-                }
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (!sizesFitHeader())
+                    ExportQualityChoice(
+                        exports,
+                        Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp),
+                    )
                 if (failure != null)
                     Text(
                         failure,
@@ -207,8 +209,11 @@ private fun Shapes(
     )
 }
 
+/** The sizes sit beside the way back unless large text needs a line for each. */
+@Composable internal fun sizesFitHeader(): Boolean = LocalDensity.current.fontScale < 1.1f
+
 @Composable
-private fun QualityChoice(exports: StudioExportModel, modifier: Modifier) {
+internal fun ExportQualityChoice(exports: StudioExportModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     CapSegmented(
         ExportQuality.entries,
