@@ -19,14 +19,10 @@
     <string name="captions_style_plain">Plain</string>
     <string name="captions_style_block">Block</string>
     <string name="captions_style_word_by_word">Word by word</string>
-    <string name="captions_transcribe">Transcribe</string>
-    <string name="captions_listening">Finding pauses…</string>
-    <string name="captions_transcribing">Transcribing on this device, %1$d%%</string>
     <string name="captions_notification_title">Transcribing your recording</string>
     <string name="notification_channel_transcription">Transcription</string>
     <string name="captions_cancel">Cancel</string>
     <string name="captions_try_again">Try again</string>
-    <string name="captions_model_needed">English speech model, %1$s. Your audio stays on this device.</string>
     <string name="captions_model_download">Download model</string>
     <string name="captions_model_waiting">Waiting for Wi-Fi</string>
     <string name="captions_model_use_mobile_data">Use mobile data</string>
@@ -64,7 +60,4 @@
     <string name="settings_captions_mobile_data">Use mobile data</string>
     <string name="settings_captions_mobile_data_detail">For model downloads. Otherwise Cap waits for Wi-Fi.</string>
     <string name="settings_captions_footer">Studio transcribes recordings on this device with Whisper. The model is downloaded once and kept when you sign out; transcripts are deleted with your recordings.</string>
-    <string name="captions_unavailable">Captions unavailable</string>
-    <string name="captions_ready">Ready to transcribe</string>
-    <string name="captions_stopped">Transcription stopped</string>
 </resources>

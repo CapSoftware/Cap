@@ -111,9 +111,6 @@
     <string name="studio_missing">Project unavailable on this device</string>
     <string name="editor_retry">Try again</string>
     <string name="zoom_find_again">Look again</string>
-    <string name="device_finish">Finish</string>
-    <string name="editor_more">More</string>
-    <string name="editor_more_tools">More tools</string>
     <string name="studio_tool_words">Words</string>
     <string name="studio_tool_hide">Hide</string>
     <string name="studio_tool_shape">Shape</string>
