@@ -423,6 +423,13 @@ pub fn restore_hole(
                 timescale: 1.0,
                 ..Default::default()
             });
+        for track in &mut next.caption_segments {
+            if let Some(offset) = &mut track.display_offsets
+                && offset.clip_index >= index
+            {
+                offset.clip_index += 1;
+            }
+        }
         next.segments.insert(
             index,
             cap_project::TimelineSegment {

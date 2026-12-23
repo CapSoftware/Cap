@@ -543,6 +543,36 @@ impl ProjectConfiguration {
     }
 }
 
+impl ProjectConfiguration {
+    pub fn caption_cut_offsets(
+        &self,
+        index: usize,
+        recording_durations: &[f64],
+    ) -> Option<crate::CaptionDisplayOffsets> {
+        let timeline = self.timeline.as_ref()?;
+        let track = timeline.caption_segments.get(index)?;
+        let offset = track.display_offsets?;
+        let source = self
+            .captions
+            .as_ref()?
+            .segments
+            .iter()
+            .find(|segment| segment.id == source_caption_id(&track.id))?;
+        let base = map_captions_to_edited_timeline(
+            std::slice::from_ref(source),
+            timeline,
+            recording_durations,
+        )
+        .into_iter()
+        .find(|piece| piece.clip_index == offset.clip_index)?;
+        Some(crate::CaptionDisplayOffsets {
+            clip_index: offset.clip_index,
+            left: track.start - base.start,
+            right: track.end - base.end,
+        })
+    }
+}
+
 impl MappedCaption {
     fn apply_display_offsets(&mut self, [left, right]: [f64; 2], duration: f64, keep_end: bool) {
         let (lo, hi) = self.clip_window.unwrap_or((0., duration));

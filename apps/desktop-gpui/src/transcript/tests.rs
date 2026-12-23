@@ -738,8 +738,17 @@ fn restoring_puts_back_a_whole_take_that_was_cut() {
         &[1]
     ));
     assert_eq!(kept(&project, &durations), [true, false, true]);
+    cap_project::synchronize_captions(&mut project, &durations);
+    let last = &mut timeline_mut(&mut project).caption_segments[1];
+    last.start += 0.25;
+    last.end += 0.25;
+    assert!(project.save_caption_display_timing(1, &durations));
     let doc = TranscriptDoc::build(project.captions.as_ref().unwrap());
     restore_words(timeline_mut(&mut project), &durations, &[], &doc, 1..2).unwrap();
+    cap_project::synchronize_captions(&mut project, &durations);
+    let last = &timeline(&project).caption_segments[2];
+    assert_eq!(last.display_offsets.unwrap().clip_index, 2);
+    assert!(close(last.start, 4.75));
     assert_eq!(kept(&project, &durations), [true, true, true]);
     let clips: Vec<u32> = timeline(&project)
         .segments
