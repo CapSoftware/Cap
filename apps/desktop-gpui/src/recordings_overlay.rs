@@ -463,6 +463,10 @@ pub fn thumbnails_written(cx: &mut App) {
 fn release_thumbnails(removed: impl IntoIterator<Item = Entry>, cx: &mut App) {
     let drawn: Vec<PathBuf> = removed
         .into_iter()
+        .filter(|entry| {
+            entry.kind != MediaKind::Recording
+                || crate::library::ensure_not_open_in_editor(&entry.path).is_ok()
+        })
         .filter_map(|entry| entry.thumbnail)
         .collect();
     if !drawn.is_empty() {

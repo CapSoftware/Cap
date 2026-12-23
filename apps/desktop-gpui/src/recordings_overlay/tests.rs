@@ -275,6 +275,26 @@ fn a_closed_or_pushed_out_card_lets_go_of_its_thumbnail(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_closed_card_keeps_the_thumbnail_its_open_editor_can_draw(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (bundle, thumbnail) = bundle_with_thumbnail(&dir, "editing");
+    let overlay = cx.new(|_| Overlay::default());
+    overlay.update(cx, |overlay, cx| {
+        overlay.add(bundle.clone(), MediaKind::Recording, cx)
+    });
+    decode(&thumbnail, cx);
+    let editor = crate::library::ProjectOpenInEditor::begin(&bundle).unwrap();
+
+    overlay.update(cx, |overlay, cx| {
+        let id = overlay.entries[0].id;
+        overlay.remove(id, cx);
+    });
+    cx.run_until_parked();
+    assert!(decoded(&thumbnail, cx));
+    drop(editor);
+}
+
+#[gpui::test]
 fn a_card_for_a_deleted_recording_lets_go_of_its_thumbnail(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (deleted, gone) = bundle_with_thumbnail(&dir, "deleted");
