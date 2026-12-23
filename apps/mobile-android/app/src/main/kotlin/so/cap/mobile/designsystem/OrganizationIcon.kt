@@ -51,7 +51,7 @@ fun OrganizationIcon(
                 style =
                     TextStyle(
                         fontSize = with(density) { (size * 0.48f).toSp() },
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                     ),
             )
         }

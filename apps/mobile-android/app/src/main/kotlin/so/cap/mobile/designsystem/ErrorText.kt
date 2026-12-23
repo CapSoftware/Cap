@@ -20,17 +20,17 @@ import so.cap.mobile.R
 @Composable
 fun ErrorText(message: String, modifier: Modifier = Modifier) {
     val label = stringResource(R.string.error_text_label, message)
-    val iconSize = with(LocalDensity.current) { CapType.footnote.lineHeight.toDp() }
+    val iconSize = with(LocalDensity.current) { CapType.caption.lineHeight.toDp() }
     Row(
         modifier = modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = label },
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(
-            painter = painterResource(R.drawable.ic_error),
+            painter = painterResource(CapIcons.Error),
             contentDescription = null,
             modifier = Modifier.size(iconSize),
             tint = MaterialTheme.colorScheme.error,
         )
-        Text(text = message, color = MaterialTheme.colorScheme.error, style = CapType.footnote)
+        Text(text = message, color = MaterialTheme.colorScheme.error, style = CapType.caption)
     }
 }

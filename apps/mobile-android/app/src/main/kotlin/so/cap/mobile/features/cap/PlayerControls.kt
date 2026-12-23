@@ -92,6 +92,7 @@ import so.cap.kit.CapViewer
 import so.cap.kit.Chapter
 import so.cap.kit.TranscriptCue
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -302,9 +303,7 @@ private fun GestureLayer(player: CapPlayer) {
             exit = fadeOut(tween(200)),
         ) {
             Icon(
-                painterResource(
-                    if (shown?.first == false) R.drawable.ic_replay_10 else R.drawable.ic_forward_10
-                ),
+                painterResource(if (shown?.first == false) CapIcons.Back10 else CapIcons.Forward10),
                 contentDescription = null,
                 tint = Color.White,
                 modifier =
@@ -359,7 +358,7 @@ private fun PlayerControls(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ControlButton(
-                    R.drawable.ic_replay_10,
+                    CapIcons.Back10,
                     stringResource(R.string.player_back),
                     SKIP_BUTTON,
                     enabled = visible,
@@ -368,9 +367,9 @@ private fun PlayerControls(
                 }
                 ControlButton(
                     when {
-                        player.hasEnded -> R.drawable.ic_replay
-                        player.isPlaying -> R.drawable.ic_pause
-                        else -> R.drawable.ic_play_arrow
+                        player.hasEnded -> CapIcons.Replay
+                        player.isPlaying -> CapIcons.Pause
+                        else -> CapIcons.Play
                     },
                     stringResource(
                         when {
@@ -384,7 +383,7 @@ private fun PlayerControls(
                     onClick = player::togglePlay,
                 )
                 ControlButton(
-                    R.drawable.ic_forward_10,
+                    CapIcons.Forward10,
                     stringResource(R.string.player_forward),
                     SKIP_BUTTON,
                     enabled = visible,
@@ -404,7 +403,7 @@ private fun PlayerControls(
         ) {
             if (isFullscreen) {
                 TopBarButton(
-                    R.drawable.ic_close,
+                    CapIcons.Close,
                     stringResource(R.string.player_close_fullscreen),
                     enabled = visible,
                 ) {
@@ -415,7 +414,7 @@ private fun PlayerControls(
                         title,
                         modifier = Modifier.weight(1f, fill = false),
                         color = Color.White,
-                        style = CapType.headline,
+                        style = CapType.control,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -444,8 +443,7 @@ private fun PlayerControls(
 @Composable
 internal fun CaptionButton(player: CapPlayer, enabled: Boolean) {
     TopBarButton(
-        if (player.captionsEnabled) R.drawable.ic_closed_caption
-        else R.drawable.ic_closed_caption_disabled,
+        if (player.captionsEnabled) CapIcons.Captions else CapIcons.CaptionsOff,
         stringResource(
             if (player.captionsEnabled) R.string.player_hide_captions
             else R.string.player_show_captions
@@ -460,7 +458,7 @@ internal fun ScreenModeButtons(player: CapPlayer, enabled: Boolean) {
     val pictureInPicture = LocalPictureInPicture.current
     if (pictureInPicture?.isSupported == true) {
         TopBarButton(
-            R.drawable.ic_picture_in_picture_alt,
+            CapIcons.PictureInPicture,
             stringResource(R.string.player_picture_in_picture),
             enabled = enabled,
         ) {
@@ -468,7 +466,7 @@ internal fun ScreenModeButtons(player: CapPlayer, enabled: Boolean) {
         }
     }
     TopBarButton(
-        R.drawable.ic_fullscreen,
+        CapIcons.Fullscreen,
         stringResource(R.string.player_fullscreen),
         enabled = enabled,
     ) {
@@ -503,7 +501,7 @@ internal fun SpeedMenu(
     enabled: Boolean,
     contentColor: Color = Color.White,
     textStyle: androidx.compose.ui.text.TextStyle =
-        CapType.subheadline.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
+        CapType.secondary.copy(fontWeight = FontWeight.Medium).monospacedDigit(),
 ) {
     var open by remember { mutableStateOf(false) }
     val name = speedName(player.rate)
@@ -551,7 +549,7 @@ internal fun SpeedMenu(
                         if (selected) {
                             {
                                 Icon(
-                                    painterResource(R.drawable.ic_check),
+                                    painterResource(CapIcons.Check),
                                     contentDescription = null,
                                 )
                             }

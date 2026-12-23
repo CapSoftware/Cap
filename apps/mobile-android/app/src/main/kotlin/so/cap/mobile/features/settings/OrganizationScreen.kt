@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapSecondaryButton
 import so.cap.mobile.designsystem.CapTextAction
@@ -87,7 +88,7 @@ fun OrganizationScreen(
                     }
                     if (selected) {
                         Icon(
-                            painterResource(R.drawable.ic_cap_check),
+                            painterResource(CapIcons.Check),
                             null,
                             Modifier.size(22.dp),
                             tint = CapTheme.colors.link,

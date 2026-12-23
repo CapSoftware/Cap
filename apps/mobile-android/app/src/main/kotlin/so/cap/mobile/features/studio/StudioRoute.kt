@@ -42,7 +42,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import so.cap.kit.CaptionTrack
-import so.cap.kit.SpeechCatalogue
 import so.cap.kit.StudioProject
 import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
@@ -54,6 +53,7 @@ import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.edit.EditorPreview
@@ -195,7 +195,7 @@ private fun StudioSession(
                             exports.failed()
                             toasts.show(
                                 resources.getString(result.message),
-                                R.drawable.ic_warning,
+                                CapIcons.Warning,
                                 Toast.Style.Error,
                             )
                         }
@@ -214,7 +214,7 @@ private fun StudioSession(
                 saved.total == 1 ->
                     toasts.show(
                         resources.getString(R.string.export_save_failed),
-                        R.drawable.ic_warning,
+                        CapIcons.Warning,
                         Toast.Style.Error,
                     )
                 else ->
@@ -225,7 +225,7 @@ private fun StudioSession(
                             saved.count,
                             saved.total,
                         ),
-                        R.drawable.ic_warning,
+                        CapIcons.Warning,
                         Toast.Style.Error,
                     )
             }
@@ -344,9 +344,7 @@ private fun StudioSession(
             } else
                 CleanupPanel(
                     cuts = cuts,
-                    fillersUnavailable =
-                        analysis?.transcript?.let { !SpeechCatalogue.findsFillers(it.model) }
-                            ?: !speechModels.findsFillers,
+                    fillersUnavailable = false,
                     state = speech.state,
                     modelStatus = modelStatus,
                     modelBytes = speechModels.model.bytes,
@@ -399,7 +397,7 @@ private fun deliver(
     when (action) {
         ExportAction.UPLOAD -> {
             uploads.enqueue(Uri.fromFile(file), UploadSource.Files, null, copyShareLink = true)
-            toasts.show(context.getString(R.string.export_uploading), R.drawable.ic_arrow_upward)
+            toasts.show(context.getString(R.string.export_uploading), CapIcons.ArrowUp)
         }
         ExportAction.SHARE -> {
             val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
@@ -421,7 +419,7 @@ private fun deliver(
                 else
                     toasts.show(
                         context.getString(R.string.export_save_failed),
-                        R.drawable.ic_warning,
+                        CapIcons.Warning,
                         Toast.Style.Error,
                     )
             }
