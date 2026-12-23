@@ -1,14 +1,12 @@
 package so.cap.mobile.features.cap
 
 import android.graphics.Rect
-import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,9 +19,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.compose.PlayerSurface
-import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import kotlin.math.roundToInt
 import so.cap.kit.CapDetail
 import so.cap.mobile.R
@@ -60,13 +55,13 @@ internal fun Stage(
                 .aspectRatio(ratio)
                 .stagePicture(viewer)
         ) {
+            if (player != null) VideoSurface(player)
             if (player?.hasFrame != true) {
                 PosterImage(
                     poster,
                     contentDescription = title.takeIf { detail?.viewer?.isScreenshot == true },
                 )
             }
-            if (player != null) VideoSurface(player)
         }
         val captions = model.captions
         if (player != null && captions != null && !viewer.showsStrip) {
@@ -74,10 +69,10 @@ internal fun Stage(
             val lift =
                 when {
                     viewer.isFull && (raised || player.isScrubbing) -> ViewerSizes.timeline + 72.dp
-                    raised -> 52.dp
+                    raised -> 56.dp
                     else -> 0.dp
                 }
-            CaptionOverlay(player, captions, ratio, lift)
+            CaptionOverlay(player, captions, ratio, lift, crowded = raised && !viewer.isFull)
         }
         if (!viewer.isStrip) BurstLayer(model, ratio)
         Box(
@@ -134,17 +129,15 @@ private fun PresentedEffect(player: CapPlayer) {
         onDispose {
             pictureInPicture?.hidden(player)
             player.dismissed()
-            player.surfaceLost()
         }
     }
 }
 
-@OptIn(UnstableApi::class)
 @Composable
 private fun VideoSurface(player: CapPlayer) {
     val pictureInPicture = LocalPictureInPicture.current
-    PlayerSurface(
-        player.player,
+    VideoTexture(
+        player,
         modifier =
             Modifier.fillMaxSize()
                 .clearAndSetSemantics {}
@@ -161,6 +154,5 @@ private fun VideoSurface(player: CapPlayer) {
                         ),
                     )
                 },
-        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
     )
 }

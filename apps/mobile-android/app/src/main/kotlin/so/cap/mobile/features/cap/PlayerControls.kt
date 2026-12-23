@@ -125,6 +125,7 @@ class ControlsState(private val scope: CoroutineScope, visible: Boolean = true) 
     }
 
     fun playingChanged(playing: Boolean) {
+        if (isPlaying == playing) return
         isPlaying = playing
         if (playing) scheduleHide() else if (!isScrubbing) show(autoHide = false)
     }

@@ -412,6 +412,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Cap>(metadata = ViewerMotion.page) { route ->
+                        capModels.Showing(route)
                         val model = capModels.model(route, session)
                         CapDetailScreen(
                             model = model,

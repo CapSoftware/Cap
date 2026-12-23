@@ -2,6 +2,8 @@ package so.cap.mobile.features.cap
 
 import android.app.Application
 import android.view.accessibility.AccessibilityManager
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -52,6 +54,7 @@ class CapDetailModels(
     private val engine = PlayerEngine(application, media)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var kept = emptySet<Route.Cap>()
+    private val showing = mutableMapOf<Route.Cap, Int>()
     private var session: SessionModel? = null
     private val entries = mutableMapOf<Route.Cap, Entry>()
     private val commentEdits = mutableMapOf<String, CommentEdits>()
@@ -60,12 +63,12 @@ class CapDetailModels(
 
     fun model(route: Route.Cap, session: SessionModel): CapDetailModel {
         if (session !== this.session) {
-            keep(emptyList())
+            forgetAll()
             commentEdits.clear()
             this.session = session
             session.onEnd {
                 if (this.session !== session) return@onEnd
-                keep(emptyList())
+                forgetAll()
                 commentEdits.clear()
                 this.session = null
             }
@@ -214,7 +217,25 @@ class CapDetailModels(
 
     fun keep(routes: Collection<Route.Cap>) {
         kept = routes.toSet()
-        (entries.keys - kept).forEach(::forget)
+        (entries.keys - kept - showing.keys).forEach(::forget)
+    }
+
+    // A page that is leaving keeps its video until it is gone, so the picture can travel back.
+    @Composable
+    fun Showing(route: Route.Cap) {
+        DisposableEffect(route) {
+            showing[route] = (showing[route] ?: 0) + 1
+            onDispose {
+                val left = checkNotNull(showing[route]) - 1
+                if (left > 0) showing[route] = left else showing -= route
+                if (left == 0 && route !in kept) forget(route)
+            }
+        }
+    }
+
+    private fun forgetAll() {
+        kept = emptySet()
+        entries.keys.toList().forEach(::forget)
     }
 
     private fun forget(route: Route.Cap) {
@@ -228,7 +249,7 @@ class CapDetailModels(
     }
 
     override fun onCleared() {
-        keep(emptyList())
+        forgetAll()
         keepEditors(emptyList())
         scope.cancel()
         engine.close()

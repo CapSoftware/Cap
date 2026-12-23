@@ -1,6 +1,7 @@
 package so.cap.mobile.features.cap
 
 import android.os.SystemClock
+import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -195,7 +196,6 @@ internal constructor(
             }
 
             override fun onRenderedFirstFrame() {
-                hasFrame = true
                 if (isScrubbing) frameLanded()
             }
 
@@ -322,8 +322,17 @@ internal constructor(
         }
     }
 
-    fun surfaceLost() {
+    fun showOn(surface: Surface) {
+        if (!released) player.setVideoSurface(surface)
+    }
+
+    fun leave(surface: Surface) {
         hasFrame = false
+        player.clearVideoSurface(surface)
+    }
+
+    fun pictureShown() {
+        hasFrame = true
     }
 
     fun togglePlay() {

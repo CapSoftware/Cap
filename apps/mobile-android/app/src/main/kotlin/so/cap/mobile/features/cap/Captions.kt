@@ -39,6 +39,7 @@ internal fun CaptionOverlay(
     cues: List<TranscriptCue>,
     aspect: Float,
     lift: Dp,
+    crowded: Boolean,
     modifier: Modifier = Modifier,
 ) {
     if (!player.captionsEnabled) return
@@ -58,31 +59,42 @@ internal fun CaptionOverlay(
         val density = LocalDensity.current
         val last = remember { arrayOf("") }
         caption?.let { last[0] = it }
-        AnimatedVisibility(
-            visible = caption != null,
-            modifier =
-                Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -gap.roundToPx()) },
-            enter = fadeIn(CapMotion.fade()),
-            exit = fadeOut(CapMotion.fade()),
-        ) {
-            Text(
-                last[0],
+        // On a small picture the controls fill the lower half, so the words change ends.
+        val atTop = crowded && picture < 300.dp
+        for (top in listOf(false, true)) {
+            AnimatedVisibility(
+                visible = caption != null && atTop == top,
                 modifier =
-                    Modifier.widthIn(max = min(maxWidth * 0.9f, 620.dp))
-                        .background(
-                            Color.Black.copy(alpha = 0.72f),
-                            RoundedCornerShape(fontSize * 0.45f),
-                        )
-                        .padding(horizontal = fontSize * 0.6f, vertical = fontSize * 0.28f),
-                color = Color.White,
-                fontFamily = CapType.bodyText.fontFamily,
-                fontSize = with(density) { fontSize.toSp() },
-                lineHeight = with(density) { (fontSize * 1.3f).toSp() },
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+                    if (top)
+                        Modifier.align(Alignment.TopCenter).offset {
+                            IntOffset(0, below.roundToPx() + 8.dp.roundToPx())
+                        }
+                    else
+                        Modifier.align(Alignment.BottomCenter).offset {
+                            IntOffset(0, -gap.roundToPx())
+                        },
+                enter = fadeIn(CapMotion.fade()),
+                exit = fadeOut(CapMotion.fade()),
+            ) {
+                Text(
+                    last[0],
+                    modifier =
+                        Modifier.widthIn(max = min(maxWidth * 0.9f, 620.dp))
+                            .background(
+                                Color.Black.copy(alpha = 0.72f),
+                                RoundedCornerShape(fontSize * 0.45f),
+                            )
+                            .padding(horizontal = fontSize * 0.6f, vertical = fontSize * 0.28f),
+                    color = Color.White,
+                    fontFamily = CapType.bodyText.fontFamily,
+                    fontSize = with(density) { fontSize.toSp() },
+                    lineHeight = with(density) { (fontSize * 1.3f).toSp() },
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
