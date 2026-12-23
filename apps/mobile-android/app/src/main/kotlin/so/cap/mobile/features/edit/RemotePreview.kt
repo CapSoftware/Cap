@@ -41,6 +41,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
 import so.cap.kit.FilmstripPlan
 import so.cap.mobile.features.cap.FailedDecoderTracker
@@ -83,6 +84,9 @@ class RemotePreview(
 
     var player: ExoPlayer? by mutableStateOf(null)
         private set
+
+    /** Larger pictures around the hand, read while it rests so that a drag has them at once. */
+    private var near: FilmFrames? = null
 
     private class Request(val source: Double, val moving: Boolean)
 
@@ -241,6 +245,17 @@ class RemotePreview(
                 height,
                 scope,
             )
+        val small = shape.sampler(NEAR_EDGE)
+        near =
+            FilmFrames(
+                video.source,
+                folder.resolve("$kept.near"),
+                duration,
+                small.width,
+                small.height,
+                scope,
+            )
+        latest?.let(::readNear)
         sound = FilmSound(video.source, folder.resolve("$kept.sound"), scope)
         prepare()
     }
@@ -249,17 +264,26 @@ class RemotePreview(
         val request = Request(source, moving)
         latest = request
         if (moving) standIn(source)
+        readNear(request)
         requests.trySend(request)
     }
 
-    /** A picture the film already has of [source], if it is nearer than the one on show. */
+    /** Nothing is read under a moving finger: the exact picture needs the phone more. */
+    private fun readNear(request: Request) {
+        val around =
+            if (request.moving) emptyList()
+            else listOf(EditRange(maxOf(0.0, request.source - AROUND), request.source + AROUND))
+        near?.look(FilmFrames.View(around, NEAR_STEP, emptyList(), busy = false))
+    }
+
+    /** A picture that was read earlier of [source], if it is nearer than the one on show. */
     private fun standIn(source: Double) {
         if (still == null || playing) return
         val last = (source * FilmstripPlan.SLOTS_PER_SECOND).toInt()
         for (slot in last downTo maxOf(0, last - FAR)) {
             val time = FilmstripPlan.time(slot)
             if (!isCloser(time)) return
-            still = film?.exact(slot)?.image ?: continue
+            still = (near?.exact(slot) ?: film?.exact(slot))?.image ?: continue
             stillAt = time
             return
         }
@@ -410,6 +434,9 @@ class RemotePreview(
         private const val FILM_DP = 56
         private const val MOVING_EDGE = 800
         private const val SHARP_EDGE = 1440
+        private const val NEAR_EDGE = 480
+        private const val NEAR_STEP = FilmstripPlan.SLOTS_PER_SECOND / 2
+        private const val AROUND = 2.5
         private const val FAR = 2 * FilmstripPlan.SLOTS_PER_SECOND
         private const val AHEAD = 0.05
         private const val PATIENCE_MILLIS = 60L
