@@ -27,9 +27,14 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.ZERO
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,11 +50,9 @@ import so.cap.kit.StudioTrack
 import so.cap.media.CameraCapture
 import so.cap.media.CaptureClock
 import so.cap.media.GlFrameRenderer
-import so.cap.media.ScreenCapture
 import so.cap.media.ScreenSize
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
-import so.cap.media.TrackFiles
 import so.cap.media.VideoEncoderCapabilities
 import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
@@ -77,19 +80,41 @@ sealed interface StudioRecordingState {
 
 class StudioRecordingService : Service() {
     private class CameraTrack(
-        val renderer: GlFrameRenderer,
-        val capture: CameraCapture,
+        private val renderer: GlFrameRenderer,
+        private val capture: CameraCapture,
         val writer: SegmentWriter,
         val width: Int,
         val height: Int,
+    ) {
+        fun begin(start: RecordingStart) = renderer.begin(start.atNs)
+
+        suspend fun finish(stopUs: Long): Result<Double> {
+            val finished = CompletableDeferred<Result<Double>>()
+            capture.close()
+            renderer.stopEncoding { writer.finish(stopUs, finished::complete) }
+            return finished.await().also { renderer.release() }
+        }
+
+        fun cancel() {
+            capture.close()
+            renderer.stopEncoding { writer.cancel(renderer::release) }
+        }
+    }
+
+    private class Prepared(
+        val id: String,
+        val size: ScreenSize,
+        val feed: LiveRecordingFeed,
+        val pipeline: ScreenPipeline,
+        val camera: CameraTrack?,
+        var audio: ScreenAudio? = null,
     )
 
     private class Recording(
         val id: String,
         val title: String,
         val size: ScreenSize,
-        val writer: SegmentWriter,
-        val capture: ScreenCapture,
+        val pipeline: ScreenPipeline,
         val audio: ScreenAudio?,
         val camera: CameraTrack?,
         val stops: ScreenRecordingStops,
@@ -116,7 +141,7 @@ class StudioRecordingService : Service() {
     private var live: String? = null
     private var clock = RecordingClock(0)
     private var overlay: RecordingOverlay? = null
-    private var countdown: Job? = null
+    private var preparing: Job? = null
     private var status: LiveRecording? = null
     private var writerFailure: SegmentWriterException.Reason? = null
 
@@ -183,6 +208,7 @@ class StudioRecordingService : Service() {
         clearCountdownRequest()
         if (state.value is StudioRecordingState.Counting) state.value = StudioRecordingState.Idle
         live?.let(StudioAssembly::recorded)
+        releaseProjection()
         scope.cancel()
         super.onDestroy()
     }
@@ -194,14 +220,12 @@ class StudioRecordingService : Service() {
         checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     private fun start(intent: Intent) {
-        if (projection != null || recording != null || busy()) return
+        if (preparing != null || projection != null || recording != null || busy()) return
         val status = LiveRecordings.begin(RecordingKind.STUDIO)
         this.status = status
-        val countdownSeconds = intent.getIntExtra(EXTRA_COUNTDOWN, 0)
-        if (countdownSeconds <= 0) {
-            begin(intent)
-            return
-        }
+        writerFailure = null
+        val seconds = intent.getIntExtra(EXTRA_COUNTDOWN, 0).seconds
+        val recordingAt = System.currentTimeMillis() + seconds.inWholeMilliseconds
         val microphone =
             intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
                 granted(Manifest.permission.RECORD_AUDIO)
@@ -212,75 +236,89 @@ class StudioRecordingService : Service() {
             if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             if (withCamera) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         }
-        val countdownMillis = countdownSeconds * 1000L
-        val recordingAt = System.currentTimeMillis() + countdownMillis
         startForeground(
             NOTIFICATION_ID,
-            services.notifications.recordingCountdown(
-                recordingAt,
-                stopFromNotification(this),
-            ),
+            if (seconds > ZERO) {
+                services.notifications.recordingCountdown(recordingAt, stopFromNotification(this))
+            } else {
+                recordingNotification(recordingAt, withCamera)
+            },
             types,
         )
+        val countdown = RecordingCountdown(seconds)
         RecordingReadiness.obstacle(this, RecordingKind.STUDIO)?.let {
             return fail(it)
         }
-        status.recordingAt = recordingAt
-        state.value = StudioRecordingState.Counting(recordingAt)
-        countdown = scope.launch {
-            delay(countdownMillis)
-            if (state.value !is StudioRecordingState.Counting) return@launch
-            countdown = null
-            clearCountdownRequest()
-            begin(intent)
+        val projection = project(intent) ?: return fail(RecordingBlocker.CONSENT_LOST)
+        if (countdown.counts) {
+            status.recordingAt = recordingAt
+            state.value = StudioRecordingState.Counting(recordingAt)
+        }
+        preparing = scope.launch {
+            var prepared: Prepared? = null
+            try {
+                val opened =
+                    opening(::abandon) { prepare(intent, projection, withCamera, status) }
+                        .also { prepared = it }
+                delay(countdown.untilMicrophone())
+                opened.audio =
+                    startScreenAudio(
+                        projection,
+                        opened.pipeline.writer,
+                        microphone,
+                        granted(Manifest.permission.RECORD_AUDIO),
+                        opened.feed,
+                    )
+                val readyNs = CaptureClock.nowNs()
+                delay(countdown.left())
+                prepared = null
+                preparing = null
+                begin(intent, opened, countdown.start(readyNs))
+            } catch (failure: SegmentWriterException) {
+                preparing = null
+                fail(
+                    if (failure.reason == SegmentWriterException.Reason.WRITE_FAILED) {
+                        RecordingBlocker.NO_SPACE
+                    } else {
+                        RecordingBlocker.NO_ENCODER
+                    }
+                )
+            } finally {
+                prepared?.let(::abandon)
+            }
         }
     }
 
-    private fun begin(intent: Intent) {
-        if (projection != null) return
+    private fun recordingNotification(startedAt: Long, withCamera: Boolean) =
+        services.notifications.recording(startedAt, withCamera, stopping = false, studio = true)
+
+    private fun project(intent: Intent): MediaProjection? {
         val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
-        val audioGranted = granted(Manifest.permission.RECORD_AUDIO)
-        val microphone = intent.getBooleanExtra(EXTRA_MICROPHONE, false) && audioGranted
-        val withCamera =
-            intent.getBooleanExtra(EXTRA_CAMERA, false) && granted(Manifest.permission.CAMERA)
-        val status = status ?: return
-        writerFailure = null
-        startedAt = System.currentTimeMillis()
-        clock = RecordingClock(startedAt)
-        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            if (withCamera) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        }
-        startForeground(
-            NOTIFICATION_ID,
-            services.notifications.recording(
-                startedAt,
-                withCamera,
-                stopping = false,
-                studio = true,
-            ),
-            types,
-        )
-        RecordingReadiness.obstacle(this, RecordingKind.STUDIO)?.let {
-            return fail(it)
-        }
-        val started =
-            try {
-                consent?.let {
+        return try {
+            consent
+                ?.let {
                     getSystemService(MediaProjectionManager::class.java)
                         .getMediaProjection(Activity.RESULT_OK, it)
                 }
-            } catch (_: SecurityException) {
-                null
-            } ?: return fail(RecordingBlocker.CONSENT_LOST)
-        started.registerCallback(projectionStopped, main)
-        projection = started
-        val id = projects.create()
+                ?.also {
+                    it.registerCallback(projectionStopped, main)
+                    projection = it
+                }
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
+    private fun prepare(
+        intent: Intent,
+        projection: MediaProjection,
+        withCamera: Boolean,
+        status: LiveRecording,
+    ): Prepared {
         val quality = intent.getIntExtra(EXTRA_QUALITY, 1080)
         val framesPerSecond = intent.getIntExtra(EXTRA_FPS, 60)
         val display = ScreenSize.of(this)
-        val screenFormat =
+        val format =
             screenRecordingFormat(
                 display.width,
                 display.height,
@@ -288,81 +326,90 @@ class StudioRecordingService : Service() {
                 framesPerSecond,
                 VideoEncoderCapabilities::capFrameRate,
             )
-        val size = ScreenSize(screenFormat.width, screenFormat.height)
+        val size = ScreenSize(format.width, format.height)
+        val bitrate = VideoFormat.studioBitrate(format.width, format.height, format.fps)
         val cameraFormat =
             studioCameraFormat(quality, framesPerSecond, VideoEncoderCapabilities::capFrameRate)
-        val screenSegments = projects.screenSegments(id).apply { mkdirs() }
-        val bitrate = VideoFormat.screenBitrate(screenFormat.width, screenFormat.height)
+                .takeIf { withCamera }
+                ?.let {
+                    VideoFormat(
+                        it.width,
+                        it.height,
+                        it.fps,
+                        VideoFormat.studioCameraBitrate(it.width, it.height, it.fps),
+                    )
+                }
+        val id = projects.create()
         val feed =
             LiveRecordingFeed(
                 status,
-                screenSegments,
+                projects.directory(id),
                 RecordingReadiness.forecast(
                     RecordingKind.STUDIO,
-                    bitrate + if (withCamera) VideoFormat.CAMERA_BITRATE else 0,
+                    bitrate + (cameraFormat?.bitrate ?: 0),
                 ),
                 scope,
                 onNoSpace = { stop(ScreenRecordingStop.NO_SPACE) },
             )
-        val writer =
-            try {
+        try {
+            val writer =
                 writers.writer(
                     StudioWriterTrack.SCREEN,
-                    screenSegments,
-                    VideoFormat(
-                        screenFormat.width,
-                        screenFormat.height,
-                        screenFormat.fps,
-                        bitrate,
-                    ),
+                    projects.screen(id),
+                    VideoFormat(format.width, format.height, format.fps, bitrate),
                     onFailure = {
                         main.post {
                             writerFailure = it.reason
                             stop(ScreenRecordingStop.FAILED)
                         }
                     },
-                    onSegment = {
-                        feed.recorded(it)
-                        main.post(::saveProgress)
-                    },
+                    onSegment = feed::recorded,
                     onStart = { main.post { firstFrame(it) } },
                 )
-            } catch (_: SegmentWriterException) {
-                projects.delete(id)
-                return fail(RecordingBlocker.NO_ENCODER)
-            }
-        val capture =
-            try {
-                ScreenCapture(
-                    started,
+            val pipeline =
+                ScreenPipeline.open(
+                    this,
+                    projection,
                     size,
-                    resources.configuration.densityDpi,
-                    screenFormat.fps,
-                    writer.inputSurface,
+                    format.fps,
                     repeatsStillFrames = true,
+                    writer,
                 ) {
                     main.post { stop(ScreenRecordingStop.FAILED) }
                 }
-            } catch (_: IllegalStateException) {
-                writer.cancel {
-                    main.post {
-                        projects.delete(id)
-                        fail(RecordingBlocker.NO_ENCODER)
-                    }
-                }
-                return
-            }
-        val camera =
-            if (withCamera) startCamera(projects.cameraSegments(id), cameraFormat, feed) else null
+            val camera = cameraFormat?.let { openCamera(projects.camera(id), it, feed) }
+            return Prepared(id, size, feed, pipeline, camera)
+        } catch (error: SegmentWriterException) {
+            projects.delete(id)
+            throw error
+        } catch (_: IOException) {
+            projects.delete(id)
+            throw SegmentWriterException(SegmentWriterException.Reason.WRITE_FAILED)
+        }
+    }
+
+    private fun abandon(prepared: Prepared) {
+        prepared.audio?.stop()
+        prepared.feed.stop()
+        prepared.camera?.cancel()
+        prepared.pipeline.cancel { projects.delete(prepared.id) }
+    }
+
+    private fun begin(intent: Intent, prepared: Prepared, start: RecordingStart) {
+        prepared.pipeline.begin(start)
+        prepared.camera?.begin(start)
+        clearCountdownRequest()
+        val status = prepared.feed.live
+        val id = prepared.id
         val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, onStop = ::finish)
         val statusBar =
             AppStatusBar(
                 intent.getIntExtra(EXTRA_STATUS_BAR, 0),
                 intent.getBooleanExtra(EXTRA_STATUS_BAR_TURNED, false),
             )
-        val audio = startScreenAudio(started, writer, microphone, audioGranted, feed)
-        microphoneOn.value = audio?.microphone?.on
-        val begun =
+        startedAt = System.currentTimeMillis() - (CaptureClock.nowNs() - start.atNs) / 1_000_000
+        clock = RecordingClock(startedAt)
+        recording =
             Recording(
                 id,
                 "Studio Recording " +
@@ -373,23 +420,27 @@ class StudioRecordingService : Service() {
                                 FormatStyle.SHORT,
                             )
                         ),
-                size,
-                writer,
-                capture,
-                audio,
-                camera,
+                prepared.size,
+                prepared.pipeline,
+                prepared.audio,
+                prepared.camera,
                 stops,
                 statusBar,
-                feed,
+                prepared.feed,
                 listOfNotNull(measureInsets(statusBar)),
             )
-        recording = begun
-        feed.watchSpace()
         status.limitMillis = stops.limit?.inWholeMilliseconds
         status.stage = RecordingStage.RECORDING
+        microphoneOn.value = prepared.audio?.microphone?.on
         StudioAssembly.recording(id)
         live = id
         saveProgress()
+        services.notifications.post(
+            NOTIFICATION_ID,
+            recordingNotification(startedAt, withCamera = prepared.camera != null),
+        )
+        state.value = StudioRecordingState.Recording(startedAt)
+        prepared.feed.watchSpace()
         getSystemService(DisplayManager::class.java).registerDisplayListener(rotations, main)
         ContextCompat.registerReceiver(
             this,
@@ -397,16 +448,17 @@ class StudioRecordingService : Service() {
             IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        state.value = StudioRecordingState.Recording(startedAt)
         if (intent.getBooleanExtra(EXTRA_OVERLAY, false)) {
             overlay =
                 RecordingOverlay(
                         this,
                         services.capture,
                         scope,
-                        clock,
+                        status,
+                        mutedLevel = { prepared.audio?.microphone?.mutedLevel ?: 0f },
                         onPauseToggle = ::togglePause,
                         onStop = { stop(ScreenRecordingStop.OVERLAY) },
+                        onMicrophoneToggle = ::toggleMicrophone,
                     )
                     .takeIf { it.show(withCamera = false) }
         }
@@ -422,12 +474,11 @@ class StudioRecordingService : Service() {
         }
     }
 
-    private fun startCamera(
-        directory: File,
-        format: so.cap.kit.RecordingJob.Format,
+    private fun openCamera(
+        file: File,
+        format: VideoFormat,
         feed: LiveRecordingFeed,
     ): CameraTrack? {
-        directory.mkdirs()
         val renderer =
             try {
                 GlFrameRenderer()
@@ -439,20 +490,16 @@ class StudioRecordingService : Service() {
             try {
                 writers.writer(
                     StudioWriterTrack.CAMERA,
-                    directory,
-                    VideoFormat(
-                        format.width,
-                        format.height,
-                        format.fps,
-                        VideoFormat.CAMERA_BITRATE,
-                    ),
+                    file,
+                    format,
                     onFailure = {},
-                    onSegment = {
-                        feed.recordedCamera(it)
-                        main.post(::saveProgress)
-                    },
+                    onSegment = feed::recordedCamera,
+                    onStart = { main.post(::saveProgress) },
                 )
             } catch (_: SegmentWriterException) {
+                renderer.release()
+                return null
+            } catch (_: IOException) {
                 renderer.release()
                 return null
             }
@@ -464,10 +511,10 @@ class StudioRecordingService : Service() {
                 targetHeight = format.width,
                 targetFrameRate = format.fps,
             ) {}
+        renderer.encodeInto(writer, format.width, format.height)
         capture.open(
             if (hasFrontCamera(this)) CameraCapture.Facing.FRONT else CameraCapture.Facing.BACK
         )
-        renderer.startEncoding(writer.inputSurface, format.width, format.height) {}
         return CameraTrack(renderer, capture, writer, format.width, format.height)
     }
 
@@ -476,6 +523,7 @@ class StudioRecordingService : Service() {
         status?.started(originUs)
         clock.begin(System.currentTimeMillis() - (CaptureClock.nowUs() - originUs) / 1_000)
         startedAt = clock.startedAt
+        saveProgress()
         if (state.value is StudioRecordingState.Recording) {
             state.value = StudioRecordingState.Recording(clock.startedAt, clock.pausedAt)
         }
@@ -489,18 +537,19 @@ class StudioRecordingService : Service() {
             clock.resume(now)
             current.pauses =
                 current.pauses.map { if (it.endUs == null) it.copy(endUs = nowUs) else it }
-            current.writer.resume(nowUs)
+            current.pipeline.writer.resume(nowUs)
             status?.resumed(nowUs)
             current.camera?.writer?.resume(nowUs)
             current.stops.resume()
         } else {
             clock.pause(now)
             current.pauses = current.pauses + CapturePause(nowUs)
-            current.writer.pause(nowUs)
+            current.pipeline.writer.pause(nowUs)
             status?.paused(nowUs)
             current.camera?.writer?.pause(nowUs)
             current.stops.pause()
         }
+        saveProgress()
         state.value = StudioRecordingState.Recording(clock.startedAt, clock.pausedAt)
         services.notifications.post(
             NOTIFICATION_ID,
@@ -530,31 +579,24 @@ class StudioRecordingService : Service() {
     }
 
     private fun stop(reason: ScreenRecordingStop) {
-        if (state.value is StudioRecordingState.Counting) {
-            cancelCountdown()
-            return
-        }
         val current = recording
-        if (current != null) {
-            current.stops.stop(reason)
-        } else if (state.value == StudioRecordingState.Idle) {
-            stopSelf()
+        when {
+            current != null -> current.stops.stop(reason)
+            preparing == null -> if (state.value == StudioRecordingState.Idle) stopSelf()
+            reason == ScreenRecordingStop.FAILED -> fail(RecordingBlocker.NO_ENCODER)
+            else -> cancelCountdown()
         }
     }
 
     private fun cancelCountdown() {
         clearCountdownRequest()
-        countdown?.cancel()
-        countdown = null
-        if (state.value !is StudioRecordingState.Counting) {
+        if (preparing == null) {
             if (recording == null && projection == null) stopSelf()
             return
         }
         state.value = StudioRecordingState.Idle
         status?.let(LiveRecordings::drop)
-        microphoneOn.value = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        end()
     }
 
     private fun discard() {
@@ -566,17 +608,12 @@ class StudioRecordingService : Service() {
         status?.let(LiveRecordings::drop)
         unregisterReceiver(screenOff)
         current.audio?.stop()
-        current.camera?.let { camera ->
-            camera.capture.close()
-            camera.renderer.stopEncoding { camera.writer.cancel { camera.renderer.release() } }
-        }
-        current.capture.stop {
-            current.writer.cancel {
-                main.post {
-                    projects.delete(current.id)
-                    state.value = StudioRecordingState.Idle
-                    end()
-                }
+        current.camera?.cancel()
+        current.pipeline.cancel {
+            main.post {
+                projects.delete(current.id)
+                state.value = StudioRecordingState.Idle
+                end()
             }
         }
         releaseProjection()
@@ -598,138 +635,92 @@ class StudioRecordingService : Service() {
                 studio = true,
             ),
         )
-        current.audio?.stop()
         val stopUs = CaptureClock.nowUs()
-        current.capture.stop {
-            current.writer.finish(stopUs) { screen ->
-                main.post {
-                    val camera = current.camera
-                    if (camera == null) {
-                        conclude(current, reason, screen, null)
-                    } else {
-                        camera.capture.close()
-                        camera.renderer.stopEncoding {
-                            camera.writer.finish(stopUs) { result ->
-                                main.post {
-                                    camera.renderer.release()
-                                    conclude(current, reason, screen, result)
-                                }
-                            }
-                        }
-                    }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            launch(Dispatchers.Default) { current.audio?.stop() }
+            val camera =
+                current.camera?.let {
+                    async(start = CoroutineStart.UNDISPATCHED) { it.finish(stopUs) }
                 }
-            }
+            conclude(current, reason, current.pipeline.finish(stopUs), camera?.await())
         }
         releaseProjection()
     }
 
-    private fun conclude(
+    private suspend fun conclude(
         current: Recording,
         reason: ScreenRecordingStop,
         screen: Result<Double>,
         camera: Result<Double>?,
     ) {
-        scope.launch {
-            val outcome =
-                withContext(Dispatchers.IO) {
-                    try {
-                        val draft =
-                            draft(current, screen, camera)
-                                ?: return@withContext StudioAssembled.Lost
-                        projects.saveDraft(draft)
-                    } catch (_: IOException) {
+        val outcome =
+            withContext(Dispatchers.IO) {
+                try {
+                    projects.saveDraft(draft(current))
+                } catch (_: IOException) {
+                    if (projects.draft(current.id) == null) {
                         return@withContext StudioAssembled.Unfinished
                     }
-                    if (screen.writeFailed() || camera?.writeFailed() == true) {
-                        return@withContext StudioAssembled.Unfinished
-                    }
-                    StudioAssembly.assemble(projects, current.id)
                 }
-            current.feed.stop()
-            LiveRecordings.end(
-                current.feed.live,
-                reason.end(writerFailure),
-                kept = outcome != StudioAssembled.Lost,
-            )
-            when (outcome) {
-                is StudioAssembled.Saved -> {
-                    state.value = StudioRecordingState.Saved(outcome.project.id)
-                    val unfinished =
-                        screen.unfinishedKept() != null || camera?.unfinishedKept() != null
-                    val kept = outcome.project.recording.duration.toInt()
-                    services.notifications.post(
-                        SAVED_NOTIFICATION_ID,
-                        if (unfinished) {
-                            services.notifications.studioSaved(
-                                getString(R.string.studio_recording_kept, kept)
-                            )
-                        } else {
-                            services.notifications.studioSaved()
-                        },
-                    )
-                    services.captureCards.recording(
-                        projects.screen(outcome.project.id),
-                        outcome.project.recording.duration,
-                    )
-                }
-                StudioAssembled.Unfinished -> {
-                    state.value = StudioRecordingState.Idle
+                StudioAssembly.assemble(projects, current.id)
+            }
+        current.feed.stop()
+        LiveRecordings.end(
+            current.feed.live,
+            reason.end(writerFailure),
+            kept = outcome != StudioAssembled.Lost,
+        )
+        when (outcome) {
+            is StudioAssembled.Saved -> {
+                state.value = StudioRecordingState.Saved(outcome.project.id)
+                val unfinished = screen.isFailure || camera?.isFailure == true
+                val kept = outcome.project.recording.duration.toInt()
+                services.notifications.post(
+                    SAVED_NOTIFICATION_ID,
+                    if (unfinished) {
+                        services.notifications.studioSaved(
+                            getString(R.string.studio_recording_kept, kept)
+                        )
+                    } else {
+                        services.notifications.studioSaved()
+                    },
+                )
+                services.captureCards.recording(
+                    projects.screen(outcome.project.id),
+                    outcome.project.recording.duration,
+                )
+            }
+            StudioAssembled.Unfinished -> {
+                state.value = StudioRecordingState.Idle
+                services.notifications.post(
+                    SAVED_NOTIFICATION_ID,
+                    services.notifications.recordingFailed(
+                        getString(R.string.studio_recording_unfinished)
+                    ),
+                )
+            }
+            StudioAssembled.Lost -> {
+                withContext(Dispatchers.IO) { projects.delete(current.id) }
+                state.value = StudioRecordingState.Idle
+                if (
+                    reason != ScreenRecordingStop.APP && reason != ScreenRecordingStop.NOTIFICATION
+                ) {
                     services.notifications.post(
                         SAVED_NOTIFICATION_ID,
                         services.notifications.recordingFailed(
-                            getString(R.string.studio_recording_unfinished)
+                            getString(R.string.studio_recording_failed)
                         ),
                     )
                 }
-                StudioAssembled.Lost -> {
-                    withContext(Dispatchers.IO) { projects.delete(current.id) }
-                    state.value = StudioRecordingState.Idle
-                    if (
-                        reason != ScreenRecordingStop.APP &&
-                            reason != ScreenRecordingStop.NOTIFICATION
-                    ) {
-                        services.notifications.post(
-                            SAVED_NOTIFICATION_ID,
-                            services.notifications.recordingFailed(
-                                getString(R.string.studio_recording_failed)
-                            ),
-                        )
-                    }
-                }
             }
-            end()
         }
+        end()
     }
 
-    private fun draft(
-        current: Recording,
-        screen: Result<Double>,
-        camera: Result<Double>?,
-    ): StudioProject? {
-        val duration =
-            if (screen.writeFailed()) {
-                if (!TrackFiles.hasVideoPrefix(projects.screenSegments(current.id))) return null
-                0.0
-            } else {
-                (screen.getOrNull() ?: screen.unfinishedKept())?.takeIf {
-                    it >= StudioAssembly.MIN_DURATION
-                } ?: return null
-            }
-        val cameraDuration =
-            camera
-                ?.let { result -> result.getOrNull() ?: result.unfinishedKept() }
-                ?.takeIf { it > 0.0 }
-        val hasCamera = cameraDuration != null || camera?.writeFailed() == true
-        return draft(current, duration, cameraDuration, hasCamera)
-    }
-
-    private fun draft(
-        current: Recording,
-        duration: Double,
-        cameraDuration: Double?,
-        hasCamera: Boolean,
-    ): StudioProject {
-        val screenOrigin = current.writer.videoOriginUs
+    // How long it is comes from the finished file, so an interrupted recording and a normal one are
+    // put together the same way.
+    private fun draft(current: Recording): StudioProject {
+        val screenOrigin = current.pipeline.writer.videoOriginUs
         val cameraOrigin = current.camera?.writer?.videoOriginUs
         return StudioProject(
             id = current.id,
@@ -737,21 +728,17 @@ class StudioRecordingService : Service() {
             createdAt = startedAt,
             recording =
                 StudioRecording(
-                    duration = duration,
+                    duration = 0.0,
                     screen = StudioTrack(current.size.width, current.size.height),
-                    camera =
-                        current.camera
-                            ?.let { StudioTrack(it.width, it.height) }
-                            .takeIf { hasCamera },
+                    camera = current.camera?.let { StudioTrack(it.width, it.height) },
                     microphone = current.audio?.microphone != null,
                     cameraOffset =
-                        if (hasCamera && screenOrigin != null && cameraOrigin != null) {
+                        if (screenOrigin != null && cameraOrigin != null) {
                             (cameraOrigin - screenOrigin) / MICROS
                         } else {
                             0.0
                         },
                     insets = ScreenInsetsProbe.spans(current.insets, screenOrigin, current.pauses),
-                    cameraDuration = cameraDuration,
                 ),
         )
     }
@@ -759,20 +746,9 @@ class StudioRecordingService : Service() {
     private fun saveProgress() {
         val current = recording ?: return
         try {
-            projects.saveDraft(
-                draft(current, 0.0, cameraDuration = null, hasCamera = current.camera != null)
-            )
+            projects.saveDraft(draft(current))
         } catch (_: IOException) {}
     }
-
-    private fun Result<Double>.writeFailed(): Boolean =
-        (exceptionOrNull() as? SegmentWriterException)?.reason ==
-            SegmentWriterException.Reason.WRITE_FAILED
-
-    private fun Result<Double>.unfinishedKept(): Double? =
-        (exceptionOrNull() as? SegmentWriterException)
-            ?.takeIf { it.reason == SegmentWriterException.Reason.UNFINISHED }
-            ?.keptSeconds
 
     private fun fail(blocker: RecordingBlocker) {
         status?.let { LiveRecordings.refuse(it, blocker) }
@@ -793,6 +769,8 @@ class StudioRecordingService : Service() {
     }
 
     private fun end() {
+        preparing?.cancel()
+        preparing = null
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotations)
         live?.let(StudioAssembly::recorded)
         live = null
@@ -885,13 +863,14 @@ class StudioRecordingService : Service() {
             )
         }
 
+        private fun settled(): Boolean =
+            state.value !is StudioRecordingState.Recording &&
+                state.value !is StudioRecordingState.Counting &&
+                (LiveRecordings.current.value?.kind != RecordingKind.STUDIO ||
+                    state.value == StudioRecordingState.Saving)
+
         fun stop(context: Context) {
-            if (
-                state.value !is StudioRecordingState.Recording &&
-                    state.value !is StudioRecordingState.Counting
-            ) {
-                return
-            }
+            if (settled()) return
             context.startService(
                 Intent(context, StudioRecordingService::class.java).setAction(ACTION_STOP)
             )
@@ -906,15 +885,11 @@ class StudioRecordingService : Service() {
         }
 
         suspend fun discard(context: Context) {
-            if (
-                state.value !is StudioRecordingState.Recording &&
-                    state.value !is StudioRecordingState.Counting
-            ) {
-                return
-            }
+            if (settled()) return
             context.startService(
                 Intent(context, StudioRecordingService::class.java).setAction(ACTION_DISCARD)
             )
+            LiveRecordings.current.first { it?.kind != RecordingKind.STUDIO }
             state.first { it == StudioRecordingState.Idle }
         }
 

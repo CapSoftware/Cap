@@ -76,21 +76,16 @@ class RecordingMetersTest {
     }
 
     @Test
-    fun spaceCountsWhatIsStillOwedToTheFinishedFile() {
-        val free = RecordingSpace.RESERVE_BYTES + 100_000_000
-        assertEquals(100L, RecordingSpace(8_000_000, copies = 1).secondsLeft(free))
-        val studio = RecordingSpace(8_000_000, copies = 2)
-        assertEquals(50L, studio.secondsLeft(free))
-        studio.recorded(60_000_000, 60.0)
-        assertEquals(20L, studio.secondsLeft(free))
-        studio.recorded(60_000_000, 60.0)
-        assertEquals(0L, studio.secondsLeft(free))
-        assertEquals(0L, studio.secondsLeft(RecordingSpace.RESERVE_BYTES))
+    fun spaceStopsBeforeThePhoneIsFull() {
+        val space = RecordingSpace(8_000_000)
+        assertEquals(100L, space.secondsLeft(RecordingSpace.RESERVE_BYTES + 100_000_000))
+        assertEquals(0L, space.secondsLeft(RecordingSpace.RESERVE_BYTES))
+        assertEquals(0L, space.secondsLeft(1))
     }
 
     @Test
     fun aQuietScreenPromisesMoreTimeButNeverMoreThanFourTimesThePlan() {
-        val space = RecordingSpace(8_000_000, copies = 1)
+        val space = RecordingSpace(8_000_000)
         val free = RecordingSpace.RESERVE_BYTES + 100_000_000
         space.recorded(100_000, 2.0)
         assertEquals(100L, space.secondsLeft(free))

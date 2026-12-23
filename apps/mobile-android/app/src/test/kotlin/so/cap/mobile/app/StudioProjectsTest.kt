@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -257,7 +258,7 @@ class StudioProjectsTest {
     fun aRecordingWithADraftButNoProjectIsUnfinishedUntilItIsFinished() {
         val projects = StudioProjects(folder.newFolder("studio"), folder.newFolder("exports"))
         val unfinished = projects.create().also { projects.saveDraft(project(it, 1)) }
-        projects.screenSegments(unfinished).apply { mkdirs() }.resolve("video_0.m4s").writeText("v")
+        projects.screen(unfinished).writeText("v")
         projects.create().also { projects.save(project(it, 2)) }
         projects.create()
 
@@ -268,7 +269,7 @@ class StudioProjectsTest {
         projects.finished(unfinished)
 
         assertEquals(emptyList<String>(), projects.unfinished())
-        assertFalse(projects.screenSegments(unfinished).exists())
+        assertTrue(projects.screen(unfinished).isFile)
         assertNull(projects.draft(unfinished))
     }
 }

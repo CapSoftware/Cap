@@ -115,6 +115,9 @@ class Notifications(
             )
             .setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
+            // On its own, or four Cap notices are bundled and a tap opens the bundle instead of
+            // stopping the recording.
+            .setGroup(RECORDING)
             .setCategory(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     Notification.CATEGORY_STOPWATCH
@@ -216,6 +219,7 @@ class Notifications(
 
     fun screenshotReady(id: String): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_ready), null)
+            .setGroup(RECORDING)
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(context.getString(R.string.screenshot_ready_detail))
             .setContentIntent(
@@ -265,10 +269,15 @@ class Notifications(
                 else -> CapIcons.Upload
             }
         val name = title.ifEmpty { context.getString(R.string.app_name) }
+        val done = state.phase == LivePhase.Done
         val builder =
-            builder(channel, name, state.capId?.let(CapId::parse)?.let(::capLink))
+            builder(
+                    channel,
+                    if (done) line else name,
+                    state.capId?.let(CapId::parse)?.let(::capLink),
+                )
                 .setSmallIcon(icon)
-                .setContentText(line)
+                .setContentText(if (done) name else line)
                 .setCategory(
                     if (state.isActive) Notification.CATEGORY_PROGRESS
                     else Notification.CATEGORY_STATUS

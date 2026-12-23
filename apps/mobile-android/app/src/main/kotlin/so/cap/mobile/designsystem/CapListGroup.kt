@@ -34,7 +34,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -118,6 +118,14 @@ private val Measurable.dividerInset: Dp
     get() = (parentData as? DividerInset)?.inset ?: 16.dp
 
 @Composable
+private fun titleInset(hasIcon: Boolean, hasLeading: Boolean = false): Dp =
+    when {
+        hasLeading -> 52.dp
+        hasIcon -> 28.dp + capIconSize(24.dp)
+        else -> 16.dp
+    }
+
+@Composable
 fun CapListRow(
     title: String,
     modifier: Modifier = Modifier,
@@ -133,7 +141,7 @@ fun CapListRow(
     RowFrame(
         modifier =
             modifier
-                .then(DividerInset(if (icon != null || leading != null) 52.dp else 16.dp))
+                .then(DividerInset(titleInset(icon != null, leading != null)))
                 .then(
                     if (onClick != null) {
                         Modifier.clickable(
@@ -147,17 +155,9 @@ fun CapListRow(
         icon = icon,
         detail = detail,
         enabled = enabled,
+        value = value,
         leading = leading,
     ) {
-        if (value != null) {
-            Text(
-                text = value,
-                modifier = Modifier.weight(1f, fill = false),
-                color = CapTheme.colors.onCanvasSecondary,
-                style = CapType.bodyText,
-                textAlign = TextAlign.End,
-            )
-        }
         trailing?.invoke()
         if (chevron) CapChevron()
     }
@@ -179,7 +179,7 @@ fun CapSwitchRow(
     RowFrame(
         modifier =
             modifier
-                .then(DividerInset(if (icon != null) 52.dp else 16.dp))
+                .then(DividerInset(titleInset(icon != null)))
                 .toggleable(
                     value = checked,
                     interactionSource = interactions,
@@ -215,7 +215,7 @@ fun CapChoiceRow(
     RowFrame(
         modifier =
             modifier
-                .then(DividerInset(if (icon != null || leading != null) 52.dp else 16.dp))
+                .then(DividerInset(titleInset(icon != null, leading != null)))
                 .selectable(
                     selected = selected,
                     enabled = enabled,
@@ -235,7 +235,7 @@ fun CapChoiceRow(
             Icon(
                 painterResource(CapIcons.Check),
                 contentDescription = null,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(capIconSize(22.dp)),
                 tint = CapTheme.colors.link,
             )
         }
@@ -249,8 +249,9 @@ private fun RowFrame(
     @DrawableRes icon: Int?,
     detail: String?,
     enabled: Boolean,
+    value: String? = null,
     leading: (@Composable () -> Unit)? = null,
-    end: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+    end: @Composable () -> Unit,
 ) {
     val colors = CapTheme.colors
     val ink = if (enabled) colors.onCanvas else colors.onCanvasSecondary
@@ -269,17 +270,49 @@ private fun RowFrame(
             Icon(
                 painterResource(icon),
                 contentDescription = null,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(capIconSize(24.dp)),
                 tint = ink,
             )
         }
-        Column(Modifier.weight(1f)) {
-            Text(title, color = ink, style = CapType.control)
-            if (detail != null) {
-                Text(detail, color = colors.onCanvasSecondary, style = CapType.secondary)
+        TitleAndValue(Modifier.weight(1f)) {
+            Column {
+                Text(title, color = ink, style = CapType.control)
+                if (detail != null) {
+                    Text(detail, color = colors.onCanvasSecondary, style = CapType.secondary)
+                }
+            }
+            if (value != null) {
+                Text(value, color = colors.onCanvasSecondary, style = CapType.bodyText)
             }
         }
         end()
+    }
+}
+
+/** The value sits at the end of the line, or under the title when it would crowd it. */
+@Composable
+private fun TitleAndValue(modifier: Modifier, content: @Composable () -> Unit) {
+    Layout(content, modifier) { measurables, constraints ->
+        val width = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val valueWidth = measurables.getOrNull(1)?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
+        val taken = if (valueWidth == 0) 0 else valueWidth + 12.dp.roundToPx()
+        val titleWidth = measurables[0].maxIntrinsicWidth(Constraints.Infinity)
+        val stacked = titleWidth + taken > width && taken > width * 0.45f
+        val title =
+            measurables[0].measure(if (stacked) loose else loose.copy(maxWidth = width - taken))
+        val value = measurables.getOrNull(1)?.measure(loose)
+        val valueHeight = value?.height ?: 0
+        val height = if (stacked) title.height + valueHeight else maxOf(title.height, valueHeight)
+        layout(width, height) {
+            if (stacked) {
+                title.placeRelative(0, 0)
+                value?.placeRelative(0, title.height)
+            } else {
+                title.placeRelative(0, (height - title.height) / 2)
+                value?.placeRelative(width - value.width, (height - valueHeight) / 2)
+            }
+        }
     }
 }
 
@@ -288,7 +321,7 @@ fun CapChevron(modifier: Modifier = Modifier) {
     Icon(
         painterResource(CapIcons.ChevronRight),
         contentDescription = null,
-        modifier = modifier.size(20.dp),
+        modifier = modifier.size(capIconSize(20.dp)),
         tint = CapTheme.colors.mutedControl,
     )
 }
