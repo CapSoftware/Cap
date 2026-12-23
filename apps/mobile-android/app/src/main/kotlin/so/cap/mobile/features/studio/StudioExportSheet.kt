@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -356,6 +357,10 @@ private fun Finished(
 ) {
     val outcome = outcome(model, exports)
     val upload = exports.upload
+    DisposableEffect(upload) {
+        upload?.isWatched = true
+        onDispose { upload?.isWatched = false }
+    }
     val kept = exports.saved?.let { it.count == it.total } == true
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
