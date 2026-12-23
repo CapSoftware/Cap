@@ -1273,6 +1273,8 @@ fn create_multi_d3d_capturer(
         });
         region_settings.even_dimensions = false;
         region_settings.follow_item_size = false;
+        let required_width = region.source_left + region.source_width;
+        let required_height = region.source_top + region.source_height;
 
         let capturer = scap_direct3d::Capturer::new(
             capture_item,
@@ -1295,6 +1297,15 @@ fn create_multi_d3d_capturer(
                 move |frame| {
                     let result = (|| {
                         let capture_time = frame.inner().SystemRelativeTime()?;
+                        let content = frame.inner().ContentSize()?;
+                        if i64::from(content.Width) < i64::from(required_width)
+                            || i64::from(content.Height) < i64::from(required_height)
+                        {
+                            return Err(windows::core::Error::new(
+                                windows::Win32::Foundation::E_INVALIDARG,
+                                "Display no longer covers the selected area",
+                            ));
+                        }
                         if frame.width() == 0 || frame.height() == 0 {
                             return Err(windows::core::Error::new(
                                 windows::Win32::Foundation::E_INVALIDARG,

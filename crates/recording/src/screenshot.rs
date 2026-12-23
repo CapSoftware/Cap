@@ -1151,6 +1151,7 @@ fn try_fast_capture_desktop_area(target: &ScreenCaptureTarget) -> Option<Dynamic
     let mut canvas =
         RgbImage::from_pixel(plan.canvas_width, plan.canvas_height, image::Rgb([0, 0, 0]));
 
+    let mut captures = Vec::with_capacity(plan.regions.len());
     for region in &plan.regions {
         let display = scap_targets::Display::from_id(&region.display_id)?;
         let item = display.raw_handle().try_as_capture_item().ok()?;
@@ -1175,7 +1176,7 @@ fn try_fast_capture_desktop_area(target: &ScreenCaptureTarget) -> Option<Dynamic
         }
 
         let (tx, rx) = sync_channel(1);
-        let mut capturer = Capturer::new(
+        let capturer = Capturer::new(
             item,
             settings,
             move |frame| {
@@ -1186,12 +1187,15 @@ fn try_fast_capture_desktop_area(target: &ScreenCaptureTarget) -> Option<Dynamic
             device.clone(),
         )
         .ok()?;
-        if capturer.start().is_err() {
-            let _ = capturer.stop();
-            return None;
-        }
-        let patch = rx.recv_timeout(Duration::from_millis(750)).ok()?.ok()?;
-        let _ = capturer.stop();
+        captures.push((capturer, rx, region));
+    }
+    for (capturer, _, _) in &mut captures {
+        capturer.start().ok()?;
+    }
+    let started = std::time::Instant::now();
+    for (_capturer, rx, region) in captures {
+        let remaining = Duration::from_millis(750).saturating_sub(started.elapsed());
+        let patch = rx.recv_timeout(remaining).ok()?.ok()?;
         image::imageops::overlay(
             &mut canvas,
             &patch,

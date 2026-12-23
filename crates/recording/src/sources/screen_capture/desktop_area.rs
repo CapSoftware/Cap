@@ -134,11 +134,6 @@ pub fn resolve_desktop_area_plan(
         return None;
     }
 
-    let monitor_rects: Vec<IntRect> = pieces.iter().map(|(_, rect, _)| *rect).collect();
-    if !connected_int_rects(&monitor_rects) {
-        return None;
-    }
-
     let min_x = pieces.iter().map(|(_, _, r)| r.left).min()?;
     let min_y = pieces.iter().map(|(_, _, r)| r.top).min()?;
     let max_x = pieces.iter().map(|(_, _, r)| r.right).max()?;
@@ -158,6 +153,12 @@ pub fn resolve_desktop_area_plan(
         right: min_x + i64::from(canvas_width),
         bottom: min_y + i64::from(canvas_height),
     };
+
+    pieces.retain(|(_, _, overlap)| overlap.intersect(canvas_rect).is_some());
+    let monitor_rects: Vec<_> = pieces.iter().map(|(_, rect, _)| *rect).collect();
+    if !connected_int_rects(&monitor_rects) {
+        return None;
+    }
 
     let mut regions = Vec::with_capacity(pieces.len());
     for (display_id, monitor_rect, overlap) in pieces {
@@ -333,6 +334,17 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn even_crop_cannot_remove_the_only_bridge_between_displays() {
+        let monitors = [
+            (id("1"), phys(0., 0., 100., 100.)),
+            (id("2"), phys(100., 0., 100., 300.)),
+            (id("3"), phys(0., 200., 100., 100.)),
+        ];
+        assert!(resolve_desktop_area_plan(phys(0., 0., 101., 300.), &monitors).is_none());
+        assert!(resolve_desktop_area_plan(phys(0., 0., 102., 300.), &monitors).is_some());
     }
 
     #[test]

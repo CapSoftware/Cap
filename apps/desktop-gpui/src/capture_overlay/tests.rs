@@ -1171,22 +1171,34 @@ fn keys_held_on_x11_reach_the_capture() {
 }
 
 #[test]
-fn only_display_and_area_captures_read_a_display() {
+fn countdown_watches_every_selected_display_but_follows_windows() {
+    use scap_targets::bounds::{PhysicalBounds, PhysicalPosition, PhysicalSize};
+
+    let screens: Vec<DisplayId> = ["1", "2"].map(|id| id.parse().unwrap()).into();
+    let target = ScreenCaptureTarget::DesktopArea {
+        bounds: PhysicalBounds::new(PhysicalPosition::new(0., 0.), PhysicalSize::new(400., 300.)),
+        screens: screens.clone(),
+    };
+    assert_eq!(capture_screens(&target), screens);
+    assert_eq!(
+        unplugged_displays(capture_screens(&target), &screens[..1]),
+        screens[1..]
+    );
     let display: DisplayId = "4".parse().unwrap();
     assert_eq!(
-        capture_screen(&ScreenCaptureTarget::Display {
+        capture_screens(&ScreenCaptureTarget::Display {
             id: display.clone()
         }),
-        Some(&display)
+        std::slice::from_ref(&display)
     );
     assert_eq!(
-        capture_screen(&area(0., 0., 10., 10.)),
-        Some(&"7".parse().unwrap())
+        capture_screens(&area(0., 0., 10., 10.)),
+        &["7".parse::<DisplayId>().unwrap()]
     );
     let window = ScreenCaptureTarget::Window {
         id: "12".parse().unwrap(),
     };
-    assert_eq!(capture_screen(&window), None);
+    assert!(capture_screens(&window).is_empty());
 }
 
 #[test]

@@ -4456,12 +4456,30 @@ pub fn close_unplugged_overlays(cx: &mut App) {
         .collect();
     let unplugged = crate::capture_overlay::unplugged_displays(&open, &connected);
     if unplugged.is_empty() {
+        #[cfg(windows)]
+        {
+            let current = crate::target_overlay::windows_desktop_monitors();
+            let select = TargetSelect::global(cx).read(cx);
+            if select.mode == Some(TargetType::Area)
+                && !current.is_empty()
+                && select.desktop_monitors.iter().any(|old| {
+                    current
+                        .iter()
+                        .any(|new| new.display_id == old.display_id && new != old)
+                })
+            {
+                dismiss_target_overlays(cx);
+            }
+        }
         return;
     }
     tracing::info!(?unplugged, "picker display unplugged");
-    if crate::capture_overlay::countdown_screen(cx)
-        .is_some_and(|screen| unplugged.contains(&screen))
-    {
+    if crate::capture_overlay::countdown(cx).is_some_and(|timer| {
+        timer
+            .screens
+            .iter()
+            .any(|screen| unplugged.contains(screen))
+    }) {
         crate::capture_overlay::cancel_countdown_for_unplugged_display(cx);
         return;
     }
@@ -4578,7 +4596,7 @@ fn close_picker_for_gone_output(cx: &mut App) {
         return;
     }
     let screenshot = TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot
-        || crate::capture_overlay::countdown_screen(cx).is_some();
+        || crate::capture_overlay::countdown(cx).is_some();
     tracing::info!("a picker display was unplugged; the picker closes");
     dismiss_target_overlays(cx);
     if screenshot {

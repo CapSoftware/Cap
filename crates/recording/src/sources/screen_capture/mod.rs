@@ -296,7 +296,7 @@ impl ScreenCaptureTarget {
             monitors.push((id.clone(), physical_bounds));
         }
         let plan = resolve_desktop_area_plan(*bounds, &monitors)?;
-        (plan.regions.len() >= 2).then_some(plan)
+        (plan.regions.len() == screens.len()).then_some(plan)
     }
 
     pub fn physical_size(&self) -> Option<PhysicalSize> {

@@ -6506,6 +6506,9 @@ impl OverlayWindow {
             if let Some(area) = &mut select.desktop_area
                 && area.drag_pointer.take().is_some()
             {
+                if area.screens.len() == 1 {
+                    select.clear_desktop_area();
+                }
                 cx.notify();
             }
         });
@@ -7455,6 +7458,26 @@ impl OverlayWindow {
                 display_id,
                 local_rect,
             } => {
+                if dragging
+                    && display_id != self.display_id
+                    && let Some(destination) = monitors.iter().find(|m| m.display_id == display_id)
+                {
+                    self.crop = None;
+                    self.select.update(cx, |select, cx| {
+                        select.set_desktop_area(
+                            Some(SharedDesktopArea {
+                                bounds: local_rect_to_desktop_physical(local_rect, destination),
+                                screens: vec![display_id.clone()],
+                                controls_display: display_id,
+                                drag_pointer: pointer,
+                                recording: false,
+                                snapped_ratio: None,
+                            }),
+                            cx,
+                        );
+                    });
+                    return;
+                }
                 self.select
                     .update(cx, |select, cx| select.set_desktop_area(None, cx));
                 if display_id == self.display_id {
@@ -7584,6 +7607,8 @@ impl OverlayWindow {
                     self.area_snapped = None;
                     self.select
                         .update(cx, |select, cx| select.set_desktop_area(None, cx));
+                    self.axis_lock =
+                        (self.screenshot_aids(cx) && self.pointer_modifiers.shift).then_some(point);
                     Some(AreaDrag::DesktopDraw {
                         anchor: desktop_point,
                         previous_local,
@@ -7785,13 +7810,31 @@ impl OverlayWindow {
             if let Some(union_bounds) = desktop_union_bounds(&monitors) {
                 let desktop_point = local_to_desktop_physical((raw_x, raw_y), &monitor);
                 let ratio = self.active_area_ratio(cx).map(ratio_value);
+                let draw = |anchor: (f32, f32)| {
+                    let point = self.axis_lock.map_or(desktop_point, |from| {
+                        local_to_desktop_physical(
+                            crate::capture_overlay::axis_locked(from, (raw_x, raw_y)),
+                            &monitor,
+                        )
+                    });
+                    if self.pointer_modifiers.alt && ratio.is_none() && self.screenshot_aids(cx) {
+                        let (x, y, width, height) = crate::capture_overlay::centred_rect(
+                            (anchor.0 - union_bounds.x, anchor.1 - union_bounds.y),
+                            (point.0 - union_bounds.x, point.1 - union_bounds.y),
+                            (union_bounds.width, union_bounds.height),
+                        );
+                        AreaRect {
+                            x: x + union_bounds.x,
+                            y: y + union_bounds.y,
+                            width,
+                            height,
+                        }
+                    } else {
+                        desktop_draw_rect(anchor, point, ratio, union_bounds)
+                    }
+                };
                 let desktop_rect = match &self.drag {
-                    Some(AreaDrag::DesktopDraw { anchor, .. }) => Some(desktop_draw_rect(
-                        *anchor,
-                        desktop_point,
-                        ratio,
-                        union_bounds,
-                    )),
+                    Some(AreaDrag::DesktopDraw { anchor, .. }) => Some(draw(*anchor)),
                     Some(AreaDrag::DesktopMove { grab, start, .. }) => Some(desktop_move_rect(
                         *start,
                         (desktop_point.0 - grab.0, desktop_point.1 - grab.1),
@@ -7801,15 +7844,13 @@ impl OverlayWindow {
                         desktop_resize_rect(*handle, *start, desktop_point, ratio, union_bounds),
                     ),
                     Some(AreaDrag::Draw { anchor, .. })
-                        if outside_self || self.select.read(cx).desktop_area.is_some() =>
+                        if outside_self
+                            || self.select.read(cx).desktop_area.is_some()
+                            || (self.pointer_modifiers.alt
+                                && ratio.is_none()
+                                && self.screenshot_aids(cx)) =>
                     {
-                        let desktop_anchor = local_to_desktop_physical(*anchor, &monitor);
-                        Some(desktop_draw_rect(
-                            desktop_anchor,
-                            desktop_point,
-                            ratio,
-                            union_bounds,
-                        ))
+                        Some(draw(local_to_desktop_physical(*anchor, &monitor)))
                     }
                     Some(AreaDrag::Move { grab, start })
                         if self.select.read(cx).desktop_area.is_some()
@@ -8273,7 +8314,11 @@ impl OverlayWindow {
     /// holds the corner where it is; released, the corner follows the
     /// pointer again. True when the lock changed.
     fn shift_changed_while_drawing(&mut self, pointer: (f32, f32), cx: &App) -> bool {
-        if !matches!(self.drag, Some(AreaDrag::Draw { .. })) || !self.screenshot_aids(cx) {
+        if !matches!(
+            self.drag,
+            Some(AreaDrag::Draw { .. } | AreaDrag::DesktopDraw { .. })
+        ) || !self.screenshot_aids(cx)
+        {
             return false;
         }
         let held = self.pointer_modifiers.shift;
@@ -8281,6 +8326,9 @@ impl OverlayWindow {
             return false;
         }
         self.axis_lock = held.then(|| {
+            if self.desktop_area_enabled(cx) {
+                return pointer;
+            }
             (
                 pointer.0.clamp(0., self.display_size.0),
                 pointer.1.clamp(0., self.display_size.1),

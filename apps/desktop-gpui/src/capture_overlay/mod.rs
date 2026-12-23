@@ -484,8 +484,7 @@ impl Global for CaptureState {}
 #[derive(Clone)]
 pub struct Countdown {
     pub display: DisplayId,
-    /// The display the capture itself reads from; none for a window.
-    pub screen: Option<DisplayId>,
+    pub screens: Vec<DisplayId>,
     pub region: (f32, f32, f32, f32),
     pub started: Instant,
     pub seconds: u32,
@@ -564,13 +563,12 @@ pub fn cancel_countdown(cx: &mut App) -> Option<Vec<u32>> {
     Some(crate::app_windows::dismiss_target_overlays_for_next_picker(cx))
 }
 
-/// The display a capture reads from: a window's capture follows the window
-/// to whichever display it is on.
-pub fn capture_screen(target: &ScreenCaptureTarget) -> Option<&DisplayId> {
+pub fn capture_screens(target: &ScreenCaptureTarget) -> &[DisplayId] {
     match target {
-        ScreenCaptureTarget::Display { id } => Some(id),
-        ScreenCaptureTarget::Area { screen, .. } => Some(screen),
-        _ => None,
+        ScreenCaptureTarget::Display { id } => std::slice::from_ref(id),
+        ScreenCaptureTarget::Area { screen, .. } => std::slice::from_ref(screen),
+        ScreenCaptureTarget::DesktopArea { screens, .. } => screens,
+        _ => &[],
     }
 }
 
@@ -599,22 +597,21 @@ pub fn display_unplugged(display: &DisplayId, cx: &mut App) {
     current.window_stacks.remove(&key);
 }
 
-pub fn countdown_screen(cx: &App) -> Option<DisplayId> {
-    countdown(cx)?.screen
-}
-
 pub fn cancel_countdown_for_unplugged_display(cx: &mut App) {
     tracing::info!("self-timer cancelled: its display was unplugged");
     crate::app_windows::dismiss_target_overlays(cx);
     crate::text_capture::show_display_disconnected(cx);
 }
 
-fn display_connected(display: &DisplayId) -> bool {
+fn displays_connected(displays: &[DisplayId]) -> bool {
+    if displays.is_empty() {
+        return true;
+    }
     let connected: Vec<DisplayId> = scap_targets::Display::list()
         .iter()
         .map(|display| display.id())
         .collect();
-    unplugged_displays(std::slice::from_ref(display), &connected).is_empty()
+    unplugged_displays(displays, &connected).is_empty()
 }
 
 pub fn clear_frozen(cx: &mut App) {
@@ -998,8 +995,7 @@ pub fn start_countdown(
 ) {
     let seconds = clamp_timer(seconds);
     let started = Instant::now();
-    let screen = capture_screen(&target).cloned();
-    let watched = screen.clone();
+    let screens = capture_screens(&target).to_vec();
     let tick = cx.spawn(async move |cx| {
         // Space captures now: a fresh press, not one still held from before.
         let mut space_was_down = space_held();
@@ -1018,10 +1014,8 @@ pub fn start_countdown(
             let space = space_held();
             let now = space && !space_was_down;
             space_was_down = space;
-            let unplugged = ticks % DISPLAY_CHECK_TICKS == 0
-                && watched
-                    .as_ref()
-                    .is_some_and(|screen| !display_connected(screen));
+            let unplugged =
+                ticks % DISPLAY_CHECK_TICKS == 0 && !displays_connected(capture_screens(&target));
             let done = cx.update(|cx| {
                 let Some(countdown) = countdown(cx) else {
                     return None;
@@ -1051,10 +1045,7 @@ pub fn start_countdown(
                 None => return,
             }
         }
-        if watched
-            .as_ref()
-            .is_some_and(|screen| !display_connected(screen))
-        {
+        if !displays_connected(capture_screens(&target)) {
             cx.update(cancel_countdown_for_unplugged_display);
             return;
         }
@@ -1068,7 +1059,7 @@ pub fn start_countdown(
     let keys = crate::self_timer_keys::start(seconds, cx).map(Arc::new);
     state(cx).countdown = Some(Countdown {
         display,
-        screen,
+        screens,
         region,
         started,
         seconds,
