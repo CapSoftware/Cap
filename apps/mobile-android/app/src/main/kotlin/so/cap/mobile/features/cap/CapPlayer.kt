@@ -1,5 +1,6 @@
 package so.cap.mobile.features.cap
 
+import android.media.MediaFormat
 import android.os.SystemClock
 import android.view.Surface
 import androidx.annotation.OptIn
@@ -12,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -24,6 +26,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -76,7 +79,8 @@ internal constructor(
     private var ticker: Job? = null
 
     private var presentations = 0
-    private var lastPicture = 0L
+    private var hasPicture = false
+    private var watcher: MovementWatcher? = null
     private var released = false
     private var playsWhenPresented = autoplay
 
@@ -179,7 +183,7 @@ internal constructor(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 wantsToPlay = playWhenReady
-                if (!playWhenReady && lastPicture != 0L) hasFrame = true
+                if (!playWhenReady && hasPicture) hasFrame = true
                 isBuffering = playWhenReady && player.playbackState == Player.STATE_BUFFERING
                 updateControls()
             }
@@ -202,6 +206,8 @@ internal constructor(
             }
 
             override fun onRenderedFirstFrame() {
+                hasPicture = true
+                if (!wantsToPlay) hasFrame = true
                 if (isScrubbing) frameLanded()
             }
 
@@ -331,21 +337,44 @@ internal constructor(
     }
 
     fun showOn(surface: Surface) {
-        if (!released) player.setVideoSurface(surface)
+        if (released) return
+        player.setVideoSurface(surface)
+        watcher = MovementWatcher().also(player::setVideoFrameMetadataListener)
     }
 
     fun leave(surface: Surface) {
+        stopWatching()
         hasFrame = false
-        lastPicture = 0L
+        hasPicture = false
         player.clearVideoSurface(surface)
     }
 
     // The first picture stands still until the sound starts, and so does the thumbnail over it. A
     // video that is about to play is only shown once it moves.
-    fun pictureShown(stamp: Long) {
-        val moved = lastPicture != 0L && stamp != lastPicture
-        lastPicture = stamp
-        if (moved || !wantsToPlay) hasFrame = true
+    private inner class MovementWatcher : VideoFrameMetadataListener {
+        private var first = C.TIME_UNSET
+
+        override fun onVideoFrameAboutToBeRendered(
+            presentationTimeUs: Long,
+            releaseTimeNs: Long,
+            format: Format,
+            mediaFormat: MediaFormat?,
+        ) {
+            if (first == C.TIME_UNSET) {
+                first = presentationTimeUs
+            } else if (presentationTimeUs != first) {
+                scope.launch(Dispatchers.Main) {
+                    if (watcher !== this@MovementWatcher) return@launch
+                    stopWatching()
+                    hasFrame = true
+                }
+            }
+        }
+    }
+
+    private fun stopWatching() {
+        watcher?.let(player::clearVideoFrameMetadataListener)
+        watcher = null
     }
 
     fun togglePlay() {
@@ -474,6 +503,7 @@ internal constructor(
     fun release() {
         if (released) return
         if (duration != null) savePosition()
+        stopWatching()
         released = true
         scope.cancel()
         player.removeListener(listener)

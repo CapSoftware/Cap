@@ -1,6 +1,5 @@
 package so.cap.mobile.features.cap
 
-import android.graphics.Rect
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.layout.Box
@@ -16,14 +15,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.keepScreenOn
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
 import so.cap.kit.CapDetail
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
@@ -76,21 +72,7 @@ internal fun Stage(
         }
         val captions = model.captions
         if (player != null && player.hasFrame && captions != null && !viewer.showsStrip) {
-            val raised = player.controls.visible && !player.isScrubbing
-            val lift =
-                when {
-                    viewer.isFull && (raised || player.isScrubbing) -> ViewerSizes.timeline + 16.dp
-                    raised -> 56.dp
-                    else -> 0.dp
-                }
-            CaptionOverlay(
-                player,
-                captions,
-                ratio,
-                lift,
-                buttons = viewer.isFull && raised,
-                crowded = (raised || player.isScrubbing) && !viewer.isFull,
-            )
+            CaptionOverlay(player, captions, ratio, isFull = viewer.isFull)
         }
         if (!viewer.isStrip) BurstLayer(model, ratio)
         Box(
@@ -148,28 +130,4 @@ private fun PresentedEffect(player: CapPlayer) {
             player.dismissed()
         }
     }
-}
-
-@Composable
-private fun VideoSurface(player: CapPlayer) {
-    val pictureInPicture = LocalPictureInPicture.current
-    VideoTexture(
-        player,
-        modifier =
-            Modifier.fillMaxSize()
-                .clearAndSetSemantics {}
-                .onGloballyPositioned { coordinates ->
-                    if (player.isPictureInPicture) return@onGloballyPositioned
-                    val bounds = coordinates.boundsInWindow()
-                    pictureInPicture?.placed(
-                        player,
-                        Rect(
-                            bounds.left.roundToInt(),
-                            bounds.top.roundToInt(),
-                            bounds.right.roundToInt(),
-                            bounds.bottom.roundToInt(),
-                        ),
-                    )
-                },
-    )
 }

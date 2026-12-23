@@ -176,13 +176,13 @@ internal fun PlayerOverlay(
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { this.alpha = alpha }
-                    .background(Shade)
+                    .background(if (full) FullShade else Shade)
                     .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})
             ) {
                 PlayButton(player, Modifier.align(Alignment.Center), enabled = visible)
                 if (full) FullscreenBar(player, title)
                 Row(
-                    Modifier.align(Alignment.BottomCenter)
+                    Modifier.align(if (full) Alignment.BottomCenter else Alignment.TopCenter)
                         .fillMaxWidth()
                         .then(if (full) Modifier.fullInsets() else Modifier)
                         .padding(horizontal = 4.dp)
@@ -232,7 +232,7 @@ private fun PlayButton(player: CapPlayer, modifier: Modifier, enabled: Boolean) 
     Box(modifier.size(72.dp), contentAlignment = Alignment.Center) {
         if (player.isBuffering) Waiting(Modifier.fillMaxSize())
         Box(
-            Modifier.size(64.dp)
+            Modifier.size(PLAY_BUTTON)
                 .clickable(enabled = enabled, role = Role.Button) {
                     haptics.tick()
                     player.togglePlay()
@@ -566,7 +566,14 @@ internal fun rememberTouchExploration(): Boolean {
     return enabled
 }
 
+internal val PLAY_BUTTON = 64.dp
 private val Shade =
+    Brush.verticalGradient(
+        0f to Color.Black.copy(alpha = 0.6f),
+        0.5f to Color.Black.copy(alpha = 0.16f),
+        1f to Color.Black.copy(alpha = 0.16f),
+    )
+private val FullShade =
     Brush.verticalGradient(
         0f to Color.Black.copy(alpha = 0.34f),
         0.5f to Color.Black.copy(alpha = 0.16f),
