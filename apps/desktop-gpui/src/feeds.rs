@@ -967,9 +967,9 @@ impl Feeds {
     }
 
     #[cfg(target_os = "windows")]
-    pub(crate) fn set_camera_preview_requested(&self, requested: bool) {
+    pub(crate) fn set_camera_preview_requested(&self, requested: bool) -> bool {
         self.camera_preview_requested
-            .store(requested, Ordering::Release);
+            .swap(requested, Ordering::AcqRel)
     }
 
     #[cfg(target_os = "windows")]

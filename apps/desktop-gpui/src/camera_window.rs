@@ -2380,13 +2380,18 @@ impl CameraWindow {
     }
 
     #[cfg(target_os = "windows")]
-    pub(crate) fn expire_live_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn expire_live_preview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui::RenderImage>> {
         let now = Instant::now();
         self.preview.update(cx, |preview, cx| {
             if !live_preview_expired(preview.latest_frame_arrived_at, now) {
-                return;
+                return None;
             }
-            if let Some(image) = preview.latest_frame.take() {
+            let image = preview.latest_frame.take();
+            if let Some(image) = image.clone() {
                 let _ = window.drop_image(image);
             }
             preview.latest_frame_arrived_at = None;
@@ -2394,7 +2399,8 @@ impl CameraWindow {
             preview.frame_revision = None;
             cx.notify();
             window.refresh();
-        });
+            image
+        })
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -2452,12 +2458,12 @@ impl CameraWindow {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let first_frame = self.frame_dims.is_none();
             let dims_changed = self.frame_dims != Some(frame.dims);
             self.frame_dims = Some(frame.dims);
             let previous = self.preview.update(cx, |preview, cx| {
                 preview.set_frame(frame.image, frame.dims, cx)
             });
+            let first_frame = previous.is_none();
             if let Some(previous) = previous {
                 let _ = window.drop_image(previous);
             }
@@ -4327,6 +4333,63 @@ mod recording_snapshot_tests {
         assert_eq!(snapshot.content_rect.height, 306);
         assert_eq!(snapshot.content_rect.x, client.x);
         assert_eq!(snapshot.content_rect.y, client.y + 75);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod live_frame_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_frame_after_the_live_image_is_dropped_refreshes_an_inactive_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            crate::media_access::MediaAccess::init(cx);
+            Feeds::init(cx);
+        });
+        let window = cx.add_window(CameraWindow::new);
+        let deliver = |cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |camera, window, cx| {
+                    let frame = CameraPreviewFrame {
+                        timestamp: cap_timestamp::Timestamp::Instant(Instant::now()),
+                        image: Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+                            image::RgbaImage::new(2, 1),
+                        )])),
+                        dims: (2, 1),
+                    };
+                    camera.frame_arrived(frame, window, cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let toolbar_renders = |cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |camera, _, _| camera.hints.frames_begun())
+                .unwrap()
+        };
+
+        deliver(cx);
+        let before = toolbar_renders(cx);
+        deliver(cx);
+        assert_eq!(toolbar_renders(cx), before);
+
+        window
+            .update(cx, |camera, _, cx| {
+                camera.preview.update(cx, |preview, cx| {
+                    preview.latest_frame = None;
+                    preview.frame_dims = None;
+                    preview.frame_revision = None;
+                    cx.notify();
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let before = toolbar_renders(cx);
+        deliver(cx);
+        assert!(toolbar_renders(cx) > before);
     }
 }
 

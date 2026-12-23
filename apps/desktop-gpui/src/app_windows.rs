@@ -7682,22 +7682,24 @@ fn camera_preview_frame_requested(
 }
 
 #[cfg(target_os = "windows")]
-fn sync_camera_preview_frame_request(cx: &App) {
+fn sync_camera_preview_frame_request(cx: &mut App) {
     let windows = cx.global::<AppWindows>();
-    let window_open = windows.camera.is_some();
-    let mode = if window_open {
-        TargetSelect::global(cx).read(cx).mode
-    } else {
-        None
+    let camera = windows.camera;
+    let hidden = windows.camera_preview_hidden;
+    let mode = camera.and_then(|_| TargetSelect::global(cx).read(cx).mode);
+    let requested = camera_preview_frame_requested(camera.is_some(), hidden, mode);
+    let Some(feeds) = crate::feeds::Feeds::try_global(cx) else {
+        return;
     };
-    if let Some(feeds) = crate::feeds::Feeds::try_global(cx) {
-        feeds
-            .read(cx)
-            .set_camera_preview_requested(camera_preview_frame_requested(
-                window_open,
-                windows.camera_preview_hidden,
-                mode,
-            ));
+    let was_requested = feeds.read(cx).set_camera_preview_requested(requested);
+    if requested
+        && !was_requested
+        && let Some(camera) = camera
+        && let Ok(Some(expired)) = camera.update(cx, |camera, window, cx| {
+            camera.expire_live_preview(window, cx)
+        })
+    {
+        evict_overlay_camera_image(expired, cx);
     }
 }
 
@@ -7746,15 +7748,12 @@ fn update_camera_presentation(force: bool, cx: &mut App) {
                 return None;
             }
             handle
-                .update(cx, |camera, window, cx| {
+                .update(cx, |_, window, _| {
                     #[cfg(target_os = "windows")]
                     if !inline {
-                        camera.expire_live_preview(window, cx);
                         platform::show_window_without_focus(window);
                         return None;
                     }
-                    #[cfg(not(target_os = "windows"))]
-                    let _ = (camera, cx);
                     platform::native_window(window)
                 })
                 .ok()
@@ -11083,8 +11082,7 @@ pub(crate) fn set_camera_preview_shown(shown: bool, cx: &mut App) {
                 if shown {
                     if !camera_preview_is_inline(cx) {
                         handle
-                            .update(cx, |camera, window, cx| {
-                                camera.expire_live_preview(window, cx);
+                            .update(cx, |_, window, _| {
                                 platform::show_window_without_focus(window)
                             })
                             .ok();
