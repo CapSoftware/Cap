@@ -28,7 +28,7 @@ class ScreenBenchmark {
     @Test
     fun libraryScroll() =
         measure(
-            listOf(FrameTimingMetric()),
+            listOf(FrameWorkMetric(), FrameTimingMetric()),
             iterations = 8,
             setup = {
                 freshHome()
@@ -41,7 +41,11 @@ class ScreenBenchmark {
 
     @Test
     fun homeModes() =
-        measure(listOf(FrameTimingMetric()), iterations = 8, setup = { freshHome() }) {
+        measure(
+            listOf(FrameWorkMetric(), FrameTimingMetric()),
+            iterations = 8,
+            setup = { freshHome() },
+        ) {
             repeat(2) { switchModes() }
         }
 

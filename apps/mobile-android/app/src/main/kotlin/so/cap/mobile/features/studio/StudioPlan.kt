@@ -41,7 +41,8 @@ internal class StudioPlan(
     val row = (if (tight) 64.dp else 72.dp) * fontScale.coerceIn(1f, 1.4f)
     private val free = height - header - transport
     val timeline =
-        if (beside) 96.dp
+        if (filmBesidePicture) 96.dp
+        else if (beside) 168.dp
         else
             max(
                 (free - row - screen / 2).coerceIn(64.dp, if (tight) 104.dp else 144.dp),
