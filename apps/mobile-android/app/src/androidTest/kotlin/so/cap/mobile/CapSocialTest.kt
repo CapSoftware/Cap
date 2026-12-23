@@ -14,6 +14,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
@@ -114,14 +115,17 @@ class CapSocialTest {
     private val isPlaced = SemanticsMatcher("is placed") { it.layoutInfo.isPlaced }
 
     /**
-     * Rows scroll to the very top of the list, which is under the tabs, so this brings them out
-     * from there.
+     * Brings a row out whole: clear of the tabs that stay at the top of the list, and of its end.
      */
     private fun reveal(matcher: SemanticsMatcher) {
         val list = compose.onNode(hasScrollToNodeAction())
         list.performScrollToNode(matcher and isPlaced)
-        val tabs = with(compose.density) { 72.dp.toPx() }
-        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -tabs) }
+        val row = compose.onAllNodes(matcher and isPlaced).onFirst().fetchSemanticsNode()
+        val frame = list.fetchSemanticsNode().boundsInRoot
+        val top = row.positionInRoot.y - frame.top - with(compose.density) { 72.dp.toPx() }
+        val bottom = row.positionInRoot.y + row.size.height - frame.bottom
+        val by = if (top < 0) top else maxOf(bottom, 0f)
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, by) }
     }
 
     private fun newestFirst() {
