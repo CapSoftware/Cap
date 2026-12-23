@@ -63,4 +63,18 @@ class FrameClockTest {
             last = stamp
         }
     }
+
+    @Test
+    fun aScreenKeepsItsOwnStampsHoweverLateTheFirstPictureArrives() {
+        val slept = 3_600 * second
+        val clock = FrameClock.screen(slept)
+        assertEquals(now, clock.stamp(now - slept, now + 240_000_000))
+        assertEquals(now + frame, clock.stamp(now - slept + frame, now + 250_000_000))
+    }
+
+    @Test
+    fun aScreenStampThatCannotBeTrueIsTiedToArrival() {
+        assertEquals(now, FrameClock.screen(0).stamp(now + second, now))
+        assertEquals(now, FrameClock.screen(0).stamp(now - 2 * second, now))
+    }
 }

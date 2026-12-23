@@ -802,7 +802,12 @@ class SessionModelTest {
 
     private fun signedOut() =
         Phase.SignedOut(
-            SignInModel(serve { json("{}") }, clock.scope, onSession = {}),
+            SignInModel(
+                serve { json("{}") },
+                clock.scope,
+                SignInMemory(folder.root.resolve("sign-in.json")),
+                onSession = {},
+            ),
             notice = null,
         )
 

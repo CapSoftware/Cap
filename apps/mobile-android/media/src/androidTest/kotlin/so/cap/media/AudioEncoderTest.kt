@@ -51,7 +51,9 @@ class AudioEncoderTest {
                 AudioEncoder(
                     handler,
                     onConfiguration = { configurations += it },
-                    onPacket = { data, time -> packets += time to data },
+                    onPacket = { data, time ->
+                        packets += time to ByteArray(data.remaining()).also(data::get)
+                    },
                     onEnd = { ended.complete(encoder) },
                     onError = ended::completeExceptionally,
                 )
@@ -84,8 +86,9 @@ class AudioEncoderTest {
                         encoded.configuration,
                     ),
                     96_000,
-                ) { index, _, data ->
-                    File(output, "audio_%06d.m4s".format(index)).writeBytes(data)
+                ) { fragment ->
+                    File(output, "audio_%06d.m4s".format(fragment.index))
+                        .writeBytes(fragment.toByteArray())
                 }
             File(output, "audio_init.mp4").writeBytes(writer.initialization())
             encoded.packets.forEach { (time, data) -> writer.append(data, time, true) }
