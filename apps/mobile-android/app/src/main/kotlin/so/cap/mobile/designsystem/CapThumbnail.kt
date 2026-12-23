@@ -18,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -96,23 +95,15 @@ internal fun thumbnailBucket(widthPx: Float): Int = maxOf(320, ceil(widthPx / 16
 @Composable
 fun ThumbnailPlaceholder(modifier: Modifier = Modifier, isProcessing: Boolean = false) {
     Box(
-        modifier =
-            modifier.background(
-                Brush.linearGradient(
-                    listOf(
-                        CapTheme.colors.blueSoft.copy(alpha = 0.55f),
-                        CapTheme.colors.blue.copy(alpha = 0.25f),
-                    )
-                )
-            ),
+        modifier = modifier.background(CapTheme.colors.quietFill),
         contentAlignment = Alignment.Center,
     ) {
         if (!isProcessing) {
             Icon(
                 painter = painterResource(CapIcons.Play),
                 contentDescription = null,
-                modifier = Modifier.size(34.dp),
-                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(28.dp),
+                tint = CapTheme.colors.mutedControl,
             )
         }
     }
@@ -122,9 +113,10 @@ fun ThumbnailPlaceholder(modifier: Modifier = Modifier, isProcessing: Boolean = 
 fun UploadProgressOverlay(progress: UploadProgress, modifier: Modifier = Modifier) {
     Box(
         modifier =
-            modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)).semantics(
-                mergeDescendants = true
-            ) {},
+            modifier
+                .fillMaxSize()
+                .background(CapColorTokens.Midnight.copy(alpha = 0.55f))
+                .semantics(mergeDescendants = true) {},
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -141,9 +133,10 @@ fun UploadProgressOverlay(progress: UploadProgress, modifier: Modifier = Modifie
             } else {
                 CircularProgressIndicator(
                     progress = { progress.fractionCompleted.toFloat() },
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(32.dp),
                     color = Color.White,
-                    trackColor = Color.White.copy(alpha = 0.3f),
+                    strokeWidth = 3.dp,
+                    trackColor = Color.White.copy(alpha = 0.28f),
                 )
             }
             Text(
