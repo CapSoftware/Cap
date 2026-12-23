@@ -158,7 +158,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val launchMark = LaunchMark()
-        if (savedInstanceState == null) launchMark.attach(this)
+        // Only the sign-in screen has the lockup it flies to. Home would wait for one in vain.
+        if (savedInstanceState == null && services.vault.credentials == null) {
+            launchMark.attach(this)
+        }
         followAppearance()
         val pictureInPicture = PictureInPicture(this)
         this.pictureInPicture = pictureInPicture
