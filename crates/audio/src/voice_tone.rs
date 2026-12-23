@@ -232,24 +232,359 @@ impl Biquad {
         numerator / denominator
     }
 
-    /// Runs every section on each sample before moving to the next, so the
-    /// sections' feedback chains overlap instead of each section making its
-    /// own serial pass. Every section still sees the same inputs in the same
-    /// order, so the output is bit-identical to filtering one section at a
-    /// time.
-    fn process_cascade(sections: &[Biquad], samples: &mut [f64]) {
-        let mut states = [[0.0f64; 4]; MAX_SECTIONS];
-        let states = &mut states[..sections.len()];
+    fn process_one(section: &Biquad, state: &mut [f64; 4], samples: &mut [f64]) {
+        let [mut x1, mut x2, mut y1, mut y2] = *state;
+        let (b0, b1, b2, a1, a2) = (section.b0, section.b1, section.b2, section.a1, section.a2);
         for sample in samples {
-            let mut x0 = *sample;
-            for (section, [x1, x2, y1, y2]) in sections.iter().zip(states.iter_mut()) {
-                let y0 = section.b0 * x0 + section.b1 * *x1 + section.b2 * *x2
-                    - section.a1 * *y1
-                    - section.a2 * *y2;
-                (*x2, *x1, *y2, *y1) = (*x1, x0, *y1, y0);
-                x0 = y0;
+            let x0 = *sample;
+            let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1;
+            x1 = x0;
+            y2 = y1;
+            y1 = y0;
+            *sample = y0;
+        }
+        *state = [x1, x2, y1, y2];
+    }
+
+    fn process_pair(
+        s0: &Biquad,
+        s1: &Biquad,
+        st0: &mut [f64; 4],
+        st1: &mut [f64; 4],
+        samples: &mut [f64],
+    ) {
+        let [mut x1_0, mut x2_0, mut y1_0, mut y2_0] = *st0;
+        let [mut x1_1, mut x2_1, mut y1_1, mut y2_1] = *st1;
+        let (b0_0, b1_0, b2_0, a1_0, a2_0) = (s0.b0, s0.b1, s0.b2, s0.a1, s0.a2);
+        let (b0_1, b1_1, b2_1, a1_1, a2_1) = (s1.b0, s1.b1, s1.b2, s1.a1, s1.a2);
+        for sample in samples {
+            let x0 = *sample;
+            let y0 = b0_0 * x0 + b1_0 * x1_0 + b2_0 * x2_0 - a1_0 * y1_0 - a2_0 * y2_0;
+            x2_0 = x1_0;
+            x1_0 = x0;
+            y2_0 = y1_0;
+            y1_0 = y0;
+            let z0 = b0_1 * y0 + b1_1 * x1_1 + b2_1 * x2_1 - a1_1 * y1_1 - a2_1 * y2_1;
+            x2_1 = x1_1;
+            x1_1 = y0;
+            y2_1 = y1_1;
+            y1_1 = z0;
+            *sample = z0;
+        }
+        *st0 = [x1_0, x2_0, y1_0, y2_0];
+        *st1 = [x1_1, x2_1, y1_1, y2_1];
+    }
+
+    fn process_triple(s: [&Biquad; 3], st: &mut [[f64; 4]; 3], samples: &mut [f64]) {
+        let [mut x1_0, mut x2_0, mut y1_0, mut y2_0] = st[0];
+        let [mut x1_1, mut x2_1, mut y1_1, mut y2_1] = st[1];
+        let [mut x1_2, mut x2_2, mut y1_2, mut y2_2] = st[2];
+        let (b0_0, b1_0, b2_0, a1_0, a2_0) = (s[0].b0, s[0].b1, s[0].b2, s[0].a1, s[0].a2);
+        let (b0_1, b1_1, b2_1, a1_1, a2_1) = (s[1].b0, s[1].b1, s[1].b2, s[1].a1, s[1].a2);
+        let (b0_2, b1_2, b2_2, a1_2, a2_2) = (s[2].b0, s[2].b1, s[2].b2, s[2].a1, s[2].a2);
+        for sample in samples {
+            let x0 = *sample;
+            let y0 = b0_0 * x0 + b1_0 * x1_0 + b2_0 * x2_0 - a1_0 * y1_0 - a2_0 * y2_0;
+            x2_0 = x1_0;
+            x1_0 = x0;
+            y2_0 = y1_0;
+            y1_0 = y0;
+            let z0 = b0_1 * y0 + b1_1 * x1_1 + b2_1 * x2_1 - a1_1 * y1_1 - a2_1 * y2_1;
+            x2_1 = x1_1;
+            x1_1 = y0;
+            y2_1 = y1_1;
+            y1_1 = z0;
+            let w0 = b0_2 * z0 + b1_2 * x1_2 + b2_2 * x2_2 - a1_2 * y1_2 - a2_2 * y2_2;
+            x2_2 = x1_2;
+            x1_2 = z0;
+            y2_2 = y1_2;
+            y1_2 = w0;
+            *sample = w0;
+        }
+        st[0] = [x1_0, x2_0, y1_0, y2_0];
+        st[1] = [x1_1, x2_1, y1_1, y2_1];
+        st[2] = [x1_2, x2_2, y1_2, y2_2];
+    }
+
+    fn process_cascade(sections: &[Biquad], samples: &mut [f64]) {
+        if sections.is_empty() {
+            return;
+        }
+        let mut states = [[0.0f64; 4]; MAX_SECTIONS];
+        let count = sections.len();
+        for tile in samples.chunks_mut(2048) {
+            let mut idx = 0;
+            while idx + 3 <= count {
+                let st: &mut [[f64; 4]; 3] = (&mut states[idx..idx + 3]).try_into().unwrap();
+                Self::process_triple(
+                    [&sections[idx], &sections[idx + 1], &sections[idx + 2]],
+                    st,
+                    tile,
+                );
+                idx += 3;
             }
-            *sample = x0;
+            if idx + 2 <= count {
+                let (head, tail) = states.split_at_mut(idx + 1);
+                Self::process_pair(
+                    &sections[idx],
+                    &sections[idx + 1],
+                    &mut head[idx],
+                    &mut tail[0],
+                    tile,
+                );
+                idx += 2;
+            }
+            if idx < count {
+                Self::process_one(&sections[idx], &mut states[idx], tile);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn process_one_stereo_neon(
+        section: &Biquad,
+        state: &mut [[f64; 2]; 4],
+        tile: &mut [[f64; 2]],
+    ) {
+        use std::arch::aarch64::*;
+        unsafe {
+            let mut x1 = vld1q_f64(state[0].as_ptr());
+            let mut x2 = vld1q_f64(state[1].as_ptr());
+            let mut y1 = vld1q_f64(state[2].as_ptr());
+            let mut y2 = vld1q_f64(state[3].as_ptr());
+            let b0 = vdupq_n_f64(section.b0);
+            let b1 = vdupq_n_f64(section.b1);
+            let b2 = vdupq_n_f64(section.b2);
+            let a1 = vdupq_n_f64(section.a1);
+            let a2 = vdupq_n_f64(section.a2);
+            for pair in tile.iter_mut() {
+                let x0 = vld1q_f64(pair.as_ptr());
+                let t0 = vaddq_f64(vmulq_f64(b0, x0), vmulq_f64(b1, x1));
+                let t1 = vaddq_f64(t0, vmulq_f64(b2, x2));
+                let t2 = vsubq_f64(t1, vmulq_f64(a1, y1));
+                let y0 = vsubq_f64(t2, vmulq_f64(a2, y2));
+                x2 = x1;
+                x1 = x0;
+                y2 = y1;
+                y1 = y0;
+                vst1q_f64(pair.as_mut_ptr(), y0);
+            }
+            vst1q_f64(state[0].as_mut_ptr(), x1);
+            vst1q_f64(state[1].as_mut_ptr(), x2);
+            vst1q_f64(state[2].as_mut_ptr(), y1);
+            vst1q_f64(state[3].as_mut_ptr(), y2);
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn process_pair_stereo_neon(
+        s0: &Biquad,
+        s1: &Biquad,
+        st0: &mut [[f64; 2]; 4],
+        st1: &mut [[f64; 2]; 4],
+        tile: &mut [[f64; 2]],
+    ) {
+        use std::arch::aarch64::*;
+        unsafe {
+            let mut x1_0 = vld1q_f64(st0[0].as_ptr());
+            let mut x2_0 = vld1q_f64(st0[1].as_ptr());
+            let mut y1_0 = vld1q_f64(st0[2].as_ptr());
+            let mut y2_0 = vld1q_f64(st0[3].as_ptr());
+            let b0_0 = vdupq_n_f64(s0.b0);
+            let b1_0 = vdupq_n_f64(s0.b1);
+            let b2_0 = vdupq_n_f64(s0.b2);
+            let a1_0 = vdupq_n_f64(s0.a1);
+            let a2_0 = vdupq_n_f64(s0.a2);
+
+            let mut x1_1 = vld1q_f64(st1[0].as_ptr());
+            let mut x2_1 = vld1q_f64(st1[1].as_ptr());
+            let mut y1_1 = vld1q_f64(st1[2].as_ptr());
+            let mut y2_1 = vld1q_f64(st1[3].as_ptr());
+            let b0_1 = vdupq_n_f64(s1.b0);
+            let b1_1 = vdupq_n_f64(s1.b1);
+            let b2_1 = vdupq_n_f64(s1.b2);
+            let a1_1 = vdupq_n_f64(s1.a1);
+            let a2_1 = vdupq_n_f64(s1.a2);
+
+            for pair in tile.iter_mut() {
+                let x0 = vld1q_f64(pair.as_ptr());
+                let t0 = vaddq_f64(vmulq_f64(b0_0, x0), vmulq_f64(b1_0, x1_0));
+                let t1 = vaddq_f64(t0, vmulq_f64(b2_0, x2_0));
+                let t2 = vsubq_f64(t1, vmulq_f64(a1_0, y1_0));
+                let y0 = vsubq_f64(t2, vmulq_f64(a2_0, y2_0));
+                x2_0 = x1_0;
+                x1_0 = x0;
+                y2_0 = y1_0;
+                y1_0 = y0;
+
+                let u0 = vaddq_f64(vmulq_f64(b0_1, y0), vmulq_f64(b1_1, x1_1));
+                let u1 = vaddq_f64(u0, vmulq_f64(b2_1, x2_1));
+                let u2 = vsubq_f64(u1, vmulq_f64(a1_1, y1_1));
+                let z0 = vsubq_f64(u2, vmulq_f64(a2_1, y2_1));
+                x2_1 = x1_1;
+                x1_1 = y0;
+                y2_1 = y1_1;
+                y1_1 = z0;
+
+                vst1q_f64(pair.as_mut_ptr(), z0);
+            }
+            vst1q_f64(st0[0].as_mut_ptr(), x1_0);
+            vst1q_f64(st0[1].as_mut_ptr(), x2_0);
+            vst1q_f64(st0[2].as_mut_ptr(), y1_0);
+            vst1q_f64(st0[3].as_mut_ptr(), y2_0);
+            vst1q_f64(st1[0].as_mut_ptr(), x1_1);
+            vst1q_f64(st1[1].as_mut_ptr(), x2_1);
+            vst1q_f64(st1[2].as_mut_ptr(), y1_1);
+            vst1q_f64(st1[3].as_mut_ptr(), y2_1);
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn process_triple_stereo_neon(
+        s: [&Biquad; 3],
+        st: &mut [[[f64; 2]; 4]; 3],
+        tile: &mut [[f64; 2]],
+    ) {
+        use std::arch::aarch64::*;
+        unsafe {
+            let mut x1_0 = vld1q_f64(st[0][0].as_ptr());
+            let mut x2_0 = vld1q_f64(st[0][1].as_ptr());
+            let mut y1_0 = vld1q_f64(st[0][2].as_ptr());
+            let mut y2_0 = vld1q_f64(st[0][3].as_ptr());
+            let b0_0 = vdupq_n_f64(s[0].b0);
+            let b1_0 = vdupq_n_f64(s[0].b1);
+            let b2_0 = vdupq_n_f64(s[0].b2);
+            let a1_0 = vdupq_n_f64(s[0].a1);
+            let a2_0 = vdupq_n_f64(s[0].a2);
+
+            let mut x1_1 = vld1q_f64(st[1][0].as_ptr());
+            let mut x2_1 = vld1q_f64(st[1][1].as_ptr());
+            let mut y1_1 = vld1q_f64(st[1][2].as_ptr());
+            let mut y2_1 = vld1q_f64(st[1][3].as_ptr());
+            let b0_1 = vdupq_n_f64(s[1].b0);
+            let b1_1 = vdupq_n_f64(s[1].b1);
+            let b2_1 = vdupq_n_f64(s[1].b2);
+            let a1_1 = vdupq_n_f64(s[1].a1);
+            let a2_1 = vdupq_n_f64(s[1].a2);
+
+            let mut x1_2 = vld1q_f64(st[2][0].as_ptr());
+            let mut x2_2 = vld1q_f64(st[2][1].as_ptr());
+            let mut y1_2 = vld1q_f64(st[2][2].as_ptr());
+            let mut y2_2 = vld1q_f64(st[2][3].as_ptr());
+            let b0_2 = vdupq_n_f64(s[2].b0);
+            let b1_2 = vdupq_n_f64(s[2].b1);
+            let b2_2 = vdupq_n_f64(s[2].b2);
+            let a1_2 = vdupq_n_f64(s[2].a1);
+            let a2_2 = vdupq_n_f64(s[2].a2);
+
+            for pair in tile.iter_mut() {
+                let x0 = vld1q_f64(pair.as_ptr());
+                let t0 = vaddq_f64(vmulq_f64(b0_0, x0), vmulq_f64(b1_0, x1_0));
+                let t1 = vaddq_f64(t0, vmulq_f64(b2_0, x2_0));
+                let t2 = vsubq_f64(t1, vmulq_f64(a1_0, y1_0));
+                let y0 = vsubq_f64(t2, vmulq_f64(a2_0, y2_0));
+                x2_0 = x1_0;
+                x1_0 = x0;
+                y2_0 = y1_0;
+                y1_0 = y0;
+
+                let u0 = vaddq_f64(vmulq_f64(b0_1, y0), vmulq_f64(b1_1, x1_1));
+                let u1 = vaddq_f64(u0, vmulq_f64(b2_1, x2_1));
+                let u2 = vsubq_f64(u1, vmulq_f64(a1_1, y1_1));
+                let z0 = vsubq_f64(u2, vmulq_f64(a2_1, y2_1));
+                x2_1 = x1_1;
+                x1_1 = y0;
+                y2_1 = y1_1;
+                y1_1 = z0;
+
+                let v0 = vaddq_f64(vmulq_f64(b0_2, z0), vmulq_f64(b1_2, x1_2));
+                let v1 = vaddq_f64(v0, vmulq_f64(b2_2, x2_2));
+                let v2 = vsubq_f64(v1, vmulq_f64(a1_2, y1_2));
+                let w0 = vsubq_f64(v2, vmulq_f64(a2_2, y2_2));
+                x2_2 = x1_2;
+                x1_2 = z0;
+                y2_2 = y1_2;
+                y1_2 = w0;
+
+                vst1q_f64(pair.as_mut_ptr(), w0);
+            }
+            vst1q_f64(st[0][0].as_mut_ptr(), x1_0);
+            vst1q_f64(st[0][1].as_mut_ptr(), x2_0);
+            vst1q_f64(st[0][2].as_mut_ptr(), y1_0);
+            vst1q_f64(st[0][3].as_mut_ptr(), y2_0);
+            vst1q_f64(st[1][0].as_mut_ptr(), x1_1);
+            vst1q_f64(st[1][1].as_mut_ptr(), x2_1);
+            vst1q_f64(st[1][2].as_mut_ptr(), y1_1);
+            vst1q_f64(st[1][3].as_mut_ptr(), y2_1);
+            vst1q_f64(st[2][0].as_mut_ptr(), x1_2);
+            vst1q_f64(st[2][1].as_mut_ptr(), x2_2);
+            vst1q_f64(st[2][2].as_mut_ptr(), y1_2);
+            vst1q_f64(st[2][3].as_mut_ptr(), y2_2);
+        }
+    }
+
+    fn process_cascade_stereo(sections: &[Biquad], left: &mut [f64], right: &mut [f64]) {
+        if sections.is_empty() {
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            const TILE: usize = 512;
+            let mut states = [[[0.0f64; 2]; 4]; MAX_SECTIONS];
+            let mut tile = [[0.0f64; 2]; TILE];
+            let count = sections.len();
+            for (l_chunk, r_chunk) in left.chunks_mut(TILE).zip(right.chunks_mut(TILE)) {
+                let len = l_chunk.len();
+                let active = &mut tile[..len];
+                for ((pair, &l), &r) in active.iter_mut().zip(l_chunk.iter()).zip(r_chunk.iter()) {
+                    *pair = [l, r];
+                }
+                let mut idx = 0;
+                while idx + 3 <= count {
+                    let st: &mut [[[f64; 2]; 4]; 3] =
+                        (&mut states[idx..idx + 3]).try_into().unwrap();
+                    unsafe {
+                        Self::process_triple_stereo_neon(
+                            [&sections[idx], &sections[idx + 1], &sections[idx + 2]],
+                            st,
+                            active,
+                        );
+                    }
+                    idx += 3;
+                }
+                if idx + 2 <= count {
+                    let (head, tail) = states.split_at_mut(idx + 1);
+                    unsafe {
+                        Self::process_pair_stereo_neon(
+                            &sections[idx],
+                            &sections[idx + 1],
+                            &mut head[idx],
+                            &mut tail[0],
+                            active,
+                        );
+                    }
+                    idx += 2;
+                }
+                if idx < count {
+                    unsafe {
+                        Self::process_one_stereo_neon(&sections[idx], &mut states[idx], active);
+                    }
+                }
+                for ((&pair, l), r) in active
+                    .iter()
+                    .zip(l_chunk.iter_mut())
+                    .zip(r_chunk.iter_mut())
+                {
+                    *l = pair[0];
+                    *r = pair[1];
+                }
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            Self::process_cascade(sections, left);
+            Self::process_cascade(sections, right);
         }
     }
 }
@@ -280,7 +615,6 @@ struct DeclickScratch {
     forward: Vec<f64>,
     backward: Vec<f64>,
     thresholds: Vec<(f64, f64)>,
-    percentile: Vec<f64>,
     interpolate: InterpolateScratch,
 }
 
@@ -292,9 +626,46 @@ impl DeclickScratch {
             forward: Vec::new(),
             backward: Vec::new(),
             thresholds: Vec::new(),
-            percentile: Vec::with_capacity(3 * SUB_BLOCK),
             interpolate: InterpolateScratch::new(),
         }
+    }
+}
+
+struct SubBlockCache {
+    first_block: usize,
+    end_block: usize,
+    total: usize,
+    coefficients: Vec<Coefficients>,
+    forward: Vec<f64>,
+    backward: Vec<f64>,
+    thresh_first: usize,
+    thresh_end: usize,
+    thresh_strength: Option<DeclickStrength>,
+    thresholds: Vec<(f64, f64)>,
+}
+
+impl SubBlockCache {
+    fn new() -> Self {
+        Self {
+            first_block: 0,
+            end_block: 0,
+            total: 0,
+            coefficients: Vec::new(),
+            forward: Vec::new(),
+            backward: Vec::new(),
+            thresh_first: 0,
+            thresh_end: 0,
+            thresh_strength: None,
+            thresholds: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn contains_sub_block(&self, block: usize, total: usize) -> bool {
+        block >= self.first_block
+            && block < self.end_block
+            && (self.total == total
+                || block * SUB_BLOCK + SUB_BLOCK + SUB_BLOCK / 2 <= self.total.min(total))
     }
 }
 
@@ -308,20 +679,23 @@ pub struct VoiceTone {
     channels: usize,
     blocks: VecDeque<(usize, usize, Vec<f32>)>,
     declick_scratch: DeclickScratch,
+    sub_block_caches: Vec<SubBlockCache>,
     block_input: Vec<f64>,
-    block_repaired: Vec<f64>,
+    block_repaired: Vec<Vec<f64>>,
 }
 
 impl VoiceTone {
     pub fn new(channels: u16, settings: VoiceToneSettings) -> Self {
+        let channels = usize::from(channels.max(1));
         Self {
             sections: settings.sections(),
             settings,
-            channels: usize::from(channels.max(1)),
+            channels,
             blocks: VecDeque::with_capacity(CACHED_BLOCKS),
             declick_scratch: DeclickScratch::new(),
+            sub_block_caches: (0..channels).map(|_| SubBlockCache::new()).collect(),
             block_input: Vec::new(),
-            block_repaired: Vec::new(),
+            block_repaired: (0..channels).map(|_| Vec::new()).collect(),
         }
     }
 
@@ -363,7 +737,30 @@ impl VoiceTone {
     ) -> VoiceAudio {
         let total = source.sample_count();
         let end = start.saturating_add(count).min(total);
-        let mut samples = Vec::with_capacity(end.saturating_sub(start) * self.channels);
+        if end <= start {
+            return VoiceAudio {
+                samples: Vec::new(),
+                channels: self.channels as u16,
+                start,
+                total_samples: total,
+            };
+        }
+        let first_block = start / BLOCK_FRAMES * BLOCK_FRAMES;
+        let last_block = (end - 1) / BLOCK_FRAMES * BLOCK_FRAMES;
+        let num_blocks = (last_block - first_block) / BLOCK_FRAMES + 1;
+        let threads =
+            if num_blocks >= 4 && (self.settings.declick.is_some() || !self.sections.is_empty()) {
+                std::thread::available_parallelism()
+                    .map_or(1, std::num::NonZeroUsize::get)
+                    .min(8)
+                    .min(num_blocks / 2)
+            } else {
+                1
+            };
+        if threads > 1 {
+            return self.render_parallel(source, start, end, threads);
+        }
+        let mut samples = Vec::with_capacity((end - start) * self.channels);
         let mut position = start;
         while position < end {
             let block_start = position / BLOCK_FRAMES * BLOCK_FRAMES;
@@ -380,6 +777,200 @@ impl VoiceTone {
         VoiceAudio {
             samples,
             channels: self.channels as u16,
+            start,
+            total_samples: total,
+        }
+    }
+
+    fn render_parallel<T: AudioSampleSource>(
+        &mut self,
+        source: &T,
+        start: usize,
+        end: usize,
+        threads: usize,
+    ) -> VoiceAudio {
+        let total = source.sample_count();
+        let first_block = start / BLOCK_FRAMES * BLOCK_FRAMES;
+        let last_block = (end - 1) / BLOCK_FRAMES * BLOCK_FRAMES;
+        let num_blocks = (last_block - first_block) / BLOCK_FRAMES + 1;
+        let channels = self.channels;
+        let mut samples = vec![0.0f32; (end - start) * channels];
+        let chunk_blocks = (threads * 8).min(64);
+        let context = self.context();
+        let has_sections = !self.sections.is_empty();
+        let sections = self.sections.as_slice();
+        let declick_strength = self.settings.declick;
+        let mut last_caches: Option<Vec<SubBlockCache>> = None;
+
+        for cb_start in (0..num_blocks).step_by(chunk_blocks) {
+            let cb_end = (cb_start + chunk_blocks).min(num_blocks);
+            let chunk_first_block = first_block + cb_start * BLOCK_FRAMES;
+            let chunk_last_block_end = (first_block + cb_end * BLOCK_FRAMES).min(total);
+            let chunk_region_start = if has_sections {
+                chunk_first_block.saturating_sub(EQ_PREROLL_FRAMES)
+            } else {
+                chunk_first_block
+            };
+            let chunk_read_start = chunk_region_start.saturating_sub(context);
+            let chunk_read_end = chunk_last_block_end.saturating_add(context).min(total);
+            let input_len = chunk_read_end - chunk_read_start;
+
+            let mut channel_inputs: Vec<Vec<f64>> = (0..channels)
+                .map(|_| Vec::with_capacity(input_len))
+                .collect();
+            if let Some(slice) = source
+                .sample_slice(chunk_read_start * channels..chunk_read_end * channels)
+                .filter(|s| s.len() == input_len * channels)
+            {
+                if channels == 1 {
+                    channel_inputs[0].extend(
+                        slice
+                            .iter()
+                            .map(|&v| if v.is_finite() { f64::from(v) } else { 0.0 }),
+                    );
+                } else {
+                    for (channel, input) in channel_inputs.iter_mut().enumerate() {
+                        input.extend(
+                            slice[channel..]
+                                .iter()
+                                .step_by(channels)
+                                .map(|&v| if v.is_finite() { f64::from(v) } else { 0.0 }),
+                        );
+                    }
+                }
+            } else {
+                for (channel, input) in channel_inputs.iter_mut().enumerate() {
+                    input.extend((chunk_read_start..chunk_read_end).map(|frame| {
+                        source
+                            .sample(frame * channels + channel)
+                            .copied()
+                            .filter(|value| value.is_finite())
+                            .map_or(0.0, f64::from)
+                    }));
+                }
+            }
+
+            let chunk_count = cb_end - cb_start;
+            let active_threads = threads.min(chunk_count);
+            let blocks_per_worker = chunk_count.div_ceil(active_threads);
+            let chunk_out_start = chunk_first_block.max(start);
+            let chunk_out_end = chunk_last_block_end.min(end);
+            let mut rest_out = &mut samples
+                [(chunk_out_start - start) * channels..(chunk_out_end - start) * channels];
+            let inputs_ref = &channel_inputs;
+            let is_last_chunk = cb_end == num_blocks;
+
+            let worker_last_cache = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(active_threads);
+                let mut cursor_frame = chunk_out_start;
+                for worker in 0..active_threads {
+                    let wb_start = cb_start + worker * blocks_per_worker;
+                    if wb_start >= cb_end {
+                        break;
+                    }
+                    let wb_end = (wb_start + blocks_per_worker).min(cb_end);
+                    let w_end_frame = (first_block + wb_end * BLOCK_FRAMES).min(chunk_out_end);
+                    let w_frames = w_end_frame.saturating_sub(cursor_frame);
+                    let (w_out, remaining) = rest_out.split_at_mut(w_frames * channels);
+                    rest_out = remaining;
+                    let w_out_start_frame = cursor_frame;
+                    cursor_frame = w_end_frame;
+                    let save_cache = is_last_chunk && wb_end == cb_end;
+
+                    handles.push(scope.spawn(move || {
+                        let mut scratch = DeclickScratch::new();
+                        let mut caches: Vec<SubBlockCache> =
+                            (0..channels).map(|_| SubBlockCache::new()).collect();
+                        let mut repaired: Vec<Vec<f64>> =
+                            (0..channels).map(|_| Vec::new()).collect();
+                        for b in wb_start..wb_end {
+                            let b_start = first_block + b * BLOCK_FRAMES;
+                            let b_end = (b_start + BLOCK_FRAMES).min(total);
+                            let region_start = if has_sections {
+                                b_start.saturating_sub(EQ_PREROLL_FRAMES)
+                            } else {
+                                b_start
+                            };
+                            for ((channel, cache), rep) in
+                                caches.iter_mut().enumerate().zip(repaired.iter_mut())
+                            {
+                                let ch_in = &inputs_ref[channel];
+                                rep.clear();
+                                rep.extend_from_slice(
+                                    &ch_in
+                                        [region_start - chunk_read_start..b_end - chunk_read_start],
+                                );
+                                if let Some(strength) = declick_strength {
+                                    let signal = Signal {
+                                        samples: ch_in.as_slice(),
+                                        offset: chunk_read_start,
+                                        total,
+                                    };
+                                    declick(
+                                        &signal,
+                                        region_start,
+                                        rep,
+                                        strength,
+                                        &mut scratch,
+                                        Some(cache),
+                                    );
+                                }
+                            }
+                            let copy_from = b_start.max(w_out_start_frame);
+                            let copy_to = b_end.min(w_end_frame);
+                            let dst_start = (copy_from - w_out_start_frame) * channels;
+                            let dst_end = (copy_to - w_out_start_frame) * channels;
+                            let skip = copy_from - region_start;
+                            let dst = &mut w_out[dst_start..dst_end];
+                            if channels == 2 {
+                                let (left_s, right_s) = repaired.split_at_mut(1);
+                                let left = &mut left_s[0];
+                                let right = &mut right_s[0];
+                                Biquad::process_cascade_stereo(sections, left, right);
+                                let take = copy_to - copy_from;
+                                for (out_pair, (&l, &r)) in
+                                    dst.as_chunks_mut::<2>().0.iter_mut().zip(
+                                        left[skip..skip + take]
+                                            .iter()
+                                            .zip(&right[skip..skip + take]),
+                                    )
+                                {
+                                    out_pair[0] = l as f32;
+                                    out_pair[1] = r as f32;
+                                }
+                            } else {
+                                let take = copy_to - copy_from;
+                                for (channel, rep) in repaired.iter_mut().enumerate() {
+                                    Biquad::process_cascade(sections, rep);
+                                    for (frame, &value) in rep[skip..skip + take].iter().enumerate()
+                                    {
+                                        dst[frame * channels + channel] = value as f32;
+                                    }
+                                }
+                            }
+                        }
+                        if save_cache { Some(caches) } else { None }
+                    }));
+                }
+                let mut found = None;
+                for handle in handles {
+                    if let Some(caches) = handle.join().unwrap() {
+                        found = Some(caches);
+                    }
+                }
+                found
+            });
+            if is_last_chunk {
+                last_caches = worker_last_cache;
+            }
+        }
+
+        if let Some(caches) = last_caches {
+            self.sub_block_caches = caches;
+        }
+        VoiceAudio {
+            samples,
+            channels: channels as u16,
             start,
             total_samples: total,
         }
@@ -422,47 +1013,85 @@ impl VoiceTone {
             settings,
             sections,
             declick_scratch,
+            sub_block_caches,
             block_input,
             block_repaired,
             ..
         } = self;
-        for channel in 0..channels {
+        let raw_slice = source
+            .sample_slice(read_start * channels..read_end * channels)
+            .filter(|s| s.len() == (read_end - read_start) * channels);
+        for ((channel, sub_block_cache), repaired) in sub_block_caches
+            .iter_mut()
+            .enumerate()
+            .zip(block_repaired.iter_mut())
+            .take(channels)
+        {
             block_input.clear();
-            block_input.extend((read_start..read_end).map(|frame| {
-                source
-                    .sample(frame * channels + channel)
-                    .copied()
-                    .filter(|value| value.is_finite())
-                    .map_or(0.0, f64::from)
-            }));
-            block_repaired.clear();
+            if let Some(slice) = raw_slice {
+                if channels == 1 {
+                    block_input.extend(
+                        slice
+                            .iter()
+                            .map(|&v| if v.is_finite() { f64::from(v) } else { 0.0 }),
+                    );
+                } else {
+                    block_input.extend(
+                        slice[channel..]
+                            .iter()
+                            .step_by(channels)
+                            .map(|&v| if v.is_finite() { f64::from(v) } else { 0.0 }),
+                    );
+                }
+            } else {
+                block_input.extend((read_start..read_end).map(|frame| {
+                    source
+                        .sample(frame * channels + channel)
+                        .copied()
+                        .filter(|value| value.is_finite())
+                        .map_or(0.0, f64::from)
+                }));
+            }
+            repaired.clear();
+            repaired
+                .extend_from_slice(&block_input[region_start - read_start..block_end - read_start]);
             if let Some(strength) = settings.declick {
                 let signal = Signal {
                     samples: block_input.as_slice(),
                     offset: read_start,
                     total,
                 };
-                block_repaired.extend_from_slice(
-                    &block_input[region_start - read_start..block_end - read_start],
-                );
                 declick(
                     &signal,
                     region_start,
-                    block_repaired,
+                    repaired,
                     strength,
                     declick_scratch,
-                );
-            } else {
-                block_repaired.extend_from_slice(
-                    &block_input[region_start - read_start..block_end - read_start],
+                    Some(sub_block_cache),
                 );
             }
-            Biquad::process_cascade(sections, block_repaired);
-            for (frame, value) in block_repaired[block_start - region_start..]
-                .iter()
-                .enumerate()
+        }
+        let skip = block_start - region_start;
+        if channels == 2 {
+            let (left_slice, right_slice) = block_repaired.split_at_mut(1);
+            let left = &mut left_slice[0];
+            let right = &mut right_slice[0];
+            Biquad::process_cascade_stereo(sections, left, right);
+            for (dst, (&l, &r)) in output
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(left[skip..].iter().zip(&right[skip..]))
             {
-                output[frame * channels + channel] = *value as f32;
+                dst[0] = l as f32;
+                dst[1] = r as f32;
+            }
+        } else {
+            for (channel, repaired) in block_repaired.iter_mut().enumerate().take(channels) {
+                Biquad::process_cascade(sections, repaired);
+                for (frame, &value) in repaired[skip..].iter().enumerate() {
+                    output[frame * channels + channel] = value as f32;
+                }
             }
         }
         output
@@ -485,6 +1114,25 @@ impl Signal<'_> {
             .copied()
             .unwrap_or(0.0)
     }
+
+    fn copy_into(&self, start_frame: isize, dst: &mut [f64]) {
+        let len = dst.len() as isize;
+        let valid_start = self.offset as isize;
+        let valid_end = self.total.min(self.offset + self.samples.len()) as isize;
+        let copy_start = start_frame.max(valid_start);
+        let copy_end = (start_frame + len).min(valid_end);
+        if copy_start < copy_end {
+            let dst_lo = (copy_start - start_frame) as usize;
+            let dst_hi = (copy_end - start_frame) as usize;
+            let src_lo = (copy_start - valid_start) as usize;
+            let src_hi = (copy_end - valid_start) as usize;
+            dst[..dst_lo].fill(0.0);
+            dst[dst_lo..dst_hi].copy_from_slice(&self.samples[src_lo..src_hi]);
+            dst[dst_hi..].fill(0.0);
+        } else {
+            dst.fill(0.0);
+        }
+    }
 }
 
 type Coefficients = [f64; AR_ORDER + 1];
@@ -504,37 +1152,189 @@ static HANN: LazyLock<[f64; WINDOW]> = LazyLock::new(|| {
 fn sub_block_coefficients(signal: &Signal, block: usize) -> Coefficients {
     let start = (block * SUB_BLOCK) as isize - (SUB_BLOCK / 2) as isize;
     let mut window = [0.0; WINDOW];
-    for (index, (value, hann)) in window.iter_mut().zip(HANN.iter()).enumerate() {
-        *value = signal.at(start + index as isize) * hann;
+    signal.copy_into(start, &mut window);
+    for (value, &hann) in window.iter_mut().zip(HANN.iter()) {
+        *value *= hann;
     }
     levinson(&autocorrelation(&window)).unwrap_or(IDENTITY)
 }
 
 fn autocorrelation(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
-    let mut correlation = [-0.0; AR_ORDER + 1];
-    // Accumulate independent lags together without changing the summation order of any lag.
-    let (groups, rest) = correlation.as_chunks_mut::<4>();
-    for (group, sums) in groups.iter_mut().enumerate() {
-        let shifted = &window[group * 4..];
-        let mut lanes = [-0.0; 4];
-        for (samples, value) in shifted.windows(4).zip(window) {
-            lanes[0] += samples[0] * value;
-            lanes[1] += samples[1] * value;
-            lanes[2] += samples[2] * value;
-            lanes[3] += samples[3] * value;
-        }
-        for index in shifted.len() - 3..shifted.len() {
-            for (sum, sample) in lanes.iter_mut().zip(&shifted[index..]) {
-                *sum += sample * window[index];
-            }
-        }
-        *sums = lanes;
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        autocorrelation_neon(window)
     }
-    for (index, value) in rest.iter_mut().enumerate() {
-        let lag = groups.len() * 4 + index;
-        *value = window[lag..].iter().zip(window).map(|(a, b)| a * b).sum();
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut correlation = [-0.0; AR_ORDER + 1];
+        // Accumulate independent lags together without changing the summation order of any lag.
+        let (groups, rest) = correlation.as_chunks_mut::<4>();
+        for (group, sums) in groups.iter_mut().enumerate() {
+            let shifted = &window[group * 4..];
+            let mut lanes = [-0.0; 4];
+            for (samples, value) in shifted.windows(4).zip(window) {
+                lanes[0] += samples[0] * value;
+                lanes[1] += samples[1] * value;
+                lanes[2] += samples[2] * value;
+                lanes[3] += samples[3] * value;
+            }
+            for index in shifted.len() - 3..shifted.len() {
+                for (sum, sample) in lanes.iter_mut().zip(&shifted[index..]) {
+                    *sum += sample * window[index];
+                }
+            }
+            *sums = lanes;
+        }
+        for (index, value) in rest.iter_mut().enumerate() {
+            let lag = groups.len() * 4 + index;
+            *value = window[lag..].iter().zip(window).map(|(a, b)| a * b).sum();
+        }
+        correlation
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn autocorrelation_neon(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
+    use std::arch::aarch64::*;
+    let ptr = window.as_ptr();
+    let mut correlation = [-0.0; AR_ORDER + 1];
+    unsafe {
+        let neg_zero = vdupq_n_f64(-0.0);
+        let mut a0 = neg_zero;
+        let mut a1 = neg_zero;
+        let mut a2 = neg_zero;
+        let mut a3 = neg_zero;
+        let mut a4 = neg_zero;
+        let mut a5 = neg_zero;
+        let mut a6 = neg_zero;
+        let mut a7 = neg_zero;
+        let mut a16 = -0.0_f64;
+        for i in 0..WINDOW - AR_ORDER {
+            let wi = *ptr.add(i);
+            let vw = vdupq_n_f64(wi);
+            let p = ptr.add(i);
+            a0 = vaddq_f64(a0, vmulq_f64(vld1q_f64(p), vw));
+            a1 = vaddq_f64(a1, vmulq_f64(vld1q_f64(p.add(2)), vw));
+            a2 = vaddq_f64(a2, vmulq_f64(vld1q_f64(p.add(4)), vw));
+            a3 = vaddq_f64(a3, vmulq_f64(vld1q_f64(p.add(6)), vw));
+            a4 = vaddq_f64(a4, vmulq_f64(vld1q_f64(p.add(8)), vw));
+            a5 = vaddq_f64(a5, vmulq_f64(vld1q_f64(p.add(10)), vw));
+            a6 = vaddq_f64(a6, vmulq_f64(vld1q_f64(p.add(12)), vw));
+            a7 = vaddq_f64(a7, vmulq_f64(vld1q_f64(p.add(14)), vw));
+            a16 += *p.add(16) * wi;
+        }
+        let out = correlation.as_mut_ptr();
+        vst1q_f64(out, a0);
+        vst1q_f64(out.add(2), a1);
+        vst1q_f64(out.add(4), a2);
+        vst1q_f64(out.add(6), a3);
+        vst1q_f64(out.add(8), a4);
+        vst1q_f64(out.add(10), a5);
+        vst1q_f64(out.add(12), a6);
+        vst1q_f64(out.add(14), a7);
+        correlation[16] = a16;
+    }
+    for i in WINDOW - AR_ORDER..WINDOW {
+        let wi = window[i];
+        for (lag, slot) in correlation[..WINDOW - i].iter_mut().enumerate() {
+            *slot += window[i + lag] * wi;
+        }
     }
     correlation
+}
+
+fn compute_residuals_sub_block(
+    padded: &[f64],
+    start: usize,
+    a: &Coefficients,
+    forward_slice: &mut [f64],
+    backward_slice: &mut [f64],
+) {
+    debug_assert_eq!(forward_slice.len(), SUB_BLOCK);
+    debug_assert_eq!(backward_slice.len(), SUB_BLOCK);
+    debug_assert!(start + SUB_BLOCK + 2 * AR_ORDER <= padded.len());
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        compute_residuals_sub_block_neon(padded, start, a, forward_slice, backward_slice);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for (chunk_idx, (fwd, bwd)) in forward_slice
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(backward_slice.as_chunks_mut::<4>().0.iter_mut())
+            .enumerate()
+        {
+            let center = start + chunk_idx * 4 + AR_ORDER;
+            let mut behind = [0.0; 4];
+            let mut ahead = [0.0; 4];
+            for (lag, &coefficient) in a.iter().enumerate() {
+                let pb = &padded[center - lag..center - lag + 4];
+                let ph = &padded[center + lag..center + lag + 4];
+                behind[0] += coefficient * pb[0];
+                behind[1] += coefficient * pb[1];
+                behind[2] += coefficient * pb[2];
+                behind[3] += coefficient * pb[3];
+                ahead[0] += coefficient * ph[0];
+                ahead[1] += coefficient * ph[1];
+                ahead[2] += coefficient * ph[2];
+                ahead[3] += coefficient * ph[3];
+            }
+            *fwd = behind.map(f64::abs);
+            *bwd = ahead.map(f64::abs);
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn compute_residuals_sub_block_neon(
+    padded: &[f64],
+    start: usize,
+    a: &Coefficients,
+    forward_slice: &mut [f64],
+    backward_slice: &mut [f64],
+) {
+    use std::arch::aarch64::*;
+    let p = padded.as_ptr();
+    let fwd = forward_slice.as_mut_ptr();
+    let bwd = backward_slice.as_mut_ptr();
+    unsafe {
+        let zero = vdupq_n_f64(0.0);
+        let c0 = vdupq_n_f64(a[0]);
+        for offset in (0..SUB_BLOCK).step_by(8) {
+            let c = start + offset + AR_ORDER;
+            let mut b0 = vaddq_f64(zero, vmulq_f64(c0, vld1q_f64(p.add(c))));
+            let mut b1 = vaddq_f64(zero, vmulq_f64(c0, vld1q_f64(p.add(c + 2))));
+            let mut b2 = vaddq_f64(zero, vmulq_f64(c0, vld1q_f64(p.add(c + 4))));
+            let mut b3 = vaddq_f64(zero, vmulq_f64(c0, vld1q_f64(p.add(c + 6))));
+            let mut h0 = b0;
+            let mut h1 = b1;
+            let mut h2 = b2;
+            let mut h3 = b3;
+            for (lag, &coefficient) in a.iter().enumerate().skip(1) {
+                let vc = vdupq_n_f64(coefficient);
+                let pb = p.add(c - lag);
+                b0 = vaddq_f64(b0, vmulq_f64(vc, vld1q_f64(pb)));
+                b1 = vaddq_f64(b1, vmulq_f64(vc, vld1q_f64(pb.add(2))));
+                b2 = vaddq_f64(b2, vmulq_f64(vc, vld1q_f64(pb.add(4))));
+                b3 = vaddq_f64(b3, vmulq_f64(vc, vld1q_f64(pb.add(6))));
+                let ph = p.add(c + lag);
+                h0 = vaddq_f64(h0, vmulq_f64(vc, vld1q_f64(ph)));
+                h1 = vaddq_f64(h1, vmulq_f64(vc, vld1q_f64(ph.add(2))));
+                h2 = vaddq_f64(h2, vmulq_f64(vc, vld1q_f64(ph.add(4))));
+                h3 = vaddq_f64(h3, vmulq_f64(vc, vld1q_f64(ph.add(6))));
+            }
+            vst1q_f64(fwd.add(offset), vabsq_f64(b0));
+            vst1q_f64(fwd.add(offset + 2), vabsq_f64(b1));
+            vst1q_f64(fwd.add(offset + 4), vabsq_f64(b2));
+            vst1q_f64(fwd.add(offset + 6), vabsq_f64(b3));
+            vst1q_f64(bwd.add(offset), vabsq_f64(h0));
+            vst1q_f64(bwd.add(offset + 2), vabsq_f64(h1));
+            vst1q_f64(bwd.add(offset + 4), vabsq_f64(h2));
+            vst1q_f64(bwd.add(offset + 6), vabsq_f64(h3));
+        }
+    }
 }
 
 fn levinson(correlation: &[f64; AR_ORDER + 1]) -> Option<Coefficients> {
@@ -562,12 +1362,57 @@ fn levinson(correlation: &[f64; AR_ORDER + 1]) -> Option<Coefficients> {
     Some(coefficients)
 }
 
-fn percentile_98(values: &mut [f64]) -> f64 {
+#[inline]
+fn sift_down_min(heap: &mut [u64], mut pos: usize) {
+    let len = heap.len();
+    let val = heap[pos];
+    loop {
+        let mut child = pos * 2 + 1;
+        if child >= len {
+            break;
+        }
+        let right = child + 1;
+        if right < len && heap[right] < heap[child] {
+            child = right;
+        }
+        if val <= heap[child] {
+            break;
+        }
+        heap[pos] = heap[child];
+        pos = child;
+    }
+    heap[pos] = val;
+}
+
+fn percentile_98_nonneg(values: &[f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
     let rank = (values.len() * 98 / 100).min(values.len() - 1);
-    *values.select_nth_unstable_by(rank, f64::total_cmp).1
+    let k = values.len() - rank;
+    if k <= 64 {
+        let mut storage = [0u64; 64];
+        let heap = &mut storage[..k];
+        for (slot, &v) in heap.iter_mut().zip(&values[..k]) {
+            *slot = v.to_bits();
+        }
+        for pos in (0..k / 2).rev() {
+            sift_down_min(heap, pos);
+        }
+        let mut min_top = heap[0];
+        for &v in &values[k..] {
+            let bits = v.to_bits();
+            if bits > min_top {
+                heap[0] = bits;
+                sift_down_min(heap, 0);
+                min_top = heap[0];
+            }
+        }
+        f64::from_bits(min_top)
+    } else {
+        let mut copy = values.to_vec();
+        *copy.select_nth_unstable_by(rank, f64::total_cmp).1
+    }
 }
 
 /// Detection measures the forward and backward prediction error of a local AR
@@ -581,6 +1426,7 @@ fn declick(
     region: &mut [f64],
     strength: DeclickStrength,
     scratch: &mut DeclickScratch,
+    cache: Option<&mut SubBlockCache>,
 ) -> usize {
     let region_end = region_start + region.len();
     let detect_start = region_start.saturating_sub(DETECTION_MARGIN);
@@ -593,56 +1439,88 @@ fn declick(
     let residual_first = first_block.saturating_sub(1);
     let residual_end = last_block + 2;
     let base = residual_first * SUB_BLOCK;
-    let length = (residual_end - residual_first) * SUB_BLOCK;
+    let sub_blocks = residual_end - residual_first;
+    let length = sub_blocks * SUB_BLOCK;
     let DeclickScratch {
         coefficients,
         padded,
         forward,
         backward,
         thresholds,
-        percentile,
         interpolate: interpolate_scratch,
     } = scratch;
-    coefficients.clear();
-    coefficients
-        .extend((residual_first..residual_end).map(|block| sub_block_coefficients(signal, block)));
-    padded.resize(length + 2 * AR_ORDER, 0.0);
-    for (index, value) in padded.iter_mut().enumerate() {
-        *value = signal.at((base + index) as isize - AR_ORDER as isize);
-    }
+
+    let cached_overlap_end = cache
+        .as_deref()
+        .filter(|c| c.contains_sub_block(residual_first, signal.total))
+        .map_or(residual_first, |c| {
+            let mut end = residual_first;
+            while end < residual_end && c.contains_sub_block(end, signal.total) {
+                end += 1;
+            }
+            end
+        });
+
+    coefficients.resize(sub_blocks, IDENTITY);
     forward.resize(length, 0.0);
     backward.resize(length, 0.0);
-    for (sub_block, a) in coefficients.iter().enumerate() {
-        let start = sub_block * SUB_BLOCK;
-        let end = start + SUB_BLOCK;
-        let forward_slice = &mut forward[start..end];
-        let backward_slice = &mut backward[start..end];
-        for (offset, (forward_value, backward_value)) in forward_slice
-            .iter_mut()
-            .zip(backward_slice.iter_mut())
-            .enumerate()
-        {
-            let center = start + offset + AR_ORDER;
-            let (mut ahead, mut behind) = (0.0, 0.0);
-            for (lag, &coefficient) in a.iter().enumerate() {
-                behind += coefficient * padded[center - lag];
-                ahead += coefficient * padded[center + lag];
-            }
-            *forward_value = behind.abs();
-            *backward_value = ahead.abs();
+
+    let cached_count = cached_overlap_end - residual_first;
+    if cached_count > 0
+        && let Some(c) = cache.as_deref()
+    {
+        let src_sb = residual_first - c.first_block;
+        coefficients[..cached_count]
+            .copy_from_slice(&c.coefficients[src_sb..src_sb + cached_count]);
+        let src_off = src_sb * SUB_BLOCK;
+        let copy_len = cached_count * SUB_BLOCK;
+        forward[..copy_len].copy_from_slice(&c.forward[src_off..src_off + copy_len]);
+        backward[..copy_len].copy_from_slice(&c.backward[src_off..src_off + copy_len]);
+    }
+
+    if cached_overlap_end < residual_end {
+        let new_first_offset = cached_count * SUB_BLOCK;
+        let new_length = length - new_first_offset;
+        padded.resize(new_length + 2 * AR_ORDER, 0.0);
+        signal.copy_into(
+            (base + new_first_offset) as isize - AR_ORDER as isize,
+            padded,
+        );
+        for block in cached_overlap_end..residual_end {
+            let sb = block - residual_first;
+            let a = sub_block_coefficients(signal, block);
+            coefficients[sb] = a;
+            let out_start = sb * SUB_BLOCK;
+            let pad_start = (block - cached_overlap_end) * SUB_BLOCK;
+            compute_residuals_sub_block(
+                padded,
+                pad_start,
+                &a,
+                &mut forward[out_start..out_start + SUB_BLOCK],
+                &mut backward[out_start..out_start + SUB_BLOCK],
+            );
         }
     }
+
     let threshold = strength.threshold();
     thresholds.clear();
+    let can_reuse_thresh = cache
+        .as_deref()
+        .is_some_and(|c| c.thresh_strength == Some(strength));
     for block in first_block..=last_block {
+        if can_reuse_thresh
+            && let Some(c) = cache.as_deref()
+            && block >= c.thresh_first
+            && block < c.thresh_end
+            && block + 1 < cached_overlap_end
+        {
+            thresholds.push(c.thresholds[block - c.thresh_first]);
+            continue;
+        }
         let from = block.saturating_sub(1) * SUB_BLOCK - base;
         let to = (block + 2) * SUB_BLOCK - base;
-        percentile.clear();
-        percentile.extend_from_slice(&forward[from..to]);
-        let forward_limit = percentile_98(percentile) * threshold;
-        percentile.clear();
-        percentile.extend_from_slice(&backward[from..to]);
-        let backward_limit = percentile_98(percentile) * threshold;
+        let forward_limit = percentile_98_nonneg(&forward[from..to]) * threshold;
+        let backward_limit = percentile_98_nonneg(&backward[from..to]) * threshold;
         thresholds.push((forward_limit, backward_limit));
     }
     let outliers = |frame: usize| {
@@ -709,6 +1587,18 @@ fn declick(
             }
         }
         repaired += 1;
+    }
+    if let Some(c) = cache {
+        c.first_block = residual_first;
+        c.end_block = residual_end;
+        c.total = signal.total;
+        std::mem::swap(&mut c.coefficients, coefficients);
+        std::mem::swap(&mut c.forward, forward);
+        std::mem::swap(&mut c.backward, backward);
+        c.thresh_first = first_block;
+        c.thresh_end = last_block + 1;
+        c.thresh_strength = Some(strength);
+        std::mem::swap(&mut c.thresholds, thresholds);
     }
     repaired
 }
@@ -1049,6 +1939,150 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn percentile_98_nonneg_matches_select_nth_bit_for_bit() {
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        for len in [0, 1, 2, 17, 63, 64, 512, 1024, 1536, 4096] {
+            let cases: [Vec<f64>; 4] = [
+                vec![0.0; len],
+                vec![0.125; len],
+                (0..len).map(|i| (i % 7) as f64 * 0.25).collect(),
+                (0..len).map(|_| random.noise().abs()).collect(),
+            ];
+            for values in cases {
+                let actual = percentile_98_nonneg(&values);
+                let expected = if values.is_empty() {
+                    0.0
+                } else {
+                    let mut copy = values.clone();
+                    let rank = (copy.len() * 98 / 100).min(copy.len() - 1);
+                    *copy.select_nth_unstable_by(rank, f64::total_cmp).1
+                };
+                assert_eq!(actual.to_bits(), expected.to_bits(), "len {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn biquad_cascades_match_naive_section_order_bit_for_bit() {
+        let all_sections = eq_only().sections();
+        let mut random = Random(0x1234_abcd);
+        let base_l: Vec<f64> = (0..4_500).map(|_| random.noise()).collect();
+        let base_r: Vec<f64> = (0..4_500).map(|_| random.noise()).collect();
+        let naive = |sections: &[Biquad], src: &[f64]| {
+            let mut out = src.to_vec();
+            let mut states = [[0.0f64; 4]; MAX_SECTIONS];
+            for sample in &mut out {
+                let mut x0 = *sample;
+                for (section, [x1, x2, y1, y2]) in sections.iter().zip(states.iter_mut()) {
+                    let y0 = section.b0 * x0 + section.b1 * *x1 + section.b2 * *x2
+                        - section.a1 * *y1
+                        - section.a2 * *y2;
+                    (*x2, *x1, *y2, *y1) = (*x1, x0, *y1, y0);
+                    x0 = y0;
+                }
+                *sample = x0;
+            }
+            out
+        };
+        for count in 0..=all_sections.len() {
+            let sections = &all_sections[..count];
+            let exp_l = naive(sections, &base_l);
+            let exp_r = naive(sections, &base_r);
+
+            let mut mono = base_l.clone();
+            Biquad::process_cascade(sections, &mut mono);
+            for (i, (a, b)) in mono.iter().zip(&exp_l).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "mono count={count} idx={i}");
+            }
+
+            let mut l = base_l.clone();
+            let mut r = base_r.clone();
+            Biquad::process_cascade_stereo(sections, &mut l, &mut r);
+            for (i, ((al, bl), (ar, br))) in
+                l.iter().zip(&exp_l).zip(r.iter().zip(&exp_r)).enumerate()
+            {
+                assert_eq!(al.to_bits(), bl.to_bits(), "stereo L count={count} idx={i}");
+                assert_eq!(ar.to_bits(), br.to_bits(), "stereo R count={count} idx={i}");
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_with_growing_sample_count_and_parallel_range_match_whole_render() {
+        struct GrowingView<'a> {
+            inner: &'a Samples,
+            available: usize,
+        }
+        impl AudioSampleSource for GrowingView<'_> {
+            fn channels(&self) -> u16 {
+                self.inner.channels
+            }
+            fn sample_count(&self) -> usize {
+                self.available
+            }
+            fn sample(&self, index: usize) -> Option<&f32> {
+                let channels = usize::from(self.inner.channels);
+                (index / channels < self.available)
+                    .then(|| self.inner.data.get(index))
+                    .flatten()
+            }
+            fn sample_slice(&self, range: Range<usize>) -> Option<&[f32]> {
+                let limit = self.available * usize::from(self.inner.channels);
+                (range.end <= limit).then(|| &self.inner.data[range])
+            }
+        }
+
+        let left = voice(4.5, 11);
+        let right = voice(4.5, 12);
+        let mut stereo = Vec::with_capacity(left.len() * 2);
+        for (&l, &r) in left.iter().zip(&right) {
+            stereo.push(l);
+            stereo.push(r);
+        }
+        let source = Samples {
+            data: stereo,
+            channels: 2,
+        };
+        let total = source.sample_count();
+        let settings = VoiceToneSettings {
+            declick: Some(DeclickStrength::Strong),
+            ..eq_only()
+        };
+        let expected = render_all(settings, &source);
+
+        let mut tone = VoiceTone::new(2, settings);
+        let mut streamed = Vec::with_capacity(expected.len());
+        let mut cursor = 0;
+        let step = 12_000;
+        while cursor < total {
+            let count = step.min(total - cursor);
+            let window = tone.source_range(cursor, count);
+            let view = GrowingView {
+                inner: &source,
+                available: window.end.min(total),
+            };
+            streamed.extend(tone.render(&view, cursor, count).samples);
+            cursor += count;
+        }
+        assert_same(&streamed, &expected, "growing streaming view");
+
+        let range = tone.source_range(12_345, 120_000);
+        let probe = Probe {
+            inner: &source,
+            window: range.clone(),
+            reads: Cell::new((usize::MAX, 0)),
+        };
+        let parallel_slice = VoiceTone::new(2, settings).render(&probe, 12_345, 120_000);
+        let (low, high) = probe.reads.get();
+        assert!(low >= range.start && high <= range.end);
+        assert_same(
+            &parallel_slice.samples,
+            &expected[12_345 * 2..(12_345 + 120_000) * 2],
+            "parallel render probe",
+        );
     }
 
     struct Samples {
