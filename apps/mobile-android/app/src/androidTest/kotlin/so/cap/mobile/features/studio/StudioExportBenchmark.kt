@@ -26,6 +26,9 @@ import so.cap.kit.CaptionSettings
 import so.cap.kit.CaptionStyle
 import so.cap.kit.CaptionTrack
 import so.cap.kit.EditRange
+import so.cap.kit.HiddenArea
+import so.cap.kit.HideBox
+import so.cap.kit.HideKey
 import so.cap.kit.SpokenWord
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
@@ -34,7 +37,7 @@ import so.cap.kit.ZoomSegment
 import so.cap.mobile.CapApplication
 
 /**
- * Exports a 60 s 1080 x 2400 recording four ways and logs time, memory and size under `CapExport`.
+ * Exports a 60 s 1080 x 2400 recording six ways and logs time, memory and size under `CapExport`.
  * Runs only when asked for: `am instrument -e capBenchmark after -e class
  * ...StudioExportBenchmark`. The files stay in the app's external files directory for a frame by
  * frame comparison.
@@ -102,6 +105,35 @@ class StudioExportBenchmark {
             "b-trims",
             plain.copy(
                 clips = listOf(EditRange(0.0, 12.35), EditRange(15.2, 31.7), EditRange(36.05, 59.9))
+            ),
+        )
+
+    @Test
+    fun eFewZooms() =
+        measure(
+            "e-zooms",
+            plain.copy(
+                zoomSegments =
+                    listOf(9.3 to 12.8, 25.1 to 28.4, 47.6 to 51.2).map { (start, end) ->
+                        ZoomSegment(start, end, amount = 1.8, x = 0.4, y = 0.35)
+                    }
+            ),
+        )
+
+    @Test
+    fun fHiddenArea() =
+        measure(
+            "f-hidden",
+            plain.copy(
+                hidden =
+                    listOf(
+                        HiddenArea(
+                            "area",
+                            20.4,
+                            26.9,
+                            listOf(HideKey(20.4, HideBox(0.1, 0.4, 0.8, 0.12))),
+                        )
+                    )
             ),
         )
 

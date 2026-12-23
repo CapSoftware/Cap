@@ -63,6 +63,12 @@ class CameraTimes(
 /** One picture of the edited video: when it is shown and which samples it is made from. */
 data class ExportFrame(val outputUs: Long, val source: Double, val screen: Int, val camera: Int?)
 
+/** A stretch of the edited video. */
+sealed interface ExportPart
+
+/** Pictures that differ from the recording, or that lead up to samples that can be copied. */
+data class DrawnPictures(val frames: List<ExportFrame>) : ExportPart
+
 /** Samples [first] until [end] of the recording, which can go into the edited video untouched. */
 data class CopiedSamples(
     val first: Int,
@@ -70,14 +76,11 @@ data class CopiedSamples(
     private val sourceUs: Long,
     private val outputUs: Double,
     private val speed: Double,
-) {
+) : ExportPart {
     /** A sample already on screen when the clip starts is shown from the start of the clip. */
     fun outputUs(sourceTimeUs: Long): Long =
         (outputUs + (sourceTimeUs - sourceUs).coerceAtLeast(0) / speed).roundToLong()
 }
-
-/** What a clip becomes when nothing is drawn on it: pictures up to a group, then its samples. */
-data class CopiedClip(val drawn: List<ExportFrame>, val copied: CopiedSamples?)
 
 /**
  * Decides which pictures an export draws and which samples it can copy. Times come from the
@@ -110,42 +113,71 @@ class ExportPlan(private val timeline: EditTimeline, private val screen: SampleT
         cues: List<Double> = emptyList(),
     ): List<ExportFrame> {
         val sortedCues = cues.map { kotlin.math.ceil(it * MICROS) }.sorted()
-        return placed.flatMap { clip ->
-            val shown = recorded(clip)
-            shown.flatMapIndexed { index, (output, sample) ->
-                val next = shown.getOrNull(index + 1)?.first ?: clip.outputEndUs
-                between(output, next, clip, camera, zooms, sortedCues).map { time ->
-                    val source = clip.source(time)
-                    ExportFrame(
-                        time.roundToLong(),
-                        source,
-                        sample,
-                        camera?.showing(source, clip.clip.end),
-                    )
-                }
+        return placed.flatMap { frames(it, camera, zooms, sortedCues) }
+    }
+
+    private fun frames(
+        clip: Placed,
+        camera: CameraTimes?,
+        zooms: List<ZoomSegment>,
+        cues: List<Double>,
+    ): List<ExportFrame> {
+        val shown = recorded(clip)
+        return shown.flatMapIndexed { index, (output, sample) ->
+            val next = shown.getOrNull(index + 1)?.first ?: clip.outputEndUs
+            between(output, next, clip, camera, zooms, cues).map { time ->
+                val source = clip.source(time)
+                ExportFrame(
+                    time.roundToLong(),
+                    source,
+                    sample,
+                    camera?.showing(source, clip.clip.end),
+                )
             }
         }
     }
 
     /**
-     * For an edit that draws nothing: each clip as copied samples, with as few pictures as can be.
+     * For an edit that leaves most pictures as they were recorded: the samples to copy, and the
+     * pictures to draw between them. Copying starts at a group and goes on until a picture
+     * [changes]. Samples too close together to be drawn are asked about too, so none is copied that
+     * has to change.
      */
-    fun copies(): List<CopiedClip> = placed.map { clip ->
-        val first = screen.showing(clip.startUs + SNAP_US)
-        val end = endSample(clip, first)
-        val group = screen.nextGroup(first)?.takeIf { it < end }
-        CopiedClip(
-            drawn =
-                recorded(clip)
-                    .filter { (_, sample) -> sample < (group ?: end) }
-                    .map { (output, sample) ->
-                        ExportFrame(output.roundToLong(), clip.source(output), sample, null)
-                    },
-            copied =
-                group?.let {
-                    CopiedSamples(it, end, clip.startUs, clip.outputUs, clip.clip.speed)
-                },
-        )
+    fun parts(
+        zooms: List<ZoomSegment> = emptyList(),
+        changes: (ExportFrame) -> Boolean = { false },
+    ): List<ExportPart> {
+        val parts = mutableListOf<ExportPart>()
+        for (clip in placed) {
+            val first = screen.showing(clip.startUs + SNAP_US)
+            val end = endSample(clip, first)
+            val frames = frames(clip, null, zooms, emptyList()).groupBy { it.screen }
+            val changed =
+                BooleanArray(end - first) { index ->
+                    val sample = first + index
+                    val at = maxOf(clip.outputUs, clip.output(screen.times[sample]))
+                    changes(ExportFrame(at.roundToLong(), clip.source(at), sample, null)) ||
+                        frames[sample].orEmpty().any(changes)
+                }
+            fun canStart(sample: Int) = screen.startsGroup(sample) && !changed[sample - first]
+            var sample = first
+            while (sample < end) {
+                val from = sample
+                if (canStart(from)) {
+                    while (sample < end && !changed[sample - first]) sample++
+                    parts +=
+                        CopiedSamples(from, sample, clip.startUs, clip.outputUs, clip.clip.speed)
+                } else {
+                    while (sample < end && !canStart(sample)) sample++
+                    val drawn = (from until sample).flatMap { frames[it].orEmpty() }
+                    val before = parts.lastOrNull()
+                    if (before is DrawnPictures)
+                        parts[parts.lastIndex] = DrawnPictures(before.frames + drawn)
+                    else if (drawn.isNotEmpty()) parts += DrawnPictures(drawn)
+                }
+            }
+        }
+        return parts
     }
 
     /** Whether copied samples would play at a rate every phone and site can show. */
@@ -235,11 +267,8 @@ class ExportPlan(private val timeline: EditTimeline, private val screen: SampleT
     }
 }
 
-/**
- * Whether the edited picture is the recorded picture, apart from captions: no background, frame,
- * zoom or camera shows.
- */
-val StudioProject.leavesPictureAlone: Boolean
+/** Whether the recorded picture is the whole edited one: no background, frame or camera shows. */
+val StudioProject.fillsWithRecording: Boolean
     get() =
         aspectRatio == AspectRatio.AUTO &&
             background.padding <= 0 &&
@@ -247,6 +276,8 @@ val StudioProject.leavesPictureAlone: Boolean
             !background.device.frame &&
             !background.device.line &&
             !(background.device.cleanStatusBar && recording.insets.isNotEmpty()) &&
-            zoomSegments.isEmpty() &&
-            hidden.isEmpty() &&
             !showsCamera
+
+/** Whether every edited picture is a recorded one, apart from captions. */
+val StudioProject.leavesPictureAlone: Boolean
+    get() = fillsWithRecording && zoomSegments.isEmpty() && hidden.isEmpty()
