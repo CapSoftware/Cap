@@ -107,7 +107,6 @@ android {
         }
         listOf("benchmarkRelease", "nonMinifiedRelease").forEach { name ->
             getByName(name) {
-                manifest.srcFile("src/benchmark/AndroidManifest.xml")
                 kotlin.directories += listOf("src/benchmark/kotlin", "src/localServer/kotlin")
                 res.directories += "src/localServer/res"
             }
@@ -235,6 +234,14 @@ abstract class ShrinkReleaseUnitTest : DefaultTask() {
 }
 
 androidComponents {
+    // The baseline profile plugin points these source sets at the release manifest, so theirs has
+    // to
+    // be added to the variant instead.
+    listOf("benchmarkRelease", "nonMinifiedRelease").forEach { name ->
+        onVariants(selector().withBuildType(name)) { variant ->
+            variant.sources.manifests.addStaticManifestFile("src/benchmark/AndroidManifest.xml")
+        }
+    }
     beforeVariants(selector().withBuildType("release")) { variant ->
         variant.hostTests.getValue(HostTestBuilder.UNIT_TEST_TYPE).enable = true
     }
