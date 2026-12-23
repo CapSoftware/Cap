@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::io::ReaderStream;
 
-use crate::{OutputFormat, caps::AgentClient, credentials, export, resolve_format, write_json};
+use crate::{
+    OutputFormat, caps::AgentClient, credentials, export, instant_integrity, resolve_format,
+    write_json,
+};
 
 #[derive(Args)]
 pub struct UploadArgs {
@@ -32,35 +35,25 @@ enum UploadEvent<'a> {
     Uploaded { id: &'a str, link: &'a str },
 }
 
-struct VideoMeta {
-    duration_in_secs: f64,
-    width: u32,
-    height: u32,
-    fps: f64,
+pub(crate) struct VideoMeta {
+    pub(crate) duration_in_secs: f64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) fps: f64,
 }
 
-fn prefer_agent_upload_sources(
-    agent: credentials::AgentCredentialSource,
-    legacy: Option<credentials::CredentialSource>,
-) -> bool {
-    match agent {
-        credentials::AgentCredentialSource::Env => true,
-        credentials::AgentCredentialSource::Keyring | credentials::AgentCredentialSource::File => {
-            legacy != Some(credentials::CredentialSource::Env)
-        }
+fn uses_agent_upload(source: credentials::AgentCredentialSource) -> bool {
+    match source {
+        credentials::AgentCredentialSource::Env
+        | credentials::AgentCredentialSource::Keyring
+        | credentials::AgentCredentialSource::File => true,
         credentials::AgentCredentialSource::LegacyEnv
         | credentials::AgentCredentialSource::Desktop => false,
     }
 }
 
-fn prefer_agent_upload() -> bool {
-    let Ok(agent) = credentials::resolve_agent() else {
-        return false;
-    };
-    prefer_agent_upload_sources(
-        agent.source,
-        credentials::resolve().ok().map(|legacy| legacy.source),
-    )
+fn prefer_agent_upload() -> Result<bool, String> {
+    credentials::resolve_agent().map(|agent| uses_agent_upload(agent.source))
 }
 
 #[derive(Deserialize)]
@@ -116,7 +109,7 @@ impl UploadArgs {
     async fn run_inner(self, format: OutputFormat) -> Result<(), String> {
         let file_path = self.resolve_upload_file().await?;
         let meta = probe_video_meta(&file_path)?;
-        let use_agent = prefer_agent_upload();
+        let use_agent = prefer_agent_upload()?;
         // The agent upload API always creates a new Cap, so honoring --video-id there would
         // silently upload to the wrong place. Fail loudly instead of scattering new videos.
         if use_agent && self.video_id.is_some() {
@@ -140,6 +133,7 @@ impl UploadArgs {
                     let server = creds.server.clone();
                     let http = Client::new();
                     let auth = format!("Bearer {}", creds.api_key);
+                    instant_integrity::require_uploadable_file(&file_path)?;
                     let video_id = create_video(
                         &http,
                         &server,
@@ -172,6 +166,7 @@ impl UploadArgs {
             }
         };
 
+        instant_integrity::require_uploadable_file(&file_path)?;
         let is_project = self.file.is_dir()
             || self
                 .file
@@ -181,6 +176,7 @@ impl UploadArgs {
             crate::automation::run_upload_completed(&self.file, &link, &video_id).await;
         }
 
+        instant_integrity::require_uploadable_file(&file_path)?;
         match format {
             OutputFormat::Json => write_json(&UploadEvent::Uploaded {
                 id: &video_id,
@@ -202,12 +198,18 @@ impl UploadArgs {
         if is_project {
             let meta = RecordingMeta::load_for_project(input)
                 .map_err(|e| format!("Failed to load project at {}: {e}", input.display()))?;
+            if meta.studio_meta().is_none() {
+                instant_integrity::require_publishable_project(input)?;
+            }
             let output = meta.output_path();
             if output.exists() {
+                instant_integrity::require_uploadable_file(&output)?;
                 return Ok(output);
             }
             if self.export {
-                return export::export_project_default(input.clone()).await;
+                let exported = export::export_project_default(input.clone()).await?;
+                instant_integrity::require_uploadable_file(&exported)?;
+                return Ok(exported);
             }
             Err(format!(
                 "Project has no exported video at {}; run `cap export {}` first, or pass --export to export it automatically",
@@ -226,6 +228,7 @@ impl UploadArgs {
                     input.display()
                 ));
             }
+            instant_integrity::require_uploadable_file(input)?;
             Ok(input.clone())
         } else {
             Err(format!("File not found: {}", input.display()))
@@ -248,7 +251,7 @@ pub async fn upload_video_path(
     }
 
     let meta = probe_video_meta(file_path)?;
-    if prefer_agent_upload() {
+    if prefer_agent_upload()? {
         return upload_file_with_agent(file_path, name.as_deref(), &meta, organization_id)
             .await
             .map(|(_, link)| link);
@@ -258,6 +261,7 @@ pub async fn upload_video_path(
             let server = creds.server.clone();
             let http = Client::new();
             let auth = format!("Bearer {}", creds.api_key);
+            instant_integrity::require_uploadable_file(file_path)?;
             let video_id =
                 create_video(&http, &server, &auth, &name, None, &meta, organization_id).await?;
             let put_url = presign_put(&http, &server, &auth, &video_id, &meta).await?;
@@ -310,6 +314,7 @@ async fn upload_file_with_agent(
         .and_then(|value| value.to_str())
         .unwrap_or("upload.mp4");
     let client = AgentClient::from_credentials().map_err(|error| error.to_string())?;
+    instant_integrity::require_uploadable_file(file_path)?;
     let response = client
         .mutate_json(
             Method::POST,
@@ -321,6 +326,7 @@ async fn upload_file_with_agent(
     let upload: AgentUploadResponse = serde_json::from_value(response)
         .map_err(|error| format!("Unexpected agent upload response: {error}"))?;
     upload_agent_target(&Client::new(), &upload.upload, file_path, content_length).await?;
+    instant_integrity::require_uploadable_file(file_path)?;
     client
         .mutate_json(
             Method::POST,
@@ -332,6 +338,7 @@ async fn upload_file_with_agent(
         )
         .await
         .map_err(|error| error.to_string())?;
+    instant_integrity::require_uploadable_file(file_path)?;
     Ok((upload.id, upload.share_url))
 }
 
@@ -359,6 +366,7 @@ async fn upload_agent_target(
     for (name, value) in headers {
         request = request.header(name, value);
     }
+    instant_integrity::require_uploadable_file(path)?;
     let response = request
         .send()
         .await
@@ -370,7 +378,8 @@ async fn upload_agent_target(
     }
 }
 
-fn probe_video_meta(path: &Path) -> Result<VideoMeta, String> {
+pub(crate) fn probe_video_meta(path: &Path) -> Result<VideoMeta, String> {
+    instant_integrity::require_uploadable_file(path)?;
     ffmpeg::init().map_err(|e| format!("Failed to initialise FFmpeg: {e}"))?;
 
     let input = ffmpeg::format::input(path)
@@ -543,6 +552,7 @@ async fn upload_file(http: &Client, put_url: &str, path: &Path) -> Result<(), St
         .len();
     let body = reqwest::Body::wrap_stream(ReaderStream::new(file));
 
+    instant_integrity::require_uploadable_file(path)?;
     let response = http
         .put(put_url)
         .header(reqwest::header::CONTENT_LENGTH, total_size)
@@ -557,13 +567,80 @@ async fn upload_file(http: &Client, put_url: &str, path: &Path) -> Result<(), St
         return Err(format!("Storage upload failed ({status}): {body}"));
     }
 
-    Ok(())
+    instant_integrity::require_uploadable_file(path)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{VideoMeta, agent_upload_payload, create_video, prefer_agent_upload_sources};
-    use crate::credentials::{AgentCredentialSource, CredentialSource};
+    use super::{VideoMeta, agent_upload_payload, create_video, uses_agent_upload};
+    use crate::credentials::AgentCredentialSource;
+
+    #[tokio::test]
+    async fn marked_instant_upload_stops_before_export_or_probing() {
+        use cap_project::{InstantRecordingMeta, RecordingMeta, RecordingMetaInner};
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("saved.cap");
+        let content = project.join("content");
+        fs::create_dir_all(&content).unwrap();
+        let output = content.join("output.mp4");
+        fs::write(&output, b"existing").unwrap();
+        let mut meta = RecordingMeta {
+            platform: None,
+            project_path: project.clone(),
+            pretty_name: "Test".into(),
+            sharing: None,
+            inner: RecordingMetaInner::Instant(InstantRecordingMeta::Complete {
+                fps: 30,
+                sample_rate: None,
+            }),
+            upload: None,
+        };
+        meta.save_for_project().unwrap();
+        let args = |file, export| super::UploadArgs {
+            file,
+            export,
+            format: crate::OutputFormat::Json,
+            name: None,
+            video_id: None,
+        };
+        assert_eq!(
+            args(project.clone(), false)
+                .resolve_upload_file()
+                .await
+                .unwrap(),
+            output
+        );
+        assert!(crate::project::validate_project(&project).is_ok());
+        fs::write(content.join(".instant-video-incomplete"), []).unwrap();
+        assert!(crate::project::validate_project(&project).is_err());
+        for file in [&project, &output] {
+            for export in [true, false] {
+                let error = args(file.clone(), export)
+                    .resolve_upload_file()
+                    .await
+                    .unwrap_err();
+                assert!(error.contains("incomplete video"), "{error}");
+            }
+        }
+        let Err(error) = super::probe_video_meta(&output) else {
+            panic!("a marked recording reached the probe");
+        };
+        assert!(error.contains("incomplete video"), "{error}");
+        assert_eq!(fs::read(&output).unwrap(), b"existing");
+        fs::remove_file(&output).unwrap();
+        for recording in [true, false] {
+            meta.inner =
+                RecordingMetaInner::Instant(InstantRecordingMeta::InProgress { recording });
+            meta.save_for_project().unwrap();
+            let error = args(project.clone(), true)
+                .resolve_upload_file()
+                .await
+                .unwrap_err();
+            assert!(error.contains("incomplete video"), "{error}");
+            assert!(!output.exists());
+        }
+    }
 
     #[test]
     fn agent_upload_payload_only_includes_a_requested_title() {
@@ -666,34 +743,23 @@ mod tests {
     }
 
     #[test]
-    fn explicit_agent_environment_credential_has_highest_upload_priority() {
-        assert!(prefer_agent_upload_sources(
+    fn agent_credentials_use_the_agent_upload_api() {
+        for source in [
             AgentCredentialSource::Env,
-            Some(CredentialSource::Env),
-        ));
-    }
-
-    #[test]
-    fn explicit_legacy_environment_credential_precedes_stored_agent_credential() {
-        assert!(!prefer_agent_upload_sources(
             AgentCredentialSource::Keyring,
-            Some(CredentialSource::Env),
-        ));
-    }
-
-    #[test]
-    fn stored_agent_credential_precedes_desktop_credential() {
-        assert!(prefer_agent_upload_sources(
             AgentCredentialSource::File,
-            Some(CredentialSource::Desktop),
-        ));
+        ] {
+            assert!(uses_agent_upload(source));
+        }
     }
 
     #[test]
-    fn legacy_agent_resolution_uses_legacy_upload() {
-        assert!(!prefer_agent_upload_sources(
+    fn legacy_credentials_use_the_legacy_upload_api() {
+        for source in [
+            AgentCredentialSource::LegacyEnv,
             AgentCredentialSource::Desktop,
-            Some(CredentialSource::Desktop),
-        ));
+        ] {
+            assert!(!uses_agent_upload(source));
+        }
     }
 }

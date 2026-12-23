@@ -48,6 +48,7 @@ fn fixture(
                         end: start + word as f32 * 0.4 + 0.3,
                     })
                     .collect(),
+                recording_clip: None,
             }
         })
         .collect();
@@ -227,6 +228,7 @@ fn baseline_projection(
             .iter()
             .map(clamp_caption_segment_words)
             .map(|segment| MappedCaption {
+                clip_window: None,
                 id: segment.id,
                 start: f64::from(segment.start),
                 end: f64::from(segment.end),
@@ -236,7 +238,8 @@ fn baseline_projection(
             .collect();
     }
 
-    let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+    let mut mappings = build_source_to_edited_mappings(timeline, recording_durations);
+    end_mappings_at_media(&mut mappings, timeline, recording_durations);
     let mappings_ordered = mappings
         .iter()
         .all(|mapping| mapping.source_start.is_finite() && mapping.source_end.is_finite())
@@ -326,6 +329,7 @@ fn baseline_projection(
                     .last()
                     .map_or(f64::from(caption.end), |word| f64::from(word.end));
                 mapped_caption_segments.push(MappedCaption {
+                    clip_window: None,
                     id: caption.id.clone(),
                     start,
                     end,
@@ -342,6 +346,7 @@ fn baseline_projection(
                 };
                 let (start, end) = hold_adjusted(start, end);
                 mapped_caption_segments.push(MappedCaption {
+                    clip_window: None,
                     id: caption.id.clone(),
                     start,
                     end,
@@ -381,6 +386,7 @@ fn baseline_derivation(
         .map(|segment| {
             let overrides = overrides_by_source_id.get(source_caption_id(&segment.id));
             CaptionTrackSegment {
+                display_offsets: None,
                 id: segment.id,
                 start: segment.start,
                 end: segment.end,

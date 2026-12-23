@@ -37,9 +37,9 @@ use crate::{
     sign_in::{SignIn, SignInEvent, SignInOrigin, SignInOutcome},
     store::{
         self, AppTheme, DEFAULT_PROJECT_NAME_TEMPLATE, DEFAULT_SERVER_URL, GENERAL_SETTINGS,
-        GeneralSettings, MainWindowStartBehaviour, PostDeletionBehaviour, RECORDING_START_SAFETY,
-        SettingsEnum, StudioQuality, UpdateChannel, UpdateDownloadPolicy, WindowCaptureStyle,
-        WindowExclusion,
+        GeneralSettings, INSTANT_RESOLUTION_TIERS, MainWindowStartBehaviour, PostDeletionBehaviour,
+        RECORDING_START_SAFETY, SettingsEnum, StudioFrameRate, StudioQuality, StudioQualityChoice,
+        UpdateChannel, UpdateDownloadPolicy, WindowCaptureStyle, WindowExclusion,
     },
     theme::Theme,
     ui,
@@ -94,6 +94,8 @@ pub enum Page {
     Cli,
     Recordings,
     Screenshots,
+    Annotate,
+    Meetings,
     Automations,
     Transcription,
     Integrations,
@@ -111,6 +113,8 @@ impl Page {
         Page::Cli,
         Page::Recordings,
         Page::Screenshots,
+        Page::Annotate,
+        Page::Meetings,
         Page::Automations,
         Page::Transcription,
         Page::Integrations,
@@ -130,6 +134,8 @@ impl Page {
             Self::Cli => tr::settings::nav::cli(),
             Self::Recordings => tr::settings::nav::recordings(),
             Self::Screenshots => tr::settings::nav::screenshots(),
+            Self::Annotate => tr::settings::nav::annotate(),
+            Self::Meetings => tr::settings::meetings::nav(),
             Self::Automations => tr::settings::nav::automations(),
             Self::Transcription => tr::settings::nav::transcription(),
             Self::Integrations => tr::settings::nav::integrations(),
@@ -149,6 +155,8 @@ impl Page {
             Self::Cli => "cli",
             Self::Recordings => "recordings",
             Self::Screenshots => "screenshots",
+            Self::Annotate => "annotate",
+            Self::Meetings => "meetings",
             Self::Automations => "automations",
             Self::Transcription => "transcription",
             Self::Integrations => "integrations",
@@ -172,6 +180,8 @@ impl Page {
             Self::Quality => "icons/gauge.svg",
             Self::Recordings => "icons/square-play.svg",
             Self::Screenshots => "icons/image.svg",
+            Self::Annotate => "icons/pencil.svg",
+            Self::Meetings => "icons/users.svg",
             Self::Automations => "icons/zap.svg",
             Self::Transcription => "icons/captions.svg",
             Self::Integrations => "icons/unplug.svg",
@@ -194,10 +204,16 @@ impl Page {
 /// index and, where present, the condition/action index within it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKind {
+    AgentTools(Option<usize>),
     Countdown,
+    /// Settings › Screenshots: the self-timer interval and crosshair mode,
+    /// popups as the reference shows them.
+    ScreenshotTimer,
+    CrosshairMode,
     MainWindowStart,
     WindowCapture,
     PostDeletion,
+    CaptureHistoryKeep,
     MaxFps,
     Language,
     /// The excluded-windows card's Add button, whose menu is the live window
@@ -205,6 +221,8 @@ pub(crate) enum MenuKind {
     AddWindow,
     /// The S3 config page's Storage Provider select.
     S3Provider,
+    /// Screenshots › Wallpaper: Desktop, Image or Color.
+    CaptureWallpaper,
     AutomationTrigger(usize),
     AutomationMatchMode(usize),
     AutomationConditionType(usize, usize),
@@ -218,6 +236,10 @@ pub(crate) enum MenuKind {
     AutomationExportFps(usize, usize),
     AutomationExportCompression(usize, usize),
     AutomationPreset(usize, usize),
+    Meetings(crate::meetings_ui::settings::MeetingsMenu),
+    ScreenshotOutput(screenshot_output_page::OutputMenu),
+    ScreenshotCard(crate::screenshot_card::settings_ui::CardMenu),
+    TextRecognitionLanguage,
 }
 
 struct OpenMenu {
@@ -229,14 +251,101 @@ struct OpenMenu {
     state: ui::MenuState,
 }
 
-/// `MAX_FPS_OPTIONS` in general.tsx.
-const MAX_FPS_OPTIONS: &[(u32, fn() -> &'static str)] = &[
-    (24, tr::settings::general::recording::max_fps::fps_24),
-    (25, tr::settings::general::recording::max_fps::fps_25),
-    (30, tr::settings::general::recording::max_fps::fps_30),
-    (60, tr::settings::general::recording::max_fps::fps_60),
-    (120, tr::settings::general::recording::max_fps::fps_120),
+const FRAME_RATE_OPTIONS: &[(StudioFrameRate, Label)] = &[
+    (
+        StudioFrameRate::Fixed(24),
+        tr::settings::quality::studio::frame_rate::fps_24,
+    ),
+    (
+        StudioFrameRate::Fixed(25),
+        tr::settings::quality::studio::frame_rate::fps_25,
+    ),
+    (
+        StudioFrameRate::Fixed(30),
+        tr::settings::quality::studio::frame_rate::fps_30,
+    ),
+    (
+        StudioFrameRate::Fixed(60),
+        tr::settings::quality::studio::frame_rate::fps_60,
+    ),
+    (
+        StudioFrameRate::Fixed(120),
+        tr::settings::quality::studio::frame_rate::fps_120,
+    ),
+    (
+        StudioFrameRate::Fixed(144),
+        tr::settings::quality::studio::frame_rate::fps_144,
+    ),
+    (
+        StudioFrameRate::Fixed(165),
+        tr::settings::quality::studio::frame_rate::fps_165,
+    ),
+    (
+        StudioFrameRate::Fixed(240),
+        tr::settings::quality::studio::frame_rate::fps_240,
+    ),
+    (
+        StudioFrameRate::MatchDisplay,
+        tr::settings::quality::studio::frame_rate::match_display,
+    ),
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FrameRateCeiling {
+    max_fps: u32,
+    match_display: bool,
+}
+
+fn frame_rate_ceiling_for(studio_max_fps: u32, x11_session: bool) -> FrameRateCeiling {
+    if x11_session {
+        FrameRateCeiling {
+            max_fps: 60,
+            match_display: false,
+        }
+    } else {
+        FrameRateCeiling {
+            max_fps: studio_max_fps,
+            match_display: true,
+        }
+    }
+}
+
+fn frame_rate_ceiling() -> FrameRateCeiling {
+    #[cfg(target_os = "linux")]
+    {
+        frame_rate_ceiling_for(
+            cap_recording::MAX_STUDIO_FPS,
+            !crate::app_windows::uses_wayland(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        frame_rate_ceiling_for(cap_recording::MAX_STUDIO_FPS, false)
+    }
+}
+
+fn frame_rate_options(
+    ceiling: FrameRateCeiling,
+) -> impl Iterator<Item = &'static (StudioFrameRate, Label)> {
+    FRAME_RATE_OPTIONS
+        .iter()
+        .filter(move |(rate, _)| match rate {
+            StudioFrameRate::Fixed(fps) => *fps <= ceiling.max_fps,
+            StudioFrameRate::MatchDisplay => ceiling.match_display,
+        })
+}
+
+fn shown_frame_rate(current: StudioFrameRate, ceiling: FrameRateCeiling) -> StudioFrameRate {
+    match current {
+        StudioFrameRate::MatchDisplay if !ceiling.match_display => {
+            StudioFrameRate::Fixed(ceiling.max_fps)
+        }
+        StudioFrameRate::Fixed(fps) if fps > ceiling.max_fps => {
+            StudioFrameRate::Fixed(ceiling.max_fps)
+        }
+        _ => current,
+    }
+}
 
 /// The Countdown select's options.
 const COUNTDOWN_OPTIONS: &[(u32, fn() -> &'static str)] = &[
@@ -266,15 +375,95 @@ const STUDIO_QUALITY_TIERS: &[(StudioQuality, Label, Label)] = &[
     ),
 ];
 
-const INSTANT_RESOLUTION_TIERS: &[(u32, &str, Label)] = &[
-    (1280, "720p", tr::settings::quality::instant::res_720p),
-    (1920, "1080p", tr::settings::quality::instant::res_1080p),
-    (2560, "1440p", tr::settings::quality::instant::res_1440p),
-    (3840, "4K", tr::settings::quality::instant::res_4k),
+pub(crate) fn instant_resolution_label(width: u32) -> Option<&'static str> {
+    INSTANT_RESOLUTION_TIERS
+        .iter()
+        .find(|(value, _, _)| *value == width)
+        .map(|(_, label, _)| *label)
+}
+
+// Linux has no way to keep another app's window out of a capture: the
+// ScreenCast portal hands Cap the composited output, and X11 capture reads
+// the root window. The recorder only takes the list on macOS, so on Linux
+// the section would be a control that does nothing.
+const SHOWS_EXCLUDED_WINDOWS: bool = cfg!(not(target_os = "linux"));
+
+/// The General page's Excluded windows section, rendered only where a
+/// recording can honour it.
+fn excluded_windows_section<T>(render: impl FnOnce() -> T) -> Option<T> {
+    SHOWS_EXCLUDED_WINDOWS.then(render)
+}
+
+const RESOLUTION_NAMES: &[(u32, &str)] = &[
+    (1280, "720p"),
+    (1920, "1080p"),
+    (2560, "1440p"),
+    (3840, "4K"),
+    (4096, "4K"),
+    (5120, "5K"),
+    (6016, "6K"),
+    (6144, "6K"),
+    (7680, "8K"),
 ];
 
-/// `FREE_INSTANT_MODE_MAX_RESOLUTION`.
-const FREE_INSTANT_MODE_MAX_RESOLUTION: u32 = 1280;
+fn resolution_name(width: u32, height: u32) -> Option<&'static str> {
+    let (long, short) = (width.max(height), width.min(height));
+    let sixteen_by_nine = (u64::from(long) * 9).abs_diff(u64::from(short) * 16) <= 16;
+    if !sixteen_by_nine && (long, short) != (4096, 2160) {
+        return None;
+    }
+    RESOLUTION_NAMES
+        .iter()
+        .find(|(named, _)| *named == long)
+        .map(|(_, name)| *name)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StudioResolution {
+    width: u32,
+    height: u32,
+    several_displays: bool,
+}
+
+fn studio_resolution(display_sizes: &[Option<(u32, u32)>]) -> Option<StudioResolution> {
+    display_sizes
+        .iter()
+        .flatten()
+        .filter(|(width, height)| *width > 0 && *height > 0)
+        .map(|&(width, height)| {
+            cap_recording::studio_recording::studio_display_recording_size(width, height)
+        })
+        .max_by_key(|&(width, height)| u64::from(width) * u64::from(height))
+        .map(|(width, height)| StudioResolution {
+            width,
+            height,
+            several_displays: display_sizes.len() > 1,
+        })
+}
+
+fn read_studio_resolution() -> Option<StudioResolution> {
+    let sizes: Vec<_> = scap_targets::Display::list()
+        .iter()
+        .map(|display| {
+            display
+                .physical_size()
+                .map(|size| (size.width() as u32, size.height() as u32))
+        })
+        .collect();
+    studio_resolution(&sizes)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn apply_studio_resolution(
+    current: &mut Option<StudioResolution>,
+    read: Option<StudioResolution>,
+) -> bool {
+    if *current == read {
+        return false;
+    }
+    *current = read;
+    true
+}
 
 #[derive(Clone, Copy)]
 enum InstantQualityNotice {
@@ -635,16 +824,23 @@ fn account_name(signed_in: bool, profile: Option<&UserProfile>) -> String {
     if !signed_in {
         return tr::settings::sidebar::click_to_sign_in().to_string();
     }
-    profile
-        .and_then(|profile| {
-            [&profile.name, &profile.email]
-                .into_iter()
-                .filter_map(Option::as_deref)
-                .map(str::trim)
-                .find(|value| !value.is_empty())
-        })
-        .unwrap_or(tr::settings::sidebar::signed_in())
-        .to_string()
+    let Some(profile) = profile else {
+        return tr::settings::sidebar::signed_in().to_string();
+    };
+    let present = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(name) = present(&profile.name) {
+        return crate::streaming_mode::person(&name).into_owned();
+    }
+    if let Some(email) = present(&profile.email) {
+        return crate::streaming_mode::email(&email).into_owned();
+    }
+    tr::settings::sidebar::signed_in().to_string()
 }
 
 async fn fetch_user_profile() -> Result<UserProfile, crate::auth::AuthApiError> {
@@ -716,18 +912,33 @@ pub struct SettingsWindow {
     pub(crate) page: Page,
     pub(crate) settings: GeneralSettings,
     menu: Option<OpenMenu>,
-    page_scroll: ScrollHandle,
+    pub(crate) page_scroll: ScrollHandle,
     instant_quality_anchor: ScrollAnchor,
     studio_quality_anchor: ScrollAnchor,
     quality_scroll_request: Option<Mode>,
+    /// Shortcuts' Screenshots group, which Set up in the main window opens at.
+    pub(crate) screenshot_shortcuts_anchor: ScrollAnchor,
+    pub(crate) screenshot_shortcuts_scroll_request: bool,
+    /// General's Recording section, which the recording settings popover's
+    /// More settings opens at.
+    recording_anchor: ScrollAnchor,
+    recording_scroll_request: bool,
+    screenshots_anchor: ScrollAnchor,
+    screenshots_scroll_request: bool,
     has_cap_pro: bool,
+    pub(crate) open_at_login: bool,
     pub(crate) plan_refresh_pending: bool,
     pub(crate) plan_refresh_failed: bool,
+    pub(crate) tool_key_listening: Option<crate::screenshot_tools::KeySlot>,
     instant_quality_notice: Option<InstantQualityNotice>,
     studio_quality_save_failed: bool,
+    studio_resolution: Option<StudioResolution>,
+    #[cfg(target_os = "linux")]
+    studio_resolution_task: Option<gpui::Task<()>>,
     /// Everything the pages in `settings_pages.rs` own -- their fetch state,
     /// drafts and text-input entities.
     pub(crate) pages: crate::settings_pages::PagesState,
+    output: screenshot_output_page::OutputPageState,
     /// Drafts for the two text fields. Both are Save/Update-committed in the
     /// shipping page too, so the store only sees them on the button.
     project_name: String,
@@ -741,6 +952,7 @@ pub struct SettingsWindow {
     /// The Recordings page.
     recordings: Recordings,
     screenshots: Screenshots,
+    pub(crate) capture_output: crate::settings_capture_output::CaptureOutputState,
     /// `Collapsible` under the project-name input, with the content's measured
     /// height so the reveal animates a real layout property.
     placeholders: ui::CollapsibleState,
@@ -748,10 +960,14 @@ pub struct SettingsWindow {
     /// cancels, so a re-toggle mid-flight replaces the ticker rather than
     /// racing it -- the main window's resize rule.
     placeholders_task: Option<gpui::Task<()>>,
+    warnings_reset: Option<gpui::Task<()>>,
     /// The zoom slider's track rect, captured during prepaint -- the row is
     /// inside a resizable pane, so it cannot be computed.
     slider_track: Rc<Cell<Option<Bounds<Pixels>>>>,
     slider_dragging: bool,
+    bitrate_slider_track: Rc<Cell<Option<Bounds<Pixels>>>>,
+    bitrate_slider_dragging: bool,
+    pub(crate) screenshot_card: crate::screenshot_card::settings_ui::PageState,
     /// `commands.listCaptureWindows()`, for the excluded-windows menu.
     windows: Vec<WindowOption>,
     /// Key handling for Cmd-W lives on the root, which needs a focus handle of
@@ -771,7 +987,7 @@ impl SettingsWindow {
         Self::new_with_theme(page, theme, window, cx)
     }
 
-    fn new_with_theme(
+    pub(crate) fn new_with_theme(
         page: Page,
         theme: Theme,
         window: &mut Window,
@@ -790,6 +1006,18 @@ impl SettingsWindow {
             cx.defer(crate::app_windows::settings_closed);
             true
         });
+        // Open at login can change in System Settings or Task Manager while
+        // this window is open.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && crate::login_item::supported() {
+                let on = crate::login_item::enabled();
+                if on != this.open_at_login {
+                    this.open_at_login = on;
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
 
         // Both fields are built up front so their focus handles outlive a page
         // change, and because `TextInputState`'s blur listener needs a window.
@@ -861,7 +1089,16 @@ impl SettingsWindow {
         ];
 
         let pages = crate::settings_pages::PagesState::new(window, cx);
+        let output = screenshot_output_page::OutputPageState::new(window, cx);
         let page_scroll = ScrollHandle::new();
+        let capture_output = crate::settings_capture_output::CaptureOutputState::load(&page_scroll);
+        #[cfg(debug_assertions)]
+        if let Some(y) = std::env::var("CAP_GPUI_SETTINGS_SCROLL_Y")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            schedule_settings_scroll_y(page, &page_scroll, y, window);
+        }
         let keyboard_nav = ui::keyboard_nav::install(window, cx, |this: &Self, _| {
             this.menu.is_some() || this.shortcut_listening()
         });
@@ -879,22 +1116,42 @@ impl SettingsWindow {
             menu: None,
             instant_quality_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
             studio_quality_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
+            screenshot_shortcuts_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
+            screenshot_shortcuts_scroll_request: false,
+            recording_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
+            recording_scroll_request: false,
+            screenshots_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
+            screenshots_scroll_request: false,
             page_scroll,
             quality_scroll_request: None,
             has_cap_pro: store::auth_snapshot().is_upgraded(),
+            open_at_login: crate::login_item::supported() && crate::login_item::enabled(),
             plan_refresh_pending: false,
             plan_refresh_failed: false,
+            tool_key_listening: None,
             instant_quality_notice: None,
             studio_quality_save_failed: false,
+            #[cfg(not(target_os = "linux"))]
+            studio_resolution: read_studio_resolution(),
+            #[cfg(target_os = "linux")]
+            studio_resolution: None,
+            #[cfg(target_os = "linux")]
+            studio_resolution_task: None,
             project_name_input,
             server_url_input,
             _field_events: field_events,
             recordings: Recordings::new(recordings_search),
             screenshots: Screenshots::new(screenshots_search),
+            output,
+            capture_output,
             placeholders: ui::CollapsibleState::new(false),
             placeholders_task: None,
+            warnings_reset: None,
             slider_track: Rc::new(Cell::new(None)),
             slider_dragging: false,
+            bitrate_slider_track: Rc::new(Cell::new(None)),
+            bitrate_slider_dragging: false,
+            screenshot_card: Default::default(),
             windows: Vec::new(),
             focus: cx.focus_handle(),
             _sign_in_subscriptions: sign_in_subscriptions,
@@ -937,12 +1194,26 @@ impl SettingsWindow {
             self.page_scroll = ScrollHandle::new();
             self.instant_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.studio_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.screenshot_shortcuts_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.recording_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.screenshots_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.capture_output.anchor_to(&self.page_scroll);
         }
         self.quality_scroll_request = None;
+        self.screenshot_shortcuts_scroll_request = false;
+        self.recording_scroll_request = false;
+        self.screenshots_scroll_request = false;
+        self.capture_output.clear_wallpaper_scroll();
+        self.screenshot_card.clear_scroll_request();
         self.instant_quality_notice = None;
         self.studio_quality_save_failed = false;
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.studio_resolution = read_studio_resolution();
+        }
         self.has_cap_pro = store::auth_snapshot().is_upgraded();
         self.shortcuts_cancel(cx);
+        self.tool_key_listening = None;
         self.page = page;
         self.menu = None;
         // The store may have changed under us while the window was in the
@@ -950,6 +1221,23 @@ impl SettingsWindow {
         // window position).
         self.settings = GeneralSettings::load();
         self.page_shown(window, cx);
+        cx.notify();
+    }
+
+    /// General, scrolled to its Recording section.
+    pub fn show_recording_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::General {
+            self.set_page(Page::General, window, cx);
+        }
+        self.recording_scroll_request = true;
+        cx.notify();
+    }
+
+    pub fn show_screenshot_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::General {
+            self.set_page(Page::General, window, cx);
+        }
+        self.screenshots_scroll_request = true;
         cx.notify();
     }
 
@@ -983,6 +1271,10 @@ impl SettingsWindow {
     /// scheduling a frame.
     pub fn page_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pages_shown(window, cx);
+        #[cfg(target_os = "linux")]
+        if self.page == Page::Quality {
+            self.refresh_studio_resolution(cx);
+        }
         if matches!(self.page, Page::Quality | Page::License) {
             self.refresh_plan(window, cx);
         }
@@ -1004,6 +1296,22 @@ impl SettingsWindow {
         self.recordings.tick = None;
         self.screenshots.scan = None;
         self.screenshots.decode = None;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn refresh_studio_resolution(&mut self, cx: &mut Context<Self>) {
+        self.studio_resolution_task = Some(cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async { read_studio_resolution() })
+                .await;
+            this.update(cx, |this, cx| {
+                if apply_studio_resolution(&mut this.studio_resolution, read) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// The `recordings` query: scan the library on the background executor,
@@ -1201,6 +1509,14 @@ impl SettingsWindow {
             if !confirmed {
                 return;
             }
+            let Ok(editor_closing) =
+                cx.update(|_, cx| crate::app_windows::delete_closing_open_editor(&path, cx))
+            else {
+                return;
+            };
+            if editor_closing {
+                return;
+            }
 
             let Ok(task) = cx.update(|_, cx| {
                 gpui_tokio::Tokio::spawn(cx, crate::upload::queue::delete_recording(path.clone()))
@@ -1210,6 +1526,7 @@ impl SettingsWindow {
             let deleted = task.await.unwrap_or_else(|error| Err(error.to_string()));
             if let Err(error) = deleted {
                 tracing::error!(path = %path.display(), "deleting the recording failed: {error}");
+                crate::platform::alert_dialog(tr::dialog::delete_recording::failed_title(), &error);
                 return;
             }
             tracing::info!(path = %path.display(), "deleted a recording");
@@ -1297,24 +1614,21 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut cached: std::collections::HashMap<PathBuf, Arc<RenderImage>> = self
+        let previous = self
             .screenshots
             .items
             .take()
             .into_iter()
             .flatten()
-            .filter_map(|row| row.thumbnail.map(|image| (row.item.path, image)))
+            .filter_map(|row| row.thumbnail.map(|image| (row.item, image)))
             .collect();
-
-        let rows: Vec<ScreenshotRow> = items
+        let (rows, unused) = reuse_screenshot_images(previous, items);
+        let rows: Vec<ScreenshotRow> = rows
             .into_iter()
-            .map(|item| {
-                let thumbnail = cached.remove(&item.path);
-                ScreenshotRow { item, thumbnail }
-            })
+            .map(|(item, thumbnail)| ScreenshotRow { item, thumbnail })
             .collect();
 
-        for (_, image) in cached {
+        for image in unused {
             let _ = window.drop_image(image);
         }
 
@@ -1324,7 +1638,8 @@ impl SettingsWindow {
     }
 
     fn delete_screenshot(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
+        let key = crate::app_windows::screenshot_editor_key(&path);
+        cx.spawn_in(window, async move |_this, cx| {
             let confirmed = crate::platform::confirm_dialog(
                 "Cap",
                 tr::main::delete_screenshot_confirm(),
@@ -1347,30 +1662,45 @@ impl SettingsWindow {
                 tracing::error!(path = %path.display(), "deleting the screenshot failed: {error}");
                 return;
             }
-            this.update_in(cx, |this, window, cx| this.refresh_screenshots(window, cx))
-                .ok();
+            crate::app_windows::finish_library_screenshot_delete(key, cx);
         })
         .detach();
     }
 
     fn save_screenshot(
         &mut self,
-        src: PathBuf,
+        bundle: PathBuf,
         name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let extension = crate::screenshot_output::OutputSettings::load()
+            .file_format
+            .extension();
         cx.spawn_in(window, async move |this, cx| {
-            let dest =
-                crate::platform::save_file_panel_async(&format!("{name}.png"), &["png"], cx).await;
+            let dest = crate::platform::save_file_panel_async(
+                &format!("{name}.{extension}"),
+                &[extension],
+                cx,
+            )
+            .await;
             if this.update_in(cx, |_, _, _| ()).is_err() {
                 return;
             }
             let Some(dest) = dest else {
                 return;
             };
-            if let Err(error) = library::copy_file_to_path(&src, &dest) {
+            let Ok(saved) = this.update_in(cx, |_, _, cx| {
+                crate::screenshot_output::save_bundle_to(bundle, dest, cx)
+            }) else {
+                return;
+            };
+            if let Err(error) = saved.await {
                 tracing::error!("saving screenshot failed: {error}");
+                crate::platform::alert_dialog(
+                    tr::recordings_overlay::progress::save_failed(),
+                    &error,
+                );
             }
         })
         .detach();
@@ -1554,10 +1884,15 @@ impl SettingsWindow {
                     .map(|(value, label)| ui::MenuItem::new(label(), *value == current))
                     .collect()
             }
-            MenuKind::MaxFps => MAX_FPS_OPTIONS
-                .iter()
-                .map(|(value, label)| ui::MenuItem::new(label(), *value == self.settings.max_fps))
-                .collect(),
+            MenuKind::ScreenshotTimer => capture_section::timer_menu_items(),
+            MenuKind::CrosshairMode => capture_section::crosshair_menu_items(),
+            MenuKind::MaxFps => {
+                let current =
+                    shown_frame_rate(self.settings.studio_frame_rate(), frame_rate_ceiling());
+                frame_rate_options(frame_rate_ceiling())
+                    .map(|(rate, label)| ui::MenuItem::new(label(), *rate == current))
+                    .collect()
+            }
             MenuKind::Language => {
                 let current = self.language_preference();
                 i18n::Preference::options()
@@ -1569,11 +1904,23 @@ impl SettingsWindow {
             }
             MenuKind::WindowCapture => enum_items(self.settings.window_capture_style),
             MenuKind::PostDeletion => enum_items(self.settings.post_deletion_behaviour),
+            MenuKind::CaptureHistoryKeep => {
+                let current = crate::capture_history::keep();
+                crate::capture_history::Keep::ALL
+                    .iter()
+                    .map(|keep| ui::MenuItem::new(keep.label(), *keep == current))
+                    .collect()
+            }
             MenuKind::AddWindow => self
                 .available_windows()
                 .into_iter()
                 .map(|window| ui::MenuItem::new(window_option_label(&window), false))
                 .collect(),
+            MenuKind::Meetings(menu) => self.meetings_menu_items(menu),
+            MenuKind::ScreenshotOutput(menu) => self.output_menu_items(menu),
+            MenuKind::ScreenshotCard(menu) => self.screenshot_card_menu_items(menu),
+            MenuKind::TextRecognitionLanguage => self.text_recognition_language_items(),
+            MenuKind::CaptureWallpaper => self.capture_wallpaper_menu_items(),
             kind => self.pages_menu_items(kind),
         }
     }
@@ -1593,10 +1940,11 @@ impl SettingsWindow {
                     self.write_u32("recordingCountdown", *value, cx);
                 }
             }
+            MenuKind::ScreenshotTimer => capture_section::choose_timer(index, cx),
+            MenuKind::CrosshairMode => capture_section::choose_crosshair(index, cx),
             MenuKind::MaxFps => {
-                if let Some((value, _)) = MAX_FPS_OPTIONS.get(index) {
-                    self.settings.max_fps = *value;
-                    self.write_u32("maxFps", *value, cx);
+                if let Some((rate, _)) = frame_rate_options(frame_rate_ceiling()).nth(index) {
+                    self.select_studio_frame_rate(*rate, cx);
                 }
             }
             MenuKind::Language => {
@@ -1619,6 +1967,14 @@ impl SettingsWindow {
                     self.write_enum("windowCaptureStyle", *value, cx);
                 }
             }
+            MenuKind::CaptureHistoryKeep => {
+                if let Some(keep) = crate::capture_history::Keep::ALL.get(index) {
+                    if !crate::capture_history::set_keep(*keep) {
+                        tracing::error!("saving Keep history failed");
+                    }
+                    crate::tray::refresh_previous(cx);
+                }
+            }
             MenuKind::PostDeletion => {
                 if let Some(value) = PostDeletionBehaviour::ALL.get(index) {
                     self.settings.post_deletion_behaviour = *value;
@@ -1639,6 +1995,11 @@ impl SettingsWindow {
                 });
                 self.write_excluded(next, cx);
             }
+            MenuKind::Meetings(menu) => self.meetings_choose(menu, index, window, cx),
+            MenuKind::ScreenshotOutput(menu) => self.output_choose(menu, index, cx),
+            MenuKind::ScreenshotCard(menu) => self.screenshot_card_choose(menu, index, window, cx),
+            MenuKind::TextRecognitionLanguage => self.choose_text_recognition_language(index),
+            MenuKind::CaptureWallpaper => self.choose_capture_wallpaper(index, cx),
             kind => self.pages_choose(kind, index, window, cx),
         }
         cx.notify();
@@ -1757,6 +2118,28 @@ impl Render for SettingsWindow {
             }
             window.request_animation_frame();
         }
+        if self.page == Page::Shortcuts
+            && std::mem::take(&mut self.screenshot_shortcuts_scroll_request)
+        {
+            self.screenshot_shortcuts_anchor.scroll_to(window, cx);
+            window.request_animation_frame();
+        }
+        if self.page == Page::General && std::mem::take(&mut self.recording_scroll_request) {
+            self.recording_anchor.scroll_to(window, cx);
+            window.request_animation_frame();
+        }
+        if self.page == Page::General && std::mem::take(&mut self.screenshots_scroll_request) {
+            self.screenshots_anchor.scroll_to(window, cx);
+            window.request_animation_frame();
+        }
+        if self.page == Page::General
+            && let Some(anchor) = self.capture_output.take_wallpaper_scroll()
+        {
+            anchor.scroll_to(window, cx);
+            window.request_animation_frame();
+        }
+
+        self.scroll_to_after_capture(window, cx);
 
         let shell = div()
             .track_focus(&self.focus)
@@ -1775,6 +2158,9 @@ impl Render for SettingsWindow {
                 // The Shortcuts page's listen mode eats every key while it
                 // is armed (hotkeys.tsx's window keydown listener).
                 if this.shortcuts_capture_key(keystroke, cx) {
+                    return;
+                }
+                if this.tool_key_capture(keystroke, cx) {
                     return;
                 }
                 // Ctrl+W on Linux, where the platform modifier is Super.
@@ -1858,6 +2244,11 @@ impl Render for SettingsWindow {
             // the drag layer the zoom slider needs while the button is held.
             .children(self.render_menu(cx))
             .children(self.render_slider_drag_layer(cx))
+            .children(self.render_bitrate_drag_layer(cx))
+            .children(self.render_output_overlays(cx))
+            .children(self.render_card_size_drag_layer(cx))
+            .children(self.render_capture_output_drag_layer(cx))
+            .children(crate::keylat::probe())
     }
 }
 
@@ -1925,12 +2316,16 @@ impl SettingsWindow {
         let avatar = match self.profile_image.clone() {
             Some(image) if signed_in => {
                 use gpui::StyledImage as _;
-                img(image)
-                    .size(px(32.))
-                    .flex_shrink_0()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .rounded_full()
-                    .into_any_element()
+                crate::streaming_mode::veiled(
+                    img(image)
+                        .size(px(32.))
+                        .flex_shrink_0()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .rounded_full(),
+                    gpui::size(px(32.), px(32.)),
+                    16.,
+                    theme.gray_2.into(),
+                )
             }
             _ => div()
                 .flex()
@@ -1964,6 +2359,8 @@ impl SettingsWindow {
             .px(px(4.))
             .py(px(6.))
             .rounded(px(8.))
+            .role(gpui::Role::Button)
+            .aria_label(account_name(signed_in, self.user_profile.as_ref()))
             .cursor_pointer()
             .hover(move |style| style.bg(theme.settings_hover()))
             .active(move |style| style.bg(theme.settings_selection()))
@@ -2121,6 +2518,8 @@ impl SettingsWindow {
             .child(
                 div()
                     .id("settings-previous-versions")
+                    .role(gpui::Role::Link)
+                    .aria_label(tr::settings::sidebar::previous_versions())
                     .child(tr::settings::sidebar::previous_versions())
                     .hover(|style| style.text_color(theme.settings_text()))
                     .on_click(|_, _, cx| cx.open_url("https://cap.so/download/versions")),
@@ -2128,11 +2527,13 @@ impl SettingsWindow {
             .child(
                 div()
                     .id("settings-check-updates")
+                    .role(gpui::Role::Button)
+                    .aria_label(update_label.clone())
                     .max_w_full()
                     .truncate()
                     .cursor_pointer()
                     .when(update_ready, |link| {
-                        link.text_color(rgb(Theme::SETTINGS_ACCENT))
+                        link.text_color(theme.editor.accent_ink)
                     })
                     .hover(|style| style.text_color(theme.settings_text()))
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -2179,6 +2580,7 @@ impl SettingsWindow {
                 )
                 .full_width()
                 .height(px(34.))
+                .exposed()
             })
     }
 
@@ -2207,6 +2609,7 @@ impl SettingsWindow {
                 this.plan_refresh_pending = false;
                 this.plan_refresh_failed = !matches!(result, Ok(Ok(())));
                 this.has_cap_pro = store::auth_snapshot().is_upgraded();
+                crate::meetings_ui::cap_ai::account_changed(cx);
                 cx.notify();
                 window.refresh();
             })
@@ -2221,6 +2624,8 @@ impl SettingsWindow {
             tracing::error!("failed to clear the auth session");
             return false;
         }
+        self.reset_feedback_session(window, cx);
+        crate::meetings_ui::cap_ai::account_changed(cx);
         self.has_cap_pro = store::auth_snapshot().is_upgraded();
         self.instant_quality_notice = None;
         if !store::set_store_value("user_profile", Value::Null) {
@@ -2376,6 +2781,8 @@ impl SettingsWindow {
                         Page::Quality => self.render_recording_quality(cx),
                         Page::Recordings => self.render_recordings(cx),
                         Page::Screenshots => self.render_screenshots(cx),
+                        Page::Annotate => self.render_annotate_page(cx),
+                        Page::Meetings => self.render_meetings(window, cx),
                         Page::Shortcuts => self.render_shortcuts(cx),
                         Page::Cli => self.render_cli(cx),
                         Page::Automations => self.render_automations(cx),
@@ -2400,6 +2807,17 @@ impl SettingsWindow {
         // `variant="gray" size="sm" class="h-[36px] px-3 gap-1.5"` --
         // `importVideoFromPicker` (`recordings.tsx:192-215`), through this
         // build's own remux pipeline.
+        let settings = self
+            .button(
+                "recordings-settings",
+                (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
+                tr::recording_options::settings(),
+                false,
+                cx,
+                |this, window, cx| this.show_recording_settings(window, cx),
+            )
+            .height(px(36.))
+            .into_any_element();
         let import = self
             .button(
                 "recordings-import",
@@ -2410,6 +2828,14 @@ impl SettingsWindow {
                 |_, _, cx| crate::import::pick_and_import_video(cx),
             )
             .height(px(36.))
+            .into_any_element();
+        let actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(settings)
+            .child(import)
             .into_any_element();
 
         // `when={recordings.data && recordings.data.length > 0}`: an empty
@@ -2423,7 +2849,7 @@ impl SettingsWindow {
 
         let children = if empty_library {
             vec![
-                self.recordings_message(tr::settings::recordings::empty_library())
+                self.empty_library_message(Page::Recordings.icon(), tr::settings::recordings::empty_library())
                     .into_any_element(),
             ]
         } else {
@@ -2437,7 +2863,7 @@ impl SettingsWindow {
             self.section(
                 tr::settings::recordings::title(),
                 Some(tr::settings::recordings::description()),
-                Some(import),
+                Some(actions),
                 children,
             )
             .into_any_element(),
@@ -2445,17 +2871,16 @@ impl SettingsWindow {
     }
 
     fn render_screenshots(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        // `importImageFromPicker` (`screenshots.tsx:154-177`).
-        let import = self
-            .button(
-                "screenshots-import",
-                (ui::ButtonVariant::Gray, Some("icons/import.svg")),
-                tr::settings::screenshots::import(),
+        let settings = div()
+            .debug_selector(|| "screenshots-settings".into())
+            .child(self.button(
+                "screenshots-settings",
+                (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
+                tr::settings::screenshots::screenshot_settings(),
                 false,
                 cx,
-                |_, _, cx| crate::import::pick_and_import_image(cx),
-            )
-            .height(px(36.))
+                |this, window, cx| this.show_screenshot_settings(window, cx),
+            ))
             .into_any_element();
 
         let empty_library = self
@@ -2464,53 +2889,99 @@ impl SettingsWindow {
             .as_ref()
             .is_none_or(|items| items.is_empty());
 
-        let children = if empty_library {
+        let mut children = if empty_library {
             vec![
-                self.recordings_message(tr::settings::screenshots::empty_library())
-                    .into_any_element(),
+                self.empty_library_message(
+                    Page::Screenshots.icon(),
+                    tr::settings::screenshots::empty_library(),
+                )
+                .child(self.screenshots_import_button(cx))
+                .into_any_element(),
             ]
         } else {
             vec![
-                self.render_screenshots_filters(cx).into_any_element(),
+                self.render_screenshots_toolbar(cx).into_any_element(),
                 self.render_screenshots_list(cx).into_any_element(),
             ]
         };
+
+        if crate::screenshot::hdr_capture_supported() {
+            let label = tr::settings::screenshots::hdr::label();
+            let row = self.setting_row(
+                label,
+                Some(tr::settings::screenshots::hdr::description()),
+                self.toggle(
+                    "capture-hdr-screenshots",
+                    label,
+                    self.settings.capture_hdr_screenshots,
+                    cx,
+                    |this, cx| {
+                        let enabled = !this.settings.capture_hdr_screenshots;
+                        this.settings.capture_hdr_screenshots = enabled;
+                        this.write_bool(store::CAPTURE_HDR_SCREENSHOTS_KEY, enabled, cx);
+                    },
+                )
+                .into_any_element(),
+            );
+            children.insert(0, self.rows(vec![row]).into_any_element());
+        }
 
         vec![
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
-                Some(import),
+                Some(settings),
                 children,
             )
             .into_any_element(),
         ]
     }
 
-    fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn screenshots_import_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = self
+            .button(
+                "screenshots-import",
+                (ui::ButtonVariant::Gray, Some("icons/import.svg")),
+                tr::settings::screenshots::import(),
+                false,
+                cx,
+                |_, _, cx| crate::import::pick_and_import_image(cx),
+            )
+            .height(px(32.));
+        div()
+            .debug_selector(|| "screenshots-import".into())
+            .child(button)
+    }
+
+    fn render_screenshots_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         self.screenshots
             .search_input
             .update(cx, |input, _| input.set_placeholder(tr::common::search()));
-        let search = div().flex().flex_row().items_center().w(px(260.)).child(
-            ui::TextInput::search(&theme, "screenshots-search", &self.screenshots.search_input)
-                .height(px(36.))
-                .radius(px(8.))
-                .bg(theme.settings_card_bg())
-                .border(theme.settings_border())
-                .text_color(theme.settings_text())
-                .placeholder_color(theme.settings_muted()),
-        );
+        let search = div()
+            .debug_selector(|| "screenshots-search".into())
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w_0()
+            .child(
+                ui::TextInput::search(&theme, "screenshots-search", &self.screenshots.search_input)
+                    .height(px(32.))
+                    .radius(px(8.))
+                    .bg(theme.settings_card_bg())
+                    .border(theme.settings_border())
+                    .text_color(theme.settings_text())
+                    .placeholder_color(theme.settings_muted()),
+            );
 
         div()
             .flex()
-            .flex_col()
+            .flex_row()
+            .items_center()
             .w_full()
-            .gap(px(12.))
-            .pb(px(16.))
-            .border_b_1()
-            .border_color(theme.settings_border())
+            .gap(px(8.))
             .child(search)
+            .child(self.screenshots_import_button(cx))
     }
 
     fn render_screenshots_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2584,19 +3055,22 @@ impl SettingsWindow {
     ) -> impl IntoElement {
         let theme = self.theme;
         let item = &row.item;
-        let png = item.path.clone();
         let name = item.pretty_name.clone();
         let bundle = item.bundle.clone();
 
         let thumbnail = match row.thumbnail.clone() {
             Some(image) => {
                 use gpui::StyledImage as _;
-                img(image)
-                    .size(px(48.))
-                    .flex_shrink_0()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .rounded(px(4.))
-                    .into_any_element()
+                crate::streaming_mode::veiled(
+                    img(image)
+                        .size(px(48.))
+                        .flex_shrink_0()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .rounded(px(4.)),
+                    gpui::size(px(48.), px(48.)),
+                    4.,
+                    theme.gray_2.into(),
+                )
             }
             None => div()
                 .size(px(44.))
@@ -2616,11 +3090,13 @@ impl SettingsWindow {
             .min_w_0()
             .child(thumbnail)
             .child(
-                div()
-                    .w_full()
-                    .truncate()
-                    .text_size(px(14.))
-                    .child(item.pretty_name.clone()),
+                div().w_full().truncate().text_size(px(14.)).child(
+                    crate::streaming_mode::title(
+                        crate::streaming_mode::TitleKind::Screenshot,
+                        &item.pretty_name,
+                    )
+                    .into_owned(),
+                ),
             );
 
         let actions = div()
@@ -2635,9 +3111,9 @@ impl SettingsWindow {
                 false,
                 cx,
                 {
-                    let png = png.clone();
+                    let bundle = bundle.clone();
                     move |_this, _window, cx| {
-                        let copied = crate::platform::copy_image_to_clipboard(png.clone(), cx);
+                        let copied = crate::screenshot_output::copy_bundle(bundle.clone(), cx);
                         cx.spawn(async move |_, _| {
                             if let Err(error) = copied.await {
                                 tracing::warn!("copying screenshot failed: {error}");
@@ -2657,10 +3133,26 @@ impl SettingsWindow {
                 tr::settings::screenshots::save_as(),
                 false,
                 cx,
-                move |this, window, cx| {
-                    this.save_screenshot(png.clone(), name.clone(), window, cx);
+                {
+                    let bundle = bundle.clone();
+                    move |this, window, cx| {
+                        this.save_screenshot(bundle.clone(), name.clone(), window, cx);
+                    }
                 },
             ))
+            .when_some(item.hdr_original.clone(), |actions, hdr| {
+                let name = item.pretty_name.clone();
+                actions.child(self.row_button(
+                    "screenshot-save-hdr",
+                    "icons/hdr.svg",
+                    tr::settings::screenshots::save_hdr_original(),
+                    false,
+                    cx,
+                    move |_, window, cx| {
+                        crate::screenshot::save_original(hdr.clone(), name.clone(), window, cx);
+                    },
+                ))
+            })
             .child(self.row_button(
                 "screenshot-folder",
                 "icons/folder.svg",
@@ -2701,6 +3193,46 @@ impl SettingsWindow {
                     cx.defer(move |cx| crate::app_windows::open_screenshot_editor(png, cx));
                 }
             })
+    }
+
+    fn empty_library_message(
+        &self,
+        icon: &'static str,
+        message: impl Into<SharedString>,
+    ) -> gpui::Div {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(220.))
+            .w_full()
+            .gap(px(12.))
+            .items_center()
+            .justify_center()
+            .rounded(px(12.))
+            .bg(theme.settings_card_bg())
+            .child(
+                div()
+                    .size(px(40.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.settings_fill())
+                    .child(
+                        svg()
+                            .path(icon)
+                            .size(px(18.))
+                            .text_color(theme.settings_muted()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme.settings_muted())
+                    .child(message.into()),
+            )
     }
 
     /// Both empty states: `text-center text-(--text-tertiary) absolute flex
@@ -2900,12 +3432,16 @@ impl SettingsWindow {
             // `object-cover rounded-sm size-12`
             Some(image) => {
                 use gpui::StyledImage as _;
-                img(image)
-                    .size(px(48.))
-                    .flex_shrink_0()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .rounded(px(4.))
-                    .into_any_element()
+                crate::streaming_mode::veiled(
+                    img(image)
+                        .size(px(48.))
+                        .flex_shrink_0()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .rounded(px(4.)),
+                    gpui::size(px(48.), px(48.)),
+                    4.,
+                    theme.gray_2.into(),
+                )
             }
             // `<img onError>`'s fallback: `mr-4 rounded-sm bg-gray-10 size-11`.
             // `bg-gray-10` is not one of the steps the settings material
@@ -2916,6 +3452,14 @@ impl SettingsWindow {
                 .flex_shrink_0()
                 .rounded(px(4.))
                 .bg(theme.gray_10)
+                .when(row.item.audio_only, |this| {
+                    this.flex().items_center().justify_center().child(
+                        gpui::svg()
+                            .path("icons/microphone.svg")
+                            .size(px(18.))
+                            .text_color(theme.gray_1),
+                    )
+                })
                 .into_any_element(),
         };
 
@@ -2935,11 +3479,13 @@ impl SettingsWindow {
                     .gap(px(8.))
                     .min_w_0()
                     .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_size(px(14.))
-                            .child(item.pretty_name.clone()),
+                        div().w_full().truncate().text_size(px(14.)).child(
+                            crate::streaming_mode::title(
+                                crate::streaming_mode::TitleKind::Recording,
+                                &item.pretty_name,
+                            )
+                            .into_owned(),
+                        ),
                     )
                     .child(self.render_recording_badges(item)),
             );
@@ -3144,13 +3690,16 @@ impl SettingsWindow {
                 ),
             );
             if let Some(link) = sharing {
+                let link_project = path.clone();
                 actions = actions.child(self.row_button(
                     "recording-instant-link",
                     "icons/link.svg",
                     tr::settings::recordings::open_link(),
                     false,
                     cx,
-                    move |_this, _window, cx| cx.open_url(&link),
+                    move |_this, _window, cx| {
+                        crate::instant_integrity::open_link(&link_project, &link, cx)
+                    },
                 ));
             }
         }
@@ -3168,7 +3717,8 @@ impl SettingsWindow {
             "recording-delete",
             "icons/trash.svg",
             tr::settings::recordings::delete(),
-            false,
+            // The recording being captured or finalized owns its folder.
+            library::is_recording_in_progress(&path),
             cx,
             move |this, window, cx| this.delete_recording(path.clone(), window, cx),
         ))
@@ -3227,20 +3777,92 @@ impl SettingsWindow {
     // -- The General page --------------------------------------------------
 
     fn render_general(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let mut sections = Vec::with_capacity(10);
+        let mut sections = Vec::with_capacity(13);
         sections.push(self.render_appearance(cx).into_any_element());
         sections.push(self.render_language(cx).into_any_element());
+        sections.push(self.render_app_section(cx).into_any_element());
         sections.extend([
-            self.render_app_section(cx).into_any_element(),
-            self.render_recording(cx).into_any_element(),
+            div()
+                .id("settings-recording-section")
+                .anchor_scroll(Some(self.recording_anchor.clone()))
+                .child(self.render_recording(cx))
+                .into_any_element(),
             self.render_storage(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
-            self.render_excluded_windows(cx).into_any_element(),
+        ]);
+        sections.extend(excluded_windows_section(|| {
+            self.render_excluded_windows(cx).into_any_element()
+        }));
+        sections.extend([
             self.render_updates(cx).into_any_element(),
             self.render_self_host(window, cx).into_any_element(),
             self.render_privacy(cx).into_any_element(),
+            self.render_url_api(cx),
+            self.render_other(cx).into_any_element(),
+            self.render_screenshots_settings(cx),
         ]);
         sections
+    }
+
+    fn render_screenshots_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut sections = vec![self.render_after_capture(cx)];
+        sections.push(tag_debug(
+            "settings-screenshots-files",
+            self.render_files_section(cx).into_any_element(),
+        ));
+        sections.extend(tag_first_debug(
+            "settings-screenshots-capture",
+            self.render_capture_settings(cx),
+        ));
+        sections.push(tag_debug(
+            "settings-screenshots-all-in-one",
+            self.render_all_in_one_settings(cx),
+        ));
+        sections.extend(tag_first_debug(
+            "settings-screenshots-capture-output",
+            self.render_capture_output(cx),
+        ));
+        sections.extend(tag_first_debug(
+            "settings-screenshots-text-recognition",
+            self.render_text_recognition(cx),
+        ));
+        sections.extend(tag_first_debug(
+            "settings-screenshots-pinned",
+            crate::pinned_screenshots::settings::section(self, cx),
+        ));
+        sections.push(tag_debug(
+            "settings-screenshots-history",
+            self.render_capture_history(cx).into_any_element(),
+        ));
+        sections.extend(tag_first_debug(
+            "settings-screenshots-card",
+            self.render_screenshot_card(cx),
+        ));
+        sections.push(tag_debug(
+            "settings-screenshots-sounds",
+            self.render_sounds_section(cx).into_any_element(),
+        ));
+
+        div()
+            .id("settings-screenshots-section")
+            .debug_selector(|| "settings-screenshots-section".into())
+            .anchor_scroll(Some(self.screenshots_anchor.clone()))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .pt(px(20.))
+            .border_t_1()
+            .border_color(self.theme.settings_divider())
+            .child(
+                div()
+                    .px(px(4.))
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.theme.settings_text())
+                    .child(tr::settings::screenshots::title()),
+            )
+            .child(div().flex().flex_col().gap(px(28.)).children(sections))
+            .into_any_element()
     }
 
     /// `AppearanceSection` -- `theme`.
@@ -3342,60 +3964,145 @@ impl SettingsWindow {
         )
     }
 
-    /// The macOS-only App section: `hideDockIcon`, `enableNotifications`.
+    /// The App section: the Dock row where there is a Dock, Open at login
+    /// where Cap can register for it, and `enableNotifications`.
     fn render_app_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut rows = Vec::new();
+        if shows_dock_row() {
+            rows.push(
+                self.setting_row(
+                    tr::settings::general::app::dock_icon::label(),
+                    Some(tr::settings::general::app::dock_icon::description()),
+                    // The row is the *inverse* of the stored key.
+                    self.toggle(
+                        "hide-dock-icon",
+                        tr::settings::general::app::dock_icon::label(),
+                        !self.settings.hide_dock_icon,
+                        cx,
+                        |this, cx| {
+                            this.settings.hide_dock_icon = !this.settings.hide_dock_icon;
+                            let value = this.settings.hide_dock_icon;
+                            this.write_bool("hideDockIcon", value, cx);
+                            // `GeneralSettingsStore::set` -> the store
+                            // listener -> `schedule_macos_dock_visibility_sync`.
+                            // Deferred past the debounced write, which is
+                            // what the sync then reads back.
+                            cx.defer(|cx: &mut gpui::App| crate::menus::schedule_dock_sync(cx));
+                        },
+                    )
+                    .into_any_element(),
+                ),
+            );
+        }
+        rows.extend(self.menu_bar_icon_row(cx));
+        rows.extend(self.render_open_at_login(cx));
+        rows.push(
+            self.setting_row(
+                tr::settings::general::app::notifications::label(),
+                Some(tr::settings::general::app::notifications::description()),
+                self.toggle(
+                    "enable-notifications",
+                    tr::settings::general::app::notifications::label(),
+                    self.settings.enable_notifications,
+                    cx,
+                    |this, cx| {
+                        // The Tauri handler asks for the notification
+                        // permission before enabling; nothing here
+                        // posts notifications yet, so there is nothing
+                        // to ask for.
+                        this.settings.enable_notifications = !this.settings.enable_notifications;
+                        let value = this.settings.enable_notifications;
+                        this.write_bool("enableNotifications", value, cx);
+                    },
+                )
+                .into_any_element(),
+            ),
+        );
         self.section(
             tr::settings::general::app::title(),
             Some(tr::settings::general::app::description()),
             None,
-            vec![
-                self.rows(vec![
-                    self.setting_row(
-                        tr::settings::general::app::dock_icon::label(),
-                        Some(tr::settings::general::app::dock_icon::description()),
-                        // The row is the *inverse* of the stored key.
-                        self.toggle(
-                            "hide-dock-icon",
-                            tr::settings::general::app::dock_icon::label(),
-                            !self.settings.hide_dock_icon,
-                            cx,
-                            |this, cx| {
-                                this.settings.hide_dock_icon = !this.settings.hide_dock_icon;
-                                let value = this.settings.hide_dock_icon;
-                                this.write_bool("hideDockIcon", value, cx);
-                                // `GeneralSettingsStore::set` -> the store
-                                // listener -> `schedule_macos_dock_visibility_sync`.
-                                // Deferred past the debounced write, which is
-                                // what the sync then reads back.
-                                cx.defer(|cx: &mut gpui::App| crate::menus::schedule_dock_sync(cx));
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::app::notifications::label(),
-                        Some(tr::settings::general::app::notifications::description()),
-                        self.toggle(
-                            "enable-notifications",
-                            tr::settings::general::app::notifications::label(),
-                            self.settings.enable_notifications,
-                            cx,
-                            |this, cx| {
-                                // The Tauri handler asks for the notification
-                                // permission before enabling; nothing here
-                                // posts notifications yet, so there is nothing
-                                // to ask for.
-                                this.settings.enable_notifications =
-                                    !this.settings.enable_notifications;
-                                let value = this.settings.enable_notifications;
-                                this.write_bool("enableNotifications", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                ])
+            vec![self.rows(rows).into_any_element()],
+        )
+    }
+
+    fn render_open_at_login(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !crate::login_item::supported() {
+            return None;
+        }
+        Some(
+            self.setting_row(
+                tr::settings::general::app::open_at_login::label(),
+                Some(crate::login_item::setting_description()),
+                self.toggle(
+                    "open-at-login",
+                    tr::settings::general::app::open_at_login::label(),
+                    self.open_at_login,
+                    cx,
+                    |this, cx| {
+                        let want = !this.open_at_login;
+                        let changed = crate::login_item::set(want).is_ok();
+                        this.open_at_login = crate::login_item::enabled();
+                        cx.notify();
+                        if !changed {
+                            cx.spawn(async move |_, _| {
+                                crate::platform::alert_dialog(
+                                    tr::login_item::failed_title(),
+                                    tr::login_item::failed_message(),
+                                );
+                            })
+                            .detach();
+                        }
+                    },
+                )
                 .into_any_element(),
-            ],
+            ),
+        )
+    }
+
+    fn menu_bar_icon_row(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
+            return None;
+        }
+        let (label, description) = if cfg!(target_os = "windows") {
+            (
+                tr::settings::general::app::menu_bar_icon::label_windows(),
+                tr::settings::general::app::menu_bar_icon::description_windows(),
+            )
+        } else if cfg!(target_os = "linux") {
+            (
+                tr::settings::general::app::menu_bar_icon::label_linux(),
+                linux_tray_description(cx),
+            )
+        } else {
+            (
+                tr::settings::general::app::menu_bar_icon::label(),
+                tr::settings::general::app::menu_bar_icon::description(),
+            )
+        };
+        Some(
+            self.setting_row(
+                label,
+                Some(description),
+                self.toggle(
+                    "show-menu-bar-icon",
+                    label,
+                    !self.settings.hide_menu_bar_icon,
+                    cx,
+                    |this, cx| {
+                        let hidden = !this.settings.hide_menu_bar_icon;
+                        this.settings.hide_menu_bar_icon = hidden;
+                        this.write_bool(store::HIDE_MENU_BAR_ICON_KEY, hidden, cx);
+                        let shown = !this.settings.hide_menu_bar_icon;
+                        cx.defer(move |cx: &mut gpui::App| crate::tray::set_visible(shown, cx));
+                    },
+                )
+                .into_any_element(),
+            ),
         )
     }
 
@@ -3460,31 +4167,24 @@ impl SettingsWindow {
         ]
     }
 
-    fn effective_instant_resolution(&self) -> u32 {
-        if self.has_cap_pro {
-            self.settings.instant_mode_max_resolution
-        } else {
-            FREE_INSTANT_MODE_MAX_RESOLUTION
-        }
-    }
-
     fn instant_resolution_locked(&self, resolution: u32) -> bool {
-        !self.has_cap_pro && resolution > FREE_INSTANT_MODE_MAX_RESOLUTION
+        !self.has_cap_pro && resolution > cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION
     }
 
     fn render_instant_quality(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let effective = self.effective_instant_resolution();
+        let effective = self.settings.instant_resolution_limit(self.has_cap_pro);
         let summary = INSTANT_RESOLUTION_TIERS
             .iter()
             .find(|(value, _, _)| *value == effective)
             .map(|(_, _, summary)| summary())
             .unwrap_or_default();
-        let description = if self.has_cap_pro {
-            summary
-        } else {
-            tr::settings::quality::instant::free_plan()
-        };
+        let description =
+            if self.has_cap_pro || effective < cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION {
+                summary
+            } else {
+                tr::settings::quality::instant::free_plan()
+            };
 
         let options = INSTANT_RESOLUTION_TIERS
             .iter()
@@ -3508,12 +4208,39 @@ impl SettingsWindow {
                     self.segmented_raw("instant-resolution", options, cx, |this, index, cx| {
                         this.select_instant_resolution(index, cx)
                     })
+                    .item_padding(px(6.), px(0.))
                     .into_any_element(),
                 )
                 .description(description),
             );
 
-        let mut rows = vec![resolution.into_any_element()];
+        let auto_label = tr::settings::quality::instant::auto_resolution();
+        let auto = self.setting_row(
+            auto_label,
+            Some(tr::settings::quality::instant::auto_resolution_description()),
+            self.toggle(
+                "instant-auto-resolution",
+                auto_label,
+                self.settings.instant_mode_auto_resolution,
+                cx,
+                |this, cx| {
+                    let enabled = !this.settings.instant_mode_auto_resolution;
+                    if store::set_store_setting(
+                        GENERAL_SETTINGS,
+                        store::INSTANT_MODE_AUTO_RESOLUTION_KEY,
+                        Value::Bool(enabled),
+                    ) {
+                        this.settings.instant_mode_auto_resolution = enabled;
+                        this.instant_quality_notice = None;
+                    } else {
+                        this.instant_quality_notice = Some(InstantQualityNotice::SaveFailed);
+                    }
+                    cx.notify();
+                },
+            )
+            .into_any_element(),
+        );
+        let mut rows = vec![resolution.into_any_element(), auto];
         if let Some(InstantQualityNotice::SaveFailed) = self.instant_quality_notice {
             rows.push(
                 div()
@@ -3533,16 +4260,280 @@ impl SettingsWindow {
         )
     }
 
-    fn select_studio_quality(&mut self, quality: StudioQuality, cx: &mut Context<Self>) {
-        self.studio_quality_save_failed = !store::set_store_setting(
-            GENERAL_SETTINGS,
-            "studioRecordingQuality",
-            Value::String(quality.as_json().to_string()),
-        );
+    fn select_studio_quality(&mut self, choice: StudioQualityChoice, cx: &mut Context<Self>) {
+        self.studio_quality_save_failed = !store::set_studio_quality_choice(choice);
         if !self.studio_quality_save_failed {
-            self.settings.studio_recording_quality = quality;
+            match choice {
+                StudioQualityChoice::Tier(quality) => {
+                    self.settings.studio_recording_quality = quality;
+                    self.settings.studio_custom_video_bitrate = false;
+                }
+                StudioQualityChoice::Custom { mbps } => {
+                    self.settings.studio_recording_quality = StudioQuality::Balanced;
+                    self.settings.studio_custom_video_bitrate = true;
+                    self.settings.studio_video_bitrate_mbps = Some(mbps);
+                }
+            }
         }
         cx.notify();
+    }
+
+    fn select_studio_frame_rate(&mut self, rate: StudioFrameRate, cx: &mut Context<Self>) {
+        if store::set_studio_frame_rate(rate) {
+            let (max_fps, match_display) = match rate {
+                StudioFrameRate::Fixed(fps) => (fps, false),
+                StudioFrameRate::MatchDisplay => (store::MATCH_DISPLAY_STORED_FPS, true),
+            };
+            self.settings.max_fps = max_fps;
+            self.settings.max_fps_match_display = match_display;
+        } else {
+            self.settings = GeneralSettings::load();
+        }
+        cx.notify();
+    }
+
+    fn render_studio_frame_rate(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let ceiling = frame_rate_ceiling();
+        let current = shown_frame_rate(self.settings.studio_frame_rate(), ceiling);
+        let label = frame_rate_options(ceiling)
+            .find(|(rate, _)| *rate == current)
+            .map(|(_, label)| label().to_string())
+            .unwrap_or_else(|| self.settings.max_fps.to_string());
+        let description: SharedString = match current {
+            StudioFrameRate::MatchDisplay => {
+                tr::settings::quality::studio::frame_rate::description_match(ceiling.max_fps).into()
+            }
+            StudioFrameRate::Fixed(fps) if fps > 60 => {
+                tr::settings::quality::studio::frame_rate::description_high().into()
+            }
+            StudioFrameRate::Fixed(_) => {
+                tr::settings::quality::studio::frame_rate::description().into()
+            }
+        };
+        ui::SettingRow::settings(
+            &self.theme,
+            tr::settings::quality::studio::frame_rate::label(),
+            None,
+            self.select("max-fps", label, MenuKind::MaxFps, cx)
+                .into_any_element(),
+        )
+        .description(description)
+        .into_any_element()
+    }
+
+    fn custom_bitrate_choice(&self) -> StudioQualityChoice {
+        StudioQualityChoice::Custom {
+            mbps: self.settings.studio_video_bitrate_mbps.unwrap_or_else(|| {
+                cap_recording::balanced_studio_video_bitrate_for_display(
+                    &scap_targets::Display::primary(),
+                    self.settings.max_fps,
+                ) / 1_000_000
+            }),
+        }
+    }
+
+    fn set_custom_bitrate(&mut self, mbps: u32, cx: &mut Context<Self>) {
+        let mbps = mbps.clamp(
+            store::MIN_STUDIO_VIDEO_BITRATE_MBPS,
+            store::MAX_STUDIO_VIDEO_BITRATE_MBPS,
+        );
+        if self.settings.studio_video_bitrate_mbps != Some(mbps) {
+            self.settings.studio_video_bitrate_mbps = Some(mbps);
+            cx.notify();
+        }
+    }
+
+    fn save_custom_bitrate(&mut self, cx: &mut Context<Self>) {
+        if let StudioQualityChoice::Custom { mbps } = self.settings.studio_quality_choice() {
+            self.select_studio_quality(StudioQualityChoice::Custom { mbps }, cx);
+        }
+    }
+
+    fn set_custom_bitrate_from(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(fraction) = self
+            .bitrate_slider_track
+            .get()
+            .and_then(|track| ui::fraction_from_x(position.x, track))
+        else {
+            return;
+        };
+        self.set_custom_bitrate(bitrate_mbps_at(fraction), cx);
+    }
+
+    fn render_bitrate_drag_layer(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.bitrate_slider_dragging {
+            return None;
+        }
+        Some(
+            ui::Slider::drag_layer(
+                "bitrate-slider-drag",
+                cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
+                    this.set_custom_bitrate_from(event.position, cx);
+                }),
+                cx.listener(|this, _, _window, cx| {
+                    this.bitrate_slider_dragging = false;
+                    this.save_custom_bitrate(cx);
+                }),
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn render_studio_bitrate(&self, mbps: u32, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let slider = ui::Slider::new(
+            "bitrate-slider",
+            bitrate_fraction(mbps),
+            self.bitrate_slider_track.clone(),
+        )
+        .flex()
+        .track(px(5.), theme.settings_fill())
+        .fill(Hsla::from(theme.blue_9))
+        .thumb(
+            px(16.),
+            if theme.is_dark() {
+                Hsla::from(theme.gray_12)
+            } else {
+                Hsla::from(theme.gray_1)
+            },
+            Some(theme.settings_border()),
+        )
+        .thumb_top(px(-6.))
+        .on_drag_start(
+            cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                this.bitrate_slider_dragging = true;
+                this.set_custom_bitrate_from(event.position, cx);
+            }),
+        );
+
+        self.setting_row(
+            tr::settings::quality::studio::bitrate(),
+            Some(tr::settings::quality::studio::bitrate_description()),
+            div()
+                .id("studio-bitrate")
+                .tab_index(0)
+                .aria_label(tr::settings::quality::studio::bitrate())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .w(px(220.))
+                .child(slider)
+                .child(
+                    div()
+                        .w(px(64.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .text_size(px(12.))
+                        .text_color(theme.settings_muted())
+                        .child(tr::settings::quality::studio::bitrate_value(mbps)),
+                )
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    let step: i64 = if event.keystroke.modifiers.shift {
+                        10
+                    } else {
+                        1
+                    };
+                    let delta = match event.keystroke.key.as_str() {
+                        "left" | "down" => -step,
+                        "right" | "up" => step,
+                        _ => return,
+                    };
+                    if let StudioQualityChoice::Custom { mbps } =
+                        this.settings.studio_quality_choice()
+                    {
+                        let next = (i64::from(mbps) + delta).clamp(
+                            i64::from(store::MIN_STUDIO_VIDEO_BITRATE_MBPS),
+                            i64::from(store::MAX_STUDIO_VIDEO_BITRATE_MBPS),
+                        ) as u32;
+                        this.set_custom_bitrate(next, cx);
+                        this.save_custom_bitrate(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_studio_quality_option(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        description: &'static str,
+        selected: bool,
+        recommended: bool,
+        choose: impl Fn(&Self) -> StudioQualityChoice + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme;
+        let choose_on_key = choose.clone();
+        div()
+            .id(SharedString::from(format!("studio-quality-{id}")))
+            .tab_index(0)
+            .aria_label(label)
+            .aria_description(description)
+            .aria_selected(selected)
+            .cursor_pointer()
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .p(px(12.))
+            .group("studio-quality-option")
+            .child(div().mt(px(1.)).child(self.radio_dot(selected)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().text_size(px(13.)).child(label))
+                            .when(recommended, |this| {
+                                this.child(
+                                    self.quality_pill(tr::settings::quality::studio::recommended()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(theme.settings_muted())
+                            .child(description),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let choice = choose(&*this);
+                this.select_studio_quality(choice, cx);
+            }))
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers == Default::default()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    let choice = choose_on_key(&*this);
+                    this.select_studio_quality(choice, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn quality_pill(&self, text: &'static str) -> gpui::Div {
+        div()
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .bg(self.theme.settings_fill())
+            .text_size(px(11.))
+            .text_color(self.theme.settings_muted())
+            .child(text)
     }
 
     fn radio_dot(&self, checked: bool) -> gpui::Div {
@@ -3580,83 +4571,90 @@ impl SettingsWindow {
             })
     }
 
+    fn render_studio_resolution(&self) -> gpui::AnyElement {
+        let theme = self.theme;
+        let resolution = self.studio_resolution;
+        let description = if self.settings.studio_recording_quality == StudioQuality::Compatibility
+        {
+            tr::settings::quality::studio::resolution_description_compatibility()
+        } else if resolution.is_some_and(|resolution| resolution.several_displays) {
+            tr::settings::quality::studio::resolution_description_several()
+        } else {
+            tr::settings::quality::studio::resolution_description()
+        };
+        let value = resolution.map(|resolution| {
+            let pixels = format!("{} × {}", resolution.width, resolution.height);
+            let (headline, detail) = match resolution_name(resolution.width, resolution.height) {
+                Some(name) => (name.to_string(), Some(pixels)),
+                None => (pixels, None),
+            };
+            let headline = if resolution.several_displays {
+                tr::settings::quality::studio::resolution_up_to(&headline)
+            } else {
+                headline
+            };
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(6.))
+                .child(div().text_size(px(13.)).child(headline))
+                .children(detail.map(|detail| {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.settings_muted())
+                        .child(detail)
+                }))
+        });
+        self.setting_row(
+            tr::settings::quality::studio::resolution(),
+            Some(description),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    self.quality_pill(tr::settings::quality::studio::automatic())
+                        .flex_none(),
+                )
+                .children(value)
+                .into_any_element(),
+        )
+    }
+
     fn render_studio_quality(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let current = self.settings.studio_recording_quality;
+        let choice = self.settings.studio_quality_choice();
 
         let mut rows: Vec<gpui::AnyElement> = STUDIO_QUALITY_TIERS
             .iter()
             .copied()
             .map(|(quality, label, description)| {
-                let (label, description) = (label(), description());
-                let selected = current == quality;
-                div()
-                    .id(SharedString::from(format!(
-                        "studio-quality-{}",
-                        quality.as_json()
-                    )))
-                    .tab_index(0)
-                    .aria_label(label)
-                    .aria_description(description)
-                    .aria_selected(selected)
-                    .cursor_pointer()
-                    .flex()
-                    .items_start()
-                    .gap(px(10.))
-                    .p(px(12.))
-                    .group("studio-quality-option")
-                    .child(div().mt(px(1.)).child(self.radio_dot(selected)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(div().text_size(px(13.)).child(label))
-                                    .when(quality == StudioQuality::Balanced, |this| {
-                                        this.child(
-                                                div()
-                                                    .px(px(6.))
-                                                    .py(px(1.))
-                                                    .rounded(px(4.))
-                                                    .bg(theme.settings_fill())
-                                                    .text_size(px(11.))
-                                                    .text_color(theme.settings_muted())
-                                                    .child(
-                                                        tr::settings::quality::studio::recommended(
-                                                        ),
-                                                    ),
-                                            )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(theme.settings_muted())
-                                    .child(description),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_studio_quality(quality, cx);
-                    }))
-                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                        if event.keystroke.modifiers == Default::default()
-                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        {
-                            this.select_studio_quality(quality, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .into_any_element()
+                self.render_studio_quality_option(
+                    quality.as_json(),
+                    label(),
+                    description(),
+                    choice == StudioQualityChoice::Tier(quality),
+                    quality == StudioQuality::Balanced,
+                    move |_| StudioQualityChoice::Tier(quality),
+                    cx,
+                )
             })
             .collect();
+        rows.push(self.render_studio_quality_option(
+            "custom",
+            tr::settings::quality::studio::custom(),
+            tr::settings::quality::studio::custom_description(),
+            matches!(choice, StudioQualityChoice::Custom { .. }),
+            false,
+            Self::custom_bitrate_choice,
+            cx,
+        ));
+        if let StudioQualityChoice::Custom { mbps } = choice {
+            rows.push(self.render_studio_bitrate(mbps, cx));
+        }
+        rows.push(self.render_studio_frame_rate(cx));
+
+        rows.insert(0, self.render_studio_resolution());
 
         if self.studio_quality_save_failed {
             rows.push(
@@ -3683,7 +4681,6 @@ impl SettingsWindow {
         )
     }
 
-    /// The Recording card: thirteen rows, in TSX order.
     fn render_recording(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let settings = &self.settings;
@@ -3693,256 +4690,320 @@ impl SettingsWindow {
             .find(|(value, _)| *value == settings.recording_countdown.unwrap_or(0))
             .map(|(_, label)| label().to_string())
             .unwrap_or_else(|| settings.recording_countdown.unwrap_or(0).to_string());
-        let fps_label = MAX_FPS_OPTIONS
-            .iter()
-            .find(|(value, _)| *value == settings.max_fps)
-            .map(|(_, label)| label().to_string())
-            .unwrap_or_else(|| settings.max_fps.to_string());
         let zoom = settings.new_zoom_amount();
+        let keep_drawings = crate::live_draw::SUPPORTED.then(|| {
+            self.setting_row(
+                tr::settings::general::recording::keep_drawings::label(),
+                Some(tr::settings::general::recording::keep_drawings::description()),
+                self.toggle(
+                    "keep-drawings",
+                    tr::settings::general::recording::keep_drawings::label(),
+                    settings.keep_drawings,
+                    cx,
+                    |this, cx| {
+                        this.settings.keep_drawings = !this.settings.keep_drawings;
+                        let value = this.settings.keep_drawings;
+                        this.write_bool(store::KEEP_DRAWINGS_KEY, value, cx);
+                    },
+                )
+                .into_any_element(),
+            )
+        });
 
         self.section(
             tr::settings::general::recording::title(),
             Some(tr::settings::general::recording::description()),
             None,
             vec![
-                self.rows(vec![
-                    self.setting_row(
-                        tr::settings::general::recording::countdown::label(),
-                        Some(tr::settings::general::recording::countdown::description()),
-                        self.select("countdown", countdown_label, MenuKind::Countdown, cx)
-                            .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::confirm_without_mic::label(),
-                        Some(tr::settings::general::recording::confirm_without_mic::description()),
-                        self.toggle(
-                            "confirm-without-mic",
+                self.rows({
+                    let mut rows = vec![
+                        self.setting_row(
+                            tr::settings::general::recording::countdown::label(),
+                            Some(tr::settings::general::recording::countdown::description()),
+                            self.select("countdown", countdown_label, MenuKind::Countdown, cx)
+                                .into_any_element(),
+                        ),
+                        self.setting_row(
                             tr::settings::general::recording::confirm_without_mic::label(),
-                            settings.confirm_without_microphone,
-                            cx,
-                            |this, cx| {
-                                // The one row on this page that is not a
-                                // `general_settings` key.
-                                this.settings.confirm_without_microphone =
-                                    !this.settings.confirm_without_microphone;
-                                let value = this.settings.confirm_without_microphone;
-                                store::set_store_setting(
-                                    RECORDING_START_SAFETY,
-                                    "confirmBeforeRecordingWithoutMicrophone",
-                                    Value::Bool(value),
-                                );
-                                cx.notify();
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::studio_sound::label(),
-                        Some(tr::settings::general::recording::studio_sound::description()),
-                        self.toggle(
-                            "studio-sound-default",
-                            tr::settings::general::recording::studio_sound::label(),
-                            settings.studio_sound_by_default,
-                            cx,
-                            |this, cx| {
-                                let value = !this.settings.studio_sound_by_default;
-                                if store::set_studio_sound_by_default(value) {
-                                    this.settings.studio_sound_by_default = value;
-                                }
-                                cx.notify();
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::main_window_start::label(),
-                        Some(tr::settings::general::recording::main_window_start::description()),
-                        self.select(
-                            "main-window-start",
-                            settings.main_window_recording_start_behaviour.label(),
-                            MenuKind::MainWindowStart,
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::window_capture::label(),
-                        Some(tr::settings::general::recording::window_capture::description()),
-                        self.select(
-                            "window-capture-style",
-                            settings.window_capture_style.label(),
-                            MenuKind::WindowCapture,
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                    // "After a Studio recording" lives on the Shortcuts page,
-                    // next to the shortcuts it shapes. There is no
-                    // post-capture overlay in this app, so a stored
-                    // `showOverlay` means "reshow the main window"
-                    // (`app_windows.rs`) and is labelled "Show Cap".
-                    self.setting_row(
-                        tr::settings::general::recording::post_deletion::label(),
-                        Some(tr::settings::general::recording::post_deletion::description()),
-                        self.select(
-                            "post-deletion",
-                            settings.post_deletion_behaviour.label(),
-                            MenuKind::PostDeletion,
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::delete_after_upload::label(),
-                        Some(tr::settings::general::recording::delete_after_upload::description()),
-                        self.toggle(
-                            "delete-after-upload",
-                            tr::settings::general::recording::delete_after_upload::label(),
-                            settings.delete_instant_recordings_after_upload,
-                            cx,
-                            |this, cx| {
-                                this.settings.delete_instant_recordings_after_upload =
-                                    !this.settings.delete_instant_recordings_after_upload;
-                                let value = this.settings.delete_instant_recordings_after_upload;
-                                this.write_bool("deleteInstantRecordingsAfterUpload", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::crash_recovery::label(),
-                        Some(tr::settings::general::recording::crash_recovery::description()),
-                        self.toggle(
-                            "crash-recovery",
-                            tr::settings::general::recording::crash_recovery::label(),
-                            settings.crash_recovery_recording,
-                            cx,
-                            |this, cx| {
-                                this.settings.crash_recovery_recording =
-                                    !this.settings.crash_recovery_recording;
-                                let value = this.settings.crash_recovery_recording;
-                                this.write_bool("crashRecoveryRecording", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::custom_cursor::label(),
-                        Some(tr::settings::general::recording::custom_cursor::description()),
-                        self.toggle(
-                            "custom-cursor",
-                            tr::settings::general::recording::custom_cursor::label(),
-                            settings.custom_cursor_capture,
-                            cx,
-                            |this, cx| {
-                                this.settings.custom_cursor_capture =
-                                    !this.settings.custom_cursor_capture;
-                                let value = this.settings.custom_cursor_capture;
-                                this.write_bool("custom_cursor_capture2", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::auto_zoom::label(),
-                        Some(tr::settings::general::recording::auto_zoom::description()),
-                        self.toggle(
-                            "auto-zoom",
-                            tr::settings::general::recording::auto_zoom::label(),
-                            settings.auto_zoom_on_clicks,
-                            cx,
-                            |this, cx| {
-                                this.settings.auto_zoom_on_clicks =
-                                    !this.settings.auto_zoom_on_clicks;
-                                let value = this.settings.auto_zoom_on_clicks;
-                                this.write_bool("autoZoomOnClicks", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::default_zoom::label(),
-                        Some(tr::settings::general::recording::default_zoom::description()),
-                        div()
-                            // `flex gap-2 items-center w-52`
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.))
-                            .w(px(208.))
-                            .child(self.render_zoom_slider(zoom, cx))
-                            .child(
-                                // `w-9 text-xs text-right text-gray-11 tabular-nums`
-                                div()
-                                    .w(px(36.))
-                                    .text_size(px(12.))
-                                    .text_color(theme.settings_muted())
-                                    .child(format!("{zoom:.1}x")),
+                            Some(tr::settings::general::recording::confirm_without_mic::description()),
+                            self.toggle(
+                                "confirm-without-mic",
+                                tr::settings::general::recording::confirm_without_mic::label(),
+                                settings.confirm_without_microphone,
+                                cx,
+                                |this, cx| {
+                                    // The one row on this page that is not a
+                                    // `general_settings` key.
+                                    this.settings.confirm_without_microphone =
+                                        !this.settings.confirm_without_microphone;
+                                    let value = this.settings.confirm_without_microphone;
+                                    store::set_store_setting(
+                                        RECORDING_START_SAFETY,
+                                        "confirmBeforeRecordingWithoutMicrophone",
+                                        Value::Bool(value),
+                                    );
+                                    cx.notify();
+                                },
                             )
                             .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::capture_keyboard::label(),
-                        Some(tr::settings::general::recording::capture_keyboard::description()),
-                        self.toggle(
-                            "capture-keyboard",
-                            tr::settings::general::recording::capture_keyboard::label(),
-                            settings.capture_keyboard_events,
-                            cx,
-                            |this, cx| {
-                                this.settings.capture_keyboard_events =
-                                    !this.settings.capture_keyboard_events;
-                                let value = this.settings.capture_keyboard_events;
-                                this.write_bool("captureKeyboardEvents", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::marker_sound::label(),
-                        Some(tr::settings::general::recording::marker_sound::description()),
-                        self.toggle(
-                            "marker-sound",
-                            tr::settings::general::recording::marker_sound::label(),
-                            settings.recording_marker_sound,
-                            cx,
-                            |this, cx| {
-                                this.settings.recording_marker_sound =
-                                    !this.settings.recording_marker_sound;
-                                let value = this.settings.recording_marker_sound;
-                                this.write_bool(store::RECORDING_MARKER_SOUND_KEY, value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::notch_overlay::label(),
-                        Some(tr::settings::general::recording::notch_overlay::description()),
-                        self.toggle(
-                            "notch-overlay",
-                            tr::settings::general::recording::notch_overlay::label(),
-                            settings.macbook_notch_overlay,
-                            cx,
-                            |this, cx| {
-                                this.settings.macbook_notch_overlay =
-                                    !this.settings.macbook_notch_overlay;
-                                let value = this.settings.macbook_notch_overlay;
-                                this.write_bool("macbookNotchOverlay", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::max_fps::label(),
-                        Some(if settings.max_fps > 60 {
-                            tr::settings::general::recording::max_fps::description_high()
-                        } else {
-                            tr::settings::general::recording::max_fps::description()
-                        }),
-                        self.select("max-fps", fps_label, MenuKind::MaxFps, cx)
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::studio_sound::label(),
+                            Some(tr::settings::general::recording::studio_sound::description()),
+                            self.toggle(
+                                "studio-sound-default",
+                                tr::settings::general::recording::studio_sound::label(),
+                                settings.studio_sound_by_default,
+                                cx,
+                                |this, cx| {
+                                    let value = !this.settings.studio_sound_by_default;
+                                    if store::set_studio_sound_by_default(value) {
+                                        this.settings.studio_sound_by_default = value;
+                                    }
+                                    cx.notify();
+                                },
+                            )
                             .into_any_element(),
-                    ),
-                ])
+                        ),
+                    ];
+                    #[cfg(target_os = "macos")]
+                    rows.push(self.setting_row(
+                        tr::settings::general::recording::stereo_mic::label(),
+                        Some(tr::settings::general::recording::stereo_mic::description()),
+                        self.toggle(
+                            "stereo-mic",
+                            tr::settings::general::recording::stereo_mic::label(),
+                            settings.stereo_microphone,
+                            cx,
+                            |this, cx| {
+                                this.settings.stereo_microphone = !this.settings.stereo_microphone;
+                                let value = this.settings.stereo_microphone;
+                                this.write_bool(store::STEREO_MICROPHONE_KEY, value, cx);
+                            },
+                        )
+                        .into_any_element(),
+                    ));
+                    #[cfg(target_os = "linux")]
+                    if let Some(backend) = crate::app_windows::floating::configured() {
+                        let enabled = backend.preference() != Some(false);
+                        let label = tr::main::clean_capture::controls();
+                        rows.push(self.setting_row(
+                            label,
+                            Some(tr::main::clean_capture::setting()),
+                            self.toggle("floating-recording-controls", label, enabled, cx, move |_,cx| {
+                                backend.remember(if enabled {Some(false)} else {None});
+                                cx.notify();
+                            }).into_any_element(),
+                        ));
+                    }
+                    if shows_main_window_start_row() {
+                        rows.push(self.setting_row(
+                            tr::settings::general::recording::main_window_start::label(),
+                            Some(tr::settings::general::recording::main_window_start::description()),
+                            self.select(
+                                "main-window-start",
+                                settings.main_window_recording_start_behaviour.label(),
+                                MenuKind::MainWindowStart,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ));
+                    }
+                    if cfg!(any(target_os = "macos", windows)) {
+                        let description = if cfg!(target_os = "windows") {
+                            tr::settings::general::recording::hide_desktop_icons::description_windows()
+                        } else {
+                            tr::settings::general::recording::hide_desktop_icons::description()
+                        };
+                        rows.push(self.setting_row(
+                            tr::settings::general::recording::hide_desktop_icons::label(),
+                            Some(description),
+                            self.toggle(
+                                "hide-desktop-icons-in-recordings",
+                                tr::settings::general::recording::hide_desktop_icons::label(),
+                                settings.hide_desktop_icons,
+                                cx,
+                                |this, cx| {
+                                    let enabled = !this.settings.hide_desktop_icons;
+                                    this.settings.hide_desktop_icons = enabled;
+                                    this.write_bool(store::HIDE_DESKTOP_ICONS_KEY, enabled, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ));
+                    }
+                    rows.extend([
+                        self.setting_row(
+                            tr::settings::general::recording::window_capture::label(),
+                            Some(tr::settings::general::recording::window_capture::description()),
+                            self.select(
+                                "window-capture-style",
+                                settings.window_capture_style.label(),
+                                MenuKind::WindowCapture,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                        // "After a Studio recording" lives on the Shortcuts page,
+                        // next to the shortcuts it shapes.
+                        self.setting_row(
+                            tr::settings::general::recording::post_deletion::label(),
+                            Some(tr::settings::general::recording::post_deletion::description()),
+                            self.select(
+                                "post-deletion",
+                                settings.post_deletion_behaviour.label(),
+                                MenuKind::PostDeletion,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::delete_after_upload::label(),
+                            Some(tr::settings::general::recording::delete_after_upload::description()),
+                            self.toggle(
+                                "delete-after-upload",
+                                tr::settings::general::recording::delete_after_upload::label(),
+                                settings.delete_instant_recordings_after_upload,
+                                cx,
+                                |this, cx| {
+                                    this.settings.delete_instant_recordings_after_upload =
+                                        !this.settings.delete_instant_recordings_after_upload;
+                                    let value = this.settings.delete_instant_recordings_after_upload;
+                                    this.write_bool("deleteInstantRecordingsAfterUpload", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::crash_recovery::label(),
+                            Some(tr::settings::general::recording::crash_recovery::description()),
+                            self.toggle(
+                                "crash-recovery",
+                                tr::settings::general::recording::crash_recovery::label(),
+                                settings.crash_recovery_recording,
+                                cx,
+                                |this, cx| {
+                                    this.settings.crash_recovery_recording =
+                                        !this.settings.crash_recovery_recording;
+                                    let value = this.settings.crash_recovery_recording;
+                                    this.write_bool("crashRecoveryRecording", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::custom_cursor::label(),
+                            Some(tr::settings::general::recording::custom_cursor::description()),
+                            self.toggle(
+                                "custom-cursor",
+                                tr::settings::general::recording::custom_cursor::label(),
+                                settings.custom_cursor_capture,
+                                cx,
+                                |this, cx| {
+                                    this.settings.custom_cursor_capture =
+                                        !this.settings.custom_cursor_capture;
+                                    let value = this.settings.custom_cursor_capture;
+                                    this.write_bool("custom_cursor_capture2", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::auto_zoom::label(),
+                            Some(tr::settings::general::recording::auto_zoom::description()),
+                            self.toggle(
+                                "auto-zoom",
+                                tr::settings::general::recording::auto_zoom::label(),
+                                settings.auto_zoom_on_clicks,
+                                cx,
+                                |this, cx| {
+                                    this.settings.auto_zoom_on_clicks =
+                                        !this.settings.auto_zoom_on_clicks;
+                                    let value = this.settings.auto_zoom_on_clicks;
+                                    this.write_bool("autoZoomOnClicks", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::default_zoom::label(),
+                            Some(tr::settings::general::recording::default_zoom::description()),
+                            div()
+                                // `flex gap-2 items-center w-52`
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.))
+                                .w(px(208.))
+                                .child(self.render_zoom_slider(zoom, cx))
+                                .child(
+                                    // `w-9 text-xs text-right text-gray-11 tabular-nums`
+                                    div()
+                                        .w(px(36.))
+                                        .text_size(px(12.))
+                                        .text_color(theme.settings_muted())
+                                        .child(format!("{zoom:.1}x")),
+                                )
+                                .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::capture_keyboard::label(),
+                            Some(tr::settings::general::recording::capture_keyboard::description()),
+                            self.toggle(
+                                "capture-keyboard",
+                                tr::settings::general::recording::capture_keyboard::label(),
+                                settings.capture_keyboard_events,
+                                cx,
+                                |this, cx| {
+                                    this.settings.capture_keyboard_events =
+                                        !this.settings.capture_keyboard_events;
+                                    let value = this.settings.capture_keyboard_events;
+                                    this.write_bool("captureKeyboardEvents", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::marker_sound::label(),
+                            Some(tr::settings::general::recording::marker_sound::description()),
+                            self.toggle(
+                                "marker-sound",
+                                tr::settings::general::recording::marker_sound::label(),
+                                settings.recording_marker_sound,
+                                cx,
+                                |this, cx| {
+                                    this.settings.recording_marker_sound =
+                                        !this.settings.recording_marker_sound;
+                                    let value = this.settings.recording_marker_sound;
+                                    this.write_bool(store::RECORDING_MARKER_SOUND_KEY, value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::notch_overlay::label(),
+                            Some(tr::settings::general::recording::notch_overlay::description()),
+                            self.toggle(
+                                "notch-overlay",
+                                tr::settings::general::recording::notch_overlay::label(),
+                                settings.macbook_notch_overlay,
+                                cx,
+                                |this, cx| {
+                                    this.settings.macbook_notch_overlay =
+                                        !this.settings.macbook_notch_overlay;
+                                    let value = this.settings.macbook_notch_overlay;
+                                    this.write_bool("macbookNotchOverlay", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                    ]);
+                    rows
+                })
+                .when_some(keep_drawings, |card, row| {
+                    card.child(ui::Card::settings_divider(&self.theme))
+                        .child(row)
+                })
                 .into_any_element(),
             ],
         )
@@ -3951,8 +5012,12 @@ impl SettingsWindow {
     /// `StorageSection` -- `recordingsPath`.
     fn render_storage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let path = self.settings.recordings_path.clone();
-        let is_custom = path.is_some();
+        let fixed = cap_cli_install::recordings_override();
+        let is_custom = fixed.is_none() && self.settings.recordings_path.is_some();
+        let path = fixed
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .or_else(|| self.settings.recordings_path.clone());
         // `Default (Application Support)`
         let display =
             path.unwrap_or_else(|| tr::settings::general::storage::default_location().to_string());
@@ -3977,7 +5042,7 @@ impl SettingsWindow {
             "recordings-pick",
             (ui::ButtonVariant::Dark, None),
             tr::settings::general::storage::choose_folder(),
-            false,
+            fixed.is_some(),
             cx,
             |_, window, cx| {
                 // `commands.pickRecordingsFolder()` opens an NSOpenPanel in
@@ -4153,7 +5218,6 @@ impl SettingsWindow {
                     .px(px(12.))
                     .py(px(8.))
                     .rounded(px(8.))
-                    .bg(theme.settings_fill())
                     .border_dashed()
                     .border_1()
                     .border_color(theme.settings_border())
@@ -4163,6 +5227,7 @@ impl SettingsWindow {
                             .min_w_0()
                             .truncate()
                             .text_size(px(12.))
+                            .text_color(theme.settings_muted())
                             .child(format_project_name(&draft)),
                     ),
             )
@@ -4449,128 +5514,74 @@ impl SettingsWindow {
             .map(|(_, description)| description())
             .unwrap_or_default();
 
+        let policy = self.segmented_raw(
+            "update-download-policy",
+            vec![
+                ui::SegmentOption::new(
+                    tr::settings::general::updates::download_policy::auto(),
+                    current_policy == UpdateDownloadPolicy::Auto,
+                ),
+                ui::SegmentOption::new(
+                    tr::settings::general::updates::download_policy::manual(),
+                    current_policy == UpdateDownloadPolicy::Manual,
+                ),
+                ui::SegmentOption::new(
+                    tr::settings::general::updates::download_policy::never(),
+                    current_policy == UpdateDownloadPolicy::Never,
+                ),
+            ],
+            cx,
+            |this, index, cx| {
+                let value = match index {
+                    0 => UpdateDownloadPolicy::Auto,
+                    1 => UpdateDownloadPolicy::Manual,
+                    _ => UpdateDownloadPolicy::Never,
+                };
+                if this.settings.update_download_policy == value {
+                    return;
+                }
+                this.settings.update_download_policy = value;
+                this.write_enum("updateDownloadPolicy", value, cx);
+                crate::updates::update_download_policy_changed(value, cx);
+            },
+        );
+        let channel =
+            self.segmented::<UpdateChannel>("update-channel", current, cx, |this, value, cx| {
+                if this.settings.update_channel == value {
+                    return;
+                }
+                this.settings.update_channel = value;
+                this.write_enum("updateChannel", value, cx);
+                crate::updates::update_channel_changed(this.settings.update_channel, cx);
+            });
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(16.))
+            .child(self.setting_row(
+                tr::settings::general::updates::download_policy::label(),
+                Some(tr::settings::general::updates::download_policy::description()),
+                policy.into_any_element(),
+            ))
+            .child(ui::Card::settings_divider(&theme))
+            .child(self.setting_row(
+                tr::settings::general::updates::channel::label(),
+                Some(tr::settings::general::updates::channel::description()),
+                channel.into_any_element(),
+            ))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_start()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .min_w_0()
-                            .child(
+                div().px(px(12.)).pb(px(12.)).child(
+                    self.note_box()
+                        .child(div().text_size(px(12.)).child(description))
+                        .when(current == UpdateChannel::Nightly, |this| {
+                            this.child(
                                 div()
-                                    .text_size(px(13.))
-                                    .child(tr::settings::general::updates::download_policy::label()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
+                                    .text_size(px(11.))
+                                    .line_height(px(15.))
                                     .text_color(theme.settings_muted())
-                                    .child(
-                                        tr::settings::general::updates::download_policy::description(),
-                                    ),
-                            ),
-                    )
-                    .child(self.segmented_raw(
-                        "update-download-policy",
-                        vec![
-                            ui::SegmentOption::new(
-                                tr::settings::general::updates::download_policy::auto(),
-                                current_policy == UpdateDownloadPolicy::Auto,
-                            ),
-                            ui::SegmentOption::new(
-                                tr::settings::general::updates::download_policy::manual(),
-                                current_policy == UpdateDownloadPolicy::Manual,
-                            ),
-                            ui::SegmentOption::new(
-                                tr::settings::general::updates::download_policy::never(),
-                                current_policy == UpdateDownloadPolicy::Never,
-                            ),
-                        ],
-                        cx,
-                        |this, index, cx| {
-                            let value = match index {
-                                0 => UpdateDownloadPolicy::Auto,
-                                1 => UpdateDownloadPolicy::Manual,
-                                _ => UpdateDownloadPolicy::Never,
-                            };
-                            if this.settings.update_download_policy == value {
-                                return;
-                            }
-                            this.settings.update_download_policy = value;
-                            this.write_enum("updateDownloadPolicy", value, cx);
-                            crate::updates::update_download_policy_changed(value, cx);
-                        },
-                    )),
-            )
-            .child(div().h(px(1.)).bg(theme.settings_border()))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_start()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .child(tr::settings::general::updates::channel::label()),
+                                    .child(tr::settings::general::updates::nightly_switch_back()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(theme.settings_muted())
-                                    .child(tr::settings::general::updates::channel::description()),
-                            ),
-                    )
-                    .child(self.segmented::<UpdateChannel>(
-                        "update-channel",
-                        current,
-                        cx,
-                        |this, value, cx| {
-                            if this.settings.update_channel == value {
-                                return;
-                            }
-                            this.settings.update_channel = value;
-                            this.write_enum("updateChannel", value, cx);
-                            crate::updates::update_channel_changed(
-                                this.settings.update_channel,
-                                cx,
-                            );
-                        },
-                    )),
-            )
-            .child(
-                self.note_box()
-                    .child(div().text_size(px(12.)).child(description))
-                    .when(current == UpdateChannel::Nightly, |this| {
-                        this.child(
-                            div()
-                                .text_size(px(11.))
-                                .line_height(px(15.))
-                                .text_color(theme.settings_muted())
-                                .child(tr::settings::general::updates::nightly_switch_back()),
-                        )
-                    }),
+                        }),
+                ),
             );
 
         self.section(
@@ -4681,7 +5692,98 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// `TelemetryCard` -- `enableTelemetry`.
+    /// How far back the capture history band looks.
+    fn render_capture_history(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.section(
+            tr::settings::capture_history::title(),
+            None,
+            None,
+            vec![
+                self.rows(vec![
+                    self.setting_row(
+                        tr::settings::capture_history::keep_label(),
+                        Some(crate::capture_history::settings_help()),
+                        self.select(
+                            "capture-history-keep",
+                            crate::capture_history::keep().label(),
+                            MenuKind::CaptureHistoryKeep,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                ])
+                .into_any_element(),
+            ],
+        )
+    }
+
+    /// "Other": the reset button turns the confirms that were set
+    /// to "Don't ask for confirmation" back on.
+    fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let control = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(10.))
+            .when(self.warnings_reset.is_some(), |row| {
+                row.child(
+                    div()
+                        .id("reset-warning-dialogs-done")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .text_color(theme.settings_muted())
+                        .child(
+                            svg()
+                                .path("icons/check.svg")
+                                .size(px(12.))
+                                .text_color(theme.settings_muted()),
+                        )
+                        .child(tr::settings::capture_history::reset_warnings_done()),
+                )
+            })
+            .child(self.button(
+                "reset-warning-dialogs",
+                (ui::ButtonVariant::Gray, None),
+                tr::settings::capture_history::reset_warnings_button(),
+                false,
+                cx,
+                |this, _, cx| {
+                    if !crate::screenshot_wiring::reset_warning_dialogs() {
+                        tracing::error!("resetting warning dialogs failed");
+                        return;
+                    }
+                    this.warnings_reset = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                        this.update(cx, |this, cx| {
+                            this.warnings_reset = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                    cx.notify();
+                },
+            ));
+        self.section(
+            tr::settings::capture_history::other_title(),
+            None,
+            None,
+            vec![
+                self.rows(vec![self.setting_row(
+                    tr::settings::capture_history::reset_warnings_label(),
+                    Some(tr::settings::capture_history::reset_warnings_description()),
+                    control.into_any_element(),
+                )])
+                .into_any_element(),
+            ],
+        )
+    }
+
+    /// `TelemetryCard` -- `enableTelemetry`, and streaming mode.
     fn render_privacy(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.section(
             tr::settings::general::privacy::title(),
@@ -4701,6 +5803,23 @@ impl SettingsWindow {
                                 this.settings.enable_telemetry = !this.settings.enable_telemetry;
                                 let value = this.settings.enable_telemetry;
                                 this.write_bool("enableTelemetry", value, cx);
+                            },
+                        )
+                        .into_any_element(),
+                    ),
+                    self.setting_row(
+                        tr::settings::general::privacy::streaming_mode::label(),
+                        Some(tr::settings::general::privacy::streaming_mode::description()),
+                        self.toggle(
+                            "streaming-mode",
+                            tr::settings::general::privacy::streaming_mode::label(),
+                            crate::streaming_mode::enabled(),
+                            cx,
+                            |this, cx| {
+                                let on = !crate::streaming_mode::enabled();
+                                this.settings.streaming_mode = on;
+                                cx.defer(move |cx| crate::streaming_mode::set(on, cx));
+                                cx.notify();
                             },
                         )
                         .into_any_element(),
@@ -5069,12 +6188,294 @@ fn format_project_name(template: &str) -> String {
         .replace("{time}", "09:41 AM")
 }
 
+/// Only macOS has a Dock to show Cap in: elsewhere the activation policy
+/// is a no-op, so the toggle would change nothing.
+fn shows_dock_row() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// Linux always hides the main window when a recording starts: its
+/// clean-capture flow depends on it, so "Minimise" would change nothing.
+fn shows_main_window_start_row() -> bool {
+    cfg!(any(target_os = "macos", windows))
+}
+
+mod screenshot_output_page;
+mod annotate_page;
+
+/// Pairs each listed screenshot with the image its row already had, when that
+/// image is of the same thumbnail file and version (an edit saved since makes
+/// it another file, or the same file at another version). The images not kept
+/// come back to be dropped.
+fn reuse_screenshot_images<T>(
+    previous: Vec<(ScreenshotItem, T)>,
+    items: Vec<ScreenshotItem>,
+) -> (Vec<(ScreenshotItem, Option<T>)>, Vec<T>) {
+    let mut previous: std::collections::HashMap<PathBuf, (ScreenshotItem, T)> = previous
+        .into_iter()
+        .map(|(item, image)| (item.path.clone(), (item, image)))
+        .collect();
+    let mut unused = Vec::new();
+    let mut rows = Vec::with_capacity(items.len());
+    for item in items {
+        let image = match previous.remove(&item.path) {
+            Some((before, image))
+                if library::screenshot_thumbnail_is_current(&item, Some(&before), true, false) =>
+            {
+                Some(image)
+            }
+            Some((_, image)) => {
+                unused.push(image);
+                None
+            }
+            None => None,
+        };
+        rows.push((item, image));
+    }
+    unused.extend(previous.into_values().map(|(_, image)| image));
+    (rows, unused)
+}
+
 #[cfg(test)]
 mod server_change_tests;
+
+mod capture_section;
+
+const BITRATE_SLIDER_MIN: f32 = store::MIN_STUDIO_VIDEO_BITRATE_MBPS as f32;
+const BITRATE_SLIDER_MAX: f32 = store::MAX_STUDIO_VIDEO_BITRATE_MBPS as f32;
+
+fn bitrate_fraction(mbps: u32) -> f32 {
+    ((mbps as f32 / BITRATE_SLIDER_MIN).ln() / (BITRATE_SLIDER_MAX / BITRATE_SLIDER_MIN).ln())
+        .clamp(0., 1.)
+}
+
+fn bitrate_mbps_at(fraction: f32) -> u32 {
+    let mbps = BITRATE_SLIDER_MIN * (BITRATE_SLIDER_MAX / BITRATE_SLIDER_MIN).powf(fraction);
+    (mbps.round() as u32).clamp(
+        store::MIN_STUDIO_VIDEO_BITRATE_MBPS,
+        store::MAX_STUDIO_VIDEO_BITRATE_MBPS,
+    )
+}
+
+
+/// Linux names the tray plainly when the desktop has none (GNOME without
+/// the AppIndicator extension), so a missing icon is never a mystery.
+fn linux_tray_description(cx: &gpui::App) -> &'static str {
+    #[cfg(target_os = "linux")]
+    if crate::tray::host_shown(cx) == Some(false) {
+        return tr::settings::general::app::menu_bar_icon::description_linux_no_tray();
+    }
+    let _ = cx;
+    tr::settings::general::app::menu_bar_icon::description_linux()
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excluded_windows_shows_only_where_the_recorder_honours_it() {
+        let mut rendered = false;
+        let section = excluded_windows_section(|| rendered = true);
+        assert_eq!(section.is_some(), !cfg!(target_os = "linux"));
+        assert_eq!(
+            rendered,
+            !cfg!(target_os = "linux"),
+            "Linux never builds the section"
+        );
+    }
+
+    #[test]
+    fn a_screenshot_row_keeps_its_image_only_for_the_same_thumbnail() {
+        let shot = |thumbnail: &str, version: u128| ScreenshotItem {
+            path: PathBuf::from("/s/a.cap/original.png"),
+            hdr_original: None,
+            bundle: PathBuf::from("/s/a.cap"),
+            pretty_name: "a".into(),
+            sort_time_millis: 0.,
+            thumbnail: Some(PathBuf::from(thumbnail)),
+            thumbnail_version: Some(version),
+        };
+        let original = shot("/s/a.cap/original.png", 1);
+        let gone = ScreenshotItem {
+            path: PathBuf::from("/s/b.cap/original.png"),
+            bundle: PathBuf::from("/s/b.cap"),
+            ..original.clone()
+        };
+
+        let (rows, unused) = reuse_screenshot_images(
+            vec![(original.clone(), 1), (gone, 2)],
+            vec![original.clone()],
+        );
+        assert_eq!(
+            rows,
+            vec![(original.clone(), Some(1))],
+            "the same file keeps its image"
+        );
+        assert_eq!(
+            unused,
+            vec![2],
+            "a capture no longer listed drops its image"
+        );
+
+        let edited = shot("/s/a.cap/edited.png", 3);
+        let (rows, unused) =
+            reuse_screenshot_images(vec![(original.clone(), 1)], vec![edited.clone()]);
+        assert_eq!(
+            rows,
+            vec![(edited.clone(), None)],
+            "Done's edit is decoded afresh"
+        );
+        assert_eq!(unused, vec![1]);
+
+        let edited_again = shot("/s/a.cap/edited.png", 4);
+        let (rows, unused) = reuse_screenshot_images(vec![(edited, 3)], vec![edited_again.clone()]);
+        assert_eq!(
+            rows,
+            vec![(edited_again, None)],
+            "a second Done is decoded afresh"
+        );
+        assert_eq!(unused, vec![3]);
+    }
+
+    #[test]
+    fn the_dock_row_shows_only_where_it_does_something() {
+        assert_eq!(shows_dock_row(), cfg!(target_os = "macos"));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!crate::platform::set_activation_policy(true));
+    }
+
+    #[test]
+    fn main_window_start_row_shows_only_where_minimise_works() {
+        assert_eq!(shows_main_window_start_row(), !cfg!(target_os = "linux"));
+    }
+
+    fn offered(ceiling: FrameRateCeiling) -> Vec<StudioFrameRate> {
+        frame_rate_options(ceiling).map(|(rate, _)| *rate).collect()
+    }
+
+    const MACOS: FrameRateCeiling = FrameRateCeiling {
+        max_fps: 240,
+        match_display: true,
+    };
+    const WINDOWS_AND_WAYLAND: FrameRateCeiling = FrameRateCeiling {
+        max_fps: 120,
+        match_display: true,
+    };
+    const X11: FrameRateCeiling = FrameRateCeiling {
+        max_fps: 60,
+        match_display: false,
+    };
+
+    #[test]
+    fn each_platform_offers_only_the_rates_it_records() {
+        use StudioFrameRate::{Fixed, MatchDisplay};
+        assert_eq!(frame_rate_ceiling_for(240, false), MACOS);
+        assert_eq!(frame_rate_ceiling_for(120, false), WINDOWS_AND_WAYLAND);
+        assert_eq!(frame_rate_ceiling_for(120, true), X11);
+        assert_eq!(
+            offered(MACOS),
+            vec![
+                Fixed(24),
+                Fixed(25),
+                Fixed(30),
+                Fixed(60),
+                Fixed(120),
+                Fixed(144),
+                Fixed(165),
+                Fixed(240),
+                MatchDisplay,
+            ]
+        );
+        assert_eq!(
+            offered(WINDOWS_AND_WAYLAND),
+            vec![
+                Fixed(24),
+                Fixed(25),
+                Fixed(30),
+                Fixed(60),
+                Fixed(120),
+                MatchDisplay
+            ]
+        );
+        assert_eq!(
+            offered(X11),
+            vec![Fixed(24), Fixed(25), Fixed(30), Fixed(60)]
+        );
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(
+            frame_rate_ceiling(),
+            if cfg!(target_os = "macos") {
+                MACOS
+            } else {
+                WINDOWS_AND_WAYLAND
+            }
+        );
+    }
+
+    #[test]
+    fn stored_rates_above_the_ceiling_show_as_the_ceiling() {
+        use StudioFrameRate::{Fixed, MatchDisplay};
+        for (stored, macos, windows_and_wayland, x11) in [
+            (MatchDisplay, MatchDisplay, MatchDisplay, Fixed(60)),
+            (Fixed(240), Fixed(240), Fixed(120), Fixed(60)),
+            (Fixed(165), Fixed(165), Fixed(120), Fixed(60)),
+            (Fixed(144), Fixed(144), Fixed(120), Fixed(60)),
+            (Fixed(120), Fixed(120), Fixed(120), Fixed(60)),
+            (Fixed(60), Fixed(60), Fixed(60), Fixed(60)),
+            (Fixed(30), Fixed(30), Fixed(30), Fixed(30)),
+        ] {
+            for (ceiling, shown) in [
+                (MACOS, macos),
+                (WINDOWS_AND_WAYLAND, windows_and_wayland),
+                (X11, x11),
+            ] {
+                assert_eq!(shown_frame_rate(stored, ceiling), shown, "{stored:?}");
+                assert!(offered(ceiling).contains(&shown));
+            }
+        }
+    }
+
+    #[test]
+    fn showing_a_stored_match_display_leaves_the_store_untouched() {
+        let path = std::env::temp_dir().join(format!("cap-frame-rate-{}", store::new_uuid_v4()));
+        let contents = r#"{"general_settings":{"maxFps":240,"maxFpsMatchDisplay":true}}"#;
+        std::fs::write(&path, contents).unwrap();
+        store::set_test_tauri_store_path(Some(path.clone()));
+        let settings = GeneralSettings::load();
+        assert_eq!(settings.studio_frame_rate(), StudioFrameRate::MatchDisplay);
+        assert_eq!(
+            shown_frame_rate(settings.studio_frame_rate(), X11),
+            StudioFrameRate::Fixed(60)
+        );
+        assert_eq!(
+            shown_frame_rate(settings.studio_frame_rate(), WINDOWS_AND_WAYLAND),
+            StudioFrameRate::MatchDisplay
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        store::set_test_tauri_store_path(None);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn bitrate_slider_reaches_every_whole_mbps_and_both_ends() {
+        for mbps in store::MIN_STUDIO_VIDEO_BITRATE_MBPS..=store::MAX_STUDIO_VIDEO_BITRATE_MBPS {
+            assert_eq!(bitrate_mbps_at(bitrate_fraction(mbps)), mbps);
+        }
+        assert_eq!(bitrate_mbps_at(0.), store::MIN_STUDIO_VIDEO_BITRATE_MBPS);
+        assert_eq!(bitrate_mbps_at(1.), store::MAX_STUDIO_VIDEO_BITRATE_MBPS);
+        assert_eq!(bitrate_fraction(0), 0.);
+        assert_eq!(bitrate_fraction(9_999), 1.);
+    }
+
+    #[test]
+    fn instant_resolution_labels_include_the_low_bandwidth_option() {
+        for &(width, label, _) in INSTANT_RESOLUTION_TIERS {
+            assert_eq!(instant_resolution_label(width), Some(label));
+        }
+        assert_eq!(instant_resolution_label(854), Some("480p"));
+        assert_eq!(instant_resolution_label(0), None);
+    }
 
     #[test]
     fn profile_request_identity_changes_when_same_user_signs_in_again() {
@@ -5106,7 +6507,7 @@ mod tests {
     /// addresses by slug.
     #[test]
     fn every_page_round_trips_through_its_slug() {
-        assert_eq!(Page::ALL.len(), 13);
+        assert_eq!(Page::ALL.len(), 15);
         for page in Page::ALL {
             assert_eq!(Page::from_slug(page.slug()), Some(*page));
         }
@@ -5261,6 +6662,7 @@ mod tests {
             sharing: None,
             sort_time_millis: 0.,
             thumbnail: None,
+            audio_only: false,
         }
     }
 
@@ -5424,6 +6826,111 @@ mod tests {
         );
     }
 
+    #[test]
+    fn standard_sizes_get_a_name_and_other_panels_do_not() {
+        for ((width, height), name) in [
+            ((1280, 720), Some("720p")),
+            ((1920, 1080), Some("1080p")),
+            ((2560, 1440), Some("1440p")),
+            ((3840, 2160), Some("4K")),
+            ((4096, 2160), Some("4K")),
+            ((4096, 2304), Some("4K")),
+            ((5120, 2880), Some("5K")),
+            ((6016, 3384), Some("6K")),
+            ((6144, 3456), Some("6K")),
+            ((7680, 4320), Some("8K")),
+            ((2160, 3840), Some("4K")),
+            ((1080, 1920), Some("1080p")),
+            ((3456, 2234), None),
+            ((3024, 1964), None),
+            ((2880, 1864), None),
+            ((2560, 1664), None),
+            ((1366, 768), None),
+            ((1364, 766), None),
+            ((1920, 1200), None),
+            ((2560, 1600), None),
+            ((3440, 1440), None),
+            ((2560, 1080), None),
+            ((5120, 1440), None),
+            ((4096, 1152), None),
+            ((3840, 1600), None),
+            ((1600, 900), None),
+            ((0, 0), None),
+        ] {
+            assert_eq!(resolution_name(width, height), name, "{width}x{height}");
+        }
+    }
+
+    #[test]
+    fn a_resolution_read_only_counts_as_a_change_when_the_value_differs() {
+        let uhd = StudioResolution {
+            width: 3840,
+            height: 2160,
+            several_displays: false,
+        };
+        let mut current = None;
+        assert!(apply_studio_resolution(&mut current, Some(uhd)));
+        assert_eq!(current, Some(uhd));
+        assert!(!apply_studio_resolution(&mut current, Some(uhd)));
+        assert_eq!(current, Some(uhd));
+        let several = StudioResolution {
+            several_displays: true,
+            ..uhd
+        };
+        assert!(apply_studio_resolution(&mut current, Some(several)));
+        assert_eq!(current, Some(several));
+        assert!(apply_studio_resolution(&mut current, None));
+        assert_eq!(current, None);
+        assert!(!apply_studio_resolution(&mut current, None));
+    }
+
+    #[test]
+    fn studio_resolution_shows_what_the_largest_display_records() {
+        assert_eq!(studio_resolution(&[]), None);
+        assert_eq!(studio_resolution(&[None]), None);
+        assert_eq!(studio_resolution(&[Some((0, 0))]), None);
+        assert_eq!(
+            studio_resolution(&[Some((3456, 2234))]),
+            Some(StudioResolution {
+                width: 3456,
+                height: 2234,
+                several_displays: false,
+            })
+        );
+        assert_eq!(
+            studio_resolution(&[Some((5120, 2880))]),
+            Some(StudioResolution {
+                width: 4096,
+                height: 2304,
+                several_displays: false,
+            })
+        );
+        assert_eq!(
+            studio_resolution(&[Some((3024, 1964)), Some((3840, 2160)), None]),
+            Some(StudioResolution {
+                width: 3840,
+                height: 2160,
+                several_displays: true,
+            })
+        );
+        assert_eq!(
+            studio_resolution(&[None, Some((1920, 1080))]),
+            Some(StudioResolution {
+                width: 1920,
+                height: 1080,
+                several_displays: true,
+            })
+        );
+        assert_eq!(
+            studio_resolution(&[Some((3440, 1440)), Some((2560, 1440))]),
+            Some(StudioResolution {
+                width: 3440,
+                height: 1440,
+                several_displays: true,
+            })
+        );
+    }
+
     /// `emptyMessage()`.
     #[test]
     fn the_empty_message_names_the_tab_and_the_search() {
@@ -5471,5 +6978,41 @@ mod tests {
     }
 }
 
+fn tag_debug(selector: &'static str, element: gpui::AnyElement) -> gpui::AnyElement {
+    div()
+        .debug_selector(move || selector.into())
+        .child(element)
+        .into_any_element()
+}
+
+fn tag_first_debug(
+    selector: &'static str,
+    elements: impl IntoIterator<Item = gpui::AnyElement>,
+) -> impl Iterator<Item = gpui::AnyElement> {
+    elements
+        .into_iter()
+        .enumerate()
+        .map(move |(index, element)| {
+            if index == 0 {
+                tag_debug(selector, element)
+            } else {
+                element
+            }
+        })
+}
+
+#[cfg(debug_assertions)]
+fn schedule_settings_scroll_y(page: Page, page_scroll: &ScrollHandle, y: f32, window: &Window) {
+    if page == Page::Meetings {
+        return;
+    }
+    let scroll = page_scroll.clone();
+    window.on_next_frame(move |_, _| {
+        scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-y)));
+    });
+}
+
 #[cfg(test)]
-mod recording_action_tests;
+pub(crate) mod recording_action_tests;
+#[cfg(test)]
+mod screenshot_settings_tests;

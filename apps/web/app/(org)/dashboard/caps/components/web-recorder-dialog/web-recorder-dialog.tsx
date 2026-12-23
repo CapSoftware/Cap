@@ -9,19 +9,39 @@ import {
 } from "@cap/ui";
 import { AnimatePresence, motion } from "framer-motion";
 import { MonitorIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
-import { useDashboardContext } from "../../../Contexts";
+import dynamic from "next/dynamic";
 import {
+	type ReactElement,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import { toast } from "sonner";
+import { trackEvent } from "@/app/utils/analytics";
+import { useDashboardContext } from "../../../Contexts";
+import { CameraFloatNotice } from "./CameraFloatNotice";
+import {
+	type CameraFloatState,
 	CameraPreviewWindow,
 	type CameraPreviewWindowHandle,
 } from "./CameraPreviewWindow";
 import { CameraSelector } from "./CameraSelector";
+import {
+	checkoutNeedsNewTab,
+	shouldOfferCountdownUpgrade,
+	shouldShowLimitUpgradePrompt,
+} from "./free-limit-upgrade";
 import { HowItWorksButton } from "./HowItWorksButton";
 import { HowItWorksPanel } from "./HowItWorksPanel";
 import { InProgressRecordingBar } from "./InProgressRecordingBar";
 import { MicrophoneSelector } from "./MicrophoneSelector";
 import { MicrophoneUnavailablePrompt } from "./MicrophoneUnavailablePrompt";
+import { NoMicrophonePrompt } from "./NoMicrophonePrompt";
+import {
+	rememberNoMicrophoneAnswered,
+	shouldConfirmNoMicrophone,
+} from "./no-microphone-confirm";
 import { RecordingButton } from "./RecordingButton";
 import {
 	type RecordingMode,
@@ -33,6 +53,7 @@ import { SystemAudioToggle } from "./SystemAudioToggle";
 import { useCameraDevices } from "./useCameraDevices";
 import { useDevicePreferences } from "./useDevicePreferences";
 import { useDialogInteractions } from "./useDialogInteractions";
+import { useMediaPermission } from "./useMediaPermission";
 import { useMicrophoneDevices } from "./useMicrophoneDevices";
 import { useWebRecorder } from "./useWebRecorder";
 import {
@@ -40,6 +61,10 @@ import {
 	FREE_PLAN_MAX_RECORDING_MS,
 } from "./web-recorder-constants";
 import { WebRecorderDialogHeader } from "./web-recorder-dialog-header";
+
+const importUpgradeModal = () =>
+	import("@/components/UpgradeModal").then((m) => m.UpgradeModal);
+const UpgradeModal = dynamic(importUpgradeModal, { ssr: false });
 
 const recoveredRecordingTimeFormatter = new Intl.DateTimeFormat(undefined, {
 	dateStyle: "medium",
@@ -56,7 +81,11 @@ const waitForNextFrame = () =>
 		window.requestAnimationFrame(() => resolve());
 	});
 
-export const WebRecorderDialog = () => {
+export const WebRecorderDialog = ({
+	trigger,
+}: {
+	trigger?: ReactElement;
+} = {}) => {
 	const [open, setOpen] = useState(false);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [howItWorksOpen, setHowItWorksOpen] = useState(false);
@@ -64,10 +93,17 @@ export const WebRecorderDialog = () => {
 		useState<RecordingMode>("fullscreen");
 	const [cameraSelectOpen, setCameraSelectOpen] = useState(false);
 	const [micSelectOpen, setMicSelectOpen] = useState(false);
+	const [noMicPromptOpen, setNoMicPromptOpen] = useState(false);
+	const [requestingMic, setRequestingMic] = useState(false);
+	const [limitUpgradeOpen, setLimitUpgradeOpen] = useState(false);
+	const [limitUpgradeMounted, setLimitUpgradeMounted] = useState(false);
 	const dialogContentRef = useRef<HTMLDivElement>(null);
 	const startSoundRef = useRef<HTMLAudioElement | null>(null);
 	const stopSoundRef = useRef<HTMLAudioElement | null>(null);
 	const cameraPreviewRef = useRef<CameraPreviewWindowHandle>(null);
+	const pendingFloatRef = useRef<Promise<boolean> | null>(null);
+	const [cameraFloatState, setCameraFloatState] =
+		useState<CameraFloatState>("starting");
 
 	useEffect(() => {
 		if (typeof window === "undefined") {
@@ -109,6 +145,9 @@ export const WebRecorderDialog = () => {
 	}, [playAudio]);
 
 	const { activeOrganization, user } = useDashboardContext();
+	const limitUpgradeHandlerRef = useRef<
+		((placement: "countdown" | "auto_stop") => void) | null
+	>(null);
 	const organisationId = activeOrganization?.organization.id;
 	const { devices: availableMics, refresh: refreshMics } =
 		useMicrophoneDevices(open);
@@ -121,6 +160,7 @@ export const WebRecorderDialog = () => {
 		selectedMicId,
 		systemAudioEnabled,
 		setSelectedCameraId,
+		isMicExplicitlyOff,
 		handleCameraChange,
 		handleMicChange,
 		handleSystemAudioChange,
@@ -132,6 +172,14 @@ export const WebRecorderDialog = () => {
 	});
 
 	const micEnabled = selectedMicId !== null;
+	const { requestPermission: requestMicPermission } = useMediaPermission(
+		"microphone",
+		open,
+	);
+
+	useEffect(() => {
+		if (micEnabled) setNoMicPromptOpen(false);
+	}, [micEnabled]);
 
 	useEffect(() => {
 		if (
@@ -157,6 +205,7 @@ export const WebRecorderDialog = () => {
 		isSettingUp,
 		isMicrophoneUnavailable,
 		respondToMicrophoneFailure,
+		liveCameraStream,
 		isRecording,
 		isBusy,
 		isRestarting,
@@ -174,6 +223,9 @@ export const WebRecorderDialog = () => {
 		restartRecording,
 		resetState,
 		dismissRecoveredDownload,
+		isFreePlan,
+		stoppedAtFreeLimit,
+		noteLimitUpgradeOpened,
 	} = useWebRecorder({
 		organisationId,
 		selectedMicId,
@@ -185,9 +237,25 @@ export const WebRecorderDialog = () => {
 		onRecordingSurfaceDetected: (mode) => {
 			setRecordingMode(mode);
 		},
+		onDisplayStreamReady: () => {
+			const pending = pendingFloatRef.current;
+			pendingFloatRef.current = null;
+			void pending?.then((floating) => {
+				if (!floating) void cameraPreviewRef.current?.float();
+			});
+		},
 		onRecordingStart: handleRecordingStartSound,
 		onRecordingStop: handleRecordingStopSound,
+		onFreePlanLimitUpgrade: () => limitUpgradeHandlerRef.current?.("auto_stop"),
 	});
+
+	const openLimitUpgrade = (placement: "countdown" | "auto_stop") => {
+		trackEvent("limit_upgrade_opened", { source: "length_limit", placement });
+		noteLimitUpgradeOpened();
+		setLimitUpgradeMounted(true);
+		setLimitUpgradeOpen(true);
+	};
+	limitUpgradeHandlerRef.current = openLimitUpgrade;
 
 	useEffect(() => {
 		if (
@@ -230,6 +298,7 @@ export const WebRecorderDialog = () => {
 			setRecordingMode("fullscreen");
 			setSettingsOpen(false);
 			setHowItWorksOpen(false);
+			setNoMicPromptOpen(false);
 		}
 		setOpen(next);
 	};
@@ -240,14 +309,62 @@ export const WebRecorderDialog = () => {
 		});
 	};
 
-	const handleStartClick = useCallback(async () => {
+	const beginRecording = useCallback(async () => {
+		const floatingCamera =
+			recordingMode !== "camera" && selectedCameraId
+				? cameraPreviewRef.current
+				: null;
 		if (recordingMode === "camera") {
 			cameraPreviewRef.current?.stopStream();
 			await waitForNextFrame();
 		}
 
-		await startRecording();
-	}, [recordingMode, startRecording]);
+		// getDisplayMedia is requested before picture in picture because
+		// opening a floating camera consumes the click's activation. A browser
+		// whose picker consumes it instead gets a second try once sharing starts.
+		const starting = startRecording();
+		pendingFloatRef.current = floatingCamera?.float() ?? null;
+		await starting;
+		pendingFloatRef.current = null;
+	}, [recordingMode, selectedCameraId, startRecording]);
+
+	const handleStartClick = useCallback(async () => {
+		if (
+			shouldConfirmNoMicrophone({
+				micEnabled,
+				micExplicitlyOff: isMicExplicitlyOff(),
+			})
+		) {
+			setNoMicPromptOpen(true);
+			return;
+		}
+
+		await beginRecording();
+	}, [micEnabled, isMicExplicitlyOff, beginRecording]);
+
+	const handleRecordWithoutMicrophone = () => {
+		rememberNoMicrophoneAnswered();
+		setNoMicPromptOpen(false);
+		void beginRecording();
+	};
+
+	const handleTurnOnMicrophone = async () => {
+		setRequestingMic(true);
+		try {
+			if (await requestMicPermission()) {
+				rememberNoMicrophoneAnswered();
+				await refreshMics();
+				setNoMicPromptOpen(false);
+			}
+		} catch (error) {
+			console.error("Microphone permission request failed", error);
+			toast.error(
+				"Unable to access your microphone. Check browser permissions.",
+			);
+		} finally {
+			setRequestingMic(false);
+		}
+	};
 
 	const handleClose = () => {
 		if (!isBusy) {
@@ -268,19 +385,37 @@ export const WebRecorderDialog = () => {
 	const showInProgressBar = isRecording || isBusy || phase === "error";
 	const showCameraPreview =
 		selectedCameraId &&
-		(recordingMode !== "camera" || (!isSettingUp && !isBusy));
-	const recordingTimerDisplayMs = user.isPro
-		? durationMs
-		: Math.max(0, FREE_PLAN_MAX_RECORDING_MS - durationMs);
+		(recordingMode !== "camera" ||
+			(!isSettingUp && !isBusy) ||
+			liveCameraStream !== null);
+	const recordingTimerDisplayMs = isFreePlan
+		? Math.max(0, FREE_PLAN_MAX_RECORDING_MS - durationMs)
+		: durationMs;
+	const showLimitUpgradePrompt = shouldShowLimitUpgradePrompt({
+		isFreePlan,
+		stoppedAtFreeLimit,
+		phase,
+	});
+	const offerCountdownUpgrade = shouldOfferCountdownUpgrade({
+		isFreePlan,
+		phase,
+		durationMs,
+	});
 
 	return (
 		<>
 			<Dialog open={open} onOpenChange={handleOpenChange}>
 				<DialogTrigger asChild>
-					<Button variant="blue" size="sm" className="flex items-center gap-2">
-						<MonitorIcon className="size-3.5" />
-						Record in Browser
-					</Button>
+					{trigger ?? (
+						<Button
+							variant="blue"
+							size="sm"
+							className="flex gap-2 items-center px-4 h-9"
+						>
+							<MonitorIcon className="size-3.5" />
+							Record in browser
+						</Button>
+					)}
 				</DialogTrigger>
 				<DialogContent
 					ref={dialogContentRef}
@@ -342,6 +477,15 @@ export const WebRecorderDialog = () => {
 									onCameraChange={handleCameraChange}
 									onRefreshDevices={refreshCameras}
 								/>
+								{selectedCameraId && recordingMode !== "camera" && (
+									<CameraFloatNotice
+										state={cameraFloatState}
+										recordingMode={recordingMode}
+										disabled={isBusy}
+										onFloat={() => void cameraPreviewRef.current?.float()}
+										onUseFullScreen={() => setRecordingMode("fullscreen")}
+									/>
+								)}
 								<MicrophoneSelector
 									selectedMicId={selectedMicId}
 									availableMics={availableMics}
@@ -368,6 +512,12 @@ export const WebRecorderDialog = () => {
 								{isMicrophoneUnavailable ? (
 									<MicrophoneUnavailablePrompt
 										onRespond={respondToMicrophoneFailure}
+									/>
+								) : noMicPromptOpen ? (
+									<NoMicrophonePrompt
+										isRequesting={requestingMic}
+										onTurnOnMicrophone={handleTurnOnMicrophone}
+										onRecordWithout={handleRecordWithoutMicrophone}
 									/>
 								) : (
 									<RecordingButton
@@ -400,47 +550,88 @@ export const WebRecorderDialog = () => {
 										</Button>
 									</div>
 								)}
+								{showLimitUpgradePrompt && (
+									<div className="rounded-md border border-gray-4 bg-gray-3 px-3 py-3 text-xs text-gray-12">
+										<div className="font-medium">
+											Free recordings stop at{" "}
+											{FREE_PLAN_MAX_RECORDING_MS / 60_000} minutes
+										</div>
+										<div className="mt-1 leading-snug text-gray-11">
+											Cap Pro has no recording limit.
+										</div>
+										<Button
+											variant="dark"
+											size="sm"
+											className="mt-3 w-full"
+											onClick={() => openLimitUpgrade("auto_stop")}
+											onPointerEnter={() => {
+												void importUpgradeModal();
+											}}
+										>
+											Upgrade to Cap Pro
+										</Button>
+									</div>
+								)}
 								{phase === "idle" && recoveredDownloads.length > 0 && (
-									<div className="rounded-md border border-blue-6 bg-blue-3/60 px-3 py-2">
-										<div className="text-xs font-medium text-blue-12">
-											Recovered recordings
+									<div className="rounded-lg border border-gray-4 bg-gray-1 px-3 py-2.5">
+										<div className="text-[0.8125rem] font-medium text-gray-12">
+											From your last session
 										</div>
 										<div className="mt-2 flex flex-col gap-2">
-											{recoveredDownloads.map((download) => (
-												<div
-													key={download.id}
-													className="flex items-center justify-between gap-3 rounded-md bg-white/70 px-2.5 py-2 text-xs text-gray-12"
-												>
-													<div className="min-w-0">
-														<div className="truncate font-medium">
-															{download.fileName}
+											{recoveredDownloads.map((download) => {
+												const saving = download.savingProgress !== undefined;
+												return (
+													<div
+														key={download.id}
+														className="flex flex-col gap-1.5 rounded-md bg-gray-2 px-2.5 py-2 text-xs text-gray-12"
+													>
+														<div className="flex items-center justify-between gap-3">
+															<div className="min-w-0">
+																<div className="truncate font-medium">
+																	{recoveredRecordingTimeFormatter.format(
+																		new Date(download.createdAt),
+																	)}
+																</div>
+																<div className="text-gray-10">
+																	{saving
+																		? `Uploading ${Math.round((download.savingProgress ?? 0) * 100)}%`
+																		: "Saved on this device"}
+																</div>
+															</div>
+															<div className="flex shrink-0 items-center gap-3">
+																<a
+																	href={download.url}
+																	download={download.fileName}
+																	className="font-medium text-blue-11 hover:text-blue-12"
+																>
+																	Download
+																</a>
+																{!saving && (
+																	<button
+																		type="button"
+																		className="text-gray-10 hover:text-gray-12"
+																		onClick={() =>
+																			dismissRecoveredDownload(download.id)
+																		}
+																	>
+																		Dismiss
+																	</button>
+																)}
+															</div>
 														</div>
-														<div className="text-gray-10">
-															{recoveredRecordingTimeFormatter.format(
-																new Date(download.createdAt),
-															)}
-														</div>
+														{saving && (
+															<div className="h-1 overflow-hidden rounded-full bg-gray-4">
+																<div
+																	className="h-full rounded-full bg-blue-9 transition-[width] duration-300"
+																	style={{
+																		width: `${Math.max(4, Math.round((download.savingProgress ?? 0) * 100))}%`,
+																	}}
+																/>
+															</div>
+														)}
 													</div>
-													<div className="flex shrink-0 items-center gap-3">
-														<a
-															href={download.url}
-															download={download.fileName}
-															className="font-medium text-blue-11 hover:text-blue-12"
-														>
-															Download
-														</a>
-														<button
-															type="button"
-															className="text-gray-10 hover:text-gray-12"
-															onClick={() =>
-																dismissRecoveredDownload(download.id)
-															}
-														>
-															Dismiss
-														</button>
-													</div>
-												</div>
-											))}
+												);
+											})}
 										</div>
 									</div>
 								)}
@@ -467,13 +658,29 @@ export const WebRecorderDialog = () => {
 					onResume={resumeRecording}
 					onRestart={restartRecording}
 					isRestarting={isRestarting}
+					onUpgrade={
+						offerCountdownUpgrade
+							? () => openLimitUpgrade("countdown")
+							: undefined
+					}
+				/>
+			)}
+			{limitUpgradeMounted && (
+				<UpgradeModal
+					open={limitUpgradeOpen}
+					onOpenChange={setLimitUpgradeOpen}
+					source="length_limit"
+					checkoutInNewTab={checkoutNeedsNewTab(phase)}
 				/>
 			)}
 			{showCameraPreview && (
 				<CameraPreviewWindow
 					ref={cameraPreviewRef}
 					cameraId={selectedCameraId}
+					stream={recordingMode === "camera" ? liveCameraStream : null}
 					onClose={() => handleCameraChange(null)}
+					floatEnabled={recordingMode !== "camera"}
+					onFloatStateChange={setCameraFloatState}
 				/>
 			)}
 		</>

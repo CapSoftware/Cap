@@ -47,40 +47,27 @@ fn caption_token_attaches_to_previous(text: &str) -> bool {
 }
 
 /// A caption segment should not end on a one letter word or a short connector
-/// when more words follow, since that reads badly on screen. Comparing
-/// `chars().count()` matters: a byte length check counts non-ASCII letters like
-/// "à" as two and treats them as strong boundary words.
+/// when more words follow, since that reads badly on screen.
 pub fn caption_boundary_word_is_weak(word: &CaptionWord) -> bool {
-    let normalized = word
+    let mut letters = word
         .text
-        .trim()
         .chars()
         .filter(|c| c.is_alphanumeric())
-        .collect::<String>()
-        .to_lowercase();
+        .flat_map(char::to_lowercase);
+    let (Some(first), Some(second)) = (letters.next(), letters.next()) else {
+        return true;
+    };
 
-    normalized.chars().count() <= 1
-        || matches!(
-            normalized.as_str(),
-            "an" | "as"
-                | "at"
-                | "be"
-                | "by"
-                | "do"
-                | "he"
-                | "if"
-                | "in"
-                | "is"
-                | "it"
-                | "me"
-                | "my"
-                | "of"
-                | "on"
-                | "or"
-                | "so"
-                | "to"
-                | "up"
-                | "we"
+    letters.next().is_none()
+        && matches!(
+            (first, second),
+            ('a', 'n' | 's' | 't')
+                | ('b' | 'm', 'e' | 'y')
+                | ('d' | 's' | 't', 'o')
+                | ('h' | 'w', 'e')
+                | ('i', 'f' | 'n' | 's' | 't')
+                | ('o', 'f' | 'n' | 'r')
+                | ('u', 'p')
         )
 }
 
@@ -182,7 +169,7 @@ pub fn caption_word_chunks_skipping_fillers(words: &[CaptionWord]) -> Vec<&[Capt
 }
 
 fn chunk_spans(len: usize, weak: impl Fn(usize) -> bool) -> Vec<std::ops::Range<usize>> {
-    let mut chunks = Vec::new();
+    let mut chunks = Vec::with_capacity(len.div_ceil(TARGET_CAPTION_WORDS_PER_SEGMENT));
     let mut start = 0;
 
     while start < len {
@@ -193,7 +180,7 @@ fn chunk_spans(len: usize, weak: impl Fn(usize) -> bool) -> Vec<std::ops::Range<
         }
 
         let mut end = (start + TARGET_CAPTION_WORDS_PER_SEGMENT).min(len);
-        while end < len && weak(end - 1) && end - start < MAX_CAPTION_WORDS_PER_SEGMENT {
+        while end < len && end - start < MAX_CAPTION_WORDS_PER_SEGMENT && weak(end - 1) {
             end += 1;
         }
 
@@ -355,6 +342,16 @@ mod tests {
     }
 
     #[test]
+    fn boundary_words_ignore_punctuation_and_count_lowercase_expansions() {
+        for text in ["", "!", "à", "日", "I-N.", "A’s", "We…", "a\u{300}"] {
+            assert!(caption_boundary_word_is_weak(&word(text, 0)), "{text}");
+        }
+        for text in ["İ", "İn", "日語", "ßa", "on2", "you", "OK", "wë"] {
+            assert!(!caption_boundary_word_is_weak(&word(text, 0)), "{text}");
+        }
+    }
+
+    #[test]
     fn caption_word_chunks_do_not_end_on_short_connector_when_more_words_follow() {
         for connector in ["I", "à", "à,", "a\u{300}", "日"] {
             let words = [
@@ -499,6 +496,7 @@ mod tests {
 
     fn track(text: &str, words: &[(&str, f32, f32)]) -> CaptionTrackSegment {
         CaptionTrackSegment {
+            display_offsets: None,
             id: "caption".into(),
             start: f64::from(words.first().map_or(0.0, |w| w.1)),
             end: f64::from(words.last().map_or(1.0, |w| w.2)),
