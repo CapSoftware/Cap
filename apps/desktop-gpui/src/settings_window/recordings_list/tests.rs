@@ -247,6 +247,62 @@ fn reverse_tab_keeps_visible_search_in_place(cx: &mut TestAppContext) {
         .unwrap();
 }
 
+fn next_frame(handle: WindowHandle<SettingsWindow>, cx: &mut TestAppContext) {
+    let ran = gpui::VisualTestContext::from_window(handle.into(), cx)
+        .update(|window, cx| window.simulate_next_frame(cx));
+    assert!(ran > 0);
+    draw(handle, cx);
+}
+
+#[gpui::test]
+fn first_tab_moves_focus_when_the_keyboard_stops_have_rendered(cx: &mut TestAppContext) {
+    let handle = open(cx, 53);
+    draw(handle, cx);
+    handle.update(cx, |_, window, _| window.blur()).unwrap();
+    cx.simulate_keystrokes(handle.into(), "tab");
+    next_frame(handle, cx);
+    handle
+        .update(cx, |_, window, cx| assert!(window.focused(cx).is_none()))
+        .unwrap();
+    next_frame(handle, cx);
+    handle
+        .update(cx, |_, window, cx| assert!(window.focused(cx).is_some()))
+        .unwrap();
+}
+
+#[gpui::test]
+fn reverse_tab_supersedes_the_pending_first_tab_after_loading_more(cx: &mut TestAppContext) {
+    let handle = open(cx, 53);
+    draw(handle, cx);
+    let list = handle
+        .update(cx, |view, _, _| view.recordings.list.clone())
+        .unwrap();
+    list.scroll_to_end();
+    draw(handle, cx);
+    let footer = list.bounds_for_item(list.item_count() - 1).unwrap();
+    gpui::VisualTestContext::from_window(handle.into(), cx).simulate_click(
+        footer.center() - point(px(0.), px(14.)),
+        Modifiers::default(),
+    );
+    draw(handle, cx);
+    assert_eq!(list.item_count(), 42);
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.recordings.footer_focus.is_focused(window));
+            assert!(!crate::ui::keyboard_nav::active(window, cx));
+        })
+        .unwrap();
+    cx.simulate_keystrokes(handle.into(), "tab shift-tab");
+    for _ in 0..2 {
+        next_frame(handle, cx);
+        handle
+            .update(cx, |view, window, cx| {
+                assert!(view.recordings.search_input.read(cx).is_focused(window));
+            })
+            .unwrap();
+    }
+}
+
 #[gpui::test]
 fn load_more_keeps_keyboard_activation_after_appending_a_page(cx: &mut TestAppContext) {
     let handle = open(cx, 53);

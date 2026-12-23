@@ -11,7 +11,10 @@
 //! Enter/Space key-up, so adding them unconditionally would change what mouse
 //! users get.
 
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    rc::Rc,
+};
 
 use gpui::{
     App, BoxShadow, Context, DispatchPhase, Global, InteractiveElement, IntoElement, Keystroke,
@@ -67,18 +70,20 @@ fn takes_tab(blocked: bool, prompt_active: bool, composing: bool) -> bool {
 }
 
 #[derive(Default)]
-struct KeyboardWindows(HashSet<WindowId>);
+struct KeyboardWindows(HashMap<WindowId, Rc<()>>);
 
 impl Global for KeyboardWindows {}
 
 pub fn active(window: &Window, cx: &App) -> bool {
     cx.try_global::<KeyboardWindows>()
-        .is_some_and(|windows| windows.0.contains(&window.window_handle().window_id()))
+        .is_some_and(|windows| windows.0.contains_key(&window.window_handle().window_id()))
 }
 
 pub fn leave(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
-    if cx.has_global::<KeyboardWindows>() && cx.global_mut::<KeyboardWindows>().0.remove(&id) {
+    if cx.has_global::<KeyboardWindows>()
+        && cx.global_mut::<KeyboardWindows>().0.remove(&id).is_some()
+    {
         window.refresh();
     }
 }
@@ -163,7 +168,11 @@ pub fn install_with_target<V: 'static>(
             return;
         }
         if let Some(handle) = target(view.read(cx), direction, window, cx) {
-            cx.default_global::<KeyboardWindows>().0.insert(owner);
+            // An explicit target supersedes any first Tab still waiting for its second frame.
+            let _ = cx
+                .default_global::<KeyboardWindows>()
+                .0
+                .insert(owner, Rc::new(()));
             window.focus(&handle, cx);
             window.refresh();
         } else {
@@ -175,21 +184,19 @@ pub fn install_with_target<V: 'static>(
 }
 
 fn navigate(direction: Direction, window: &mut Window, cx: &mut App) {
-    let entered = cx
-        .default_global::<KeyboardWindows>()
-        .0
-        .insert(window.window_handle().window_id());
-    if !entered {
+    let id = window.window_handle().window_id();
+    let Entry::Vacant(entry) = cx.default_global::<KeyboardWindows>().0.entry(id) else {
         move_focus(direction, window, cx);
         return;
-    }
+    };
+    let pending = Rc::downgrade(entry.insert(Rc::new(())));
     // The stops gated on keyboard mode only exist from the next draw on, and
     // `focus_next` walks the last rendered frame. Next-frame callbacks run
     // before that frame draws, so the move waits one frame more.
     window.refresh();
     window.on_next_frame(move |window, _| {
         window.on_next_frame(move |window, cx| {
-            if active(window, cx) {
+            if pending.upgrade().is_some() {
                 move_focus(direction, window, cx);
             }
         });
