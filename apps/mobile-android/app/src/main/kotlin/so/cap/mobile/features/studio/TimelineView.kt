@@ -137,7 +137,8 @@ internal class TimelineView(
 
     fun laneTop(index: Int): Float {
         var top = ruler + filmHeight + LANE_GAP * density
-        for (at in 0 until index) top += (shownLanes[at].height.value + LANE_GAP) * density
+        for (at in 0 until min(index, lanes.size)) top +=
+            (lanes[at].height.value + LANE_GAP) * density
         return top
     }
 
