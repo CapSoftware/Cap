@@ -68,7 +68,7 @@ adb shell am start -S -n so.cap.mobile.debug/so.cap.mobile.MainActivity \
 
 - `capApiBaseUrl` points the app at another server until the process ends: any https origin, or http on a local development host. It is read when `MainActivity` is created, so pass `-S` to start from a stopped app.
 - `capDebugSession` is `<API key>:<user id>` and saves that session before the first screen, only when the server is a local development host. Leave it out to reach the sign-in screen; on the fixture any email signs in with the code 123456.
-- Both are read by code in `app/src/debug` only. A release build ignores them.
+- Both are read by code in `app/src/localServer`, which only the debug build and the two benchmark builds compile. A release build ignores them.
 
 Debug builds also carry a component gallery. `section` is optional and takes one of `foundations`, `controls`, `panels`, `buttons`, `text`, `badges`, `toasts`, `images`, `thumbnails`, `emptystates` or `skeletons`; `theme` takes `light` or `dark` and `fontScale` a number, and both default to the system setting. The gallery loads its sample images through the real image pipeline from a small HTTP server it runs on the device's loopback address.
 
@@ -137,7 +137,7 @@ Read from each artefact's published POM on 30 November 2026, and AndroidX Browse
 | Tests only | Compose UI test (`ui-test-junit4` from the BOM), AndroidX Test ext JUnit 1.3.0, runner 1.7.0, Espresso core 3.7.0 and UI Automator 2.4.1 (with `uiautomator-shell`), and what they bring in: 16 artefacts that are not in the app, among them `javax.inject` | Apache 2.0 for all 16 |
 | Tests only | Hamcrest library 1.3, brought in by Espresso | New BSD, stated in `hamcrest-parent` |
 | Tests only | Two `/proc/cpuinfo` dumps of a Snapdragon 625 phone (arm64 and 32-bit), copied from [pytorch/cpuinfo](https://github.com/pytorch/cpuinfo) `test/cpuinfo/xiaomi-redmi-note-4*.log` into `capkit/src/test/resources/cpuinfo` | BSD 2-Clause, from that repository's LICENSE file |
-| Baseline profile generator | Macrobenchmark JUnit4 1.5.0 (`benchmark-macro-junit4`) and what it brings that the instrumented tests do not: 15 artefacts, among them the Perfetto tracing libraries, Moshi 1.13.0 and the Wire runtime 6.4.0 | Apache 2.0 for all 15 |
+| Baseline profile generator | Macrobenchmark JUnit4 and its trace reader 1.5.0 (`benchmark-macro-junit4`, `benchmark-traceprocessor`) and what they bring that the instrumented tests do not: 15 artefacts, among them the Perfetto tracing libraries, Moshi 1.13.0 and the Wire runtime 6.4.0 | Apache 2.0 for all 15 |
 | Build | Android Gradle plugin 9.5.3 | Apache 2.0 |
 | Build | Kotlin Gradle plugin, Compose compiler plugin and serialization plugin 2.4.21 | Apache 2.0 |
 | Build | Spotless Gradle plugin 8.12.0, ktfmt 0.64 | Apache 2.0 |
