@@ -10,8 +10,8 @@ import kotlin.math.roundToInt
  *
  * The box's own pixels from the frame it was placed on are the reference throughout, so small
  * errors do not add up. When they can't be seen, because the box is under a header or off the
- * picture, the page's own scroll carries the box. When neither explains a frame, the box stays
- * where it was and the time is reported.
+ * picture, the page's own scroll carries the box. A pinch makes the box larger or smaller with what
+ * is in it. When nothing explains a frame, the box stays where it was and the time is reported.
  */
 class HideTracker(first: LumaFrame, box: HideBox) {
     enum class State {
@@ -27,6 +27,8 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         val height: Int,
         val luma: ByteArray,
         val contrast: Double,
+        val offsetX: Double,
+        val offsetY: Double,
     )
 
     private class Match(val dx: Int, val dy: Int, val error: Double, val seen: Double)
@@ -36,9 +38,14 @@ class HideTracker(first: LumaFrame, box: HideBox) {
     private val size = box
     private val originX = box.x * frameWidth
     private val originY = box.y * frameHeight
-    private val reference = patch(first, originX.roundToInt(), originY.roundToInt())
+    private var scale = 1.0
+    private val reference = patch(first, originX, originY)
     private val scroll = PageScroll(first)
+    private var scaled = reference
     private var recent = reference
+
+    // How badly the box may fit before another size is worth trying again.
+    private var sameSize = SHARP
     private var previous = first
     private var x = originX
     private var y = originY
@@ -48,7 +55,7 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         private set
 
     val box: HideBox
-        get() = size.copy(x = x / frameWidth, y = y / frameHeight)
+        get() = HideBox(x / frameWidth, y / frameHeight, size.width * scale, size.height * scale)
 
     fun add(frame: LumaFrame): State {
         if (frame.width != frameWidth || frame.height != frameHeight) {
@@ -82,27 +89,99 @@ class HideTracker(first: LumaFrame, box: HideBox) {
                 .minByOrNull { it.error }
         }
         val same = if (page == null) FOUND else SAME
-        val match = near(reference)?.takeIf { it.seen >= MIN_SEEN && it.error <= same }
-        if (match != null) {
-            settle(frame, reference, match)
-            recent = reference
+        val match = near(scaled)
+        val error = match?.takeIf { it.seen >= MIN_SEEN }?.error ?: UNSEEN
+        if (error <= SHARP) {
+            sameSize = SHARP
+        } else {
+            sameSize -= FORGET
+            if (error > sameSize) {
+                if (resize(frame, error)) return true
+                sameSize = error + WORSE
+            }
+        }
+        if (match != null && match.seen >= MIN_SEEN && match.error <= same) {
+            settle(frame, scaled, match)
+            recent = scaled
             return true
         }
         if (page == null) return false
         val drifted =
             near(recent)?.takeIf { it.seen >= MIN_SEEN && it.error <= CLOSE } ?: return false
         settle(frame, recent, drifted)
-        recent = patch(frame, x.roundToInt(), y.roundToInt())
+        recent = patch(frame, x, y)
         return true
     }
 
+    /** Whether the box's own pixels fit much better a little larger or smaller than they were. */
+    private fun resize(frame: LumaFrame, error: Double): Boolean {
+        val middleX = x + size.width * frameWidth * scale / 2
+        val middleY = y + size.height * frameHeight * scale / 2
+        var found: Match? = null
+        var fitting = scaled
+        var chosen = scale
+        fun consider(next: Double) {
+            if (next !in SMALLEST..LARGEST) return
+            val patch = scaled(next)
+            val left = (middleX - size.width * frameWidth * next / 2).roundToInt()
+            val top = (middleY - size.height * frameHeight * next / 2).roundToInt()
+            val match = best(frame, patch, left, top, PINCH_X, PINCH_Y)
+            if (match.seen < MIN_SEEN || match.error >= (found?.error ?: Double.MAX_VALUE)) return
+            found = match
+            fitting = patch
+            chosen = next
+        }
+        for (step in PINCHES) consider(scale * step)
+        val rough = chosen
+        for (step in listOf(1 - PINCH_FINE, 1 + PINCH_FINE)) consider(rough * step)
+        val match = found ?: return false
+        if (match.error > FOUND || match.error > error * BETTER) return false
+        scale = chosen
+        scaled = fitting
+        sameSize = SHARP
+        settle(frame, fitting, match)
+        recent = fitting
+        return true
+    }
+
+    /** The reference as it looks [by] times as large. */
+    private fun scaled(by: Double): Patch {
+        val left = (reference.left * by).roundToInt()
+        val top = (reference.top * by).roundToInt()
+        val width = max(1, (reference.width * by).roundToInt())
+        val height = max(1, (reference.height * by).roundToInt())
+        val luma = ByteArray(width * height)
+        for (row in 0 until height) {
+            val v =
+                ((top + row + 0.5) / by - 0.5 + reference.offsetY - reference.top).coerceIn(
+                    0.0,
+                    reference.height - 1.0,
+                )
+            val above = v.toInt()
+            val below = min(above + 1, reference.height - 1)
+            for (column in 0 until width) {
+                val u =
+                    ((left + column + 0.5) / by - 0.5 + reference.offsetX - reference.left)
+                        .coerceIn(0.0, reference.width - 1.0)
+                val near = u.toInt()
+                val far = min(near + 1, reference.width - 1)
+                fun at(x: Int, y: Int) = reference.luma[y * reference.width + x].toInt() and 0xFF
+                val upper = at(near, above) + (at(far, above) - at(near, above)) * (u - near)
+                val lower = at(near, below) + (at(far, below) - at(near, below)) * (u - near)
+                luma[row * width + column] =
+                    (upper + (lower - upper) * (v - above)).toInt().toByte()
+            }
+        }
+        return Patch(left, top, width, height, luma, reference.contrast, 0.0, 0.0)
+    }
+
     private fun search(frame: LumaFrame): Boolean {
-        if (reference.contrast < MIN_CONTRAST) return false
+        if (scaled.contrast < MIN_CONTRAST) return false
         val column = x.roundToInt()
         var found: Match? = null
         var second = Double.MAX_VALUE
-        for (row in -reference.height / 2..frameHeight - reference.height / 2) {
-            val match = error(frame, reference, column, row, COARSE)
+        for (row in -scaled.height / 2..frameHeight - scaled.height / 2) {
+            val match = error(frame, scaled, column, row, COARSE)
             if (match.seen < MIN_SEARCH_SEEN) continue
             val best = found
             when {
@@ -114,16 +193,16 @@ class HideTracker(first: LumaFrame, box: HideBox) {
             }
         }
         val rough = found ?: return false
-        val match = best(frame, reference, column, rough.dy, REACH_X, REACH_Y)
+        val match = best(frame, scaled, column, rough.dy, REACH_X, REACH_Y)
         if (match.error > FOUND || second < match.error * DISTINCT) return false
-        settle(frame, reference, match)
-        recent = reference
+        settle(frame, scaled, match)
+        recent = scaled
         return true
     }
 
     private fun settle(frame: LumaFrame, patch: Patch, match: Match) {
-        x = match.dx + originX - originX.roundToInt()
-        y = match.dy + originY - originY.roundToInt()
+        x = match.dx + patch.offsetX
+        y = match.dy + patch.offsetY
         y += fraction(match.error) { error(frame, patch, match.dx, match.dy + it, FINE).error }
         x += fraction(match.error) { error(frame, patch, match.dx + it, match.dy, FINE).error }
     }
@@ -185,8 +264,10 @@ class HideTracker(first: LumaFrame, box: HideBox) {
     private fun unchanged(frame: LumaFrame): Boolean {
         val left = x.roundToInt().coerceIn(0, frameWidth - 1)
         val top = y.roundToInt().coerceIn(0, frameHeight - 1)
-        val right = (x + size.width * frameWidth).roundToInt().coerceIn(left + 1, frameWidth)
-        val bottom = (y + size.height * frameHeight).roundToInt().coerceIn(top + 1, frameHeight)
+        val right =
+            (x + size.width * frameWidth * scale).roundToInt().coerceIn(left + 1, frameWidth)
+        val bottom =
+            (y + size.height * frameHeight * scale).roundToInt().coerceIn(top + 1, frameHeight)
         var changed = 0
         for (row in top until bottom) {
             for (index in row * frameWidth + left until row * frameWidth + right) {
@@ -198,9 +279,11 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         return changed <= (right - left) * (bottom - top) * MAX_CHANGED
     }
 
-    private fun patch(frame: LumaFrame, x: Int, y: Int): Patch {
-        val width = max(1, (size.width * frameWidth).roundToInt())
-        val height = max(1, (size.height * frameHeight).roundToInt())
+    private fun patch(frame: LumaFrame, exactX: Double, exactY: Double): Patch {
+        val x = exactX.roundToInt()
+        val y = exactY.roundToInt()
+        val width = max(1, (size.width * frameWidth * scale).roundToInt())
+        val height = max(1, (size.height * frameHeight * scale).roundToInt())
         var margin = MARGIN
         while (true) {
             val left = max(0, x - margin)
@@ -219,7 +302,16 @@ class HideTracker(first: LumaFrame, box: HideBox) {
             val mean = sum.toDouble() / luma.size
             val contrast = luma.sumOf { abs((it.toInt() and 0xFF) - mean) } / luma.size
             if (contrast >= MIN_CONTRAST || margin >= MAX_MARGIN)
-                return Patch(left - x, top - y, right - left, bottom - top, luma, contrast)
+                return Patch(
+                    left - x,
+                    top - y,
+                    right - left,
+                    bottom - top,
+                    luma,
+                    contrast,
+                    exactX - x,
+                    exactY - y,
+                )
             margin *= 2
         }
     }
@@ -236,6 +328,17 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         const val SAME = 0.45
         const val CLOSE = 0.3
         const val FOUND = 0.25
+        const val SHARP = 0.12
+        const val BETTER = 0.75
+        const val UNSEEN = 1.0
+        const val WORSE = 0.03
+        const val FORGET = 0.005
+        const val SMALLEST = 0.4
+        const val LARGEST = 3.0
+        const val PINCH_X = 6
+        const val PINCH_Y = 12
+        const val PINCH_FINE = 0.0125
+        val PINCHES = listOf(0.92, 0.95, 0.975, 1.025, 1.05, 1.08)
         const val DISTINCT = 1.6
         const val MIN_SEEN = 0.5
         const val MIN_SEARCH_SEEN = 0.8

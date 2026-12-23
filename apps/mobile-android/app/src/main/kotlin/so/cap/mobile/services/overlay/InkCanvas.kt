@@ -9,14 +9,18 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.Shader
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.window.OnBackInvokedDispatcher
 import androidx.graphics.lowlatency.LowLatencyCanvasView
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.hypot
@@ -33,10 +37,11 @@ import so.cap.kit.TidyInk
 
 internal class InkCanvas(
     private val context: Context,
-    windows: WindowManager,
+    private val windows: WindowManager,
     private val style: OverlayStyle,
     private val onInking: (Boolean) -> Unit,
     private val onChanged: () -> Unit,
+    private val onBack: () -> Unit,
 ) {
     private class Mark(
         val colour: Int,
@@ -68,6 +73,8 @@ internal class InkCanvas(
     private var pointing = false
     private var pointedAt = 0L
     private var spotScale = 1f
+    private var cancelledAt = 0L
+    private var strayAt = 0L
 
     var drawing = false
         private set
@@ -101,7 +108,32 @@ internal class InkCanvas(
     fun start() {
         drawing = true
         root.visibility = View.VISIBLE
-        window.touchable(true)
+        protect(root.resources.displayMetrics.heightPixels / 2f)
+        window.touchable(true, takesBack = !immersive())
+    }
+
+    // Taking the focus would bring the bars back in a full screen app and can pause a game, and
+    // there a swipe from the edge only shows the bars.
+    private fun immersive(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            !windows.currentWindowMetrics.windowInsets.isVisible(WindowInsets.Type.statusBars())
+
+    // A stroke that starts at the edge is Android's Back gesture except in this band, which is as
+    // tall as Android allows. It follows the finger, so a stroke that was taken works the second
+    // time.
+    private fun protect(y: Float) {
+        val reach = style.dp(EDGE_REACH)
+        val screen = root.resources.displayMetrics
+        val widest = maxOf(screen.widthPixels, screen.heightPixels)
+        root.systemGestureExclusionRects =
+            listOf(Rect(0, (y - reach).toInt(), widest, (y + reach).toInt()))
+    }
+
+    private fun back() {
+        if (!drawing) return
+        val now = SystemClock.uptimeMillis()
+        val stray = now - cancelledAt < STRAY_MILLIS && now - strayAt > AGAIN_MILLIS
+        if (stray) strayAt = now else onBack()
     }
 
     fun stop() {
@@ -109,10 +141,8 @@ internal class InkCanvas(
         drawing = false
         end(SystemClock.uptimeMillis())
         dimmed.moveTo(0.0)
-        // Android drops a touch meant for the app underneath when a window of ours covers it at
-        // more
-        // than this opacity, so ink that stays gets a little lighter once the app has its touches
-        // back.
+        // Android drops a touch meant for the app underneath when a window of ours covers it more
+        // than this, so ink that stays gets a little lighter once the app has its touches back.
         val lightest =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 context.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
@@ -184,6 +214,7 @@ internal class InkCanvas(
 
     private fun begin(event: MotionEvent) {
         root.requestUnbufferedDispatch(event)
+        protect(event.y)
         root.removeCallbacks(hideFast)
         fast.cancel()
         waiting.clear()
@@ -290,6 +321,21 @@ internal class InkCanvas(
         root.postOnAnimationDelayed(hideFast, FRONT_LINGERS_MILLIS)
     }
 
+    private fun cancel() {
+        cancelledAt = SystemClock.uptimeMillis()
+        if (pointing) {
+            end(cancelledAt)
+            return
+        }
+        pen = null
+        live = null
+        fast.cancel()
+        waiting.clear()
+        board.lift(cancelledAt)
+        onInking(false)
+        changed()
+    }
+
     private fun width(tool: InkTool): Float =
         style.dp(
             when (tool) {
@@ -304,6 +350,22 @@ internal class InkCanvas(
     private inner class Root : FrameLayout(context) {
         private var span = 0f
         private var from = 1f
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+            findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT
+            ) {
+                back()
+            }
+        }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
+            if (event.action == KeyEvent.ACTION_UP) back()
+            return true
+        }
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -323,8 +385,8 @@ internal class InkCanvas(
                     }
                     move(event)
                 }
-                MotionEvent.ACTION_UP,
-                MotionEvent.ACTION_CANCEL -> end(event.eventTime)
+                MotionEvent.ACTION_UP -> end(event.eventTime)
+                MotionEvent.ACTION_CANCEL -> cancel()
             }
             return true
         }
@@ -455,6 +517,9 @@ internal class InkCanvas(
         const val SPOT_RADIUS = 84f
         const val SPOT_HOLD_MILLIS = 3_000L
         const val FRONT_LINGERS_MILLIS = 34L
+        const val EDGE_REACH = 100f
+        const val STRAY_MILLIS = 600L
+        const val AGAIN_MILLIS = 2_000L
         val SPOT = SpringSpec(stiffness = 1_400.0, damping = 1.0)
     }
 }

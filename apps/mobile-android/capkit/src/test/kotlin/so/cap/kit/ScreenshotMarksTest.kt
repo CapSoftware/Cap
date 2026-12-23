@@ -2,6 +2,7 @@ package so.cap.kit
 
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -81,6 +82,21 @@ class ScreenshotMarksTest {
 
         val box = mark(AnnotationType.RECTANGLE, 0.0, 0.0, 100.0, 100.0)
         assertEquals(12.0, box.resized(BoxHandle(1, 0), at(-90.0, 0.0), 12.0).width, 1e-6)
+    }
+
+    @Test
+    fun aRoundMarkIsPulledByItsEdgeAndFollowsTheFinger() {
+        val glass = mark(AnnotationType.MAGNIFIER, 100.0, 100.0, 200.0, 200.0)
+        val grip = glass.handle(BoxHandle(1, 1))
+        assertEquals(100.0, hypot(grip.x - 200.0, grip.y - 200.0), 1e-6)
+
+        assertEquals(200.0, glass.resized(BoxHandle(1, 1), grip, 20.0).width, 1e-6)
+
+        val grown = glass.resized(BoxHandle(1, 1), at(400.0, 400.0), 20.0)
+        assertEquals(400.0, grown.handle(BoxHandle(1, 1)).x, 1e-6)
+        assertEquals(400.0, grown.handle(BoxHandle(1, 1)).y, 1e-6)
+        assertEquals(100.0, grown.x, 1e-6)
+        assertEquals(100.0, grown.y, 1e-6)
     }
 
     @Test

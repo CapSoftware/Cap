@@ -38,7 +38,6 @@ class RecorderSurfaceCenter(
             RecorderSurfaceState(
                 RecorderSurfaceStatus.Idle,
                 RecorderLaunchMode.INSTANT,
-                modeChosen = false,
                 active = null,
             )
         )

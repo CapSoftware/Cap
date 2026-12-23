@@ -108,6 +108,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var sharingAudienceStatus: Int? = null
 
+    @Volatile var savesNames = false
+
     @Volatile var planBody: String? = null
 
     @Volatile var planStatus: Int? = null
@@ -195,6 +197,17 @@ class FixtureRelay(private val fixture: String) : Closeable {
         if (refused != null && method == "PATCH" && target.endsWith("/sharing")) {
             refused.await()
             return Reply(500, "application/json", "{}".toByteArray())
+        }
+        if (savesNames && method == "PATCH" && target == "/api/mobile/user/profile") {
+            val names = JSONObject(String(body))
+            val user =
+                JSONObject()
+                    .put("id", "user_richie")
+                    .put("name", names.getString("name"))
+                    .put("lastName", names.opt("lastName"))
+                    .put("email", "richie@cap.so")
+                    .put("activeOrganizationId", "org_cap")
+            return Reply(200, "application/json", user.toString().toByteArray())
         }
         if (refusesMedia && target.startsWith("/media/")) {
             return Reply(500, "text/plain", ByteArray(0))
@@ -388,7 +401,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         if (!listsFolders) json.put("folders", JSONArray())
         val caps = json.getJSONArray("caps")
         val all = (0 until caps.length()).map(caps::getJSONObject)
-        capTitles = all.map { it.getString("title") }
+        if ("folderId=" !in target) capTitles = all.map { it.getString("title") }
         val page = pageOf(target)
         val emptySpace = emptySpaceId
         if (emptySpace != null && "spaceId=$emptySpace" in target) {

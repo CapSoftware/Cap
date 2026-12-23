@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -24,7 +25,13 @@ import kotlin.math.roundToInt
 import so.cap.kit.SafeUrl
 
 @Composable
-fun Avatar(name: String, imageUrl: String?, modifier: Modifier = Modifier, size: Dp = 36.dp) {
+fun Avatar(
+    name: String,
+    imageUrl: String?,
+    modifier: Modifier = Modifier,
+    size: Dp = 36.dp,
+    shape: Shape = CircleShape,
+) {
     val environment = LocalCapEnvironment.current
     val density = LocalDensity.current
     val request =
@@ -41,11 +48,11 @@ fun Avatar(name: String, imageUrl: String?, modifier: Modifier = Modifier, size:
         modifier =
             modifier
                 .size(size)
-                .clip(CircleShape)
+                .clip(shape)
                 .border(
                     0.5.dp,
                     MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                    CircleShape,
+                    shape,
                 )
                 .clearAndSetSemantics {},
     ) {

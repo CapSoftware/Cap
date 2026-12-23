@@ -28,6 +28,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,7 @@ import androidx.work.WorkManager
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
@@ -148,7 +150,6 @@ private fun StudioSession(
                 client,
                 Uri.fromFile(projects.screen(initial.id)).toString(),
                 model,
-                initial.recording.duration,
                 camera?.let { Uri.fromFile(it).toString() },
                 initial.recording.cameraOffset,
                 initial.recording.cameraDuration,
@@ -159,10 +160,26 @@ private fun StudioSession(
         PausedFrames(
             projects.screen(initial.id),
             camera,
-            initial.recording.cameraOffset,
-            initial.recording.cameraDuration,
+            initial.recording,
             STILL_LONG_EDGE,
             scope,
+        )
+    }
+    val density = LocalDensity.current.density
+    val media = remember {
+        val height = (TimelineView.REFERENCE_FILM * density).roundToInt().coerceAtMost(FILM_HEIGHT)
+        val shape =
+            tileWidth(initial.recording.screen, density) / (TimelineView.REFERENCE_FILM * density)
+        TimelineMedia(
+            FilmFrames(
+                projects.screen(initial.id),
+                projects.film(initial.id),
+                initial.recording.duration,
+                (height * shape).roundToInt(),
+                height,
+                scope,
+            ),
+            FilmSound(projects.screen(initial.id), projects.sound(initial.id), scope),
         )
     }
     DisposableEffect(preview) {
@@ -176,8 +193,8 @@ private fun StudioSession(
     val hide = remember { HideModel(model, recordedFrames(screenFile), scope) }
     val covered = remember { HideStills(scope) }
     val hidden = model.project.hidden
+    LaunchedEffect(model.history.current.hidden) { hide.follow() }
     LaunchedEffect(hidden) {
-        hide.follow()
         preview.hidden = withContext(Dispatchers.IO) { hidden.onWholeFrames(screenFile) }
     }
     LaunchedEffect(frames.screenStill) { hide.look(frames.screenStill) }
@@ -281,13 +298,6 @@ private fun StudioSession(
                 screen = { modifier ->
                     Box(modifier) {
                         PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
-                        if (model.isTrimming) {
-                            PlayerSurface(
-                                player = preview.sourcePlayer,
-                                modifier = Modifier.fillMaxSize(),
-                                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                            )
-                        }
                         PausedStill(covered.shown.takeUnless { model.isPlaying })
                     }
                 },
@@ -317,11 +327,7 @@ private fun StudioSession(
         slots =
             StudioSlots(
                 timeline = { modifier ->
-                    StudioTimeline(
-                        model = model,
-                        big = true,
-                        modifier = modifier.padding(horizontal = 20.dp),
-                    )
+                    StudioTimeline(model, modifier, media, captionTrack, !exports.isOpen)
                 },
                 words = { modifier ->
                     WordsTray(model, speech, speechModels, modelStatus, scope, modifier)
@@ -408,6 +414,7 @@ private fun WordsTray(
 }
 
 private const val STILL_LONG_EDGE = 1280
+private const val FILM_HEIGHT = 200
 
 private fun deliver(
     context: Context,

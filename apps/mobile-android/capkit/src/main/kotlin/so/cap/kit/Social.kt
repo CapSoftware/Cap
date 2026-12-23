@@ -43,6 +43,48 @@ object CommentThreads {
     }
 }
 
+sealed interface DiscussionRow {
+    val key: String
+
+    data class Root(val thread: CommentThread) : DiscussionRow {
+        override val key: String
+            get() = thread.id
+    }
+
+    data class Reply(val comment: CapComment, val rootId: String, val continues: Boolean) :
+        DiscussionRow {
+        override val key: String
+            get() = comment.id
+    }
+
+    data class MoreReplies(val rootId: String, val hidden: Int) : DiscussionRow {
+        override val key: String
+            get() = "more-$rootId"
+    }
+
+    data class Answer(val root: CapComment) : DiscussionRow {
+        override val key: String
+            get() = "answer-${root.id}"
+    }
+}
+
+object Discussion {
+    private const val SHOWN_REPLIES = 2
+
+    fun rows(threads: List<CommentThread>, expanded: Set<String>): List<DiscussionRow> = buildList {
+        for (thread in threads) {
+            add(DiscussionRow.Root(thread))
+            val folds = thread.replies.size > SHOWN_REPLIES + 1 && thread.id !in expanded
+            val shown = if (folds) thread.replies.take(SHOWN_REPLIES) else thread.replies
+            shown.forEachIndexed { index, reply ->
+                add(DiscussionRow.Reply(reply, thread.id, folds || index < shown.lastIndex))
+            }
+            if (folds) add(DiscussionRow.MoreReplies(thread.id, thread.replies.size - shown.size))
+            add(DiscussionRow.Answer(thread.root))
+        }
+    }
+}
+
 data class TimelineMarker(
     val id: String,
     val time: Double,
@@ -102,34 +144,6 @@ object TimelineMarkers {
 }
 
 object TranscriptExport {
-    private const val PARAGRAPH_GAP_SECONDS = 2
-    private const val PARAGRAPH_CUES = 6
-
-    fun plainText(cues: List<TranscriptCue>): String {
-        val paragraphs = mutableListOf<MutableList<String>>()
-        var previousEnd: Double? = null
-        for (cue in cues) {
-            val text = cue.text.trim()
-            if (text.isEmpty()) continue
-            val last = paragraphs.lastOrNull()
-            if (
-                last != null &&
-                    previousEnd != null &&
-                    cue.start - previousEnd < PARAGRAPH_GAP_SECONDS &&
-                    last.size < PARAGRAPH_CUES
-            ) {
-                last += text
-            } else {
-                paragraphs += mutableListOf(text)
-            }
-            previousEnd = cue.end
-        }
-        return paragraphs.joinToString("\n\n") { it.joinToString(" ") }
-    }
-
-    fun timestamped(cues: List<TranscriptCue>): String =
-        cues.joinToString("\n") { "[${CapFormat.timestamp(it.start)}] ${it.text}" }
-
     fun vtt(cues: List<TranscriptCue>): String {
         fun stamp(seconds: Double): String {
             val millis = Math.round(maxOf(0.0, seconds) * 1000)

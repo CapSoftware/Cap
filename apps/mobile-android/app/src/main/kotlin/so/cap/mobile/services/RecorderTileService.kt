@@ -112,8 +112,7 @@ class RecorderTileService : TileService() {
                 RecorderSurfaceStatus.Paused -> getString(R.string.tile_paused_at, clock)
                 RecorderSurfaceStatus.Starting -> getString(R.string.tile_starting)
                 RecorderSurfaceStatus.Idle ->
-                    if (state.modeChosen) getString(state.mode.title)
-                    else getString(R.string.tile_subtitle_choose_mode)
+                    getString(RecorderSurfaceAvailability.supported(state.mode).title)
             }
         tile.icon =
             Icon.createWithResource(

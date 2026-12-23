@@ -9,7 +9,8 @@ object TextLines {
     fun find(frame: LumaFrame): List<HideBox> {
         val width = frame.width
         val height = frame.height
-        val reach = max(2, (width * WORD_GAP).toInt())
+        val short = min(width, height)
+        val reach = max(2, (short * WORD_GAP).toInt())
         val ink = BooleanArray(width * height)
         for (row in 0 until height) {
             var last = -1
@@ -61,7 +62,7 @@ object TextLines {
             }
             val w = right - left + 1
             val h = bottom - top + 1
-            if (h < MIN_HEIGHT * width || h > MAX_HEIGHT * width || w < h) continue
+            if (h < MIN_HEIGHT * short || h > MAX_HEIGHT * short || w < h) continue
             if (count < w * h * MIN_FILL) continue
             val pad = max(1.0, h * PAD)
             found +=

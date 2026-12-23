@@ -73,7 +73,6 @@ class EditorPreviewSpeedTest {
 
                         override fun previewShown() = Unit
                     },
-                    duration = 6.0,
                 )
             preview.player.addListener(
                 object : Player.Listener {

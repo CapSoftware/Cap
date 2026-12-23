@@ -67,8 +67,6 @@ class SettingsPreferences(file: File) {
     val loadedRecordingDefaults: RecordingDefaults?
         get() = latest.value?.recordingDefaults()
 
-    val shareUsageAnalytics: Flow<Boolean> = data.map { it[SHARE_USAGE_ANALYTICS] ?: false }
-
     val quietWhileRecording: Flow<Boolean> = data.map { it[RECORDING_QUIET] ?: false }
 
     val recordingDefaults: Flow<RecordingDefaults> = data.map { it.recordingDefaults() }
@@ -79,10 +77,6 @@ class SettingsPreferences(file: File) {
 
     fun setAppearance(value: Appearance) {
         write { it[APPEARANCE] = value.name }
-    }
-
-    fun setShareUsageAnalytics(value: Boolean) {
-        write { it[SHARE_USAGE_ANALYTICS] = value }
     }
 
     fun setRecordingQuality(value: Int) {
@@ -134,7 +128,6 @@ class SettingsPreferences(file: File) {
 
     private companion object {
         val APPEARANCE = stringPreferencesKey("settings.appearance")
-        val SHARE_USAGE_ANALYTICS = booleanPreferencesKey("settings.share-usage-analytics")
         val RECORDING_QUALITY = intPreferencesKey("recording.quality")
         val RECORDING_FPS = intPreferencesKey("recording.fps")
         val RECORDING_COUNTDOWN = intPreferencesKey("recording.countdown")
