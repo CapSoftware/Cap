@@ -44,8 +44,8 @@ class EditorModel(
     start: Double = 0.0,
     draft: EditTimeline? = null,
     length: Double? = null,
-    private val comments: () -> List<Double> = { emptyList() },
-    private val reactions: () -> List<Double> = { emptyList() },
+    private var comments: () -> List<Double> = { emptyList() },
+    private var reactions: () -> List<Double> = { emptyList() },
     private val onAccepted: (EditSaves.Request, before: Double) -> Unit = { _, _ -> },
 ) : PreviewListener {
     enum class Leaving {
@@ -538,6 +538,7 @@ class EditorModel(
             try {
                 problem = request()
                 if (problem == null) {
+                    holdComments()
                     onAccepted(sent, state.duration)
                     outcome = done
                 }
@@ -546,6 +547,14 @@ class EditorModel(
             }
             if (problem != null) isSaving = false
         }
+    }
+
+    /** Once the edit is accepted the server moves them, and this screen still says what it did. */
+    private fun holdComments() {
+        val before = comments()
+        val reacted = reactions()
+        comments = { before }
+        reactions = { reacted }
     }
 
     fun close() {

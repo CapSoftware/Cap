@@ -28,6 +28,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -271,9 +272,10 @@ class EditorTest {
         val kept = editor.timeline.keepRanges.single()
 
         compose.onNode(hasText("Save") and hasClickAction()).performClick()
-        await { checkNotNull(sessions.session).editSaves.progress(id) != null }
+        await { compose.onAllNodes(hasText(SAVING)).fetchSemanticsNodes().isNotEmpty() }
 
         compose.onNode(hasText(SAVING)).assertIsDisplayed()
+        assertNotNull(checkNotNull(sessions.session).editSaves.progress(id))
         assertNull(checkNotNull(sessions.session).toasts.current.value)
         val body = JSONObject(checkNotNull(relay.bodies["POST /api/mobile/caps/cap_london/edit"]))
         assertEquals(FILE_SECONDS, body.getDouble("sourceDuration"), 0.05)
@@ -296,9 +298,10 @@ class EditorTest {
         await { hold.isHolding }
         checkNotNull(scenario).recreate()
         hold.release()
-        await { checkNotNull(sessions.session).editSaves.progress(id) != null }
+        await { compose.onAllNodes(hasText(SAVING)).fetchSemanticsNodes().isNotEmpty() }
 
         compose.onNode(hasText(SAVING)).assertIsDisplayed()
+        assertNotNull(checkNotNull(sessions.session).editSaves.progress(id))
         assertNull(checkNotNull(sessions.session).toasts.current.value)
         compose.onNode(split).assertDoesNotExist()
     }

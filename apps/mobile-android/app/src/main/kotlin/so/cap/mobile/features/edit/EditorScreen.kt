@@ -102,7 +102,7 @@ private enum class EditorSheet {
 
 /**
  * [poster] stands where the video goes until its first frame is there. [around] is for everything
- * but the video.
+ * but the video, which has to know when the screen [isLeaving].
  */
 @Composable
 fun EditorScreen(
@@ -111,6 +111,7 @@ fun EditorScreen(
     onFinished: (EditorOutcome) -> Unit,
     poster: @Composable () -> Unit = {},
     around: Modifier = Modifier,
+    isLeaving: Boolean = false,
 ) {
     LaunchedEffect(model) { model.load() }
     DisposableEffect(model) { onDispose { model.close() } }
@@ -136,7 +137,7 @@ fun EditorScreen(
                     ) {
                         CapButton(stringResource(R.string.home_try_again), { model.load() })
                     }
-                else -> Editor(model, preview, poster, around, onSheet = { sheet = it })
+                else -> Editor(model, preview, poster, around, isLeaving, onSheet = { sheet = it })
             }
         }
         when (sheet) {
@@ -250,6 +251,7 @@ private fun Editor(
     preview: RemotePreview?,
     poster: @Composable () -> Unit,
     around: Modifier,
+    isLeaving: Boolean,
     onSheet: (EditorSheet) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -276,12 +278,12 @@ private fun Editor(
         }
         if (sideways) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                Picture(model, preview, poster, Modifier.weight(1f).fillMaxHeight())
+                Picture(model, preview, poster, isLeaving, Modifier.weight(1f).fillMaxHeight())
                 controls(Modifier.weight(1f))
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                Picture(model, preview, poster, Modifier.weight(1f).fillMaxWidth())
+                Picture(model, preview, poster, isLeaving, Modifier.weight(1f).fillMaxWidth())
                 controls(Modifier.fillMaxWidth().heightIn(max = tallest))
             }
         }
@@ -294,6 +296,7 @@ private fun Picture(
     model: EditorModel,
     preview: RemotePreview?,
     poster: @Composable () -> Unit,
+    isLeaving: Boolean,
     modifier: Modifier,
 ) {
     Box(
@@ -309,7 +312,11 @@ private fun Picture(
     ) {
         val still = preview?.still
         Box(Modifier.aspectRatio(preview?.aspect ?: (16f / 9f))) {
-            preview?.player?.let { PlayerSurface(it, Modifier.fillMaxSize()) }
+            // A surface is behind the window, so it would stay when the picture over it fades.
+            preview
+                ?.player
+                ?.takeUnless { isLeaving && still != null }
+                ?.let { PlayerSurface(it, Modifier.fillMaxSize()) }
             if (still != null) {
                 Image(still, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
             } else if (preview?.opening == null) {
