@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
@@ -36,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -254,6 +256,7 @@ private fun Talk(
     var isRefreshing by remember { mutableStateOf(false) }
     val conversation = rememberConversationState(model)
     ConversationEffects(model, player, detail)
+    ScrolledEffect(conversation.list(model.currentSection), viewer)
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = {
@@ -276,6 +279,25 @@ private fun Talk(
             state = conversation,
             modifier = Modifier.nestedScroll(viewer.scrolling),
         )
+    }
+}
+
+/**
+ * The list is as tall as it needs to be under the strip. A finger shrinks the video before the list
+ * moves, but a screen reader, a key or a jump to a comment moves the list alone.
+ */
+@Composable
+private fun ScrolledEffect(list: LazyListState, viewer: ViewerState) {
+    LaunchedEffect(list, viewer) {
+        var before = Long.MAX_VALUE
+        snapshotFlow {
+            (list.firstVisibleItemIndex.toLong() shl Int.SIZE_BITS) +
+                list.firstVisibleItemScrollOffset
+        }
+            .collect { now ->
+                if (now > before && viewer.isOpen) viewer.shrink()
+                before = now
+            }
     }
 }
 

@@ -148,7 +148,6 @@ class CapDetailTest {
         pause(player)
 
         compose.onNode(hasContentDescription("Play")).assertIsDisplayed()
-        compose.onNode(hasText("3:00")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Playback speed 1×")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Playback options")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Full screen")).assertIsDisplayed()

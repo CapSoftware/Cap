@@ -85,6 +85,10 @@ internal constructor(
 
     internal var resumeSeen = false
 
+    // The page stopped showing it, which nobody asked for: a video that failed plays on once fixed.
+    internal var leftPlaying = false
+        private set
+
     val controls = ControlsState(scope, visible = !autoplay)
 
     var currentTime by mutableDoubleStateOf(start ?: 0.0)
@@ -318,7 +322,9 @@ internal constructor(
     fun dismissed() {
         presentations -= 1
         scope.launch(Dispatchers.Main) {
-            if (presentations == 0 && !isPictureInPicture) player.pause()
+            if (presentations > 0 || isPictureInPicture) return@launch
+            leftPlaying = wantsToPlay
+            player.pause()
         }
     }
 

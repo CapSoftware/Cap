@@ -107,7 +107,7 @@ class CapDetailModels(
                         val url = model.mediaUrl ?: return@collectLatest
                         val failed = entry.player
                         val resumed = failed?.currentTime?.takeIf { it > 0 }
-                        val wasPlaying = failed?.wantsToPlay
+                        val wasPlaying = failed?.let { it.wantsToPlay || it.leftPlaying }
                         entry.player = null
                         failed?.let { old ->
                             nowPlaying.detach(old)
