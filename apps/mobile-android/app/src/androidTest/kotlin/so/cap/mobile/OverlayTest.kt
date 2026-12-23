@@ -508,6 +508,68 @@ class OverlayTest {
     }
 
     @Test
+    fun aShortFlickThrowsTheBubbleToTheFarCorner() {
+        overlay(allowed = true)
+        openRecorderScreen()
+        startInstant()
+        val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
+        assertNotNull(bubble)
+        await { frame(BUBBLE_WINDOW)?.let { it.right > device.displayWidth * 3 / 4 } == true }
+        val before = checkNotNull(frame(BUBBLE_WINDOW))
+        val fromX = before.centerX()
+        val fromY = before.centerY()
+        val down = SystemClock.uptimeMillis()
+
+        touch(MotionEvent.ACTION_DOWN, down, fromX, fromY, down)
+        for (step in 1..6) {
+            touch(
+                MotionEvent.ACTION_MOVE,
+                down,
+                fromX - 40 * step,
+                fromY - 70 * step,
+                down + 8 * step,
+            )
+        }
+        touch(MotionEvent.ACTION_UP, down, fromX - 240, fromY - 420, down + 50)
+
+        await {
+            frame(BUBBLE_WINDOW)?.let {
+                it.right < device.displayWidth / 2 && it.bottom < device.displayHeight / 2
+            } == true
+        }
+        val kept = waitFor { app.services.capture.bubble() }
+        assertEquals(OverlaySide.LEFT, kept.side)
+        assertEquals(0.0, kept.along, 0.0)
+    }
+
+    @Test
+    fun aBubbleIsLeftWhereTheFingerLiftsEvenIfTheLastMoveNeverCame() {
+        overlay(allowed = true)
+        openRecorderScreen()
+        startInstant()
+        val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
+        assertNotNull(bubble)
+        await { frame(BUBBLE_WINDOW)?.let { it.right > device.displayWidth * 3 / 4 } == true }
+        val before = checkNotNull(frame(BUBBLE_WINDOW))
+        val fromX = before.centerX()
+        val fromY = before.centerY()
+        val down = SystemClock.uptimeMillis()
+
+        touch(MotionEvent.ACTION_DOWN, down, fromX, fromY, down)
+        touch(MotionEvent.ACTION_MOVE, down, fromX - 60, fromY - 60, down + 20)
+        touch(
+            MotionEvent.ACTION_UP,
+            down,
+            device.displayWidth / 5,
+            device.displayHeight / 4,
+            down + 400,
+        )
+
+        await { waitFor { app.services.capture.bubble() }.side == OverlaySide.LEFT }
+        assertEquals(0.0, waitFor { app.services.capture.bubble() }.along, 0.0)
+    }
+
+    @Test
     fun pinchingTheBubbleResizesItAndTheSizeIsKept() {
         overlay(allowed = true)
         startInstant()
@@ -870,9 +932,14 @@ class OverlayTest {
     private fun screenPixel(x: Int, y: Int): Int =
         checkNotNull(instrumentation.uiAutomation.takeScreenshot()).getPixel(x, y)
 
-    private fun touch(action: Int, down: Long, x: Int, y: Int) {
-        val now = SystemClock.uptimeMillis()
-        val event = MotionEvent.obtain(down, now, action, x.toFloat(), y.toFloat(), 0)
+    private fun touch(
+        action: Int,
+        down: Long,
+        x: Int,
+        y: Int,
+        at: Long = SystemClock.uptimeMillis(),
+    ) {
+        val event = MotionEvent.obtain(down, at, action, x.toFloat(), y.toFloat(), 0)
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true))
         event.recycle()
