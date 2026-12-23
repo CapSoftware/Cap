@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import java.io.File
+import java.io.IOException
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +39,7 @@ class PausedFrames(
     private val longEdge: Int,
     scope: CoroutineScope,
 ) {
-    var screenFrame: ImageBitmap? by mutableStateOf(null)
+    var screenStill: StillFrame? by mutableStateOf(null)
         private set
 
     var cameraFrame: ImageBitmap? by mutableStateOf(null)
@@ -52,22 +53,25 @@ class PausedFrames(
     init {
         scope.launch {
             val screenFrames = withContext(Dispatchers.IO) { Frames.open(screen) }
+            val times = withContext(Dispatchers.IO) { frameTimes(screen) }
             val cameraFrames = camera?.let { withContext(Dispatchers.IO) { Frames.open(it) } }
             try {
                 for (request in requests) {
                     val cameraTime = cameraTime(request.source)
                     val (screenImage, cameraImage) =
                         withContext(Dispatchers.IO) {
-                            screenFrames?.at(request.source, longEdge) to
+                            val shown = times?.shownAt(request.source) ?: request.source
+                            screenFrames?.at(shown, longEdge)?.let { StillFrame(it, shown) } to
                                 cameraTime?.let { cameraFrames?.at(it, longEdge) }
                         }
                     if (request.generation != generation) continue
-                    screenFrame = screenImage
+                    screenStill = screenImage
                     cameraFrame = cameraImage
                 }
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) {
                     screenFrames?.release()
+                    times?.close()
                     cameraFrames?.release()
                 }
             }
@@ -80,9 +84,16 @@ class PausedFrames(
 
     fun hide() {
         generation++
-        screenFrame = null
+        screenStill = null
         cameraFrame = null
     }
+
+    private fun frameTimes(file: File): FrameTimes? =
+        try {
+            FrameTimes.open(file)
+        } catch (_: IOException) {
+            null
+        }
 
     private fun cameraTime(source: Double): Double? {
         val time = source - cameraOffset

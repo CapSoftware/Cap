@@ -9,9 +9,13 @@ import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +26,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +43,8 @@ import java.io.IOException
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -55,7 +62,6 @@ import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.edit.EditorPreview
 
@@ -139,15 +145,16 @@ private fun StudioSession(
     val camera = projects.camera(initial.id).takeIf { initial.recording.camera != null }
     val preview = remember {
         EditorPreview(
-            context,
-            client,
-            Uri.fromFile(projects.screen(initial.id)).toString(),
-            model,
-            initial.recording.duration,
-            camera?.let { Uri.fromFile(it).toString() },
-            initial.recording.cameraOffset,
-            initial.recording.cameraDuration,
-        )
+                context,
+                client,
+                Uri.fromFile(projects.screen(initial.id)).toString(),
+                model,
+                initial.recording.duration,
+                camera?.let { Uri.fromFile(it).toString() },
+                initial.recording.cameraOffset,
+                initial.recording.cameraDuration,
+            )
+            .apply { hidden = initial.hidden }
     }
     val frames = remember {
         PausedFrames(
@@ -166,6 +173,16 @@ private fun StudioSession(
             preview.release()
         }
     }
+    val screenFile = remember { projects.screen(initial.id) }
+    val hide = remember { HideModel(model, recordedFrames(screenFile), scope) }
+    val covered = remember { HideStills(scope) }
+    val hidden = model.project.hidden
+    LaunchedEffect(hidden) {
+        hide.follow()
+        preview.hidden = withContext(Dispatchers.IO) { hidden.onWholeFrames(screenFile) }
+    }
+    LaunchedEffect(frames.screenStill) { hide.look(frames.screenStill) }
+    LaunchedEffect(frames.screenStill, hidden) { covered.show(frames.screenStill, hidden) }
     val find: suspend (report: (Float) -> Unit) -> List<ZoomSegment> = { report ->
         findZooms(projects.screen(initial.id), initial.recording.duration, report)
     }
@@ -203,6 +220,10 @@ private fun StudioSession(
                         }
                         is StudioBatchResult.Done -> exports.finished(result.files)
                     }
+                },
+                ready = {
+                    hide.followed()
+                    model.project
                 },
             )
         }
@@ -245,144 +266,169 @@ private fun StudioSession(
                 saveExports(if (exports.unsaved.isEmpty()) files else exports.unsaved)
         }
     }
+    val stills by
+        produceState(StudioStills.NONE, frames) {
+            snapshotFlow { covered.shown to frames.cameraFrame }
+                .filter { it.first != null }
+                .collectLatest { (screen, camera) -> value = StudioStills.of(screen, camera) }
+        }
+    val thumbnails = remember { StudioThumbnails(projects.screen(initial.id), scope) }
+    val cameraPlayer = preview.cameraPlayer?.takeIf { preview.cameraShown }
     StudioEditorScreen(
         model = model,
+        export = exports,
+        picture =
+            StudioPicture(
+                screen = { modifier ->
+                    Box(modifier) {
+                        PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
+                        if (model.isTrimming) {
+                            PlayerSurface(
+                                player = preview.sourcePlayer,
+                                modifier = Modifier.fillMaxSize(),
+                                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                            )
+                        }
+                        PausedStill(covered.shown.takeUnless { model.isPlaying })
+                    }
+                },
+                camera =
+                    cameraPlayer?.let { player ->
+                        { modifier ->
+                            BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+                                val track = initial.recording.camera
+                                val aspect = track?.let { it.width.toFloat() / it.height } ?: 1f
+                                val width = max(maxWidth.value, maxHeight.value * aspect)
+                                PlayerSurface(
+                                    player = player,
+                                    modifier = Modifier.requiredSize(width.dp, (width / aspect).dp),
+                                    surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                                )
+                                PausedStill(frames.cameraFrame.takeUnless { model.isPlaying })
+                            }
+                        }
+                    },
+                captions =
+                    captionTrack
+                        ?.takeIf { model.project.captions.enabled && !model.isTrimming }
+                        ?.let { StageCaptions(it, model.project.captions) { model.outputTime } },
+                stills = stills,
+                frameAt = thumbnails::at,
+            ),
+        slots =
+            StudioSlots(
+                timeline = { modifier ->
+                    StudioTimeline(
+                        model = model,
+                        big = true,
+                        modifier = modifier.padding(horizontal = 20.dp),
+                    )
+                },
+                words = { modifier ->
+                    WordsTray(model, speech, speechModels, modelStatus, scope, modifier)
+                },
+                captions = { modifier ->
+                    CaptionsPanel(
+                        model = model,
+                        transcript = speech.analysis?.transcript,
+                        state = speech.state,
+                        modelStatus = modelStatus,
+                        modelBytes = speechModels.model.bytes,
+                        onTranscribe = speech::analyse,
+                        onCancel = speech::cancel,
+                        onDownloadModel = { scope.launch { speechModels.download() } },
+                        onUseMobileData = { speechModels.allowMobileData(true) },
+                        modifier =
+                            modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp),
+                    )
+                },
+                export = { modifier ->
+                    StudioExportContent(
+                        exports = exports,
+                        duration = formatDuration(model.timeline.outputDuration),
+                        onExport = beginExport,
+                        failure = exportFailure,
+                        onUpload = { deliverExport(ExportAction.UPLOAD) },
+                        onShare = { deliverExport(ExportAction.SHARE) },
+                        onSave = { deliverExport(ExportAction.SAVE) },
+                        modifier = modifier,
+                    )
+                },
+                hide = { modifier -> HideRow(model, hide, modifier) },
+                stage = { frame, _ -> HideStage(model, hide, frame) },
+            ),
         onClose = onClose,
         onSuggestZooms = suggest,
-        onRetrySave =
-            if (saveFailed) {
-                { save(latest) }
-            } else null,
         onExport = {
             exportFailure = null
             exports.open()
         },
-        export = exports,
-        exportContent = { modifier ->
-            StudioExportContent(
-                exports = exports,
-                duration = formatDuration(model.timeline.outputDuration),
-                onExport = beginExport,
-                failure = exportFailure,
-                onUpload = { deliverExport(ExportAction.UPLOAD) },
-                onShare = { deliverExport(ExportAction.SHARE) },
-                onSave = { deliverExport(ExportAction.SAVE) },
-                modifier = modifier,
+        onRetrySave =
+            if (saveFailed) {
+                { save(latest) }
+            } else null,
+    )
+}
+
+@Composable
+private fun WordsTray(
+    model: StudioEditorModel,
+    speech: StudioSpeech,
+    speechModels: SpeechModels,
+    modelStatus: SpeechModelStatus,
+    scope: CoroutineScope,
+    modifier: Modifier,
+) {
+    val analysis = speech.analysis
+    val timeline = model.timeline
+    val cuts =
+        remember(analysis, timeline.sourceDuration, timeline.clips) {
+            analysis?.let { cleanupCuts(it, timeline) }
+        }
+    var applied by remember { mutableStateOf<Pair<UndoHistory<StudioProject>, Double>?>(null) }
+    val result = applied?.takeIf { it.first === model.history }
+    val inset = modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
+    if (result != null) {
+        Column(inset) {
+            EditorMessage(
+                stringResource(R.string.cuts_applied),
+                stringResource(R.string.cuts_applied_detail, formatDuration(result.second)),
             )
-        },
-        camera =
-            preview.cameraPlayer
-                ?.takeIf { preview.cameraShown }
-                ?.let { player ->
-                    { modifier ->
-                        BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-                            val track = initial.recording.camera
-                            val aspect = track?.let { it.width.toFloat() / it.height } ?: 1f
-                            val width = max(maxWidth.value, maxHeight.value * aspect)
-                            PlayerSurface(
-                                player = player,
-                                modifier = Modifier.requiredSize(width.dp, (width / aspect).dp),
-                                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                            )
-                            PausedStill(frames.cameraFrame.takeUnless { model.isPlaying })
-                        }
-                    }
-                },
-        overlay =
-            captionTrack
-                ?.takeIf { model.project.captions.enabled && !model.isTrimming }
-                ?.let { track ->
-                    { modifier ->
-                        CaptionPreview(
-                            track,
-                            model.project.captions.style,
-                            model.outputTime,
-                            modifier,
-                        )
-                    }
-                },
-        captions = { modifier ->
-            CaptionsPanel(
-                model = model,
-                transcript = speech.analysis?.transcript,
-                state = speech.state,
-                modelStatus = modelStatus,
-                modelBytes = speechModels.model.bytes,
-                onTranscribe = speech::analyse,
-                onCancel = speech::cancel,
-                onDownloadModel = { scope.launch { speechModels.download() } },
-                onUseMobileData = { speechModels.allowMobileData(true) },
-                modifier = modifier,
+            EditorAction(
+                stringResource(R.string.studio_undo),
+                model::undo,
+                Modifier.fillMaxWidth(),
+                foreground = CapTheme.colors.link,
             )
+        }
+        return
+    }
+    CleanupPanel(
+        cuts = cuts,
+        fillersUnavailable = false,
+        state = speech.state,
+        modelStatus = modelStatus,
+        modelBytes = speechModels.model.bytes,
+        onTranscribe = speech::analyse,
+        onCancel = speech::cancel,
+        onDownloadModel = { scope.launch { speechModels.download() } },
+        onUseMobileData = { speechModels.allowMobileData(true) },
+        onPlay = { model.playSource(it.start, it.end) },
+        onApply = { selected ->
+            val before = model.timeline.outputDuration
+            model.applyCuts(selected)
+            val removed = before - model.timeline.outputDuration
+            if (removed > 0) applied = model.history to removed
         },
-        cleanup = { modifier ->
-            val analysis = speech.analysis
-            val cutTimeline = model.timeline
-            val cuts =
-                remember(analysis, cutTimeline.sourceDuration, cutTimeline.clips) {
-                    analysis?.let { cleanupCuts(it, cutTimeline) }
-                }
-            var applied by remember {
-                mutableStateOf<Pair<UndoHistory<StudioProject>, Double>?>(null)
-            }
-            val result = applied?.takeIf { it.first === model.history }
-            if (result != null) {
-                CapPanelScaffold(
-                    stringResource(R.string.studio_tool_cleanup),
-                    model::closePanel,
-                    modifier,
-                ) {
-                    EditorMessage(
-                        stringResource(R.string.cuts_applied),
-                        stringResource(R.string.cuts_applied_detail, formatDuration(result.second)),
-                    )
-                    EditorAction(
-                        stringResource(R.string.studio_undo),
-                        model::undo,
-                        Modifier.fillMaxWidth(),
-                        foreground = CapTheme.colors.link,
-                    )
-                }
-            } else
-                CleanupPanel(
-                    cuts = cuts,
-                    fillersUnavailable = false,
-                    state = speech.state,
-                    modelStatus = modelStatus,
-                    modelBytes = speechModels.model.bytes,
-                    onTranscribe = speech::analyse,
-                    onCancel = speech::cancel,
-                    onDownloadModel = { scope.launch { speechModels.download() } },
-                    onUseMobileData = { speechModels.allowMobileData(true) },
-                    onPlay = { model.playSource(it.start, it.end) },
-                    onApply = { selected ->
-                        val before = model.timeline.outputDuration
-                        model.applyCuts(selected)
-                        val removed = before - model.timeline.outputDuration
-                        if (removed > 0) applied = model.history to removed
-                    },
-                    previewing = model.isPlaying,
-                    onStopPreview = model::pause,
-                    onClose = {
-                        model.pause()
-                        model.closePanel()
-                    },
-                    modifier = modifier,
-                )
+        previewing = model.isPlaying,
+        onStopPreview = model::pause,
+        onClose = {
+            model.pause()
+            model.closePanel()
         },
-        screen = { modifier ->
-            Box(modifier) {
-                PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
-                if (model.isTrimming) {
-                    PlayerSurface(
-                        player = preview.sourcePlayer,
-                        modifier = Modifier.fillMaxSize(),
-                        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                    )
-                }
-                PausedStill(frames.screenFrame.takeUnless { model.isPlaying })
-            }
-        },
+        modifier = inset,
     )
 }
 
