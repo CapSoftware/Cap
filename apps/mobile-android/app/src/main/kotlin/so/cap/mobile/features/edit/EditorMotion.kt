@@ -28,16 +28,18 @@ object EditorMotion {
             NavDisplay.predictivePopTransitionSpec {
                 EnterTransition.None togetherWith fadeOut(tween(PAGE, WORDS, LinearEasing))
             }
+}
 
-    /** Everything but the picture. */
-    fun words(scope: AnimatedVisibilityScope): Modifier =
-        with(scope) {
-            Modifier.animateEnterExit(
+/** For everything in the editor but the picture. */
+internal fun Modifier.editorWords(page: AnimatedVisibilityScope?): Modifier =
+    if (page == null) this
+    else
+        with(page) {
+            animateEnterExit(
                 enter = fadeIn(tween(PAGE, PAGE, LinearEasing)),
                 exit = fadeOut(tween(WORDS, easing = LinearEasing)),
             )
         }
 
-    private const val PAGE = 160
-    private const val WORDS = 100
-}
+private const val PAGE = 160
+private const val WORDS = 100

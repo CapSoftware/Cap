@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
@@ -505,7 +504,6 @@ fun MainShell(
                         )
                     }
                     entry<Route.Edit>(metadata = EditorMotion.page) { route ->
-                        val page = LocalNavAnimatedContentScope.current
                         CapPageEdge(CapTheme.colors.viewer)
                         WhileShown(route, shown)
                         val id = checkNotNull(CapId.parse(route.id))
@@ -519,8 +517,7 @@ fun MainShell(
                             model = capModels.editor(id, route.title, state),
                             preview = capModels.editorPreview(id),
                             poster = { capModels.editorCap(id)?.let { EditorPoster(it) } },
-                            around = EditorMotion.words(page),
-                            isLeaving = page.transition.targetState == EnterExitState.PostExit,
+                            page = LocalNavAnimatedContentScope.current,
                             onFinished = { outcome ->
                                 backStack.remove(route)
                                 val cap =

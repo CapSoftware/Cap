@@ -5,7 +5,9 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -85,8 +87,8 @@ import so.cap.mobile.designsystem.RemoteImageRequest
 import so.cap.mobile.designsystem.capTime
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.designsystem.thumbnailBucket
-import so.cap.mobile.features.cap.StageNotice
-import so.cap.mobile.features.cap.ViewerMessage
+import so.cap.mobile.features.cap.ProblemFrame
+import so.cap.mobile.features.cap.StageMessage
 
 enum class EditorOutcome {
     Cancelled,
@@ -101,8 +103,8 @@ private enum class EditorSheet {
 }
 
 /**
- * [poster] stands where the video goes until its first frame is there. [around] is for everything
- * but the video, which has to know when the screen [isLeaving].
+ * [poster] stands where the video goes until its first frame is there. [page] lets the words go
+ * before the picture when the screen closes.
  */
 @Composable
 fun EditorScreen(
@@ -110,8 +112,7 @@ fun EditorScreen(
     preview: RemotePreview?,
     onFinished: (EditorOutcome) -> Unit,
     poster: @Composable () -> Unit = {},
-    around: Modifier = Modifier,
-    isLeaving: Boolean = false,
+    page: AnimatedVisibilityScope? = null,
 ) {
     LaunchedEffect(model) { model.load() }
     DisposableEffect(model) { onDispose { model.close() } }
@@ -127,17 +128,10 @@ fun EditorScreen(
     BackHandler(onBack = cancel)
     CapMediaTheme {
         Column(Modifier.fillMaxSize().background(CapTheme.colors.canvas).safeDrawingPadding()) {
-            TopBar(model, cancel, around)
+            TopBar(model, cancel, Modifier.editorWords(page))
             when (val phase = model.phase) {
-                is EditorModel.Phase.Failed ->
-                    ViewerMessage(
-                        icon = CapIcons.Warning,
-                        title = stringResource(R.string.editor_open_failed),
-                        description = phase.message,
-                    ) {
-                        CapButton(stringResource(R.string.home_try_again), { model.load() })
-                    }
-                else -> Editor(model, preview, poster, around, isLeaving, onSheet = { sheet = it })
+                is EditorModel.Phase.Failed -> OpenFailed(phase.message) { model.load() }
+                else -> Editor(model, preview, poster, page, onSheet = { sheet = it })
             }
         }
         when (sheet) {
@@ -161,6 +155,34 @@ fun EditorScreen(
                 )
             EditorSheet.Facts -> Facts(model, { sheet = EditorSheet.Restore }, { sheet = null })
             null -> Unit
+        }
+    }
+}
+
+/** The shape of the viewer's own problem page, so the two read as one. */
+@Composable
+private fun OpenFailed(message: String, onRetry: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Box(Modifier.widthIn(max = 480.dp).aspectRatio(16f / 9f)) {
+            ProblemFrame(CapIcons.Warning, missing = false)
+        }
+        Column(
+            Modifier.widthIn(max = 480.dp)
+                .padding(horizontal = CapTheme.compactMargin, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                stringResource(R.string.editor_open_failed),
+                Modifier.semantics { heading() },
+                color = CapTheme.colors.onCanvas,
+                style = CapType.panelHeading,
+            )
+            Text(message, color = CapTheme.colors.onCanvasSecondary, style = CapType.bodyText)
+            CapButton(
+                stringResource(R.string.home_try_again),
+                onRetry,
+                Modifier.padding(top = 14.dp).fillMaxWidth(),
+            )
         }
     }
 }
@@ -250,16 +272,19 @@ private fun Editor(
     model: EditorModel,
     preview: RemotePreview?,
     poster: @Composable () -> Unit,
-    around: Modifier,
-    isLeaving: Boolean,
+    page: AnimatedVisibilityScope?,
     onSheet: (EditorSheet) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val sideways = maxWidth > maxHeight && maxHeight < 440.dp
+        val isLeaving = page?.transition?.targetState == EnterExitState.PostExit
         val tallest = maxHeight * 0.82f
         val controls: @Composable (Modifier) -> Unit = { modifier ->
             Column(
-                modifier.then(around).verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                modifier
+                    .editorWords(page)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Transport(model)
@@ -326,7 +351,7 @@ private fun Picture(
     }
     if (model.previewUnavailable) {
         Box(modifier, contentAlignment = Alignment.Center) {
-            StageNotice(CapIcons.PlayOff, stringResource(R.string.cap_playback_failed))
+            StageMessage(stringResource(R.string.cap_playback_failed))
         }
     }
 }
