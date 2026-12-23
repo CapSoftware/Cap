@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.service.notification.Condition
 import android.service.notification.ZenPolicy
+import androidx.core.net.toUri
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequest
@@ -104,7 +105,7 @@ class QuietRecording(private val context: Context, private val settings: Setting
 
     private companion object {
         const val CHECK = "quiet-recording"
-        val CONDITION: Uri = Uri.parse("cap://recording")
+        val CONDITION: Uri = "cap://recording".toUri()
     }
 }
 
