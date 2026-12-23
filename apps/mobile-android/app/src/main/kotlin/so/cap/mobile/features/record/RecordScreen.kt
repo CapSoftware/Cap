@@ -1414,10 +1414,7 @@ private fun serviceCountdownSeconds(recordingAt: Long?): Int? {
             }
             while (true) {
                 val left = target - System.currentTimeMillis()
-                if (left <= 0) {
-                    value = null
-                    break
-                }
+                if (left <= 0) break
                 value = ((left + 999) / 1000).toInt()
                 val nextSecond = left % 1000
                 delay(if (nextSecond == 0L) 1000 else nextSecond)
