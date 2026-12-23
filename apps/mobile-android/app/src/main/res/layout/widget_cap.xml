@@ -7,7 +7,7 @@
     android:background="@drawable/widget_row_touch"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="4dp"
+    android:paddingStart="0dp"
     android:paddingEnd="0dp">
 
     <ImageView
