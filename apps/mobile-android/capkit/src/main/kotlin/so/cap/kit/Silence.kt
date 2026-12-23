@@ -1,8 +1,6 @@
 package so.cap.kit
 
-import kotlin.math.log10
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 data class SilenceSettings(
     val frame: Double = 0.02,
@@ -21,9 +19,29 @@ object Silence {
         settings: SilenceSettings = SilenceSettings(),
     ): List<EditRange> {
         val frame = (rate * settings.frame).toInt().coerceAtLeast(1)
-        val count = samples.size / frame
+        val levels =
+            DoubleArray(samples.size / frame) { index -> level(samples, index * frame, frame) }
+        return detect(levels, samples.size.toDouble() / rate, settings)
+    }
+
+    fun detect(sound: SoundLevels, settings: SilenceSettings = SilenceSettings()): List<EditRange> {
+        val group = (settings.frame / SoundLevels.STEP).roundToInt().coerceAtLeast(1)
+        val levels =
+            DoubleArray(sound.count / group) { index ->
+                var sum = 0.0
+                for (part in index * group until (index + 1) * group) sum += sound.power(part)
+                SoundLevels.decibels(sum / group)
+            }
+        return detect(levels, sound.duration, settings)
+    }
+
+    private fun detect(
+        levels: DoubleArray,
+        duration: Double,
+        settings: SilenceSettings,
+    ): List<EditRange> {
+        val count = levels.size
         if (count == 0) return emptyList()
-        val levels = DoubleArray(count) { index -> level(samples, index * frame, frame) }
         val floor = levels.sortedArray()[count / 10]
         val threshold = (floor + settings.margin).coerceIn(settings.quietest, settings.loudest)
         val silent = BooleanArray(count) { levels[it] < threshold }
@@ -41,7 +59,6 @@ object Silence {
             }
             index = end
         }
-        val duration = samples.size.toDouble() / rate
         val ranges = mutableListOf<EditRange>()
         index = 0
         while (index < count) {
@@ -66,7 +83,6 @@ object Silence {
     private fun level(samples: FloatArray, from: Int, length: Int): Double {
         var sum = 0.0
         for (index in from until from + length) sum += samples[index].toDouble() * samples[index]
-        val rms = sqrt(sum / length)
-        return if (rms <= 1e-5) -100.0 else 20 * log10(rms)
+        return SoundLevels.decibels(sum / length)
     }
 }
