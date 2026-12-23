@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -49,8 +48,6 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -263,23 +260,6 @@ private fun DialFace(
     val colors = CapTheme.colors
     val ticking by rememberDialSeconds(clock)
     val readout = recordingClock(dial.heldSeconds?.toLong() ?: ticking)
-    val measurer = rememberTextMeasurer()
-    val base = CapType.idleClock
-    val density = LocalDensity.current
-    val space = motion.space
-    val seat = space?.seat?.width ?: with(density) { 382.dp.toPx() }
-    val style =
-        remember(readout.length, seat, base, density) {
-            val sample =
-                measurer.measure(
-                    "0".repeat(readout.length - readout.count { it == ':' }) +
-                        "::".take(readout.count { it == ':' }),
-                    base,
-                    softWrap = false,
-                )
-            val scale = minOf(1f, seat * .72f / sample.size.width, seat * .36f / sample.size.height)
-            base.copy(fontSize = base.fontSize * scale, lineHeight = base.lineHeight * scale)
-        }
     Layout(
         modifier = Modifier.fillMaxSize().testTag("recorder-timer-caption"),
         content = {
@@ -289,7 +269,7 @@ private fun DialFace(
                 color = if (overPicture) ink else colors.onCanvasSecondary,
                 textAlign = TextAlign.Center,
             )
-            Readout(readout, style, ink, delay, clock, held = dial.heldSeconds != null)
+            Readout(readout, ink, delay, clock, held = dial.heldSeconds != null)
             Text(
                 words.caption,
                 style = if (words.strong) CapType.control else CapType.bodyText,
@@ -303,7 +283,8 @@ private fun DialFace(
         },
     ) { children, constraints ->
         val pose = motion.pose()
-        if (pose == null) {
+        val seat = motion.space?.seat?.width
+        if (pose == null || seat == null) {
             children.forEach { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
             return@Layout layout(constraints.maxWidth, constraints.maxHeight) {}
         }
@@ -317,17 +298,22 @@ private fun DialFace(
         val line = Constraints(maxWidth = lineWidth)
         val label = children[0].measure(line)
         val number = children[1].measure(Constraints())
+        val oneLine = children[2].maxIntrinsicWidth(Constraints.Infinity) <= lineWidth
         val caption = children[2].measure(line)
+        // Fitted here rather than in composition, so the first frame already has the right size.
+        val fit = minOf(1f, seat * .72f / number.width, seat * .36f / number.height)
+        val scale = pose.numberScale * fit
+        val room = if (oneLine || words.strong || seat > SMALL_DIAL.toPx()) 1f else 0f
         layout(constraints.maxWidth, constraints.maxHeight) {
-            val half = number.height * pose.numberScale / 2f
+            val half = number.height * scale / 2f
             // Centres the number by its digits, which sit high in their line, not by its line.
             val centre = pose.number
             number.placeWithLayer(
                 (centre.x - number.width / 2f).roundToInt(),
                 (centre.y - number.height / 2f).roundToInt(),
             ) {
-                scaleX = pose.numberScale
-                scaleY = pose.numberScale
+                scaleX = scale
+                scaleY = scale
             }
             label.placeWithLayer(
                 (centre.x - label.width / 2f).roundToInt(),
@@ -339,11 +325,13 @@ private fun DialFace(
                 (centre.x - caption.width / 2f).roundToInt(),
                 (centre.y + half - 4.dp.toPx() * (1f - pose.docked)).roundToInt(),
             ) {
-                alpha = pose.caption
+                alpha = pose.caption * room
             }
         }
     }
 }
+
+private val SMALL_DIAL = 300.dp
 
 private val NoRoll =
     ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
@@ -351,7 +339,6 @@ private val NoRoll =
 @Composable
 private fun Readout(
     readout: String,
-    style: TextStyle,
     ink: Color,
     delay: DelayControl?,
     clock: DialClock,
@@ -415,7 +402,7 @@ private fun Readout(
                     },
                     label = "digit",
                 ) {
-                    Text(it.toString(), style = style, color = ink, softWrap = false)
+                    Text(it.toString(), style = CapType.idleClock, color = ink, softWrap = false)
                 }
             }
         }
