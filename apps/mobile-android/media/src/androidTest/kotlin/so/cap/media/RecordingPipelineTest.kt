@@ -10,7 +10,9 @@ import java.io.OutputStream
 import java.util.Collections
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.sin
 import org.junit.After
@@ -112,6 +114,74 @@ class RecordingPipelineTest {
         assertEquals(zero / 1_000, origin.get(WAIT, TimeUnit.SECONDS))
         finish(writer, CaptureClock.nowUs())
         assertEquals(name(Color.RED), name(colours(directory).first()))
+    }
+
+    @Test
+    fun soundAndPictureStayTogetherAcrossAStillScreen() {
+        val directory = outputDirectory("still-screen")
+        val stillFor = CountDownLatch(3)
+        val writer =
+            SegmentWriter(
+                SegmentFolder(directory),
+                format,
+                audio = true,
+                onSegment = {
+                    segments += it
+                    if (it.track == SegmentTrack.VIDEO) stillFor.countDown()
+                },
+                onFailure = { failures += it },
+                onStart = origin::complete,
+            )
+        renderer.encodeInto(writer, format.width, format.height, held = false)
+        val shown = readers.reader(108, 192)
+        renderer.setViewfinder(shown.surface)
+        val surface = CompletableFuture<Surface>()
+        renderer.attachScreen(format.width, format.height, format.fps, surface::complete)
+        val screen = SensorPainter(surface.get(WAIT, TimeUnit.SECONDS)).also { painter = it }
+        screen.fill(Color.RED, System.nanoTime())
+        shown.next()
+        val startUs = origin.get(WAIT, TimeUnit.SECONDS)
+        val changed = AtomicLong(Long.MAX_VALUE)
+        val heard = CountDownLatch(50)
+        var nextUs = startUs
+        val microphone = Executors.newSingleThreadScheduledExecutor()
+        microphone.scheduleAtFixedRate(
+            {
+                while (nextUs + TONE_US <= CaptureClock.nowUs()) {
+                    val sounding = nextUs >= changed.get()
+                    writer.appendAudio(if (sounding) tone() else ByteArray(640), nextUs)
+                    if (sounding) heard.countDown()
+                    nextUs += TONE_US
+                }
+            },
+            0,
+            20,
+            TimeUnit.MILLISECONDS,
+        )
+        assertTrue(stillFor.await(WAIT, TimeUnit.SECONDS))
+        val changedUs = CaptureClock.nowUs()
+        changed.set(changedUs)
+        screen.fill(Color.GREEN, System.nanoTime())
+        shown.next()
+        assertTrue(heard.await(WAIT, TimeUnit.SECONDS))
+        microphone.shutdown()
+        assertTrue(microphone.awaitTermination(WAIT, TimeUnit.SECONDS))
+        val stopUs = nextUs
+        val duration = finish(writer, stopUs)
+
+        assertTrue(failures.joinToString { it.reason.name }, failures.isEmpty())
+        assertEquals((stopUs - startUs) / 1_000_000.0, duration, 0.05)
+        val moment = (changedUs - startUs) / 1_000_000.0
+        val video = RecordedTrack(directory, segments.filter { it.track == SegmentTrack.VIDEO })
+        val pictures = decodedFrames(video.joined("video.mp4")) { name(it.colour(0.5f, 0.5f)) }
+        val seen = pictures.first { it.second == name(Color.GREEN) }.first
+        assertEquals(moment, seen / 1_000_000.0, 0.05)
+        assertTrue(pictures.all { (at, colour) -> (at < seen) == (colour == name(Color.RED)) })
+        val audio = RecordedTrack(directory, segments.filter { it.track == SegmentTrack.AUDIO })
+        val sound = decodedSound(audio.joined("audio.mp4"))
+        val onset = sound.indexOfFirst { it > 2_000 } / AudioEncoder.SAMPLE_RATE.toDouble()
+        assertEquals(moment, onset, 0.05)
+        assertEquals(duration, sound.size / AudioEncoder.SAMPLE_RATE.toDouble(), 0.05)
     }
 
     @Test
@@ -238,5 +308,6 @@ class RecordingPipelineTest {
 
     private companion object {
         const val WAIT = 60L
+        const val TONE_US = 6_667L
     }
 }
