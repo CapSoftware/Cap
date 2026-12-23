@@ -88,7 +88,10 @@ internal class RecordingCountdown(private val length: Duration) {
 
     private companion object {
         val MICROPHONE_LEAD = 700.milliseconds
-        const val COUNTDOWN_CLEARS_NS = 50_000_000L
+        // The countdown is taken down when recording begins, which takes a slow phone a few
+        // frames. Until then the first clean picture stands in, stamped at zero, so no time and no
+        // sound is lost.
+        const val COUNTDOWN_CLEARS_NS = 250_000_000L
     }
 }
 
