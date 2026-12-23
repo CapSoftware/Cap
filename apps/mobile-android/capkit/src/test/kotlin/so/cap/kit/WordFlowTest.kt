@@ -103,7 +103,10 @@ class WordFlowTest {
         val levels = ByteArray(text.length) { bidi.getLevelAt(it).toByte() }
         val order = Array<Any>(text.length) { it }
         Bidi.reorderVisually(levels, 0, order, 0, order.size)
-        return order.map { owners[it as Int] to text[it] }.filter { it.second != ' ' }.map { it.first }
+        return order
+            .map { owners[it as Int] to text[it] }
+            .filter { it.second != ' ' }
+            .map { it.first }
             .distinct()
     }
 

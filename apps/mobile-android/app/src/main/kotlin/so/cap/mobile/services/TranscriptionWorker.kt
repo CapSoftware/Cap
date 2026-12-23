@@ -119,27 +119,29 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         val spool = SpeechSpool(File(applicationContext.cacheDir, "speech-$id"), Pcm.SPEECH_RATE)
         val grown = Channel<Unit>(Channel.CONFLATED)
         try {
-            val sound = async(Dispatchers.IO) {
-                AudioDecoder.decode(projects.screen(projectId).absolutePath) {
-                    spool.add(it)
-                    grown.trySend(Unit)
+            val sound =
+                async(Dispatchers.IO) {
+                    AudioDecoder.decode(projects.screen(projectId).absolutePath) {
+                        spool.add(it)
+                        grown.trySend(Unit)
+                    }
+                    spool.levels()
                 }
-                spool.levels()
-            }
             sound.invokeOnCompletion { grown.close() }
             val model = async {
                 val (model, file) = model() ?: return@async null
                 model to WhisperEngine.load(file, model.id.removePrefix("ggml-"))
             }
             model.invokeOnCompletion { failure -> if (failure != null) sound.cancel() }
-            val pauses = async(Dispatchers.Default) {
-                val levels = sound.await()
-                SpeechAnalysis(
-                    silences = Silence.detect(levels),
-                    speech = SpeechBursts.find(levels),
-                    heardUntil = 0.0,
-                )
-            }
+            val pauses =
+                async(Dispatchers.Default) {
+                    val levels = sound.await()
+                    SpeechAnalysis(
+                        silences = Silence.detect(levels),
+                        speech = SpeechBursts.find(levels),
+                        heardUntil = 0.0,
+                    )
+                }
             val loaded = model.await()
             if (loaded == null) {
                 save(resumed(pauses.await(), before))
@@ -189,7 +191,8 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
             while (true) {
                 val piece = next(spool, sound, grown, heard, SpeechPieces.wanted(pieces)) ?: break
                 if (piece.duration >= SHORTEST_PIECE) {
-                    val spoken = engine.transcribe(withContext(Dispatchers.IO) { spool.read(piece) })
+                    val spoken =
+                        engine.transcribe(withContext(Dispatchers.IO) { spool.read(piece) })
                     words +=
                         withContext(Dispatchers.Default) {
                             SpeechCleanup.collapseRepeats(

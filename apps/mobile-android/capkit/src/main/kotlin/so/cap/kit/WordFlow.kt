@@ -49,8 +49,9 @@ class WordFlow(val boxes: List<FlowBox>, val lines: Int, val rightToLeft: Boolea
 
     fun bands(selection: IntRange): List<FlowBand> {
         val bands = mutableListOf<FlowBand>()
-        val picked =
-            boxes.filter { it.tokens.first <= selection.last && it.tokens.last >= selection.first }
+        val picked = boxes.filter {
+            it.tokens.first <= selection.last && it.tokens.last >= selection.first
+        }
         for (line in picked.groupBy { it.line }.values) {
             val visual = boxes.filter { it.line == line.first().line }.sortedBy { it.left }
             var open: FlowBand? = null
@@ -116,7 +117,12 @@ class WordFlow(val boxes: List<FlowBox>, val lines: Int, val rightToLeft: Boolea
             return WordFlow(boxes, lines.size, base == Script.Direction.RIGHT_TO_LEFT)
         }
 
-        private class Piece(val tokens: IntRange, val gap: Float, val width: Float, val cut: Boolean)
+        private class Piece(
+            val tokens: IntRange,
+            val gap: Float,
+            val width: Float,
+            val cut: Boolean,
+        )
 
         private fun place(
             tokens: List<PageToken>,

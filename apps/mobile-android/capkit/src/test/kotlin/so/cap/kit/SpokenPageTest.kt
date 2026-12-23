@@ -244,12 +244,16 @@ class SpokenPageTest {
 
     @Test
     fun paragraphsBreakAtSentencesOnceTheyAreLong() {
-        val words = List(200) { word(if (it % 10 == 9) "end." else "word", it * 0.4, it * 0.4 + 0.3) }
+        val words =
+            List(200) { word(if (it % 10 == 9) "end." else "word", it * 0.4, it * 0.4 + 0.3) }
         val page = SpokenPage.build(words, emptyList(), 80.0)
 
         assertEquals(4, page.paragraphs.size)
         assertEquals(0..49, page.paragraphs[0])
-        assertEquals(page.tokens.indices, page.paragraphs.first().first..page.paragraphs.last().last)
+        assertEquals(
+            page.tokens.indices,
+            page.paragraphs.first().first..page.paragraphs.last().last,
+        )
         assertEquals(1, page.paragraphOf(50))
     }
 

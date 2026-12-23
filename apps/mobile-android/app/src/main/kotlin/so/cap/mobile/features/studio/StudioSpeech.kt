@@ -64,11 +64,10 @@ class StudioSpeech(
         var loaded: Any? = null
         work.collect { infos ->
             val info = infos.firstOrNull { !it.state.isFinished } ?: infos.lastOrNull()
-            val saved =
-                info?.let {
-                    if (it.state.isFinished) it.id
-                    else it.progress.getDouble(TranscriptionWorker.HEARD, 0.0).takeIf { it > 0 }
-                }
+            val saved = info?.let {
+                if (it.state.isFinished) it.id
+                else it.progress.getDouble(TranscriptionWorker.HEARD, 0.0).takeIf { it > 0 }
+            }
             if (saved != null && loaded != saved) {
                 loaded = saved
                 analysis = withContext(io) { projects.speech(projectId) }

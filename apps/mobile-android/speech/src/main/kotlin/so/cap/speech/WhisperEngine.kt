@@ -138,10 +138,11 @@ private constructor(
 
         private fun defaultThreads(): Int {
             val cores = Runtime.getRuntime().availableProcessors()
-            val speeds = List(cores) { core ->
-                runCatching { File(MAX_FREQUENCY.format(core)).readText().trim().toLong() }
-                    .getOrNull()
-            }
+            val speeds =
+                List(cores) { core ->
+                    runCatching { File(MAX_FREQUENCY.format(core)).readText().trim().toLong() }
+                        .getOrNull()
+                }
             return SpeechCpu.threads(speeds)
         }
 

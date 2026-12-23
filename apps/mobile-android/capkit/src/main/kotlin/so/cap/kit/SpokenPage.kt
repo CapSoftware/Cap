@@ -61,8 +61,9 @@ class SpokenPage(
         return match.takeIf { tokens.isNotEmpty() }
     }
 
-    fun paragraphOf(token: Int): Int =
-        paragraphs.binarySearch { if (it.last < token) -1 else if (it.first > token) 1 else 0 }
+    fun paragraphOf(token: Int): Int = paragraphs.binarySearch {
+        if (it.last < token) -1 else if (it.first > token) 1 else 0
+    }
 
     fun plan(selection: List<IntRange>, gone: BooleanArray): List<EditRange> {
         val ranges = mutableListOf<EditRange>()
@@ -192,8 +193,9 @@ class SpokenPage(
     private fun neighbour(indices: IntProgression, gone: BooleanArray): PageToken? =
         indices.firstOrNull { !gone[it] }?.let(tokens::get)
 
-    private fun keeps(between: IntRange, gone: BooleanArray): Boolean =
-        between.any { !gone[it] && tokens[it].kind == PageToken.Kind.WORD }
+    private fun keeps(between: IntRange, gone: BooleanArray): Boolean = between.any {
+        !gone[it] && tokens[it].kind == PageToken.Kind.WORD
+    }
 
     private fun fits(room: Double, words: Int, previous: PageToken?, next: PageToken?): Boolean =
         previous?.timed != false &&
@@ -219,11 +221,10 @@ class SpokenPage(
             speech: List<EditRange> = emptyList(),
             heardUntil: Double = duration,
         ): SpokenPage {
-            val pauses =
-                silences.filter { pause ->
-                    pause.duration >= LONG_PAUSE &&
-                        words.none { it.start > pause.start && it.end < pause.end }
-                }
+            val pauses = silences.filter { pause ->
+                pause.duration >= LONG_PAUSE &&
+                    words.none { it.start > pause.start && it.end < pause.end }
+            }
             val tokens =
                 (words.map { word(it, pauses) } +
                         pauses.map { pause ->

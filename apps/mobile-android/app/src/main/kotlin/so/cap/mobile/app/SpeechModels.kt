@@ -127,17 +127,14 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
 
     private val installed by lazy { MutableStateFlow(store.installed(model) != null) }
 
-    val status: Flow<SpeechModelStatus> =
-        flow {
-                emitAll(
-                    combine(workManager.getWorkInfosForUniqueWorkFlow(WORK), installed) {
-                        infos,
-                        ready ->
-                        status(infos, ready, WhisperEngine.supported, model.bytes)
-                    }
-                )
+    val status: Flow<SpeechModelStatus> = flow {
+        emitAll(
+            combine(workManager.getWorkInfosForUniqueWorkFlow(WORK), installed) { infos, ready ->
+                status(infos, ready, WhisperEngine.supported, model.bytes)
             }
-            .flowOn(Dispatchers.Default)
+        )
+    }
+        .flowOn(Dispatchers.Default)
 
     suspend fun forRun(): Pair<SpeechModel, File>? {
         val installed =

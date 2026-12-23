@@ -25,7 +25,8 @@ class SpeechModelWorker(context: Context, parameters: WorkerParameters) :
                 }
             }
             models.refresh()
-            for (project in withContext(Dispatchers.IO) { services.studioProjects.wantingSpeech() }) {
+            for (project in
+                withContext(Dispatchers.IO) { services.studioProjects.wantingSpeech() }) {
                 TranscriptionWorker.start(
                     WorkManager.getInstance(applicationContext),
                     project,
