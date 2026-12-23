@@ -181,7 +181,7 @@ private fun Viewer(
     }
     FullscreenEffect(viewer, playable)
     var isWriting by remember { mutableStateOf(false) }
-    KeyboardEffect(viewer, isWriting)
+    KeyboardEffect(viewer, isWriting) { model.highlightedCommentId != null }
     Box(Modifier.fillMaxSize()) {
         ViewerScaffold(
             viewer = viewer,
@@ -347,11 +347,9 @@ private fun ViewerStrip(
     ) {
         Row(
             Modifier.fillMaxSize()
+                .padding(start = ViewerSizes.stripInset)
                 .clickable(onClickLabel = label, onClick = onOpen)
-                .padding(
-                    start = ViewerSizes.stripInset + ViewerSizes.stripPictureWidth + 12.dp,
-                    end = 6.dp,
-                ),
+                .padding(start = ViewerSizes.stripPictureWidth + 12.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -398,9 +396,10 @@ private fun ViewerStrip(
     }
 }
 
+/** Typing tucks the video away and brings it back, unless there is a sent comment to look at. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeyboardEffect(viewer: ViewerState, isWriting: Boolean) {
+private fun KeyboardEffect(viewer: ViewerState, isWriting: Boolean, hasSent: () -> Boolean) {
     val typing = isWriting && WindowInsets.isImeVisible
     var made by remember { mutableStateOf(false) }
     LaunchedEffect(typing) {
@@ -409,7 +408,7 @@ private fun KeyboardEffect(viewer: ViewerState, isWriting: Boolean) {
             viewer.shrink()
         } else if (!typing && made) {
             made = false
-            viewer.expand()
+            if (!hasSent()) viewer.expand()
         }
     }
 }

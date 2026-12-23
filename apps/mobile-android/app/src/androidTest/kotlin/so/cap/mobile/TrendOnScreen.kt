@@ -24,6 +24,7 @@ import so.cap.kit.AnalyticsMetric
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.AnalyticsSnapshot
+import so.cap.kit.TrendAxis
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.analytics.HandCue
 import so.cap.mobile.features.analytics.Headline
@@ -58,6 +59,7 @@ internal class TrendOnScreen(private val compose: ComposeContentTestRule, first:
         private set
 
     var scene by mutableStateOf(first)
+    var scales by mutableStateOf<List<TrendAxis>?>(null)
     val cues = mutableListOf<HandCue>()
     val zooms = mutableListOf<Int>()
 
@@ -72,11 +74,10 @@ internal class TrendOnScreen(private val compose: ComposeContentTestRule, first:
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     Spacer(Modifier.height(400.dp))
                     Headline(
-                        remember(scene) { HeadlineText(scene.trend.points.size, "days", "") },
+                        remember(scene) { HeadlineText("days", "") },
                         scene,
                         state,
                         format,
-                        isPending = false,
                     )
                     TrendChart(
                         scene,
@@ -90,6 +91,7 @@ internal class TrendOnScreen(private val compose: ComposeContentTestRule, first:
                             true
                         },
                         modifier = Modifier.fillMaxWidth().height(256.dp),
+                        scales = scales ?: listOf(scene.axis),
                     )
                     Spacer(Modifier.height(1200.dp))
                 }

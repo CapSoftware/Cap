@@ -3,6 +3,7 @@ package so.cap.mobile.features.analytics
 import java.time.Duration
 import java.time.Instant
 import kotlin.math.abs
+import kotlin.math.ceil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,7 +15,6 @@ import so.cap.kit.AnalyticsMetric
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.AnalyticsSnapshot
-import so.cap.kit.nearestIndex
 
 class TrendShapeTest {
     private val today = Instant.parse("2026-12-23T00:00:00Z")
@@ -124,17 +124,43 @@ class TrendShapeTest {
     }
 
     @Test
-    fun theHandMovesWithTheFingerAndIsDrawnToThePoints() {
-        val positions = floatArrayOf(0f, 0.5f, 1f)
-        fun hand(finger: Float) = drawnIn(finger, nearestIndex(positions, finger), positions)
+    fun theHandStandsOnADayUntilTheFingerIsClearlyPastIt() {
+        val positions = floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+        fun visit(vararg fingers: Float) =
+            fingers.asList().runningFold(-1) { held, finger -> gripped(finger, held, positions) }
 
-        assertEquals(listOf(0f, 0.5f, 1f), positions.map(::hand))
-        assertTrue(abs(hand(0.6f) - 0.5f) < 0.03f)
-        assertEquals(hand(0.2499f), hand(0.2501f), 2e-3f)
-        val path = (0..100).map { hand(it / 100f) }
-        assertEquals(path.sorted(), path)
-        assertEquals(0f, hand(-0.2f), 0f)
-        assertEquals(1f, hand(1.3f), 0f)
+        assertEquals(listOf(1, 1, 2, 2, 1), visit(0.25f, 0.38f, 0.4f, 0.37f, 0.35f).drop(1))
+        assertEquals(listOf(0, 3, 4, 4), visit(-0.2f, 0.7f, 1.3f, 0.9f).drop(1))
+        assertEquals(-1, gripped(0.5f, held = -1, floatArrayOf()))
+    }
+
+    @Test
+    fun theAxisIsReadyBeforeTheNumbersAre() {
+        val now = today.plus(Duration.ofHours(12))
+        val awaited = awaitedScene(AnalyticsRange.WEEK, AnalyticsMetric.VIEWS, now)
+
+        assertTrue(awaited.times.contentEquals(week.times))
+        assertEquals(null, awaited.total)
+        assertTrue(awaited.heights.all { it == 0f })
+        assertEquals(25, awaitedScene(AnalyticsRange.DAY, AnalyticsMetric.VIEWS, now).times.size)
+        assertEquals(31, awaitedScene(AnalyticsRange.MONTH, AnalyticsMetric.VIEWS, now).times.size)
+    }
+
+    @Test
+    fun tabsCloseUpThenShrinkALittleBeforeTheyScroll() {
+        fun fit(total: Int) =
+            TabFit.of(count = 4, room = 370, gap = 24, tightGap = 14) { size ->
+                ceil(total * size).toInt()
+            }
+
+        assertEquals(24, fit(290).gap)
+        assertEquals(1f, fit(320).size, 0f)
+        assertTrue(fit(320).gap in 14..23)
+        val large = fit(361)
+        assertTrue(large.size in 0.86f..0.95f && !large.scrolls)
+        assertTrue(361 * large.size + 3 * large.gap <= 370)
+        assertTrue(fit(480).scrolls)
+        assertEquals(1f, fit(480).size, 0f)
     }
 
     @Test

@@ -82,13 +82,13 @@ fun ToastHost(center: ToastCenter, modifier: Modifier = Modifier) {
                         WindowInsetsSides.Top + WindowInsetsSides.Horizontal
                     )
                 )
-                .padding(start = 20.dp, top = 8.dp, end = 20.dp),
+                .padding(start = 20.dp, top = BELOW_BARS, end = 20.dp),
         enter =
-            slideInVertically(CapMotion.bouncy(IntOffset(1, 1))) { -it * 3 / 2 } +
+            slideInVertically(CapMotion.bouncy(IntOffset(1, 1))) { -it / 2 } +
                 scaleIn(CapMotion.smooth(), initialScale = 0.9f) +
                 fadeIn(CapMotion.fade()),
         exit =
-            slideOutVertically(CapMotion.snappy(IntOffset(1, 1))) { -it * 3 / 2 } +
+            slideOutVertically(CapMotion.snappy(IntOffset(1, 1))) { -it / 2 } +
                 scaleOut(CapMotion.snappy(), targetScale = 0.94f) +
                 fadeOut(CapMotion.fade()),
     ) {
@@ -187,5 +187,7 @@ fun CapToast(toast: Toast, onDismiss: () -> Unit, modifier: Modifier = Modifier)
     }
 }
 
+// Clears the tallest bar in the app, so Back, Close and Done stay in reach under a message.
+private val BELOW_BARS = 72.dp
 private val ToastNight = Color(0xFF242D3C)
 private const val FLING = 800f
