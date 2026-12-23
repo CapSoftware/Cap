@@ -12,6 +12,7 @@ import android.text.TextPaint
 import androidx.collection.MutableIntObjectMap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.withClip
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -180,23 +181,22 @@ internal class TimelinePainter(
         to.set(left, high, right, low)
         path.rewind()
         path.addRoundRect(to, radius, radius, Path.Direction.CW)
-        val saved = canvas.save()
-        canvas.clipPath(path)
-        fill.color = quiet
-        canvas.drawRect(to, fill)
-        val peaks = sound?.peaks
-        val rise = if (peaks == null) 0f else soundRise()
-        val split = low - (low - high) * WAVE * rise
-        drawPictures(canvas, span, left, right, high, split, origin, pixels)
-        if (peaks != null && rise > 0)
-            drawWave(canvas, span, peaks, left, right, split, low, origin, pixels)
-        if (chosen >= 0 && span.index != chosen) {
-            fill.color = ground
-            fill.alpha = (FADED * emphasis() * (1 - lift)).toInt()
-            canvas.drawRect(left, high, right, low, fill)
+        canvas.withClip(path) {
+            fill.color = quiet
+            canvas.drawRect(to, fill)
+            val peaks = sound?.peaks
+            val rise = if (peaks == null) 0f else soundRise()
+            val split = low - (low - high) * WAVE * rise
+            drawPictures(canvas, span, left, right, high, split, origin, pixels)
+            if (peaks != null && rise > 0)
+                drawWave(canvas, span, peaks, left, right, split, low, origin, pixels)
+            if (chosen >= 0 && span.index != chosen) {
+                fill.color = ground
+                fill.alpha = (FADED * emphasis() * (1 - lift)).toInt()
+                canvas.drawRect(left, high, right, low, fill)
+            }
+            if (span.rate != 1.0) drawSpeed(canvas, span, left, right, high)
         }
-        if (span.rate != 1.0) drawSpeed(canvas, span, left, right, high)
-        canvas.restoreToCount(saved)
         if (picks > 0) drawFrame(canvas, left, right, high, low, picks)
         if (span.index == view.lifted && lift > 0) {
             line.color = WHITE
@@ -420,10 +420,9 @@ internal class TimelinePainter(
             if (width > 0 && (block.look == TimelineBlock.Look.QUIET || full <= width)) {
                 small.color = if (held) WHITE else light
                 small.alpha = (255 * shown).toInt()
-                val saved = canvas.save()
-                canvas.clipRect(x, top, x + width, bottom)
-                canvas.drawText(label, x, (top + bottom) / 2 + smallDrop, small)
-                canvas.restoreToCount(saved)
+                canvas.withClip(x, top, x + width, bottom) {
+                    canvas.drawText(label, x, (top + bottom) / 2 + smallDrop, small)
+                }
             }
         }
         if (held && !isLine && block.look != TimelineBlock.Look.QUIET) {
