@@ -216,7 +216,15 @@ object EmailValidator {
 object VerificationCode {
     const val LENGTH = 6
 
+    private val STANDALONE = Regex("(?<![0-9])[0-9]{3}[ -]?[0-9]{3}(?![0-9])")
+
     fun sanitize(input: String): String = input.filter { it in '0'..'9' }.take(LENGTH)
+
+    /**
+     * The code inside pasted text, such as a whole email, or the plain digits when there is none.
+     */
+    fun find(input: String): String =
+        STANDALONE.find(input)?.value?.let(::sanitize) ?: sanitize(input)
 
     fun isComplete(code: String): Boolean = code.length == LENGTH && code.all { it in '0'..'9' }
 }

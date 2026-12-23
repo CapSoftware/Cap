@@ -19,6 +19,7 @@ import org.json.JSONObject
 import org.junit.rules.ExternalResource
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.RecordingDefaults
+import so.cap.mobile.app.RememberedSignIn
 
 class FreshAppState : ExternalResource() {
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
@@ -33,6 +34,7 @@ class FreshAppState : ExternalResource() {
         app.services.vault.clear()
         app.services.firstRun.reset()
         runBlocking {
+            app.services.signInMemory.update { RememberedSignIn() }
             app.services.playback.setSpeed(1f)
             app.services.playback.setCaptionsEnabled(true)
         }

@@ -88,7 +88,7 @@ class ShareInModel(application: Application) : AndroidViewModel(application) {
     fun open(uris: List<Uri>, folderId: String?) {
         if (status != ShareInStatus.Opening) return
         val credentials = services.vault.credentials
-        if (credentials == null || !services.firstRun.completed()) {
+        if (credentials == null) {
             status = ShareInStatus.SignedOut
             return
         }
