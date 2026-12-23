@@ -129,4 +129,8 @@
         <item quantity="one">Phone almost full. About a minute left.</item>
         <item quantity="other">Phone almost full. About %1$d minutes left.</item>
     </plurals>
+    <string name="recorder_grid">Grid</string>
+    <string name="recorder_zoom">Zoom</string>
+    <string name="recorder_zoom_value">%1$s×</string>
+    <string name="recorder_zoom_switch">switch between 1× and 2×</string>
 </resources>

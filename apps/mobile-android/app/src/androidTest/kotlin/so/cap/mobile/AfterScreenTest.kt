@@ -116,7 +116,7 @@ class AfterScreenTest {
         openFailure()
 
         relay.refusesCompletion = false
-        compose.onNode(hasTestTag("afterRetry")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("afterRetry")).performClick()
         compose.waitUntil(UI_TIMEOUT) {
             compose
                 .onAllNodes(hasText("Live.", substring = true))
@@ -137,7 +137,7 @@ class AfterScreenTest {
         compose.onNode(hasTestTag("failedRecordings")).performClick()
         compose.onNode(hasText("· 0:02", substring = true)).performScrollTo().performClick()
         compose.onNode(hasTestTag("afterDiscard")).performScrollTo().performClick()
-        compose.onNode(hasText("Cancel")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("keepRecording")).performScrollTo().performClick()
         assertEquals(RecordingJob.Phase.FAILED, app.services.recordingUploads.job(id)?.phase)
         compose.onNode(hasTestTag("afterDiscard")).performScrollTo().performClick()
         compose.onNode(hasTestTag("confirmDiscardRecording")).performScrollTo().performClick()
@@ -192,7 +192,7 @@ class AfterScreenTest {
 
     private fun openFailure() {
         compose.onNode(hasTestTag("failedRecordings")).assertIsDisplayed().performClick()
-        compose.onNode(hasTestTag("afterRetry")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasTestTag("afterRetry")).assertIsDisplayed()
     }
 
     @Test

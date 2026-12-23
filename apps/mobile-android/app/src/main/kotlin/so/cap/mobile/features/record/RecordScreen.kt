@@ -35,6 +35,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -846,5 +848,9 @@ internal fun appliedLimit(
 
 @Composable
 private fun Viewfinder(recorder: CameraRecorder, modifier: Modifier) {
-    CameraBubbleSurface(onSurface = recorder::setViewfinder, modifier = modifier)
+    val name = stringResource(R.string.record_camera_preview)
+    CameraBubbleSurface(
+        onSurface = recorder::setViewfinder,
+        modifier = modifier.semantics { contentDescription = name },
+    )
 }

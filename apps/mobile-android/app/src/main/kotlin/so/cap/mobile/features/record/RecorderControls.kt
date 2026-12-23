@@ -404,6 +404,7 @@ internal fun RecorderControls(
                 )
         }
 
+    var grid by rememberSaveable { mutableStateOf(false) }
     var choosingFailure by rememberSaveable { mutableStateOf(false) }
     if (choosingFailure) {
         FailedRecordingsSheet(
@@ -564,6 +565,19 @@ internal fun RecorderControls(
                     preview = preview,
                 ),
         finder = if (cameraMode && notice == null && result == null && !saving) finder else null,
+        finderTools = {
+            FinderTools(
+                FinderControls(
+                    shown = phase == RecordPhase.Ready && endsAt == null || live,
+                    grid = grid,
+                    onGrid = { grid = it },
+                    zoom = model.zoom,
+                    zooms = model.zoomRange,
+                    onZoom = model::zoomTo,
+                    onFocus = model::focusOn,
+                )
+            )
+        },
         picture = result?.picture,
         pictureAspect = result?.aspect,
         info = result?.info,
