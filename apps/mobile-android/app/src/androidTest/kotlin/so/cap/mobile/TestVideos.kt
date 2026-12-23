@@ -7,91 +7,176 @@ import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.net.Uri
-import androidx.annotation.OptIn
 import androidx.core.graphics.createBitmap
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.transformer.Composition
-import androidx.media3.transformer.DefaultEncoderFactory
-import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.EditedMediaItemSequence
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.Transformer
-import androidx.media3.transformer.VideoEncoderSettings
-import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.sin
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.runBlocking
-import so.cap.mobile.features.studio.StudioEncoderFactory
+import so.cap.kit.StudioRect
+import so.cap.media.SegmentWriter
+import so.cap.media.TrackFile
+import so.cap.media.TrackFileSink
+import so.cap.media.VideoFormat
+import so.cap.mobile.features.studio.EncodedPictures
+import so.cap.mobile.features.studio.ExportCanvas
+import so.cap.mobile.features.studio.Mp4Output
+import so.cap.mobile.features.studio.Picture
+import so.cap.mobile.features.studio.PictureEncoder
+import so.cap.mobile.features.studio.PictureFormat
+import so.cap.mobile.features.studio.isSync
 
-@OptIn(UnstableApi::class)
+/** A video at 30 pictures a second that shows each colour for its number of milliseconds. */
 fun solidVideo(
     context: Context,
     name: String,
     width: Int,
     height: Int,
     stretches: List<Pair<Int, Long>>,
-): File {
-    val items = stretches.mapIndexed { index, (colour, millis) ->
-        val file = File(context.cacheDir, "$name-$index.png")
-        val image = createBitmap(width, height)
-        image.eraseColor(colour)
-        file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        EditedMediaItem.Builder(
-                MediaItem.Builder().setUri(Uri.fromFile(file)).setImageDurationMs(millis).build()
-            )
-            .setFrameRate(30)
-            .build()
-    }
-    val out = File(context.cacheDir, "$name.mp4").apply { delete() }
-    val done = CompletableDeferred<ExportException?>()
-    InstrumentationRegistry.getInstrumentation().runOnMainSync {
-        Transformer.Builder(context)
-            .setVideoMimeType(MimeTypes.VIDEO_H264)
-            .setEncoderFactory(
-                StudioEncoderFactory(
-                    DefaultEncoderFactory.Builder(context)
-                        .setRequestedVideoEncoderSettings(
-                            VideoEncoderSettings.Builder().setiFrameIntervalSeconds(1f).build()
-                        )
-                        .build()
-                )
-            )
-            .addListener(
-                object : Transformer.Listener {
-                    override fun onCompleted(composition: Composition, result: ExportResult) {
-                        done.complete(null)
-                    }
+): File =
+    pictureVideo(
+        context,
+        name,
+        width,
+        height,
+        stretches.map { (colour, millis) ->
+            createBitmap(width, height).apply { eraseColor(colour) } to millis
+        },
+    )
 
-                    override fun onError(
-                        composition: Composition,
-                        result: ExportResult,
-                        exception: ExportException,
-                    ) {
-                        done.complete(exception)
-                    }
-                }
-            )
-            .build()
-            .start(
-                Composition.Builder(
-                        EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                            .addItems(items)
-                            .build()
-                    )
-                    .build(),
-                out.path,
-            )
+/**
+ * The same with a picture for each stretch, compressed as an export or, [asRecorded], as Cap's
+ * first recordings.
+ */
+fun pictureVideo(
+    context: Context,
+    name: String,
+    width: Int,
+    height: Int,
+    stretches: List<Pair<Bitmap, Long>>,
+    asRecorded: Boolean = false,
+): File {
+    val file = File(context.cacheDir, "$name.mp4").apply { delete() }
+    val whole = StudioRect(0.0, 0.0, width.toDouble(), height.toDouble())
+    val starts = stretches.runningFold(0L) { start, (_, millis) -> start + millis }
+    val frames = stretches.flatMapIndexed { index, (_, millis) ->
+        (0 until millis * 30 / 1_000).map { index to starts[index] * 1_000 + it * 1_000_000 / 30 }
     }
-    runBlocking { done.await() }?.let { throw it }
-    return out
+    val uploaded = arrayOfNulls<Picture>(stretches.size)
+    drawnVideo(
+        file,
+        PictureFormat(
+            width,
+            height,
+            VideoFormat.screenBitrate(width, height),
+            30,
+            PictureFormat.Recorder.OLDER.takeIf { asRecorded },
+        ),
+        frames.map { it.second },
+        starts.last() * 1_000,
+    ) { canvas, frame ->
+        val index = frames[frame].first
+        val picture =
+            uploaded[index] ?: canvas.upload(stretches[index].first).also { uploaded[index] = it }
+        canvas.draw(picture, whole, opaque = true)
+    }
+    return file
+}
+
+/**
+ * A Studio recording of [stretches] with a steady 440 Hz tone, made by the recorder itself. The
+ * screen then stands still for [stillMillis], when a phone hands the recorder no more pictures.
+ */
+fun recordedVideo(
+    context: Context,
+    name: String,
+    width: Int,
+    height: Int,
+    stretches: List<Pair<Bitmap, Long>>,
+    stillMillis: Long = 0,
+): File {
+    val file = File(context.cacheDir, "$name.mp4").apply { delete() }
+    val writer =
+        SegmentWriter(
+            TrackFileSink(file),
+            VideoFormat(width, height, 30, VideoFormat.studioBitrate(width, height)),
+            audio = true,
+            onSegment = {},
+            onFailure = { throw it },
+        )
+    val whole = StudioRect(0.0, 0.0, width.toDouble(), height.toDouble())
+    val base = 900_000_000L
+    var frame = 0
+    ExportCanvas().use { canvas ->
+        canvas.attach(writer.inputSurface, width, height)
+        for ((bitmap, millis) in stretches) {
+            val picture = canvas.upload(bitmap)
+            repeat((millis * 30 / 1_000).toInt()) {
+                val timeUs = base + frame * 1_000_000L / 30
+                canvas.begin()
+                canvas.draw(picture, whole, opaque = true)
+                canvas.show(timeUs)
+                writer.appendAudio(tone(frame * TONE_CHUNK, TONE_CHUNK), timeUs)
+                frame += 1
+            }
+        }
+        canvas.detach()
+    }
+    repeat((stillMillis * 30 / 1_000).toInt()) {
+        writer.appendAudio(tone(frame * TONE_CHUNK, TONE_CHUNK), base + frame * 1_000_000L / 30)
+        frame += 1
+    }
+    val finished = CompletableFuture<Result<Double>>()
+    writer.finish(base + frame * 1_000_000L / 30, finished::complete)
+    finished.get(60, TimeUnit.SECONDS).getOrThrow()
+    TrackFile.finish(file)
+    return file
+}
+
+private const val TONE_CHUNK = 1_600
+
+private fun tone(from: Int, frames: Int): ByteArray {
+    val pcm = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+    for (at in from until from + frames) {
+        pcm.putShort((8_000 * sin(2 * PI * 440 * at / 48_000)).toInt().toShort())
+    }
+    return pcm.array()
+}
+
+/** A video with a picture at each of [timesUs], drawn by [draw], that ends at [endUs]. */
+internal fun drawnVideo(
+    file: File,
+    format: PictureFormat,
+    timesUs: List<Long>,
+    endUs: Long,
+    draw: (canvas: ExportCanvas, frame: Int) -> Unit,
+) {
+    val out = Mp4Output(FileOutputStream(file))
+    val sink =
+        object : EncodedPictures {
+            override fun started(format: MediaFormat) = out.startPictures(format)
+
+            override fun encoded(data: ByteBuffer, info: MediaCodec.BufferInfo) =
+                out.picture(data, info.presentationTimeUs, info.isSync)
+        }
+    ExportCanvas().use { canvas ->
+        PictureEncoder(format, softwareOnly = false, sink).use { encoder ->
+            canvas.attach(encoder.input, format.width, format.height)
+            timesUs.forEachIndexed { frame, timeUs ->
+                encoder.check()
+                canvas.begin()
+                draw(canvas, frame)
+                canvas.show(timeUs)
+            }
+            encoder.finish()
+            canvas.detach()
+        }
+    }
+    out.endPictures(endUs)
+    out.close()
 }
 
 /** The same [video] with a steady 440 Hz tone, in the format the app records sound in. */

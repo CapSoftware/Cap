@@ -185,7 +185,10 @@ private enum class CameraCorner(val side: OverlaySide, val along: Double, val la
     TopLeft(OverlaySide.LEFT, 0.0, R.string.recording_camera_top_left),
     TopRight(OverlaySide.RIGHT, 0.0, R.string.recording_camera_top_right),
     BottomLeft(OverlaySide.LEFT, 1.0, R.string.recording_camera_bottom_left),
-    BottomRight(OverlaySide.RIGHT, 1.0, R.string.recording_camera_bottom_right),
+    BottomRight(OverlaySide.RIGHT, 1.0, R.string.recording_camera_bottom_right);
+
+    fun holds(spot: BubbleSpot): Boolean =
+        side == spot.side && abs(along - spot.along) < CORNER_REACH
 }
 
 @Composable
@@ -194,13 +197,19 @@ private fun CameraChoices(camera: CameraLook, enabled: Boolean, onCamera: (Camer
     SettingsChoice(
         title = stringResource(R.string.recording_camera_corner),
         options = CameraCorner.entries,
-        selected =
-            CameraCorner.entries.first {
-                it.side == spot.side && (it.along == 0.0) == (spot.along < 0.5)
-            },
-        label = { stringResource(it.label) },
+        selected = CameraCorner.entries.firstOrNull { it.holds(spot) },
+        label = {
+            stringResource(
+                it?.label
+                    ?: if (spot.side == OverlaySide.LEFT) R.string.recording_camera_left
+                    else R.string.recording_camera_right
+            )
+        },
         rowEnabled = enabled,
-        onSelect = { onCamera(camera.copy(spot = spot.copy(side = it.side, along = it.along))) },
+        onSelect = {
+            if (it != null)
+                onCamera(camera.copy(spot = spot.copy(side = it.side, along = it.along)))
+        },
     )
     SettingsChoice(
         title = stringResource(R.string.recording_camera_shape),
@@ -223,3 +232,5 @@ private fun CameraChoices(camera: CameraLook, enabled: Boolean, onCamera: (Camer
         onSelect = { onCamera(camera.copy(spot = spot.copy(size = it.points))) },
     )
 }
+
+private const val CORNER_REACH = 0.05

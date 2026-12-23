@@ -1,12 +1,16 @@
 package so.cap.mobile.features.cap
 
 import android.graphics.Rect
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import so.cap.kit.CapDetail
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.capShared
 
 @Composable
@@ -41,6 +46,11 @@ internal fun Stage(
     val ratio = aspect()
     val title = model.knownCap?.title.orEmpty()
     if (player != null) PresentedEffect(player)
+    // The thumbnail is rarely the frame the video starts on, so it melts into it.
+    val moving = player?.hasFrame == true
+    val cover =
+        animateFloatAsState(if (moving) 0f else 1f, if (moving) CapMotion.fade() else snap())
+    val covered by remember { derivedStateOf { cover.value > 0f } }
     Box(
         Modifier.fillMaxSize()
             .then(if (player?.isPlaying == true) Modifier.keepScreenOn() else Modifier)
@@ -56,9 +66,10 @@ internal fun Stage(
                 .stagePicture(viewer)
         ) {
             if (player != null) VideoSurface(player)
-            if (player?.hasFrame != true) {
+            if (covered) {
                 PosterImage(
                     poster,
+                    Modifier.graphicsLayer { alpha = cover.value },
                     contentDescription = title.takeIf { detail?.viewer?.isScreenshot == true },
                 )
             }
@@ -77,6 +88,7 @@ internal fun Stage(
                 captions,
                 ratio,
                 lift,
+                buttons = viewer.isFull && raised,
                 crowded = (raised || player.isScrubbing) && !viewer.isFull,
             )
         }
