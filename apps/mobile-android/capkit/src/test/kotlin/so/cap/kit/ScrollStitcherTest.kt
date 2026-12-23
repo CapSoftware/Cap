@@ -4,6 +4,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -373,6 +374,20 @@ class ScrollStitcherTest {
         assertEquals(StitchStep.Outcome.PLACED, back.outcome)
         phone.scroll(1_300, 8_000 - HEIGHT, 40)
         assertSame(page, phone.done(8_000 - HEIGHT))
+    }
+
+    @Test
+    fun aPageLostAtRestWasNotHurried() {
+        val phone = Phone(article(8_000, seed = 11))
+        phone.show(0)
+        phone.scroll(0, 1_000, 40)
+        phone.show(4_000)
+        assertTrue(phone.stitcher.hurried)
+
+        phone.show(1_000)
+        phone.show(1_000)
+        phone.show(4_000)
+        assertFalse(phone.stitcher.hurried)
     }
 
     @Test

@@ -140,7 +140,7 @@ internal class LongScreenshot(
                         context.resources.configuration.densityDpi,
                         area,
                         strip.width to strip.tileRows,
-                        File(folder, "whole-page.rows"),
+                        folder,
                         Handler(Looper.getMainLooper()),
                         ::heard,
                     )

@@ -88,6 +88,21 @@ class LongScreenshotTest {
         assertTrue("${project.height}", project.height > device.displayHeight)
     }
 
+    /** The notifications cover the page they are opened over, and must not take its place. */
+    @Test
+    fun finishingFromTheNotificationsKeepsThePageUnderThem() {
+        startOverSettings()
+        scroll()
+
+        device.openNotification()
+        checkNotNull(device.wait(Until.findObject(By.text("Done")), WAIT_MILLIS))
+        device.waitForIdle()
+        device.findObject(By.text("Done")).click()
+
+        val project = captured()
+        assertTrue("${project.height}", project.height > device.displayHeight)
+    }
+
     @Test
     fun cancellingLeavesNothingBehind() {
         startOverSettings()
@@ -153,7 +168,7 @@ class LongScreenshotTest {
             )
         compose.onNode(hasContentDescription("Screenshot Mode")).performClick()
         compose.onNode(hasText("Whole page")).performClick()
-        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
+        compose.onNode(hasContentDescription("Capture the whole page")).performClick()
         acceptCaptureConsent()
         awaiting { ScreenshotService.current.value != ScreenshotState.Idle }
     }

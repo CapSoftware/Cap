@@ -13,7 +13,6 @@ import android.os.SystemClock
 import android.util.Size
 import java.io.File
 import java.io.IOException
-import java.nio.ByteBuffer
 import java.nio.IntBuffer
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -58,18 +57,24 @@ internal class PageRecorder(
     private val density: Int,
     private val area: Rect,
     private val strip: Pair<Int, Int>,
-    file: File,
+    private val folder: File,
     private val main: Handler,
     private val onStep: (PageStep) -> Unit,
 ) {
     private val thread = HandlerThread("page-recorder").apply { start() }
     private val work = Handler(thread.looper)
-    private val spool = PageSpool(file, screen.width)
     private val reader =
         ImageReader.newInstance(screen.width, screen.height, PixelFormat.RGBA_8888, IMAGES)
     private val smallStep = area.height().toFloat() / strip.second
     private var display: VirtualDisplay? = null
-    private var stitcher: ScrollStitcher? = null
+    private var take: Take? = null
+
+    /**
+     * What there was before the screen turned into something else. That can be another app, but
+     * also the notifications, or a page pulled past its end, so it is only given up for a longer
+     * one.
+     */
+    private var earlier: Take? = null
     private var held: Image? = null
     private var control: ControlPlace? = null
     private var controlSeen: CompletableDeferred<Boolean>? = null
@@ -107,7 +112,7 @@ internal class PageRecorder(
         work.post {
             last = taken
             // The screen may have nothing more to draw, and it is only good without the control.
-            held?.let(::take)
+            held?.let(::look)
         }
         withTimeoutOrNull(LAST_MILLIS) { taken.await() }
     }
@@ -122,9 +127,10 @@ internal class PageRecorder(
             held?.close()
             held = null
             reader.close()
-            val page = stitcher?.takeIf { it.rows > 0 }?.let { RecordedPage(spool, it.top, it.end) }
-            if (page == null) spool.close()
-            stopped.complete(page)
+            val takes = listOfNotNull(earlier, take)
+            val kept = takes.maxByOrNull { it.page.rows }?.takeIf { it.page.rows > 0 }
+            takes.forEach { if (it !== kept) it.spool.close() }
+            stopped.complete(kept?.run { RecordedPage(spool, page.top, page.end) })
             thread.quitSafely()
         }
         return stopped.await()
@@ -135,91 +141,111 @@ internal class PageRecorder(
         val image = reader.acquireLatestImage() ?: return
         held?.close()
         held = image
-        take(image)
+        look(image)
         work.removeCallbacks(settled)
         work.postDelayed(settled, STILL_MILLIS)
     }
 
-    private fun take(image: Image) {
+    private fun look(image: Image) {
         val plane = image.planes[0]
         val pixels = plane.buffer.asIntBuffer()
         val stride = plane.rowStride / 4
         val visible = control?.let { shows(it, pixels, stride) } ?: false
         val ending = last
         if (ending != null && visible) return
-        val page =
-            stitcher
-                ?: ScrollStitcher(
-                        control?.takeIf { visible }?.let { it.top - area.top } ?: area.height()
-                    )
-                    .also { stitcher = it }
+        val now =
+            take
+                ?: Take(control?.takeIf { visible }?.let { it.top - area.top } ?: area.height())
+                    .also { take = it }
         controlSeen?.complete(visible)
         controlSeen = null
-        val usable = if (ending != null) area.height() else page.usable
+        val usable = if (ending != null) area.height() else now.page.usable
         val frame =
             ScrollFrame.of(screen.width, usable) { row, into ->
                 pixels.position((row + area.top) * stride)
                 pixels.get(into)
             }
-        val step = if (ending != null) page.finish(frame) else page.add(frame)
-        if (keep(step, plane.buffer, plane.rowStride)) report(step, page)
+        val before = earlier
+        if (before != null) {
+            val step = if (ending != null) before.page.finish(frame) else before.page.add(frame)
+            if (step.outcome == StitchStep.Outcome.PLACED) {
+                now.spool.close()
+                take = before
+                earlier = null
+                keep(before, step, plane)
+            } else if (ending == null) keep(now, now.page.add(frame), plane)
+        } else keep(now, if (ending != null) now.page.finish(frame) else now.page.add(frame), plane)
         ending?.complete(Unit)
         last = null
     }
 
     private fun settle() {
-        val page = stitcher ?: return
+        val now = take ?: return
         val image = held ?: return
         if (ended || lostSince == 0L) return
-        val step = page.settle()
-        if (step == null) {
-            if (page.rows < area.height() * 3 / 2) {
-                stitcher = null
-                take(image)
-            } else main.post { onStep(PageStep.Lost(still = true)) }
-            return
+        val step = now.page.settle()
+        if (step != null) return keep(now, step, image.planes[0])
+        if (now.page.hurried) main.post { onStep(PageStep.Lost(still = true)) }
+        if (earlier == null && now.page.rows < area.height() * LONG) {
+            earlier = now
+            take = null
+            look(image)
         }
-        val plane = image.planes[0]
-        if (keep(step, plane.buffer, plane.rowStride)) report(step, page)
     }
 
-    private fun keep(step: StitchStep, pixels: ByteBuffer, rowBytes: Int): Boolean =
+    private fun keep(take: Take, step: StitchStep, plane: Image.Plane) {
+        val pixels = plane.buffer
+        val rowBytes = plane.rowStride
         try {
-            if (step.restarted) spool.clear()
-            step.copies.forEach { spool.write(it, pixels, area.top * rowBytes, rowBytes) }
-            smaller = step.copies.map { small(it, pixels.asIntBuffer(), rowBytes / 4) }
-            true
+            if (step.restarted) take.spool.clear()
+            step.copies.forEach { take.spool.write(it, pixels, area.top * rowBytes, rowBytes) }
         } catch (_: IOException) {
             ended = true
             main.post { onStep(PageStep.Failed) }
-            false
+            return
         }
+        if (step.restarted) take.unseen.clear()
+        step.copies.mapTo(take.unseen) { small(it, pixels.asIntBuffer(), rowBytes / 4) }
+        report(take, step)
+    }
 
-    private var smaller = emptyList<SmallRows>()
-
-    private fun report(step: StitchStep, page: ScrollStitcher) {
+    private fun report(take: Take, step: StitchStep) {
+        val page = take.page
         val now = SystemClock.uptimeMillis()
         if (step.outcome != StitchStep.Outcome.LOST) lostSince = 0
         else if (lostSince == 0L) lostSince = now
+        var restarted = step.restarted
+        if (earlier != null) {
+            // A page with something moving on it is never still, so time tells as well.
+            if (step.outcome == StitchStep.Outcome.LOST) {
+                if (!page.scrolled && now - lostSince > SETTLED_MILLIS) work.post(settled)
+                return
+            }
+            if (page.rows < area.height() * LONG) return
+            earlier?.spool?.close()
+            earlier = null
+            restarted = true
+        }
         val said =
             when (step.outcome) {
                 StitchStep.Outcome.LOST -> {
-                    // A page with something moving on it is never still, so time tells as well.
                     if (!page.scrolled && now - lostSince > SETTLED_MILLIS) work.post(settled)
-                    // A page pulled past its end stretches, which is over sooner than this.
-                    if (now - lostSince < STRETCH_MILLIS) return
+                    // A page pulled past its end stretches until it is let go. That starts from
+                    // rest, and scrolling too fast doesn't.
+                    if (now - lostSince < if (page.hurried) HURRY_MILLIS else PULL_MILLIS) return
                     PageStep.Lost(still = false)
                 }
                 StitchStep.Outcome.PLAIN -> return
                 StitchStep.Outcome.FULL,
                 StitchStep.Outcome.PLACED ->
                     PageStep.Placed(
-                        smaller,
-                        step.restarted,
+                        take.unseen.toList(),
+                        restarted,
                         page.scrolled,
                         page.rows.toFloat() / area.height(),
                     )
             }
+        if (said is PageStep.Placed) take.unseen.clear()
         main.post {
             onStep(said)
             if (step.outcome == StitchStep.Outcome.FULL) onStep(PageStep.Full)
@@ -272,12 +298,23 @@ internal class PageRecorder(
         return SmallRows(top, end - top, out)
     }
 
+    /** One page: where its rows go, their pixels, and those the person hasn't been shown yet. */
+    private inner class Take(usable: Int) {
+        val page = ScrollStitcher(usable)
+        val spool = PageSpool(File.createTempFile("page", ".rows", folder), screen.width)
+        val unseen = mutableListOf<SmallRows>()
+    }
+
     private companion object {
         const val IMAGES = 3
+
+        /** A page of this many screens is never given up for another. */
+        const val LONG = 1.5f
         const val PARTS = 4
         const val STILL_MILLIS = 250L
         const val SETTLED_MILLIS = 900L
-        const val STRETCH_MILLIS = 450L
+        const val HURRY_MILLIS = 600L
+        const val PULL_MILLIS = 1_500L
         const val START_MILLIS = 2_000L
         const val LAST_MILLIS = 700L
 
