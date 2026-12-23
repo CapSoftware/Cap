@@ -73,6 +73,9 @@ class ExportEngineTest {
 
         assertEquals(samples(recording, "video/"), samples(out, "video/"))
         assertEquals(samples(recording, "audio/"), samples(out, "audio/"))
+        assertMoments(out, listOf(EditRange(0.0, SECONDS.toDouble())))
+        val start = out.readBytes().toString(Charsets.ISO_8859_1)
+        assertTrue("moov" in start.substringBefore("mdat"))
     }
 
     @Test

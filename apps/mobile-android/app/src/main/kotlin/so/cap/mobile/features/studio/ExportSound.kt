@@ -51,7 +51,8 @@ private fun copySound(reader: TrackReader, out: Mp4Output) {
         reader.advance()
     }
     // The last packet can be shorter than the others.
-    val wholeUs = lastUs + PACKET * 1_000_000L / reader.format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+    val wholeUs =
+        lastUs + PACKET * 1_000_000L / reader.format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
     val saidUs = startUs + reader.format.getLong(MediaFormat.KEY_DURATION)
     out.endSound(if (saidUs > lastUs) minOf(wholeUs, saidUs) else wholeUs)
 }
@@ -305,6 +306,7 @@ private class SoundEncoder(
     private val frameBytes = 2 * channels
     private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
     private val info = MediaCodec.BufferInfo()
+    private val block = ByteBuffer.allocateDirect(INPUT_PACKETS * PACKET * frameBytes)
     private var delay = 0
     private var fed = 0L
     private var packets = 0L
@@ -318,6 +320,7 @@ private class SoundEncoder(
                 )
                 setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
                 setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, block.capacity())
             }
         try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -331,27 +334,40 @@ private class SoundEncoder(
     private val needed: Long
         get() = (total + delay + PACKET - 1) / PACKET
 
+    /** Gathers a third of a second first: an encoder spends more on being asked than on sound. */
     fun write(samples: ByteBuffer) {
         while (samples.hasRemaining()) {
+            val part = samples.duplicate()
+            part.limit(part.position() + minOf(samples.remaining(), block.remaining()))
+            block.put(part)
+            samples.position(part.limit())
+            if (!block.hasRemaining()) send()
+        }
+    }
+
+    private fun send() {
+        block.flip()
+        while (block.hasRemaining()) {
             val index = codec.dequeueInputBuffer(WAIT_US)
             if (index >= 0) {
                 val input = checkNotNull(codec.getInputBuffer(index))
-                val bytes = minOf(samples.remaining(), input.remaining() / frameBytes * frameBytes)
-                val chunk = samples.duplicate()
-                chunk.limit(chunk.position() + bytes)
-                input.put(chunk)
-                samples.position(samples.position() + bytes)
+                val bytes = minOf(block.remaining(), input.remaining() / frameBytes * frameBytes)
+                val part = block.duplicate()
+                part.limit(part.position() + bytes)
+                input.put(part)
+                block.position(part.limit())
                 codec.queueInputBuffer(index, 0, bytes, fed * 1_000_000 / rate, 0)
                 fed += bytes / frameBytes
             }
             drain(0)
         }
+        block.clear()
     }
 
     /** Silence pushes the last real frames out of the encoder; packets of only silence are left. */
     fun finish() {
-        val silence = ByteBuffer.allocateDirect(TAIL_PACKETS * PACKET * frameBytes)
-        write(silence)
+        write(ByteBuffer.allocateDirect(TAIL_PACKETS * PACKET * frameBytes))
+        send()
         while (true) {
             val index = codec.dequeueInputBuffer(WAIT_US)
             if (index >= 0) {
@@ -407,6 +423,7 @@ private class SoundEncoder(
         /** MediaFormat names it from Android 11, but the encoder says it before that too. */
         const val ENCODER_DELAY = "encoder-delay"
         const val TAIL_PACKETS = 4
+        const val INPUT_PACKETS = 16
         const val WAIT_US = 5_000L
         const val TRUE_DELAY = 2_048
         const val MISREPORTED_DELAY = 1_600

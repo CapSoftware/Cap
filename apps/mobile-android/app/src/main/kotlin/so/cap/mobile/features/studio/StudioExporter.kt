@@ -22,6 +22,7 @@ import so.cap.kit.CapJson
 import so.cap.kit.CaptionStyle
 import so.cap.kit.CaptionTrack
 import so.cap.kit.CopiedClip
+import so.cap.kit.EditTimeline
 import so.cap.kit.ExportFrame
 import so.cap.kit.ExportPlan
 import so.cap.kit.StudioLayout
@@ -105,6 +106,8 @@ internal class ExportRun(
 ) {
     private val project = sources.project
     private val timeline = project.timeline
+    private val screen by lazy { VideoTrack.of(sources.screen) }
+    private val plan by lazy { ExportPlan(timeline, screen.samples) }
     private val threads = AtomicReference<List<Thread>>(emptyList())
     private var progress: (Float) -> Unit = {}
     private var reported = 0L
@@ -170,15 +173,11 @@ internal class ExportRun(
     }
 
     private fun export() {
-        if (file.holds(key)) return
-        val screen = VideoTrack.of(sources.screen)
-        val plan = ExportPlan(timeline, screen.samples)
-        checkRunning()
-        if (canCopy(screen, plan) && copy(screen, plan)) return
+        if (file.holds(key) || copyWhole()) return
         var software = Software()
         while (true) {
             try {
-                draw(screen, plan, software)
+                write { out -> if (!canCopy() || !copy(out)) draw(software, out) }
                 return
             } catch (error: DecoderFailed) {
                 if (cancelled || software.decoder) throw error
@@ -195,7 +194,7 @@ internal class ExportRun(
     private data class Software(val decoder: Boolean = false, val encoder: Boolean = false)
 
     /** Runs [pictures] with the sound beside it, and keeps the file only when both are whole. */
-    private fun write(durationUs: Long, pictures: (Mp4Output) -> Unit) {
+    private fun write(pictures: (Mp4Output) -> Unit) {
         val out = file.open()
         val failure = AtomicReference<Exception>()
         val pictureThread = Thread.currentThread()
@@ -212,7 +211,7 @@ internal class ExportRun(
         sound.start()
         try {
             pictures(out)
-            out.endPictures(durationUs)
+            out.endPictures(plan.durationUs)
             sound.join()
             failure.get()?.let { throw it }
             out.close()
@@ -228,44 +227,58 @@ internal class ExportRun(
         }
     }
 
-    private fun canCopy(screen: VideoTrack, plan: ExportPlan): Boolean =
+    /** Nothing is drawn or cut, so the export is the recording. */
+    private fun copyWhole(): Boolean {
+        if (!timeline.playsSame(EditTimeline(timeline.sourceDuration))) return false
+        val format = TrackReader.open(sources.screen, VideoTrack.VIDEO)?.use { it.format }
+        return format != null &&
+            keeps(format) &&
+            file.copy(sources.screen, key) {
+                checkRunning()
+                report(it)
+            }
+    }
+
+    private fun canCopy(): Boolean = keeps(screen.format) && screen.inOrder && plan.copiesPlayWell()
+
+    /** Whether the recorded pictures can go into the export as they are. */
+    private fun keeps(format: MediaFormat): Boolean =
         captions == null &&
             project.leavesPictureAlone &&
-            min(screen.width, screen.height) <= quality.shortEdge &&
-            screen.inOrder &&
-            screen.format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC &&
-            plan.copiesPlayWell()
+            min(
+                format.getInteger(MediaFormat.KEY_WIDTH),
+                format.getInteger(MediaFormat.KEY_HEIGHT),
+            ) <= quality.shortEdge &&
+            format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
 
     /**
      * Copies the recording's own samples and draws only what a cut leaves without a sync sample.
      * Both have to share one set of parameters, so this gives up if the encoder makes others.
      */
-    private fun copy(screen: VideoTrack, plan: ExportPlan): Boolean {
+    private fun copy(out: Mp4Output): Boolean {
         val clips = plan.copies()
-        val drawn = openings(screen, clips) ?: return false
+        val drawn = openings(clips) ?: return false
         val total = clips.sumOf { it.copied?.run { end - first } ?: 0 }.coerceAtLeast(1)
-        write(plan.durationUs) { out ->
-            out.startPictures(screen.format)
-            val buffer =
-                ByteBuffer.allocateDirect(max(screen.largestSample, screen.width * screen.height))
-            var done = 0
-            screen.reader().use { reader ->
-                clips.forEachIndexed { index, clip ->
-                    for (sample in drawn[index]) {
-                        out.picture(ByteBuffer.wrap(sample.data), sample.timeUs, sample.sync)
-                    }
-                    val copied = clip.copied ?: return@forEachIndexed
-                    val from = screen.samples.times[copied.first]
-                    if (reader.timeUs != from) reader.seek(from)
-                    while (!reader.ended && reader.timeUs < from) reader.advance()
-                    repeat(copied.end - copied.first) {
-                        checkRunning()
-                        buffer.clear()
-                        buffer.limit(reader.read(buffer).coerceAtLeast(0))
-                        out.picture(buffer, copied.outputUs(reader.timeUs), reader.isSync)
-                        reader.advance()
-                        report(++done / total.toFloat())
-                    }
+        out.startPictures(screen.format)
+        val buffer =
+            ByteBuffer.allocateDirect(max(screen.largestSample, screen.width * screen.height))
+        var done = 0
+        screen.reader().use { reader ->
+            clips.forEachIndexed { index, clip ->
+                for (sample in drawn[index]) {
+                    out.picture(ByteBuffer.wrap(sample.data), sample.timeUs, sample.sync)
+                }
+                val copied = clip.copied ?: return@forEachIndexed
+                val from = screen.samples.times[copied.first]
+                if (reader.timeUs != from) reader.seek(from)
+                while (!reader.ended && reader.timeUs < from) reader.advance()
+                repeat(copied.end - copied.first) {
+                    checkRunning()
+                    buffer.clear()
+                    buffer.limit(reader.read(buffer).coerceAtLeast(0))
+                    out.picture(buffer, copied.outputUs(reader.timeUs), reader.isSync)
+                    reader.advance()
+                    report(++done / total.toFloat())
                 }
             }
         }
@@ -275,14 +288,13 @@ internal class ExportRun(
     private class Sample(val data: ByteArray, val timeUs: Long, val sync: Boolean)
 
     /** The pictures between each cut and the next sync sample, compressed as the recorder does. */
-    private fun openings(screen: VideoTrack, clips: List<CopiedClip>): List<List<Sample>>? {
+    private fun openings(clips: List<CopiedClip>): List<List<Sample>>? {
         if (clips.all { it.drawn.isEmpty() }) return clips.map { emptyList() }
         if (screen.turned != 0) return null
-        return recordedFormats(screen).firstNotNullOfOrNull { openings(screen, clips, it) }
+        return recordedFormats(screen).firstNotNullOfOrNull { openings(clips, it) }
     }
 
     private fun openings(
-        screen: VideoTrack,
         clips: List<CopiedClip>,
         format: PictureFormat,
     ): List<List<Sample>>? {
@@ -357,7 +369,7 @@ internal class ExportRun(
         }
     }
 
-    private fun draw(screen: VideoTrack, plan: ExportPlan, software: Software) {
+    private fun draw(software: Software, out: Mp4Output) {
         val (width, height) =
             StudioLayout.exportSize(
                 StudioLayout.baseSize(project),
@@ -370,23 +382,21 @@ internal class ExportRun(
             (shots.size * 1_000_000.0 / plan.durationUs.coerceAtLeast(1)).roundToInt().let {
                 if (it > 45) 60 else 30
             }
-        write(plan.durationUs) { out ->
-            val sink =
-                object : EncodedPictures {
-                    override fun started(format: MediaFormat) = out.startPictures(format)
+        val sink =
+            object : EncodedPictures {
+                override fun started(format: MediaFormat) = out.startPictures(format)
 
-                    override fun encoded(data: ByteBuffer, info: MediaCodec.BufferInfo) =
-                        out.picture(data, info.presentationTimeUs, info.isSync)
-                }
-            val format =
-                PictureFormat(width, height, (width * height * rate * BITS_PER_PIXEL).toInt(), rate)
-            ExportCanvas().use { canvas ->
-                PictureEncoder(format, software.encoder, sink).use { encoder ->
-                    canvas.attach(encoder.input, width, height)
-                    drawShots(canvas, encoder, screen, camera, shots, software, width, height)
-                    encoder.finish()
-                    canvas.detach()
-                }
+                override fun encoded(data: ByteBuffer, info: MediaCodec.BufferInfo) =
+                    out.picture(data, info.presentationTimeUs, info.isSync)
+            }
+        val format =
+            PictureFormat(width, height, (width * height * rate * BITS_PER_PIXEL).toInt(), rate)
+        ExportCanvas().use { canvas ->
+            PictureEncoder(format, software.encoder, sink).use { encoder ->
+                canvas.attach(encoder.input, width, height)
+                drawShots(canvas, encoder, camera, shots, software, width, height)
+                encoder.finish()
+                canvas.detach()
             }
         }
     }
@@ -394,7 +404,6 @@ internal class ExportRun(
     private fun drawShots(
         canvas: ExportCanvas,
         encoder: PictureEncoder,
-        screen: VideoTrack,
         camera: VideoTrack?,
         shots: List<ExportFrame>,
         software: Software,

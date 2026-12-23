@@ -31,12 +31,26 @@ internal class ExportFile(private val out: File) {
     /** Whether the file is already there, made from exactly what [key] stands for. */
     fun holds(key: String): Boolean = out.isFile && made.isFile && made.readText() == key
 
+    fun open(): Mp4Output = Mp4Output(stream())
+
     @Synchronized
-    fun open(): Mp4Output {
+    private fun stream(): FileOutputStream {
         if (cancelled) throw CancellationException()
         made.delete()
         out.delete()
-        return Mp4Output(FileOutputStream(part))
+        return FileOutputStream(part)
+    }
+
+    /** Makes the file from [recording] as it is. False when it isn't laid out for that. */
+    fun copy(recording: File, key: String, each: (Float) -> Unit): Boolean {
+        val copied =
+            stream().use { to ->
+                recording.inputStream().use { from ->
+                    copyIndexFirst(from.channel, to.channel, each)
+                }
+            }
+        if (copied) finish(key) else discard()
+        return copied
     }
 
     @Synchronized
@@ -73,6 +87,9 @@ internal class Mp4Output(stream: FileOutputStream) : Closeable {
     private var pictures = -1
     private var sound = -1
     private var picturesUs = 0L
+    private val waiting = ArrayDeque<Pair<ByteBuffer, Long>>()
+    private var waitingBytes = 0
+    private var soundEndUs: Long? = null
     private var closed = false
 
     fun startPictures(format: MediaFormat) = lock.withLock {
@@ -88,24 +105,50 @@ internal class Mp4Output(stream: FileOutputStream) : Closeable {
         if (!closed) {
             write(pictures, data, timeUs, sync)
             picturesUs = maxOf(picturesUs, timeUs)
-            changed.signalAll()
+            writeWaiting()
         }
     }
 
-    /** Waits for the pictures to catch up, so the file can be played while it downloads. */
+    /**
+     * Sound goes in beside the pictures of its time, so the file can be played while it downloads.
+     * What is ahead of them is kept, up to a few minutes of it.
+     */
     fun sound(data: ByteBuffer, timeUs: Long) = lock.withLock {
-        while (!closed && timeUs > picturesUs + LEAD_US) changed.await()
+        while (!closed && waitingBytes > MOST_WAITING) changed.await()
         if (closed) throw CancellationException()
-        write(sound, data, timeUs, true)
+        if (waiting.isEmpty() && timeUs <= picturesUs + LEAD_US) {
+            write(sound, data, timeUs, true)
+        } else {
+            val kept = ByteBuffer.allocateDirect(data.remaining()).put(data)
+            kept.flip()
+            waiting += kept to timeUs
+            waitingBytes += kept.remaining()
+        }
     }
 
     fun endPictures(timeUs: Long) = lock.withLock {
         end(pictures, timeUs)
         picturesUs = Long.MAX_VALUE - LEAD_US
-        changed.signalAll()
+        writeWaiting()
     }
 
-    fun endSound(timeUs: Long) = lock.withLock { end(sound, timeUs) }
+    fun endSound(timeUs: Long) = lock.withLock {
+        soundEndUs = timeUs
+        writeWaiting()
+    }
+
+    private fun writeWaiting() {
+        while (waiting.isNotEmpty() && waiting.first().second <= picturesUs + LEAD_US) {
+            val (data, timeUs) = waiting.removeFirst()
+            waitingBytes -= data.remaining()
+            write(sound, data, timeUs, true)
+        }
+        if (waiting.isEmpty()) {
+            soundEndUs?.let { end(sound, it) }
+            soundEndUs = null
+        }
+        changed.signalAll()
+    }
 
     private fun write(track: Int, data: ByteBuffer, timeUs: Long, sync: Boolean) {
         val flags = if (sync) C.BUFFER_FLAG_KEY_FRAME else 0
@@ -135,6 +178,7 @@ internal class Mp4Output(stream: FileOutputStream) : Closeable {
 
     private companion object {
         const val LEAD_US = 1_000_000L
+        const val MOST_WAITING = 4_000_000
     }
 }
 
