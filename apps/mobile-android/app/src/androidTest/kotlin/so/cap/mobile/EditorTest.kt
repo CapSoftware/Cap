@@ -197,7 +197,7 @@ class EditorTest {
 
         assertEquals(FILE_SECONDS - 4, editor.timeline.outputDuration, 0.05)
         compose.onNode(hasContentDescription("Edited length 1:06")).assertExists()
-        compose.onNode(hasText("4.0 s shorter", substring = true)).assertExists()
+        compose.onNode(hasText("4 s shorter", substring = true)).assertExists()
     }
 
     @Test

@@ -67,15 +67,10 @@ class EditorModelTest {
     private fun posts() = checkNotNull(server).requests.filter { it.method == "POST" }
 
     @Test
-    fun theEditorStaysOpenWhileASaveOrRestoreIsSending() = runBlocking {
+    fun theEditorStaysOpenWhileASaveIsSending() = runBlocking {
         val saving = HeldReply(json("""{"success":true}"""))
-        val restoring = HeldReply(json("""{"success":true}"""))
         val model = model { request ->
-            when (request.path) {
-                "/api/mobile/caps/cap_a/edit" -> saving.answer()
-                "/api/mobile/caps/cap_a/edit/restore" -> restoring.answer()
-                else -> json(MP4)
-            }
+            if (request.method == "POST") saving.answer() else json(MP4)
         }
         assertEquals(EditorModel.Leaving.Now, model.leaving())
         model.cutTheStart()
@@ -87,6 +82,15 @@ class EditorModelTest {
         saving.release.complete(Unit)
         save.join()
         assertEquals(EditorOutcome.Saved, model.takeOutcome())
+        assertTrue(model.isSaving)
+    }
+
+    @Test
+    fun theEditorStaysOpenWhileARestoreIsSending() = runBlocking {
+        val restoring = HeldReply(json("""{"success":true}"""))
+        val model = model { request ->
+            if (request.method == "POST") restoring.answer() else json(MP4)
+        }
 
         val restore = checkNotNull(model.restoreOriginal())
         restoring.arrived.await()
@@ -94,6 +98,7 @@ class EditorModelTest {
         restoring.release.complete(Unit)
         restore.join()
         assertEquals(EditorOutcome.Restored, model.takeOutcome())
+        assertEquals("/api/mobile/caps/cap_a/edit/restore", posts().single().path)
     }
 
     @Test
@@ -339,6 +344,8 @@ class EditorModelTest {
         model.select(0)
         assertEquals(EditorModel.NextStep.Remove, model.nextStep)
         model.removeSelected()
+        assertFalse(model.canSplit)
+        assertEquals(EditorModel.NextStep.DragOrSave, model.nextStep)
         model.select(model.seams.first())
         assertEquals(EditorModel.NextStep.PutBack, model.nextStep)
         model.select(null as Int?)
@@ -424,7 +431,7 @@ class EditorModelTest {
             ),
             CapJson.json.parseToJsonElement(body.body),
         )
-        assertFalse(model.isSaving)
+        assertTrue(model.isSaving)
         assertEquals(listOf(EditSaves.Request.Cut(model.timeline) to 60.0), accepted)
     }
 
@@ -450,6 +457,7 @@ class EditorModelTest {
         assertEquals(EditorModel.Problem.Busy, model.problem)
         assertNull(model.outcome)
         assertTrue(posts().isEmpty())
+        assertFalse(model.isSaving)
         assertTrue(model.hasChanges)
     }
 

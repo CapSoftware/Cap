@@ -113,7 +113,8 @@ class CapCutTest {
 
     @Test
     fun aLengthNeverReadsLikeATime() {
-        assertEquals("0.0 s", CapFormat.length(0.0))
+        assertEquals("0 s", CapFormat.length(0.0))
+        assertEquals("4 s", CapFormat.length(3.98))
         assertEquals("3.7 s", CapFormat.length(3.72))
         assertEquals("10.2 s", CapFormat.length(10.2))
         assertEquals("59.9 s", CapFormat.length(59.94))

@@ -35,10 +35,15 @@ object CapFormat {
         else String.format(Locale.ROOT, "%d:%02d", minutes, secs)
     }
 
-    /** How much time something takes up, which never reads like a time of day: "10.2 s". */
+    /**
+     * How much time something takes up, which never reads like a time of day: "10.2 s" or "4 s".
+     */
     fun length(seconds: Double): String {
         val tenths = (max(0.0, seconds) * 10).roundToLong()
-        if (tenths < 600) return "${tenths / 10}.${tenths % 10} s"
+        if (tenths < 600) {
+            val part = if (tenths % 10 == 0L) "" else ".${tenths % 10}"
+            return "${tenths / 10}$part s"
+        }
         val total = max(0.0, seconds).roundToLong()
         val parts = listOf(total / 3600 to "h", total % 3600 / 60 to "min", total % 60 to "s")
         val first = parts.indexOfFirst { it.first > 0 }

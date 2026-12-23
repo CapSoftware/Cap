@@ -165,15 +165,14 @@ class EditorModel(
     val lostReactions: Int by derivedStateOf { timeline.losing(reactions()) }
 
     val nextStep: NextStep by derivedStateOf {
-        val canCut = canStartHere || canEndHere || canSplit
         when {
             isTrimming -> NextStep.LetGo
             selection is Selection.Cut -> NextStep.PutBack
             selection is Selection.Part -> NextStep.Remove
             timeline.clips.zipWithNext().any { (a, b) -> abs(b.start - a.end) < TOUCHING } ->
                 NextStep.Pick
-            hasChanges -> if (canCut) NextStep.CutOrSave else NextStep.DragOrSave
-            else -> if (canCut) NextStep.Cut else NextStep.Drag
+            hasChanges -> if (canSplit) NextStep.CutOrSave else NextStep.DragOrSave
+            else -> if (canSplit) NextStep.Cut else NextStep.Drag
         }
     }
 
@@ -544,9 +543,8 @@ class EditorModel(
                 }
             } catch (failure: CapApiException) {
                 problem = failure.error.problem
-            } finally {
-                isSaving = false
             }
+            if (problem != null) isSaving = false
         }
     }
 

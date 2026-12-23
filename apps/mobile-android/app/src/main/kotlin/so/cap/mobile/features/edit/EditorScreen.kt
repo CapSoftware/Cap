@@ -76,7 +76,6 @@ import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMediaTheme
-import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -398,7 +397,7 @@ private fun Tools(model: EditorModel) {
     AnimatedContent(
         tools,
         Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-        transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
+        transitionSpec = { takeTurns() },
         label = "tools",
     ) { shown ->
         Row(
