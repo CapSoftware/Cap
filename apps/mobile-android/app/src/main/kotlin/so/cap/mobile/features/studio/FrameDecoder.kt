@@ -8,10 +8,12 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.os.SystemClock
 import androidx.core.graphics.createBitmap
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -30,6 +32,7 @@ private constructor(
     private val extractor: MediaExtractor,
     private val index: MediaExtractor,
     private val codec: MediaCodec,
+    private val headers: List<ByteBuffer>,
 ) : Closeable {
     private class Waiting(val buffer: Int, val time: Long)
 
@@ -38,6 +41,8 @@ private constructor(
     private val waiting = ArrayDeque<Waiting>()
     private var fed = NOWHERE
     private var ended = false
+    private var used = false
+    private var movedAt = 0L
 
     /** The time of the frame [follow] gave last. */
     var position = NOWHERE
@@ -70,6 +75,7 @@ private constructor(
             extractor.seekTo(sync, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             fed = sync
         }
+        moved()
         while (true) {
             while (waiting.isNotEmpty()) {
                 val frame = waiting.removeFirst()
@@ -85,8 +91,7 @@ private constructor(
             }
             if (!ended) feedNext()
             val output = codec.dequeueOutputBuffer(info, if (ended) WAIT_MICROS else SHORT_WAIT)
-            if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) format = codec.outputFormat
-            if (output < 0) continue
+            if (!arrived(output)) continue
             val last = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
             if (info.size > 0) waiting += Waiting(output, info.presentationTimeUs)
             else codec.releaseOutputBuffer(output, false)
@@ -98,6 +103,8 @@ private constructor(
         val input = codec.dequeueInputBuffer(0)
         if (input < 0) return
         val size = extractor.readSampleData(checkNotNull(codec.getInputBuffer(input)), 0)
+        moved()
+        used = true
         if (size < 0) {
             codec.queueInputBuffer(input, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             ended = true
@@ -108,11 +115,50 @@ private constructor(
         extractor.advance()
     }
 
+    private fun moved() {
+        movedAt = SystemClock.elapsedRealtime()
+    }
+
+    /** Whether [output] is a buffer. A decoder that has stopped for good fails here. */
+    private fun arrived(output: Int): Boolean {
+        if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) format = codec.outputFormat
+        if (output >= 0) moved()
+        else
+            check(SystemClock.elapsedRealtime() - movedAt < STALLED_MILLIS) {
+                "The decoder gives no more pictures"
+            }
+        return output >= 0
+    }
+
     private fun stopFollowing() {
         waiting.clear()
         ended = false
         position = NOWHERE
+        flush()
+    }
+
+    /**
+     * A flush before the decoder's first output can lose the stream's headers, and without them it
+     * takes everything and gives nothing. So an unused decoder isn't flushed, and one that has yet
+     * to answer gets its headers again.
+     */
+    private fun flush() {
+        if (!used) return
         codec.flush()
+        used = false
+        if (format != null) return
+        for (header in headers) {
+            val input = codec.dequeueInputBuffer(STALLED_MILLIS * 1_000)
+            check(input >= 0) { "The decoder takes no headers" }
+            checkNotNull(codec.getInputBuffer(input)).put(header.duplicate())
+            codec.queueInputBuffer(
+                input,
+                0,
+                header.remaining(),
+                0,
+                MediaCodec.BUFFER_FLAG_CODEC_CONFIG,
+            )
+        }
     }
 
     /**
@@ -126,7 +172,7 @@ private constructor(
         keepGoing: () -> Boolean,
         onFrame: (index: Int, frame: Bitmap) -> Unit,
     ) {
-        if (position != NOWHERE) stopFollowing()
+        stopFollowing()
         var next = 0
         while (next < times.size && keepGoing()) {
             extractor.seekTo(times[next], MediaExtractor.SEEK_TO_CLOSEST_SYNC)
@@ -205,6 +251,7 @@ private constructor(
         var fed = 0
         var past = 0
         var ended = false
+        moved()
         while (keepGoing()) {
             if (!ended) {
                 val input = codec.dequeueInputBuffer(if (fed == 0) WAIT_MICROS else 0)
@@ -212,6 +259,8 @@ private constructor(
                     val size =
                         if (fed >= samples || past >= REORDER_DEPTH) -1
                         else extractor.readSampleData(checkNotNull(codec.getInputBuffer(input)), 0)
+                    moved()
+                    used = true
                     if (size < 0) {
                         codec.queueInputBuffer(
                             input,
@@ -231,8 +280,7 @@ private constructor(
                 }
             }
             val output = codec.dequeueOutputBuffer(info, if (ended) WAIT_MICROS else SHORT_WAIT)
-            if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) format = codec.outputFormat
-            if (output < 0) continue
+            if (!arrived(output)) continue
             if (info.size > 0) {
                 val image = codec.getOutputImage(output) ?: throw IOException("Unreadable frame")
                 image.use { onImage(it, info.presentationTimeUs) }
@@ -240,7 +288,7 @@ private constructor(
             codec.releaseOutputBuffer(output, false)
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
         }
-        codec.flush()
+        flush()
     }
 
     override fun close() {
@@ -254,6 +302,8 @@ private constructor(
         private const val WAIT_MICROS = 10_000L
         private const val SHORT_WAIT = 1_000L
         private const val REORDER_DEPTH = 3
+        private const val STALLED_MILLIS = 3_000L
+        private val HEADERS = listOf("csd-0", "csd-1", "csd-2")
 
         /**
          * [spare] asks for a software decoder, which leaves the phone's few hardware decoders to
@@ -270,9 +320,10 @@ private constructor(
                     MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
                 )
+                val headers = HEADERS.mapNotNull { format.getByteBuffer(it)?.duplicate() }
                 for (name in decoders(format, spare)) {
                     val codec = started(name, format) ?: continue
-                    return FrameDecoder(extractor, index, codec)
+                    return FrameDecoder(extractor, index, codec, headers)
                 }
                 index.release()
             }
