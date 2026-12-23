@@ -24,7 +24,14 @@ class FirstRunPreferences(context: Context) {
         preferences.edit { putBoolean("$PERMISSION_ASKED.$permission", true) }
     }
 
+    fun tileSettled(): Boolean = preferences.getBoolean(TILE_SETTLED, false)
+
+    fun settleTile() {
+        preferences.edit { putBoolean(TILE_SETTLED, true) }
+    }
+
     private companion object {
+        const val TILE_SETTLED = "tile-settled"
         const val COMPLETED = "completed"
         const val PERMISSION_ASKED = "permission-asked"
     }

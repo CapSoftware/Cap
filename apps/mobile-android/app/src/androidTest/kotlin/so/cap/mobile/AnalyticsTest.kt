@@ -5,9 +5,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -17,6 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.AnalyticsRange
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
@@ -61,12 +63,10 @@ class AnalyticsTest {
         }
     }
 
-    private fun awaitRequest(range: String) {
-        await { "GET /api/mobile/analytics?range=$range" in analyticsRequests }
-    }
+    private fun request(range: String) = "GET /api/mobile/analytics?range=$range"
 
     @Test
-    fun switchingRangeAsksForEachRange() {
+    fun everyRangeIsAskedForOnceAndTheNextOnesAreReadyBeforeYouChooseThem() {
         lateinit var analytics: AnalyticsModel
         compose.setContent {
             val scope = rememberCoroutineScope()
@@ -89,19 +89,23 @@ class AnalyticsTest {
             }
         }
         compose.runOnIdle { analytics.organizationChanged("org_cap") }
-        awaitRequest("7d")
-        compose.onNode(hasContentDescription("Last 7 days")).assertIsSelected()
+        await { analytics.loaded(AnalyticsRange.MONTH) != null }
+        await { analytics.loaded(AnalyticsRange.DAY) != null }
+        assertEquals(request("7d"), analyticsRequests.first())
+        assertEquals(setOf("7d", "30d", "24h").map(::request).toSet(), analyticsRequests.toSet())
+        compose.onNode(tab("7 days")).assertIsSelected()
 
-        for ((label, range) in
-            listOf("Last 24 hours" to "24h", "Last 30 days" to "30d", "All time" to "lifetime")) {
-            compose.onNode(hasContentDescription(label) and hasClickAction()).performClick()
-            awaitRequest(range)
-            compose.onNode(hasContentDescription(label)).assertIsSelected()
+        for (label in listOf("24 hours", "30 days", "All time", "7 days")) {
+            compose.onNode(tab(label)).performScrollTo().performClick()
+            await { analytics.loaded(analytics.range) != null }
+            compose.onNode(tab(label)).assertIsSelected()
         }
 
         assertEquals(
-            listOf("7d", "24h", "30d", "lifetime").map { "GET /api/mobile/analytics?range=$it" },
-            analyticsRequests,
+            listOf("24h", "30d", "7d", "lifetime").map(::request),
+            analyticsRequests.sorted(),
         )
     }
+
+    private fun tab(label: String) = hasText(label) and hasClickAction()
 }
