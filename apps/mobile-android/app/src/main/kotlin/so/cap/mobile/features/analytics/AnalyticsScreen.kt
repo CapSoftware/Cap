@@ -31,7 +31,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
@@ -67,6 +66,7 @@ import so.cap.mobile.features.analytics.AnalyticsModel.State
 
 private enum class PaneLayout {
     Single,
+    Wide,
     Double,
     Short,
 }
@@ -87,6 +87,7 @@ fun AnalyticsScreen(
             when {
                 maxWidth >= 600.dp && maxHeight < 500.dp -> PaneLayout.Short
                 maxWidth >= 840.dp -> PaneLayout.Double
+                maxWidth >= 600.dp -> PaneLayout.Wide
                 else -> PaneLayout.Single
             }
         val showsMetrics = model.state != State.ProRequired
@@ -159,12 +160,12 @@ private fun AnalyticsBody(
         }
         return
     }
-    if (layout == PaneLayout.Single) {
+    if (layout == PaneLayout.Single || layout == PaneLayout.Wide) {
         Column(Modifier.fillMaxSize().verticalScroll(scroll).then(edges).padding(bottom = bottom)) {
             CapSubject(model, session)
             MetricTabs(model)
             val fontScale = LocalDensity.current.fontScale
-            val tall = if (LocalConfiguration.current.screenWidthDp >= 600) 340.dp else 256.dp
+            val tall = if (layout == PaneLayout.Wide) 340.dp else 256.dp
             Lead(model, format, Modifier.height(tall + 24.dp * (fontScale - 1f)))
             Spacer(Modifier.height(40.dp))
             Details(model, session, format, onOpenCap)
