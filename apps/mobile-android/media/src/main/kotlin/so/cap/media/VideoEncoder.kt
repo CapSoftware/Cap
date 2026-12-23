@@ -157,7 +157,7 @@ internal class VideoEncoder(
         }
 }
 
-internal object H264 {
+object H264 {
     const val SPS = 7
     const val PPS = 8
 

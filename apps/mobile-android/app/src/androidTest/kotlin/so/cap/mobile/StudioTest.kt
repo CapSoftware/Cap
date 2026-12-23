@@ -664,7 +664,7 @@ class StudioTest {
             assertEquals(2.0, trackDuration(plain, "video"), 0.0001)
             assertEquals(2.0, trackDuration(burned, "video"), 0.0001)
             assertEquals(trackDuration(plain, "audio"), trackDuration(burned, "audio"), 0.025)
-            assertFalse(app.cacheDir.walk().any { it.name.startsWith("camera-hold") })
+            assertFalse(app.cacheDir.walk().any { it.name.endsWith(".part") })
         }
     }
 
@@ -942,13 +942,12 @@ class StudioTest {
     }
 
     @Test
-    fun theCameraStillAnExportHoldsIsRemovedWithTheProjects() {
+    fun anUnfinishedExportIsRemovedWithTheProjects() {
         val project = record()
         scenario.close()
         val projects = app.services.studioProjects
         val scope = MainScope()
-        var held = emptyList<File>()
-        var left = emptyList<File>()
+        val out = projects.export(project)
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val export =
                 startStudioExport(
@@ -959,21 +958,17 @@ class StudioTest {
                     quality = ExportQuality.HD,
                     motionBlur = false,
                     captions = null,
-                    out = projects.export(project),
+                    out = out,
                     scope = scope,
                     onProgress = {},
                     onFinished = {},
                 )
-            held = app.cacheDir.walk().filter { it.name.startsWith("camera-hold") }.toList()
             projects.removeAll()
-            left = held.filter { it.exists() }
             export.cancel()
         }
         scope.cancel()
 
-        assertNotNull(project.recording.camera)
-        assertEquals(1, held.size)
-        assertEquals(emptyList<File>(), left)
+        assertFalse(checkNotNull(out.parentFile).exists())
     }
 
     @Test

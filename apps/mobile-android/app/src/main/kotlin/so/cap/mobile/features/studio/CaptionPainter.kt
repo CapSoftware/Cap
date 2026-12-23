@@ -1,20 +1,15 @@
 package so.cap.mobile.features.studio
 
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.core.graphics.createBitmap
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.BitmapOverlay
 import kotlin.math.min
 import so.cap.kit.CaptionFrame
 import so.cap.kit.CaptionStyle
@@ -55,6 +50,14 @@ class CaptionPainter(
         }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    /** The highest any caption of [lines] lines reaches. */
+    fun top(lines: Int): Float {
+        text.textSize = baseSize
+        return height * (1 - BOTTOM_MARGIN) - lineHeight() * lines - baseSize * 0.25f
+    }
+
+    private fun lineHeight(): Float = text.fontMetrics.run { (descent - ascent) * 1.08f }
+
     fun draw(canvas: Canvas, frame: CaptionFrame) {
         val lines =
             frame.page.lines.map { line ->
@@ -67,7 +70,7 @@ class CaptionPainter(
         stroke.textSize = text.textSize
         stroke.strokeWidth = text.textSize * 0.16f
         val metrics = text.fontMetrics
-        val lineHeight = (metrics.descent - metrics.ascent) * 1.08f
+        val lineHeight = lineHeight()
         val padX = text.textSize * 0.45f
         val padY = text.textSize * 0.25f
         val block = lineHeight * lines.size
@@ -144,45 +147,5 @@ fun CaptionPreview(track: CaptionTrack, style: CaptionStyle, time: Double, modif
     ComposeCanvas(modifier) {
         val painter = CaptionPainter(style, size.width.toInt(), size.height.toInt())
         drawIntoCanvas { painter.draw(it.nativeCanvas, frame) }
-    }
-}
-
-@OptIn(UnstableApi::class)
-class CaptionOverlay(
-    private val track: CaptionTrack,
-    style: CaptionStyle,
-    private val width: Int,
-    private val height: Int,
-) : BitmapOverlay() {
-    private val painter = CaptionPainter(style, width, height)
-    private val blank = createBitmap(width, height)
-    private val pages =
-        arrayOf(
-            createBitmap(width, height),
-            createBitmap(width, height),
-        )
-    private var shown: CaptionFrame? = null
-    private var current = blank
-    private var next = 0
-
-    override fun getBitmap(presentationTimeUs: Long): Bitmap {
-        val frame = track.at(presentationTimeUs / 1_000_000.0)
-        if (frame == shown) return current
-        shown = frame
-        current =
-            if (frame == null) blank
-            else
-                pages[next].also {
-                    next = 1 - next
-                    it.eraseColor(android.graphics.Color.TRANSPARENT)
-                    painter.draw(Canvas(it), frame)
-                }
-        return current
-    }
-
-    override fun release() {
-        super.release()
-        blank.recycle()
-        pages.forEach { it.recycle() }
     }
 }

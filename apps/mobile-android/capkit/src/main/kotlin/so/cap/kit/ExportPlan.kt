@@ -32,10 +32,11 @@ class CameraTimes(
     /**
      * The camera sample for a moment of the screen recording, or null while there is no camera
      * picture. Cameras open a few hundredths of a second late, so the first picture is already
-     * shown for the [HOLD] before it.
+     * shown for the [HOLD] before it, unless its clip ends at [until] before the camera opens.
      */
-    fun showing(source: Double): Int? {
+    fun showing(source: Double, until: Double = Double.MAX_VALUE): Int? {
         val time = source - offset
+        if (until <= offset) return null
         if (samples.size == 0 || time < -HOLD || (duration != null && time >= duration)) return null
         return samples.showing((time * MICROS).roundToLong() + TOLERANCE_US)
     }
@@ -115,7 +116,12 @@ class ExportPlan(private val timeline: EditTimeline, private val screen: SampleT
                 val next = shown.getOrNull(index + 1)?.first ?: clip.outputEndUs
                 between(output, next, clip, camera, zooms, sortedCues).map { time ->
                     val source = clip.source(time)
-                    ExportFrame(time.roundToLong(), source, sample, camera?.showing(source))
+                    ExportFrame(
+                        time.roundToLong(),
+                        source,
+                        sample,
+                        camera?.showing(source, clip.clip.end),
+                    )
                 }
             }
         }
