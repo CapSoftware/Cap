@@ -24,6 +24,8 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -391,7 +393,7 @@ class OverlayTest {
     }
 
     @Test
-    fun undoTakesTheLastMarkBack() {
+    fun undoTakesTheLastMarkBackForGood() {
         overlay(allowed = true)
         startInstant()
         device.pressHome()
@@ -408,7 +410,19 @@ class OverlayTest {
         device.wait(Until.findObject(By.desc("Undo the last mark")), WAIT_MILLIS).click()
 
         await { screenPixel(middle, y) == before }
-        device.findObject(By.desc(DRAW_DONE)).click()
+
+        val under = y + device.displayHeight / 16
+        val clear = screenPixel(middle, under)
+        val down = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN, down, x, under)
+        for (step in 1..DRAW_STEPS) {
+            val along = x + (device.displayWidth / 2 - x) * step / DRAW_STEPS
+            touch(MotionEvent.ACTION_MOVE, down, along, under)
+        }
+        await { screenPixel(middle, under) != clear }
+        assertEquals("the undone mark came back", before, screenPixel(middle, y))
+        touch(MotionEvent.ACTION_UP, down, device.displayWidth / 2, under)
+        tap(DRAW_DONE)
     }
 
     @Test
@@ -855,6 +869,14 @@ class OverlayTest {
 
     private fun screenPixel(x: Int, y: Int): Int =
         checkNotNull(instrumentation.uiAutomation.takeScreenshot()).getPixel(x, y)
+
+    private fun touch(action: Int, down: Long, x: Int, y: Int) {
+        val now = SystemClock.uptimeMillis()
+        val event = MotionEvent.obtain(down, now, action, x.toFloat(), y.toFloat(), 0)
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true))
+        event.recycle()
+    }
 
     private fun takeCamera(handler: Handler): CameraDevice {
         val manager = app.getSystemService(CameraManager::class.java)
