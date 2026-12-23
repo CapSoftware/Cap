@@ -38,6 +38,7 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.analytics.AnalyticsModel
 import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.cap.CommentDrafts
+import so.cap.mobile.features.edit.EditSaves
 import so.cap.mobile.features.settings.NotificationSettingsModel
 import so.cap.mobile.features.settings.ProfileModel
 
@@ -50,6 +51,7 @@ class SessionModel(
 ) {
     val toasts = ToastCenter(scope)
 
+    val editSaves = EditSaves(api, scope, toasts, ::capChanged)
     internal val commentDrafts = CommentDrafts(cache, credentials.userId)
 
     var bootstrap: Bootstrap? by mutableStateOf(null)
