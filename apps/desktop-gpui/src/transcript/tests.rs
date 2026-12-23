@@ -2013,6 +2013,71 @@ fn refining_a_gap_after_a_caption_moved_before_it_keeps_the_edit() {
 }
 
 #[test]
+fn a_refined_cut_reuniting_caption_pieces_preserves_both_outer_edges() {
+    let durations = [8.];
+    let mut p = project(
+        &[("before", 1., 1.8), ("um", 2.2, 2.4), ("after", 2.8, 3.3)],
+        &durations,
+    );
+    let input = p.captions.as_ref().unwrap().segments.clone();
+    let refined = crate::transcription::RefinedCaptions::new(
+        &input,
+        captions(&[("before", 1., 3.2), ("um", 3.6, 3.8), ("after", 4., 4.5)]).segments,
+    );
+    cut_words(&mut p, &durations, &[(1, 2)]);
+    cap_project::synchronize_captions(&mut p, &durations);
+    for (left, right) in [(0.2, 0.6), (0., 0.6), (0.2, 0.)] {
+        let mut p = p.clone();
+        for (index, delta) in [left, right].into_iter().enumerate() {
+            if delta != 0. {
+                let track = &mut timeline_mut(&mut p).caption_segments[index];
+                track.start += delta;
+                track.end += delta;
+                assert!(p.save_caption_display_timing(index, &durations));
+            }
+        }
+        let mut landing = super::RefinementLanding::new(&refined, &durations, &[], None);
+        assert_eq!(landing.land(&mut p), Some(1));
+        let first = &timeline(&p).caption_segments[0];
+        assert_eq!(first.text, "before");
+        assert!(close(first.start, 1. + left), "{first:?}");
+        assert!(close(first.display_offsets.unwrap().right, right));
+        assert!(close(first.end, (3.2 + right).min(3.5 + left)), "{first:?}");
+    }
+}
+
+#[test]
+fn restoring_a_trim_keeps_the_stretched_caption_edges() {
+    let durations = [6., 8.];
+    let mut original = project(&[("first", 1., 2.), ("last", 3., 4.)], &durations);
+    cap_project::synchronize_captions(&mut original, &durations);
+    let track = &mut timeline_mut(&mut original).caption_segments[0];
+    (track.start, track.end) = (2., 8.);
+    assert!(original.save_caption_display_timing(0, &durations));
+
+    for (cut, expected) in [(2.5..6., (2., 4.)), (0.0..2.5, (3.5, 5.5))] {
+        let mut p = original.clone();
+        let report =
+            apply_source_cuts(timeline_mut(&mut p), &durations, std::slice::from_ref(&cut));
+        assert_eq!(report.applied, 1);
+        cap_project::synchronize_captions(&mut p, &durations);
+        let track = &timeline(&p).caption_segments[0];
+        assert!(
+            close(track.start, expected.0) && close(track.end, expected.1),
+            "{track:?}"
+        );
+        let json = serde_json::to_vec(&p).unwrap();
+        let mut reopened: ProjectConfiguration = serde_json::from_slice(&json).unwrap();
+        let inside = (cut.start + cut.end) / 2.;
+        super::cuts::restore_hole(timeline_mut(&mut reopened), &durations, &[], cut, inside)
+            .unwrap();
+        cap_project::synchronize_captions(&mut reopened, &durations);
+        let track = &timeline(&reopened).caption_segments[0];
+        assert!(close(track.start, 2.) && close(track.end, 8.), "{track:?}");
+    }
+}
+
+#[test]
 fn batched_cuts_keep_the_stretched_timing_of_surviving_words() {
     let durations = [6., 8.];
     let mut p = project(

@@ -1426,10 +1426,14 @@ fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merge
             let source = cap_project::source_caption_id(&track.id);
             if clip == Some(index - 1) {
                 edges.entry(source.to_owned()).or_insert((None, None)).0 =
-                    Some(track.display_offsets.map_or(0., |offset| offset.left));
+                    Some(track.display_offsets.map_or((0., 0.), |offset| {
+                        (offset.left, offset.split_padding.unwrap_or_default()[0])
+                    }));
             } else if clip == Some(index) {
                 edges.entry(source.to_owned()).or_insert((None, None)).1 =
-                    Some(track.display_offsets.map_or(0., |offset| offset.right));
+                    Some(track.display_offsets.map_or((0., 0.), |offset| {
+                        (offset.right, offset.split_padding.unwrap_or_default()[1])
+                    }));
             }
         }
     }
@@ -1453,12 +1457,12 @@ fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merge
         }
         if merged
             && offset.clip_index == index - 1
-            && let Some(&(Some(left), Some(right))) =
+            && let Some(&(Some((left, before)), Some((right, after)))) =
                 edges.get(cap_project::source_caption_id(&track.id))
         {
             offset.left = left;
             offset.right = right;
-            offset.split_padding = None;
+            offset.split_padding = (before > 0. || after > 0.).then_some([before, after]);
         }
     }
 }
@@ -1523,6 +1527,17 @@ fn split_caption_clip(
     right_start: Option<f64>,
 ) {
     let split = left_end.is_some() && right_start.is_some();
+    let clip = &timeline.segments[index];
+    let trim = match (left_end, right_start) {
+        (Some(end), None) => Some((end, clip.end)),
+        (None, Some(start)) => Some((start, clip.start)),
+        _ => None,
+    }
+    .map(|(boundary, source)| {
+        let holds = timeline.hold_windows();
+        let effective = boundary - held_time_before(&holds, boundary);
+        move |t: f64| source + (t - held_time_before(&holds, t) - effective) * clip.timescale
+    });
     let left_end = left_end.unwrap_or(f64::NEG_INFINITY);
     let right_start = right_start.unwrap_or(f64::INFINITY);
     let mut tails = Vec::new();
@@ -1552,20 +1567,24 @@ fn split_caption_clip(
             continue;
         }
 
-        // A split in silence ends the head at its last word and starts the tail at its first.
+        if let Some(source) = &trim
+            && saved.trim_source.is_none()
+            && saved.left != saved.right
+        {
+            saved.trim_source = Some([source(start), source(end)]);
+        }
         let scale = (end - start) / (track.end - track.start);
         let audio = |time: f32| start + (f64::from(time) - track.start) * scale;
-        let display = |time: f64| (track.start + (time - start) / scale) as f32;
         let head_end = track
             .words
             .iter()
-            .filter(|w| w.start < display(left_end))
+            .filter(|w| f64::from(audio(w.start) as f32) < left_end)
             .map(|w| audio(w.end).min(left_end))
             .max_by(f64::total_cmp);
         let tail_start = track
             .words
             .iter()
-            .filter(|w| w.end > display(right_start))
+            .filter(|w| f64::from(audio(w.end) as f32) > right_start)
             .map(|w| audio(w.start).max(right_start))
             .min_by(f64::total_cmp);
         let fraction = |time: f64| ((time - start) / (end - start)).clamp(0., 1.);

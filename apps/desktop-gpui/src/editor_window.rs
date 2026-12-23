@@ -18361,6 +18361,76 @@ mod tests {
     }
 
     #[test]
+    fn splitting_a_shortened_recording_keeps_the_original_caption_window() {
+        let mut project = project_with_spoken_caption();
+        project.captions.as_mut().unwrap().segments[0].recording_clip = Some(0);
+        project.timeline.as_mut().unwrap().caption_segments[0].end = 7.;
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        project.timeline.as_mut().unwrap().segments[0].end = 5.;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let words = project.timeline.as_ref().unwrap().caption_segments[0]
+            .words
+            .clone();
+        for (index, cut) in [(0, 2.5), (1, 2.8)] {
+            assert!(edits::split_clip_segment(
+                project.timeline.as_mut().unwrap(),
+                cut,
+                Some(index)
+            ));
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks[0].words[0].end, words[0].end);
+            assert_eq!(tracks[1].words[0].start, words[1].start);
+        }
+    }
+
+    #[test]
+    fn splitting_a_slowed_caption_keeps_the_whole_word_limit() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words.truncate(1);
+        source.words[0].end = 3.;
+        source.end = 3.;
+        source.text = "hello".into();
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        project.timeline.as_mut().unwrap().caption_segments[0].end = 3.5;
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        project.timeline.as_mut().unwrap().segments[0].timescale = 0.5;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        assert_eq!(
+            project.timeline.as_ref().unwrap().caption_segments[0].end,
+            6.
+        );
+        assert!(edits::split_clip_segment(
+            project.timeline.as_mut().unwrap(),
+            4.,
+            Some(0)
+        ));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[0].start, tracks[0].end), (2., 4.));
+        assert_eq!((tracks[1].start, tracks[1].end), (4., 6.));
+    }
+
+    #[test]
+    fn a_split_just_inside_the_next_word_preserves_caption_timing() {
+        let mut project = project_with_spoken_caption();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[0].end = 20.;
+        let track = &mut timeline.caption_segments[0];
+        (track.start, track.end) = (10., 16.);
+        assert!(project.save_caption_display_timing(0, &[20.]));
+        assert!(edits::split_clip_segment(
+            project.timeline.as_mut().unwrap(),
+            3.0000002,
+            Some(0)
+        ));
+        cap_project::synchronize_captions(&mut project, &[20.]);
+        let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(tracks[0].words[0].end, 12.);
+    }
+
+    #[test]
     fn splitting_a_clip_uses_the_clamped_caption_after_project_shortening() {
         let mut project = project_with_spoken_caption();
         let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
@@ -18378,6 +18448,23 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         assert_eq!((tracks[0].start, tracks[0].end), (6., 6.5));
         assert_eq!((tracks[1].start, tracks[1].end), (7., 7.5));
+        assert!(edits::split_clip_segment(
+            project.timeline.as_mut().unwrap(),
+            3.5,
+            Some(1)
+        ));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        assert_eq!(
+            edits::merge_clip_segments(
+                project.timeline.as_mut().unwrap(),
+                1,
+                edits::ClipMergeDirection::Next
+            ),
+            Some(1)
+        );
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let merged = &project.timeline.as_ref().unwrap().caption_segments[1];
+        assert_eq!((merged.start, merged.end), (7., 7.5));
         let mut reopened: ProjectConfiguration =
             serde_json::from_value(serde_json::to_value(&project).unwrap()).unwrap();
         for (duration, head_end, tail_start, tail_end) in [
