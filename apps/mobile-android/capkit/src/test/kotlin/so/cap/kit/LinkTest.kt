@@ -465,6 +465,19 @@ class EnvironmentTest {
     }
 
     @Test
+    fun aPastedMessageGivesItsCodeAndNotTheFirstDigitsInIt() {
+        assertEquals(
+            "482791",
+            VerificationCode.find("Cap 2026. Your code is 482791. It works for 10 minutes."),
+        )
+        assertEquals("482791", VerificationCode.find("482 791"))
+        assertEquals("482791", VerificationCode.find("Code: 482-791"))
+        assertEquals("4827", VerificationCode.find("4827"))
+        assertEquals("123456", VerificationCode.find("12345678"))
+        assertEquals("", VerificationCode.find("no digits here"))
+    }
+
+    @Test
     fun validatesEmailsAndCodes() {
         assertTrue(EmailValidator.isValid(" Richie@Cap.so "))
         assertEquals("richie@cap.so", EmailValidator.normalize(" Richie@Cap.so "))

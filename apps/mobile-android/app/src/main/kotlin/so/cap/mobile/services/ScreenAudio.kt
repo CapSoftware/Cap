@@ -43,32 +43,43 @@ private constructor(
     }
 }
 
-internal fun Context.startScreenAudio(
+internal suspend fun Context.startScreenAudio(
     projection: MediaProjection,
     writer: SegmentWriter,
     microphone: Boolean,
     granted: Boolean,
     feed: LiveRecordingFeed,
-): ScreenAudio? =
-    ScreenAudio.start(
-            microphone,
-            granted,
-            open = { control ->
-                val sink: (ByteArray, Long) -> Unit = { pcm, timeUs ->
-                    control.process(pcm)
-                    if (control.microphoneSource) feed.heard(pcm)
-                    writer.appendAudio(pcm, timeUs)
-                }
-                val input =
-                    if (control.microphoneSource) MicrophoneCapture(sink, feed::signalled)
-                    else ScreenCapture.appAudio(projection, sink)
-                if (input.start()) input::stop else null
-            },
-            warn = { Toast.makeText(this, it, Toast.LENGTH_LONG).show() },
-        )
-        .also { audio ->
-            when {
-                audio?.microphone != null -> feed.microphone(on = true)
-                microphone -> feed.live.microphone = MicrophoneStatus.UNAVAILABLE
+): ScreenAudio? {
+    var warning: String? = null
+    val audio =
+        opening({ it.audio?.stop() }) {
+                Opened(
+                    ScreenAudio.start(
+                        microphone,
+                        granted,
+                        open = { control ->
+                            val sink: (ByteArray, Long) -> Unit = { pcm, timeUs ->
+                                control.process(pcm)
+                                if (control.microphoneSource) feed.heard(pcm)
+                                writer.appendAudio(pcm, timeUs)
+                            }
+                            val input =
+                                if (control.microphoneSource)
+                                    MicrophoneCapture(sink, feed::signalled)
+                                else ScreenCapture.appAudio(projection, sink)
+                            if (input.start()) input::stop else null
+                        },
+                        warn = { warning = it },
+                    )
+                )
             }
-        }
+            .audio
+    warning?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+    when {
+        audio?.microphone != null -> feed.microphone(on = true)
+        microphone -> feed.live.microphone = MicrophoneStatus.UNAVAILABLE
+    }
+    return audio
+}
+
+private class Opened(val audio: ScreenAudio?)

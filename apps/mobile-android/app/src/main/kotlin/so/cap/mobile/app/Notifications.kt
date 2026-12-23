@@ -219,6 +219,7 @@ class Notifications(
 
     fun screenshotReady(id: String): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_ready), null)
+            .setGroup(RECORDING)
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(context.getString(R.string.screenshot_ready_detail))
             .setContentIntent(
@@ -457,8 +458,8 @@ class Notifications(
     companion object {
         const val CAPTURE = 3
 
-        // Android bundles ungrouped notices, which would fold Pause and Stop away under old
-        // uploads.
+        // Android bundles ungrouped notices. Pause and Stop would fold away under old uploads, and
+        // a tap would open the bundle instead of stopping the recording.
         private const val LIVE = "live"
 
         private const val UPLOADS = "uploads"

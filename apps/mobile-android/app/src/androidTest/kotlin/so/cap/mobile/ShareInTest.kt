@@ -74,6 +74,7 @@ class ShareInTest {
     @Test
     fun aSharedPhotoUploadsToTheChosenFolderAndItsLinkIsCopied() {
         signIn()
+        app.services.firstRun.setRecorded(false)
         share(photo)
 
         compose.onNode(hasText("Photo")).assertIsDisplayed().performTextReplacement("Whiteboard")

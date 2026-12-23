@@ -1,22 +1,18 @@
 package so.cap.mobile
 
-import android.content.Intent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
-import androidx.test.core.app.ActivityScenario
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.math.abs
-import org.junit.Assert.assertNull
+import kotlin.math.roundToInt
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -26,58 +22,68 @@ import so.cap.mobile.designsystem.LightCapColors
 @RunWith(AndroidJUnit4::class)
 class TrendChartScreenshotTest {
     @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
-    @get:Rule val compose = createEmptyComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
-    private fun chart(sample: String) =
-        compose.onNode(
-            hasContentDescription("Views over time") and hasAnyAncestor(hasTestTag(sample))
-        )
+    private val many = IntArray(31) { it * 37 % 23 + it }
+    private val trend by lazy { TrendOnScreen(compose, dailyViews(*many)) }
 
-    private fun assertBars(sample: String, views: List<Int>, axisTop: Int) {
-        val image = chart(sample).performScrollTo().assertIsDisplayed().captureToImage()
-        val pixels = image.toPixelMap()
+    private fun picture(): PixelMap {
+        compose.waitForIdle()
+        return trend.chart.performScrollTo().captureToImage().toPixelMap()
+    }
+
+    private fun PixelMap.rows(x: Float, color: Int) =
+        (0 until height).filter { y -> this[x.roundToInt(), y].toArgb() == color }
+
+    private fun PixelMap.assertTheLineGoesThroughEveryValue() {
         val action = LightCapColors.action.toArgb()
-        val slot = pixels.width.toFloat() / views.size
-        val barWidth = minOf(slot * 0.72f, with(compose.density) { 28.dp.toPx() })
-        val rows = 0 until pixels.height
-        for (x in 0 until pixels.width) {
-            val day = x * views.size / pixels.width
-            val distance = abs(x + 0.5f - (day + 0.5f) * slot)
-            if (views[day] == 0 || distance > barWidth / 2 + 0.5f) {
+        val scene = trend.scene
+        with(compose.density) {
+            val top = 26.dp.toPx()
+            val bottom = height - checkNotNull(trend.state.frame).footer - 2.dp.toPx()
+            for (day in scene.trend.points.indices) {
+                val expected = bottom - (bottom - top) * scene.heights[day]
+                val rows = rows(trend.x(day, width), action)
                 assertTrue(
-                    "$sample: expected a gap at x=$x",
-                    rows.none { y -> pixels[x, y].toArgb() == action },
-                )
-            } else if (distance <= maxOf(0.5f, barWidth / 4 - 0.5f)) {
-                val top = pixels.height * (1f - views[day].toFloat() / axisTop)
-                assertNull(
-                    "$sample: day $day at x=$x should fill from y=$top to the baseline; wrong row",
-                    rows.firstOrNull { y ->
-                        val filled = pixels[x, y].toArgb() == action
-                        abs(y + 0.5f - top) > 1f && filled != (y >= top)
-                    },
+                    "day $day should be drawn at y=$expected, found $rows",
+                    rows.any { abs(it + 0.5f - expected) <= 2.5.dp.toPx() },
                 )
             }
         }
     }
 
     @Test
-    fun theChartIsDrawnForNoPointsOnePointAndManyPoints() {
-        val intent =
-            Intent(ApplicationProvider.getApplicationContext(), GalleryActivity::class.java)
-                .putExtra(GalleryActivity.EXTRA_SECTION, GallerySection.Charts.name)
-                .putExtra(GalleryActivity.EXTRA_THEME, "light")
-        ActivityScenario.launch<GalleryActivity>(intent).use {
-            compose
-                .onNode(
-                    hasText("No activity in this period.") and
-                        hasAnyAncestor(hasTestTag("chart-empty"))
-                )
-                .assertIsDisplayed()
-            chart("chart-empty").assertDoesNotExist()
+    fun theLineGoesThroughEveryValueInAnyNumberOfDays() {
+        trend.show()
+        picture().assertTheLineGoesThroughEveryValue()
 
-            assertBars("chart-one", listOf(12), axisTop = 15)
-            assertBars("chart-many", List(30) { it * 37 % 23 + it }, axisTop = 60)
+        for (views in listOf(intArrayOf(12), IntArray(8), intArrayOf(0, 0, 0, 1, 0, 0, 0))) {
+            compose.runOnIdle { trend.scene = dailyViews(*views) }
+            picture().assertTheLineGoesThroughEveryValue()
         }
+
+        compose.runOnIdle { trend.scene = dailyViews() }
+        val empty = picture()
+        val action = LightCapColors.action.toArgb()
+        for (x in 0 until empty.width) {
+            assertEquals("x=$x", emptyList<Int>(), empty.rows(x.toFloat(), action))
+        }
+    }
+
+    @Test
+    fun theOnlyRedOnTheChartIsTheHandYouHold() {
+        trend.show()
+        val hand = LightCapColors.playhead.toArgb()
+        fun PixelMap.red() = (0 until width).filter { rows(it.toFloat(), hand).isNotEmpty() }
+        assertEquals(emptyList<Int>(), picture().red())
+
+        trend.chart.performTouchInput {
+            down(Offset(trend.x(12, width), centerY))
+            up()
+        }
+
+        val held = picture()
+        val red = held.red()
+        assertEquals(trend.x(12, held.width), (red.first() + red.last() + 1) / 2f, 1.5f)
     }
 }

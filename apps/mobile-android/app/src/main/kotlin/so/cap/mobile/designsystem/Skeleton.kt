@@ -5,7 +5,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,8 +20,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
-
-private const val SKELETON_FILL_ALPHA = 0.12f
 
 @Composable
 fun Modifier.shimmering(): Modifier {
@@ -43,17 +40,12 @@ fun SkeletonBlock(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(CapTheme.thumbnailRadius),
 ) {
-    Box(
-        modifier.background(
-            MaterialTheme.colorScheme.onSurface.copy(alpha = SKELETON_FILL_ALPHA),
-            shape,
-        )
-    )
+    Box(modifier.background(CapTheme.colors.quietFill, shape))
 }
 
 @Composable
 fun SkeletonText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
-    val fill = MaterialTheme.colorScheme.onSurface.copy(alpha = SKELETON_FILL_ALPHA)
+    val fill = CapTheme.colors.quietFill
     Text(
         text = text,
         modifier =

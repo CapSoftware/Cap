@@ -11,7 +11,9 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class PreparedUpload(
     val file: File,
@@ -88,9 +90,8 @@ class MediaProbe(private val resolver: ContentResolver, private val staging: Fil
                     info,
                     _ ->
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val longest = max(info.size.width, info.size.height)
-                    if (longest > SCREENSHOT_PIXEL_LIMIT) {
-                        val scale = SCREENSHOT_PIXEL_LIMIT.toDouble() / longest
+                    val scale = imageScale(info.size.width, info.size.height)
+                    if (scale < 1.0) {
                         decoder.setTargetSize(
                             max(1, (info.size.width * scale).roundToInt()),
                             max(1, (info.size.height * scale).roundToInt()),
@@ -187,5 +188,16 @@ class MediaProbe(private val resolver: ContentResolver, private val staging: Fil
 
     companion object {
         const val SCREENSHOT_PIXEL_LIMIT = 4096
+        private const val LONG_PAGE = 2.6
+        private const val MOST_PIXELS = 40_000_000.0
+
+        // A long page keeps its width. Scaled to the usual limit on its longest side it could not
+        // be read.
+        fun imageScale(width: Int, height: Int): Double {
+            val limit = SCREENSHOT_PIXEL_LIMIT.toDouble()
+            val long = height > limit && height > width * LONG_PAGE
+            val side = limit / if (long) width else max(width, height)
+            return min(1.0, min(side, sqrt(MOST_PIXELS / width / height)))
+        }
     }
 }

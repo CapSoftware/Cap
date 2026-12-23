@@ -37,7 +37,7 @@ class DebugCapApplication :
 
     override fun writer(
         track: StudioWriterTrack,
-        directory: File,
+        file: File,
         video: VideoFormat,
         onFailure: (SegmentWriterException) -> Unit,
         videoEndOfInput: VideoEndOfInput,
@@ -46,7 +46,7 @@ class DebugCapApplication :
     ): SegmentWriter =
         StudioWriterFactory.Default.writer(
             track,
-            directory,
+            file,
             video,
             onFailure,
             videoEndOfInput =
@@ -91,7 +91,7 @@ class DebugCapApplication :
             } ?: return
         try {
             services.vault.replace(session)
-            services.firstRun.setCompleted(true)
+            services.firstRun.setRecorded(true)
         } catch (_: IOException) {}
     }
 
