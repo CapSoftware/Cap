@@ -14,8 +14,8 @@ import so.cap.kit.HideCover
 import so.cap.kit.HideStyle
 
 /**
- * Covers parts of a picture for good. Each area is first averaged into cells several letters wide
- * and every cell is nudged by noise that is never saved, then the blur or mosaic is drawn from
+ * Covers parts of a picture for good. Each area is first averaged into cells several letters wide,
+ * and every cell is pulled towards the rest and nudged by noise that is never saved, then the blur or mosaic is drawn from
  * those few numbers alone, so nothing finer reaches the output to be sharpened back. The cells are
  * fixed to the area, not the picture, or a scrolling page would sample the same text many times.
  *
@@ -203,14 +203,18 @@ uniform vec2 uGrid;
 void main() {
   vec2 cell = floor(gl_FragCoord.xy);
   vec3 sum = vec3(0.0);
+  vec3 all = vec3(0.0);
   for (int y = 0; y < 24; y++) {
     for (int x = 0; x < 24; x++) {
-      vec2 at = (cell + (vec2(float(x), float(y)) + 0.5) / 24.0) / uGrid;
+      vec2 part = (vec2(float(x), float(y)) + 0.5) / 24.0;
+      vec2 at = (cell + part) / uGrid;
       sum += texture2D(uPicture, clamp(uArea.xy + uArea.zw * at, 0.0, 1.0)).rgb;
+      all += texture2D(uPicture, clamp(uArea.xy + uArea.zw * part, 0.0, 1.0)).rgb;
     }
   }
-  vec3 noise = texture2D(uNoise, (cell + 0.5) / 16.0).rgb - 0.5;
-  gl_FragColor = vec4(sum / 576.0 + noise * 0.08, 1.0);
+  vec4 noise = texture2D(uNoise, (cell + 0.5) / 16.0) - 0.5;
+  vec3 colour = mix(all, sum, 0.6) / 576.0;
+  gl_FragColor = vec4(colour + noise.a * 0.18 + noise.rgb * 0.03, 1.0);
 }
 """
 

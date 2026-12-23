@@ -11,7 +11,7 @@ import androidx.media3.effect.GlEffect
 import java.io.File
 import so.cap.kit.HiddenArea
 import so.cap.kit.HideCover
-import so.cap.kit.Hiding
+import so.cap.kit.HideSchedule
 import so.cap.kit.StudioProject
 import so.cap.kit.onWholeFrames
 
@@ -29,7 +29,7 @@ internal class HideEffect(private val covers: (timeUs: Long) -> List<HideCover>)
         fun of(project: StudioProject, screen: File): HideEffect? {
             if (project.hidden.isEmpty()) return null
             val covered = project.copy(hidden = project.hidden.onWholeFrames(screen))
-            return HideEffect { timeUs -> Hiding.covers(covered, timeUs / 1_000_000.0) }
+            return HideEffect(HideSchedule(covered)::coversAt)
         }
     }
 }

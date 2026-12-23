@@ -122,4 +122,15 @@ class HideGestureTest {
         assertTrue(whole.coverOver(2.0, 2.0)!!.covers(box))
         assertNull(whole.coverOver(0.0, 0.0))
     }
+
+    @Test
+    fun aFrameStoredSidewaysIsStoodUpright() {
+        val stored = LumaFrame(0.0, 3, 2, byteArrayOf(1, 2, 3, 4, 5, 6))
+        val right = stored.turned(90)
+        assertEquals(2 to 3, right.width to right.height)
+        assertEquals(listOf<Byte>(4, 1, 5, 2, 6, 3), right.luma.toList())
+        assertEquals(listOf<Byte>(6, 5, 4, 3, 2, 1), stored.turned(180).luma.toList())
+        assertEquals(listOf<Byte>(3, 6, 2, 5, 1, 4), stored.turned(270).luma.toList())
+        assertEquals(stored.luma.toList(), right.turned(270).luma.toList())
+    }
 }

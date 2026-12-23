@@ -1,5 +1,6 @@
 package so.cap.kit
 
+import kotlin.math.roundToLong
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,7 +24,8 @@ class HidingTest {
 
     private fun found(time: Double, y: Double) = HideKey(time, box.copy(y = y))
 
-    private fun StudioProject.boxesAt(output: Double) = Hiding.covers(this, output).map { it.box }
+    private fun StudioProject.boxesAt(output: Double) =
+        HideSchedule(this).coversAt((output * 1_000_000).roundToLong()).map { it.box }
 
     @Test
     fun aProjectSavedBeforeHidingExistedOpensWithNothingHidden() {
@@ -88,26 +90,35 @@ class HidingTest {
     }
 
     @Test
-    fun anAreaAcrossACutJumpsWithTheContentAndCoversBothSidesOfTheJoin() {
+    fun anAreaAcrossACutJumpsWithTheContentOnTheFirstFrameAfterTheJoin() {
         val hidden =
             project
                 .hiding(area(placed(4.0, 0.8), found(10.0, 0.2)))
                 .cutting(listOf(EditRange(5.0, 9.0)))
         assertEquals(0.71, hidden.boxesAt(4.9).single().y, 0.001)
         assertEquals(0.29, hidden.boxesAt(5.1).single().y, 0.001)
-        val join = hidden.boxesAt(5.0).map { it.y }
-        assertEquals(0.7, join[0], 0.001)
-        assertEquals(0.3, join[1], 0.001)
+        assertEquals(0.7, hidden.boxesAt(4.999999).single().y, 0.001)
+        assertEquals(0.3, hidden.boxesAt(5.0).single().y, 0.001)
     }
 
     @Test
-    fun aThingHiddenOnOneSideOfACutIsStillHiddenOnTheFrameWhereTheyMeet() {
+    fun aThingHiddenOnOneSideOfACutIsHiddenOnExactlyThatSide() {
         val hidden =
             project
                 .hiding(area(placed(2.0, 0.4), start = 2.0, end = 5.0))
                 .cutting(listOf(EditRange(5.0, 9.0)))
-        assertEquals(1, hidden.boxesAt(5.0).size)
-        assertTrue(hidden.boxesAt(5.05).isEmpty())
+        assertEquals(1, hidden.boxesAt(4.999999).size)
+        assertTrue(hidden.boxesAt(5.0).isEmpty())
+    }
+
+    @Test
+    fun manyCutsOffTheMillisecondGridStillLandOnTheRecordedFrame() {
+        val clips = List(40) { EditRange(it * 0.5 + 0.00033, it * 0.5 + 0.20077) }
+        val hidden =
+            project.copy(clips = clips).hiding(area(placed(0.0, 0.0), found(20.0, 1.0)))
+        clips.indices.forEach { index ->
+            assertEquals(index * 0.025, hidden.boxesAt(index * 0.201).single().y, 0.0001)
+        }
     }
 
     @Test

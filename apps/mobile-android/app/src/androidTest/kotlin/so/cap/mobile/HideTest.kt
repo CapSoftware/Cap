@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
@@ -33,6 +35,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
@@ -145,25 +148,26 @@ class HideTest {
         val random = Random(7)
         val guesses = (0 until 10).map { digit -> number("4${digit}1${9 - digit}") }
         val number = HideBox(0.25, 0.44, 0.24, 0.05)
-        StillPainter { HideShader(ByteArray(1024) { 127 }) }.use { attacker ->
-            for (style in listOf(HideStyle.BLUR, HideStyle.PIXELATE)) {
-                val covered = listOf(HideCover(area(style, number), number))
-                val known = guesses.map { attacker.paint(it, covered).pixels() }
-                var right = 0
-                repeat(ATTEMPTS) {
-                    val secret = random.nextInt(10)
-                    val seen =
-                        StillPainter { HideShader(HideShader.newNoise()) }
-                            .use { it.paint(guesses[secret], covered).pixels() }
-                    val guess =
-                        known.indices.minBy { index ->
-                            seen.indices.sumOf { distance(seen[it], known[index][it]).toLong() }
-                        }
-                    if (guess == secret) right++
+        for (style in listOf(HideStyle.BLUR, HideStyle.PIXELATE)) {
+            val covered = listOf(HideCover(area(style, number), number))
+            val known =
+                StillPainter { HideShader(ByteArray(1024) { 127 }) }.use { attacker ->
+                    guesses.map { attacker.paint(it, covered).pixels() }
                 }
-                Log.i(TAG, "attack $style: $right of $ATTEMPTS right, chance is ${ATTEMPTS / 10}")
-                assertTrue("$style gave away $right of $ATTEMPTS", right <= ATTEMPTS * 0.3)
+            var right = 0
+            repeat(ATTEMPTS) {
+                val secret = random.nextInt(10)
+                val seen =
+                    StillPainter { HideShader(HideShader.newNoise()) }
+                        .use { it.paint(guesses[secret], covered).pixels() }
+                val guess =
+                    known.indices.minBy { index ->
+                        seen.indices.sumOf { distance(seen[it], known[index][it]).toLong() }
+                    }
+                if (guess == secret) right++
             }
+            Log.i(TAG, "attack $style: $right of $ATTEMPTS right, chance is ${ATTEMPTS / 10}")
+            assertTrue("$style gave away $right of $ATTEMPTS", right <= ATTEMPTS * 0.3)
         }
     }
 
@@ -208,7 +212,12 @@ class HideTest {
                 title = "Hidden",
                 createdAt = 0,
                 recording = StudioRecording(SECONDS.toDouble(), StudioTrack(WIDTH, HEIGHT)),
-                clips = listOf(EditRange(0.0, 1.2), EditRange(2.1, SECONDS.toDouble())),
+                clips =
+                    listOf(
+                        EditRange(0.0, 0.7333),
+                        EditRange(0.9012, 1.2),
+                        EditRange(2.1, SECONDS.toDouble()),
+                    ),
                 background =
                     BackgroundConfiguration(BackgroundSource.None, 0.0, rounding = 0.0, shadow = 0.0),
             )
@@ -233,17 +242,16 @@ class HideTest {
     ): Worst {
         var outside = 0.0
         var likeness = 0.0
-        val timeline = project.timeline
-        val frames = (timeline.outputDuration * FPS).toInt()
+        val times = sampleTimes(covered)
+        assertEquals(sampleTimes(open), times)
         MediaMetadataRetriever().use { before ->
             before.setDataSource(open.path)
             MediaMetadataRetriever().use { after ->
                 after.setDataSource(covered.path)
-                for (index in 0 until frames step 3) {
+                for ((index, output) in times.withIndex()) {
                     val shown = checkNotNull(before.getFrameAtIndex(index))
                     val hidden = checkNotNull(after.getFrameAtIndex(index))
-                    val time = timeline.sourceTime(index.toDouble() / FPS + 0.001)
-                    val at = place((time * FPS + 0.01).toInt() / FPS.toDouble())
+                    val at = place(recordedAt(project, output))
                     val width = shown.width
                     val height = shown.height
                     val a = shown.pixels()
@@ -267,7 +275,32 @@ class HideTest {
                 }
             }
         }
-        return Worst(outside, likeness, frames)
+        return Worst(outside, likeness, times.size)
+    }
+
+    private fun recordedAt(project: StudioProject, outputUs: Long): Double {
+        var left = outputUs
+        for (clip in project.clips) {
+            val start = (clip.start * 1000).roundToLong() * 1000
+            val length = (clip.end * 1000).roundToLong() * 1000 - start
+            if (left < length) return (start + left) / 1_000_000.0
+            left -= length
+        }
+        error("$outputUs is after the end")
+    }
+
+    private fun sampleTimes(file: File): List<Long> {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(file.path)
+        val track =
+            (0 until extractor.trackCount).first {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video")
+            }
+        extractor.selectTrack(track)
+        val times = mutableListOf<Long>()
+        do times += extractor.sampleTime while (extractor.advance())
+        extractor.release()
+        return times.sorted()
     }
 
     private fun export(project: StudioProject, name: String): File {
@@ -336,7 +369,6 @@ class HideTest {
         const val HEIGHT = 1080
         const val ROW = 90
         const val SECONDS = 4
-        const val FPS = 30
         const val ATTEMPTS = 60
     }
 }

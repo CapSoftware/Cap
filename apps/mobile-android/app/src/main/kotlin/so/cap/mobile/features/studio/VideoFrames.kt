@@ -58,13 +58,14 @@ internal suspend fun readLuma(
 ) {
     var next = FrameTimes.open(file).use { it.shownAt(from) } - ROUNDING_MICROS / MICROS
     var failure: Exception? = null
-    val mime = videoExtractor(file).run { videoFormat().also { release() } }.mime
-    for (decoder in videoDecoders(mime)) {
+    val format = videoExtractor(file).run { videoFormat().also { release() } }
+    val turned = format.getInteger(MediaFormat.KEY_ROTATION, 0)
+    for (decoder in videoDecoders(format.mime)) {
         try {
             decode(file, decoder, next, to) { image, time ->
                 if (time < next) return@decode true
                 next = time + maxOf(interval, 1 / MICROS)
-                each(luma(image, time, width))
+                each(luma(image, time, width, turned))
             }
             return
         } catch (stopped: CancellationException) {
@@ -200,12 +201,13 @@ private fun videoDecoders(mime: String): List<String> =
         .sortedBy { if (it.isHardwareAccelerated) 0 else 1 }
         .map { it.name }
 
-private fun luma(image: Image, time: Double, limit: Int): LumaFrame {
+private fun luma(image: Image, time: Double, limit: Int, turned: Int): LumaFrame {
     val crop = image.cropRect
     val plane = image.planes[0]
     val buffer = plane.buffer
     val pixel = plane.pixelStride
-    val step = (crop.width() + limit - 1) / limit
+    val upright = if (turned % 180 == 0) crop.width() else crop.height()
+    val step = (upright + limit - 1) / limit
     val width = crop.width() / step
     val height = crop.height() / step
     val span = (width * step - 1) * pixel + 1
@@ -225,7 +227,7 @@ private fun luma(image: Image, time: Double, limit: Int): LumaFrame {
         }
         for (x in 0 until width) luma[y * width + x] = (sums[x] / (step * step)).toByte()
     }
-    return LumaFrame(time, width, height, luma)
+    return LumaFrame(time, width, height, luma).turned(turned)
 }
 
 private const val TAG = "VideoFrames"

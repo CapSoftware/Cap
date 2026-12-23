@@ -3,6 +3,7 @@ package so.cap.kit
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToLong
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -183,29 +184,38 @@ object Hiding {
     const val MIN_SIZE = 0.02
     const val SAME_MOMENT = 0.012
 
-    // The exporter rounds every clip to whole milliseconds, so a frame's place in the edit can be
-    // off by half a millisecond for each clip before it. A cover spans that doubt, which also
-    // keeps both sides of a cut hidden on the frame where they meet.
-    private const val SLACK = 0.004
-    private const val SLACK_PER_CLIP = 0.0005
-
     fun covers(areas: List<HiddenArea>, from: Double, to: Double): List<HideCover> =
         areas.mapNotNull { area ->
             area.coverOver(from, to)?.takeIf { it.visible }?.let { HideCover(area, it) }
         }
+}
 
-    fun covers(project: StudioProject, output: Double): List<HideCover> {
-        if (project.hidden.isEmpty()) return emptyList()
-        val timeline = project.timeline
-        val index = timeline.locate(output)?.index ?: return emptyList()
-        val slack = SLACK + SLACK_PER_CLIP * index
-        val before = output - slack
-        val after = output + slack
-        val from = timeline.sourceTime(before)
-        val to = timeline.sourceTime(after)
-        val whole = timeline.locate(before)?.index == timeline.locate(after)?.index
-        return if (whole) covers(project.hidden, from, to)
-        else (covers(project.hidden, from, from) + covers(project.hidden, to, to)).distinct()
+/**
+ * What to cover at each moment of an export. The exporter cuts on whole milliseconds, and so does
+ * this, which tells the first frame after a cut from the last one before it to the microsecond.
+ */
+class HideSchedule(project: StudioProject) {
+    private class Span(val from: Long, val recorded: Long)
+
+    private val areas = project.hidden
+    private val spans = buildList {
+        var from = 0L
+        for (clip in project.timeline.clips) {
+            val start = (clip.start * 1000).roundToLong() * 1000
+            val end = (clip.end * 1000).roundToLong() * 1000
+            add(Span(from, start))
+            from += end - start
+        }
+    }
+
+    fun coversAt(outputUs: Long): List<HideCover> {
+        val span = spans.lastOrNull { it.from <= outputUs } ?: return emptyList()
+        val time = (span.recorded + outputUs - span.from) / 1_000_000.0
+        return Hiding.covers(areas, time - SLACK, time + SLACK)
+    }
+
+    private companion object {
+        const val SLACK = 0.0002
     }
 }
 
