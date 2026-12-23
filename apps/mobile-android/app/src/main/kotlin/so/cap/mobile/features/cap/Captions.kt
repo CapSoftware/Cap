@@ -39,6 +39,7 @@ internal fun CaptionOverlay(
     cues: List<TranscriptCue>,
     aspect: Float,
     lift: Dp,
+    buttons: Boolean,
     crowded: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -54,7 +55,9 @@ internal fun CaptionOverlay(
         val picture = min(maxHeight, maxWidth / aspect)
         val below = (maxHeight - picture) / 2
         val rest = below + max(10.dp, picture * 0.05f)
-        val gap by animateDpAsState(max(rest, lift), CapMotion.smooth())
+        // A wide screen has room for the words between the buttons.
+        val clear = if (buttons && maxWidth < BETWEEN_BUTTONS) lift + BUTTONS else lift
+        val gap by animateDpAsState(max(rest, clear), CapMotion.smooth())
         val fontSize = (maxWidth * 0.038f).coerceIn(15.dp, 24.dp)
         val density = LocalDensity.current
         val last = remember { arrayOf("") }
@@ -79,7 +82,7 @@ internal fun CaptionOverlay(
                 Text(
                     last[0],
                     modifier =
-                        Modifier.widthIn(max = min(maxWidth * 0.9f, 580.dp))
+                        Modifier.widthIn(max = min(maxWidth * 0.9f, WIDEST_LINE))
                             .background(
                                 Color.Black.copy(alpha = 0.72f),
                                 RoundedCornerShape(fontSize * 0.45f),
@@ -98,3 +101,7 @@ internal fun CaptionOverlay(
         }
     }
 }
+
+private val WIDEST_LINE = 580.dp
+private val BUTTONS = 56.dp
+private val BETWEEN_BUTTONS = WIDEST_LINE + 220.dp

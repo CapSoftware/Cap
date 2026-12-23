@@ -132,6 +132,7 @@
     <string name="notifications_group_phone_note">Tap one to change its sound or turn it off in Android.</string>
     <string name="notifications_channel_uploads_detail">Progress, and when a link is ready</string>
     <string name="notifications_channel_recording_detail">Time, pause and stop while you record</string>
+    <string name="notifications_channel_exports_detail">Progress, and when a video is ready</string>
     <string name="notifications_channel_transcription_detail">Progress while captions are made</string>
     <string name="notifications_group_account">Activity on your Caps</string>
     <string name="notifications_group_account_note">Shown in your Cap inbox on the web. Cap for Android doesn\'t alert you about these yet.</string>
