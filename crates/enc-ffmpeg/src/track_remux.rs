@@ -14,6 +14,7 @@ const MAX_REORDER_PACKETS: usize = 16;
 const FALLBACK_TIMESCALE: i32 = 90_000;
 const SEEK_MARGIN_US: i64 = 2_000;
 const PROGRESS_PACKET_STRIDE: u64 = 32;
+const FPS_MATCH_REL_TOL: f64 = 0.015;
 
 #[derive(Debug, Clone)]
 pub struct VideoRemuxClip {
@@ -22,6 +23,7 @@ pub struct VideoRemuxClip {
     pub source_end_secs: f64,
     pub output_start_secs: f64,
     pub output_end_secs: f64,
+    pub source_nominal_fps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,9 +522,38 @@ fn normalized_output_codec_tag(codec_id: ffmpeg::codec::Id, source_tag: u32) -> 
     }
 }
 
+// Real Cap Studio VFR captures average well below their recorded nominal rate
+// whenever the screen is static, while stale or defaulted metadata can understate
+// a higher-rate stream, so the higher of the two is compared within 1.5% to
+// absorb 1000/1001 NTSC rates and short-clip MP4 duration rounding while still
+// rejecting distinct integer rates (even 59 vs 60 at 1.67% and 24 vs 25 at 4%).
+fn source_fps_matches_target(
+    avg_frame_rate: ffmpeg::Rational,
+    source_nominal_fps: Option<u32>,
+    target_fps: u32,
+) -> bool {
+    if target_fps == 0 {
+        return false;
+    }
+    let avg_fps = (avg_frame_rate.numerator() > 0 && avg_frame_rate.denominator() > 0)
+        .then(|| f64::from(avg_frame_rate.numerator()) / f64::from(avg_frame_rate.denominator()));
+    let nominal_fps = source_nominal_fps.filter(|&fps| fps > 0).map(f64::from);
+    let Some(effective_fps) = (match (avg_fps, nominal_fps) {
+        (Some(avg), Some(nominal)) => Some(avg.max(nominal)),
+        (Some(avg), None) => Some(avg),
+        (None, Some(nominal)) => Some(nominal),
+        (None, None) => None,
+    }) else {
+        return false;
+    };
+    let target = f64::from(target_fps);
+    (effective_fps - target).abs() <= target * FPS_MATCH_REL_TOL
+}
+
 pub fn remux_video_track_clips(
     clips: &[VideoRemuxClip],
     output_path: &Path,
+    target_fps: Option<u32>,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(f64),
 ) -> Result<VideoTrackRemuxOutcome, VideoTrackRemuxError> {
@@ -562,6 +593,17 @@ pub fn remux_video_track_clips(
 
     for clip in clips {
         let source = &sources[path_to_index[&clip.source]];
+        if let Some(target_fps) = target_fps
+            && !source_fps_matches_target(
+                source.avg_frame_rate,
+                clip.source_nominal_fps,
+                target_fps,
+            )
+        {
+            return Ok(VideoTrackRemuxOutcome::Fallback(
+                "source video frame rate does not match target fps",
+            ));
+        }
         if let Some(duration) = source.duration_secs
             && (clip.source_start_secs >= duration
                 || clip.source_end_secs > duration + MAX_SOURCE_OVERRUN_SECS)
@@ -1296,8 +1338,10 @@ mod tests {
                 source_end_secs: 2.0,
                 output_start_secs: 0.0,
                 output_end_secs: 2.0,
+                source_nominal_fps: Some(30),
             }],
             &output,
+            Some(30),
             &cancel,
             |secs| {
                 assert!(secs >= last_progress - 1e-6);
@@ -1369,8 +1413,10 @@ mod tests {
                 source_end_secs: 3.0,
                 output_start_secs: 0.0,
                 output_end_secs: 3.0,
+                source_nominal_fps: Some(30),
             }],
             &output,
+            Some(30),
             &cancel,
             |_| {},
         )
@@ -1409,8 +1455,10 @@ mod tests {
                 source_end_secs: 3.0,
                 output_start_secs: 0.0,
                 output_end_secs: 2.0,
+                source_nominal_fps: Some(30),
             }],
             &output,
+            Some(30),
             &cancel,
             |_| {},
         )
@@ -1459,6 +1507,7 @@ mod tests {
                     source_end_secs: 0.5,
                     output_start_secs: 0.0,
                     output_end_secs: 0.5,
+                    source_nominal_fps: Some(30),
                 },
                 VideoRemuxClip {
                     source: seg1,
@@ -1466,9 +1515,11 @@ mod tests {
                     source_end_secs: 0.5,
                     output_start_secs: 0.5,
                     output_end_secs: 1.0,
+                    source_nominal_fps: Some(30),
                 },
             ],
             &output,
+            Some(30),
             &cancel,
             |_| {},
         )
@@ -1495,8 +1546,10 @@ mod tests {
                 source_end_secs: 0.5,
                 output_start_secs: 0.0,
                 output_end_secs: 0.5,
+                source_nominal_fps: Some(30),
             }],
             &output,
+            Some(30),
             &cancel,
             |_| {},
         );
@@ -1567,8 +1620,10 @@ mod tests {
                 source_end_secs: 3.0,
                 output_start_secs: 0.0,
                 output_end_secs: 3.0,
+                source_nominal_fps: Some(30),
             }],
             &output,
+            Some(30),
             &cancel,
             |_| {},
         )
@@ -1586,13 +1641,137 @@ mod tests {
                 source_end_secs: 2.8,
                 output_start_secs: 0.0,
                 output_end_secs: 2.8,
+                source_nominal_fps: Some(30),
             }],
             &output,
+            Some(30),
             &cancel,
             |_| {},
         )
         .unwrap();
         assert!(matches!(exact_outcome, VideoTrackRemuxOutcome::Copied(_)));
         assert!(output.exists());
+    }
+
+    #[test]
+    fn source_fps_matching_handles_cfr_vfr_fractional_and_mismatch() {
+        assert!(source_fps_matches_target(
+            ffmpeg::Rational::new(30, 1),
+            Some(30),
+            30
+        ));
+        assert!(!source_fps_matches_target(
+            ffmpeg::Rational::new(30, 1),
+            Some(30),
+            60
+        ));
+        assert!(!source_fps_matches_target(
+            ffmpeg::Rational::new(60, 1),
+            Some(60),
+            30
+        ));
+        assert!(source_fps_matches_target(
+            ffmpeg::Rational::new(30_000, 1001),
+            None,
+            30
+        ));
+        assert!(source_fps_matches_target(
+            ffmpeg::Rational::new(60_000, 1001),
+            Some(59),
+            60
+        ));
+        assert!(source_fps_matches_target(
+            ffmpeg::Rational::new(24_000, 1001),
+            None,
+            24
+        ));
+        assert!(source_fps_matches_target(
+            ffmpeg::Rational::new(2520, 83),
+            Some(30),
+            30
+        ));
+        assert!(!source_fps_matches_target(
+            ffmpeg::Rational::new(24, 1),
+            Some(24),
+            25
+        ));
+        assert!(!source_fps_matches_target(
+            ffmpeg::Rational::new(59, 1),
+            None,
+            60
+        ));
+        assert!(source_fps_matches_target(
+            ffmpeg::Rational::new(11, 1),
+            Some(60),
+            60
+        ));
+        assert!(!source_fps_matches_target(
+            ffmpeg::Rational::new(30, 1),
+            Some(60),
+            30
+        ));
+        assert!(source_fps_matches_target(
+            ffmpeg::Rational::new(6015, 100),
+            Some(60),
+            60
+        ));
+        assert!(!source_fps_matches_target(
+            ffmpeg::Rational::new(60, 1),
+            Some(30),
+            30
+        ));
+        assert!(source_fps_matches_target(
+            ffmpeg::Rational::new(60, 1),
+            Some(30),
+            60
+        ));
+        assert!(source_fps_matches_target(
+            ffmpeg::Rational::new(0, 1),
+            Some(30),
+            30
+        ));
+        assert!(!source_fps_matches_target(
+            ffmpeg::Rational::new(0, 1),
+            None,
+            30
+        ));
+        assert!(!source_fps_matches_target(
+            ffmpeg::Rational::new(30, 1),
+            Some(30),
+            0
+        ));
+    }
+
+    #[test]
+    fn fps_mismatch_falls_back_without_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.mp4");
+        let output = dir.path().join("out.mp4");
+        let timestamps: Vec<Duration> = (0..30)
+            .map(|i| Duration::from_nanos(i * 1_000_000_000 / 30))
+            .collect();
+        encode_mp4(&source, 160, 120, 30, &timestamps);
+
+        let cancel = AtomicBool::new(false);
+        let outcome = remux_video_track_clips(
+            &[VideoRemuxClip {
+                source,
+                source_start_secs: 0.0,
+                source_end_secs: 1.0,
+                output_start_secs: 0.0,
+                output_end_secs: 1.0,
+                source_nominal_fps: Some(30),
+            }],
+            &output,
+            Some(60),
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            VideoTrackRemuxOutcome::Fallback("source video frame rate does not match target fps")
+        );
+        assert!(!output.exists());
     }
 }

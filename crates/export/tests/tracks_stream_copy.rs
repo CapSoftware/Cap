@@ -8,7 +8,11 @@ use std::{
     },
 };
 
-use cap_enc_ffmpeg::segmented_stream::{SegmentedVideoEncoder, SegmentedVideoEncoderConfig};
+use cap_enc_ffmpeg::{
+    h264::H264Encoder,
+    mp4::MP4File,
+    segmented_stream::{SegmentedVideoEncoder, SegmentedVideoEncoderConfig},
+};
 use cap_export::tracks::{
     TrackExportError, TrackExportSettings, TrackKind, TrackProgress, VideoTrackMethod,
     export_tracks_reencode_only, export_tracks_with_report,
@@ -179,6 +183,17 @@ fn ffprobe_stream_field(path: &Path, field: &str) -> String {
         String::from_utf8_lossy(&result.stderr)
     );
     String::from_utf8(result.stdout).unwrap().trim().to_owned()
+}
+
+fn ffprobe_avg_fps(path: &Path) -> f64 {
+    let raw = ffprobe_stream_field(path, "avg_frame_rate");
+    let (num, den) = raw
+        .split_once('/')
+        .expect("expected rational avg_frame_rate");
+    let num: f64 = num.parse().unwrap();
+    let den: f64 = den.parse().unwrap();
+    assert!(den > 0.0, "invalid avg_frame_rate denominator in {raw}");
+    num / den
 }
 
 fn ffprobe_format_duration(path: &Path) -> f64 {
@@ -1227,6 +1242,307 @@ async fn open_gop_trimmed_start_falls_back_cleanly() {
     assert_clean_decode_no_warnings(&out_dir.join("Screen.mp4"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn fps_mismatch_falls_back_to_reencode_with_requested_rate_and_per_track_independence() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("fps-mismatch.cap");
+    let seg_dir = project.join("content/segments/segment-0");
+    fs::create_dir_all(&seg_dir).unwrap();
+
+    let display = seg_dir.join("display.mp4");
+    let camera = seg_dir.join("camera.mp4");
+    generate_h264(&display, 160, 120, 30, 2, 0, 30);
+    generate_h264(&camera, 160, 120, 60, 2, 0, 60);
+
+    write_meta(
+        &project,
+        serde_json::json!({
+            "pretty_name": "FPS Mismatch",
+            "segments": [{
+                "display": { "path": "content/segments/segment-0/display.mp4", "fps": 30, "start_time": 0.0 },
+                "camera": { "path": "content/segments/segment-0/camera.mp4", "fps": 60, "start_time": 0.0 }
+            }]
+        }),
+    );
+
+    let out_30 = dir.path().join("out-30");
+    let report_30 = export_tracks_with_report(
+        project.clone(),
+        None,
+        TrackExportSettings {
+            tracks: vec![TrackKind::Screen, TrackKind::Camera],
+            fps: 30,
+            force_ffmpeg_decoder: true,
+        },
+        out_30.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report_30.video_methods,
+        vec![
+            (TrackKind::Screen, VideoTrackMethod::StreamCopy),
+            (TrackKind::Camera, VideoTrackMethod::Reencode),
+        ]
+    );
+    assert_eq!(
+        framemd5_lines(&display),
+        framemd5_lines(&out_30.join("Screen.mp4"))
+    );
+    let cam_30 = out_30.join("Camera.mp4");
+    assert_clean_decode_no_warnings(&cam_30);
+    let cam_30_fps = ffprobe_avg_fps(&cam_30);
+    assert!((cam_30_fps - 30.0).abs() < 0.5, "cam_30_fps={cam_30_fps}");
+    let cam_30_frames = framemd5_hashes(&cam_30).len();
+    assert!(
+        (58..=62).contains(&cam_30_frames),
+        "cam_30_frames={cam_30_frames}"
+    );
+
+    let out_60 = dir.path().join("out-60");
+    let report_60 = export_tracks_with_report(
+        project,
+        None,
+        TrackExportSettings {
+            tracks: vec![TrackKind::Screen, TrackKind::Camera],
+            fps: 60,
+            force_ffmpeg_decoder: true,
+        },
+        out_60.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report_60.video_methods,
+        vec![
+            (TrackKind::Screen, VideoTrackMethod::Reencode),
+            (TrackKind::Camera, VideoTrackMethod::StreamCopy),
+        ]
+    );
+    assert_eq!(
+        framemd5_lines(&camera),
+        framemd5_lines(&out_60.join("Camera.mp4"))
+    );
+    let screen_60 = out_60.join("Screen.mp4");
+    assert_clean_decode_no_warnings(&screen_60);
+    let screen_60_fps = ffprobe_avg_fps(&screen_60);
+    assert!(
+        (screen_60_fps - 60.0).abs() < 0.5,
+        "screen_60_fps={screen_60_fps}"
+    );
+    let screen_60_frames = framemd5_hashes(&screen_60).len();
+    assert!(
+        (118..=122).contains(&screen_60_frames),
+        "screen_60_frames={screen_60_frames}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vfr_recording_stream_copies_at_nominal_fps_and_reencodes_at_different_fps() {
+    ffmpeg::init().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("vfr-60.cap");
+    let seg_dir = project.join("content/segments/segment-0");
+    fs::create_dir_all(&seg_dir).unwrap();
+
+    let display = seg_dir.join("display.mp4");
+    let input = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::NV12, 160, 120, 60);
+    let mut mp4 = MP4File::init(
+        "screen",
+        display.clone(),
+        false,
+        |output| H264Encoder::builder(input).build(output),
+        |_| None,
+    )
+    .unwrap();
+    let mut timestamps = Vec::new();
+    for i in 0..30u64 {
+        timestamps.push(std::time::Duration::from_nanos(i * 1_000_000_000 / 60));
+    }
+    for i in 0..30u64 {
+        timestamps.push(std::time::Duration::from_nanos(
+            1_000_000_000 + i * 1_000_000_000 / 60,
+        ));
+    }
+    timestamps.push(std::time::Duration::from_nanos(1_983_333_333));
+    for (index, timestamp) in timestamps.into_iter().enumerate() {
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 160, 120);
+        frame.data_mut(0).fill(32 + ((index * 3) % 180) as u8);
+        frame.data_mut(1).fill(128);
+        mp4.queue_video_frame(frame, timestamp).unwrap();
+    }
+    mp4.finish().unwrap().video_finish.unwrap();
+
+    let src_avg_fps = ffprobe_avg_fps(&display);
+    assert!(
+        src_avg_fps < 35.0,
+        "expected VFR average rate well below nominal 60fps, got {src_avg_fps}"
+    );
+
+    write_meta(
+        &project,
+        serde_json::json!({
+            "pretty_name": "VFR 60fps",
+            "segments": [{
+                "display": { "path": "content/segments/segment-0/display.mp4", "fps": 60, "start_time": 0.0 }
+            }]
+        }),
+    );
+
+    let out_60 = dir.path().join("out-60");
+    let report_60 = export_tracks_with_report(
+        project.clone(),
+        None,
+        TrackExportSettings {
+            tracks: vec![TrackKind::Screen],
+            fps: 60,
+            force_ffmpeg_decoder: true,
+        },
+        out_60.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report_60.video_methods,
+        vec![(TrackKind::Screen, VideoTrackMethod::StreamCopy)]
+    );
+    let screen_60 = out_60.join("Screen.mp4");
+    assert_clean_decode_no_warnings(&screen_60);
+    assert_eq!(framemd5_lines(&display), framemd5_lines(&screen_60));
+
+    let out_30 = dir.path().join("out-30");
+    let report_30 = export_tracks_with_report(
+        project,
+        None,
+        TrackExportSettings {
+            tracks: vec![TrackKind::Screen],
+            fps: 30,
+            force_ffmpeg_decoder: true,
+        },
+        out_30.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report_30.video_methods,
+        vec![(TrackKind::Screen, VideoTrackMethod::Reencode)]
+    );
+    let screen_30 = out_30.join("Screen.mp4");
+    assert_clean_decode_no_warnings(&screen_30);
+    let screen_30_fps = ffprobe_avg_fps(&screen_30);
+    assert!(
+        (screen_30_fps - 30.0).abs() < 0.5,
+        "screen_30_fps={screen_30_fps}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fractional_ntsc_rate_stream_copies_within_tolerance_and_falls_back_on_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("ntsc.cap");
+    let seg_dir = project.join("content/segments/segment-0");
+    fs::create_dir_all(&seg_dir).unwrap();
+
+    let display = seg_dir.join("display.mp4");
+    run_ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x120:rate=30000/1001:duration=2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-bf",
+            "0",
+            "-g",
+            "30",
+            "-keyint_min",
+            "30",
+            "-sc_threshold",
+            "0",
+        ],
+        &display,
+    );
+    let src_fps = ffprobe_avg_fps(&display);
+    assert!(
+        (src_fps - (30_000.0 / 1001.0)).abs() < 0.05,
+        "src_fps={src_fps}"
+    );
+
+    write_meta(
+        &project,
+        serde_json::json!({
+            "pretty_name": "NTSC 29.97",
+            "segments": [{
+                "display": { "path": "content/segments/segment-0/display.mp4", "fps": 0, "start_time": 0.0 }
+            }]
+        }),
+    );
+
+    let out_30 = dir.path().join("out-30");
+    let report_30 = export_tracks_with_report(
+        project.clone(),
+        None,
+        TrackExportSettings {
+            tracks: vec![TrackKind::Screen],
+            fps: 30,
+            force_ffmpeg_decoder: true,
+        },
+        out_30.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report_30.video_methods,
+        vec![(TrackKind::Screen, VideoTrackMethod::StreamCopy)]
+    );
+    assert_eq!(
+        framemd5_lines(&display),
+        framemd5_lines(&out_30.join("Screen.mp4"))
+    );
+
+    let out_24 = dir.path().join("out-24");
+    let report_24 = export_tracks_with_report(
+        project,
+        None,
+        TrackExportSettings {
+            tracks: vec![TrackKind::Screen],
+            fps: 24,
+            force_ffmpeg_decoder: true,
+        },
+        out_24.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report_24.video_methods,
+        vec![(TrackKind::Screen, VideoTrackMethod::Reencode)]
+    );
+    let screen_24 = out_24.join("Screen.mp4");
+    assert_clean_decode_no_warnings(&screen_24);
+    let screen_24_fps = ffprobe_avg_fps(&screen_24);
+    assert!(
+        (screen_24_fps - 24.0).abs() < 0.5,
+        "screen_24_fps={screen_24_fps}"
+    );
+}
+
 fn median_ms(mut values: Vec<f64>) -> f64 {
     values.sort_by(f64::total_cmp);
     let mid = values.len() / 2;
@@ -1414,22 +1730,18 @@ async fn benchmark_tracks_stream_copy_vs_reencode() {
                     report.video_methods,
                     vec![
                         (TrackKind::Screen, VideoTrackMethod::StreamCopy),
-                        (TrackKind::Camera, VideoTrackMethod::StreamCopy),
+                        (TrackKind::Camera, VideoTrackMethod::Reencode),
                     ]
                 );
                 if round == 0 {
                     let screen_pkts =
                         assert_packet_payloads_prefix_equal(&display, &out_dir.join("Screen.mp4"));
-                    let cam_pkts =
-                        assert_packet_payloads_prefix_equal(&camera, &out_dir.join("Camera.mp4"));
                     assert_eq!(screen_pkts, (duration_secs * 60) as usize);
-                    assert_eq!(cam_pkts, (duration_secs * 30) as usize);
                     assert_clean_decode_no_warnings(&out_dir.join("Screen.mp4"));
                     assert_clean_decode_no_warnings(&out_dir.join("Camera.mp4"));
                     assert_faststart(&out_dir.join("Screen.mp4"));
-                    assert_faststart(&out_dir.join("Camera.mp4"));
                     println!(
-                        "Verified bit-exact packet payloads: Screen={screen_pkts} pkts, Camera={cam_pkts} pkts"
+                        "Verified bit-exact Screen packet payloads: Screen={screen_pkts} pkts"
                     );
                 }
                 stream_copy_ms.push(elapsed);
