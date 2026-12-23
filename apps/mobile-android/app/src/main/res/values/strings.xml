@@ -333,15 +333,7 @@
     <string name="upload_finishing">Finishing upload</string>
     <string name="upload_uploading_detail">%1$d%% · Keeps going if you leave Cap</string>
     <string name="after_close">Close</string>
-    <string name="after_uploading">Uploading</string>
-    <string name="after_ready">Ready</string>
-    <string name="after_failed">Upload failed</string>
-    <string name="after_uploading_copy">Link copied. The upload is still in progress.</string>
     <string name="after_uploading_waiting">The link appears here as soon as it is ready.</string>
-    <string name="after_uploading_link">You can share the link while the upload finishes.</string>
-    <string name="after_ready_copy">Upload complete.</string>
-    <string name="after_share">Share</string>
-    <string name="after_copy_again">Copy link again</string>
     <string name="after_copied">Link copied</string>
     <string name="after_try_again">Try again</string>
     <string name="after_open">Open</string>
@@ -355,9 +347,6 @@
     <string name="after_open_cap">Open Cap</string>
     <string name="after_record_another">Record another</string>
     <string name="after_rename">Rename</string>
-    <string name="after_rename_title">Rename recording</string>
-    <string name="after_rename_save">Save</string>
-    <string name="after_rename_cancel">Cancel</string>
     <string name="first_run_allow">Allow</string>
     <string name="first_run_allow_label">Allow %1$s</string>
     <string name="first_run_camera">Camera</string>
