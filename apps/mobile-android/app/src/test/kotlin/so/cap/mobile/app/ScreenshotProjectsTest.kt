@@ -2,6 +2,7 @@ package so.cap.mobile.app
 
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -51,15 +52,58 @@ class ScreenshotProjectsTest {
     }
 
     @Test
-    fun aNewScreenshotReplacesThePreviousOne() {
+    fun aNewScreenshotLeavesTheOthersAndTheNewestComesFirst() {
         val projects = ScreenshotProjects(folder.newFolder("shots"), folder.newFolder("exports"))
         val first = projects.create(10, 10) { it.write(1) }
+        projects.source(first.id).setLastModified(1_000_000)
+        val second = projects.create(20, 40) { it.write(2) }
 
-        val second = projects.create(20, 20) { it.write(2) }
+        val kept = projects.all()
 
-        assertNull(projects.load(first.id))
-        assertFalse(projects.source(first.id).exists())
-        assertEquals(20, projects.load(second.id)?.width)
+        assertEquals(listOf(second.id, first.id), kept.map { it.id })
+        assertEquals(listOf(20 to 40, 10 to 10), kept.map { it.width to it.height })
+        assertEquals(Instant.ofEpochMilli(1_000_000), kept.last().takenAt)
+        assertEquals(projects.source(first.id), kept.last().picture)
+        assertEquals(listOf(false, false), kept.map { it.edited })
+    }
+
+    @Test
+    fun aScreenshotCountsAsUploadedUntilItIsChangedAgain() = runTest {
+        val projects =
+            ScreenshotProjects(
+                folder.newFolder("shots"),
+                folder.newFolder("exports"),
+                CoroutineScope(StandardTestDispatcher(testScheduler)),
+            )
+        val created = projects.create(100, 100) { it.write(0) }
+        val marked = arrow(created, 40.0)
+
+        // The upload can start before the last edit has reached the disk.
+        projects.saveLater(marked) {}
+        projects.markUploaded(marked)
+        assertEquals(true, projects.all().single().uploaded)
+        runCurrent()
+        assertEquals(true, projects.all().single().uploaded)
+
+        projects.saveLater(arrow(created, 60.0)) {}
+        assertEquals(false, projects.all().single().uploaded)
+        assertEquals(true, projects.all().single().edited)
+    }
+
+    @Test
+    fun aDeletedScreenshotTakesItsExportsAndLeavesTheRest() {
+        val projects = ScreenshotProjects(folder.newFolder("shots"), folder.newFolder("exports"))
+        val gone = projects.create(10, 10) { it.write(1) }
+        val stays = projects.create(10, 10) { it.write(2) }
+        val export = projects.export(gone.id).apply { writeText("png") }
+        val before = projects.changes.value
+
+        projects.delete(gone.id)
+
+        assertEquals(listOf(stays.id), projects.all().map { it.id })
+        assertFalse(export.exists())
+        assertNull(projects.load(gone.id))
+        assertNotEquals(before, projects.changes.value)
     }
 
     @Test
@@ -98,7 +142,7 @@ class ScreenshotProjectsTest {
     }
 
     @Test
-    fun anEditForAScreenshotThatWasReplacedIsDropped() = runTest {
+    fun anEditForAScreenshotThatWasDeletedIsDropped() = runTest {
         val root = folder.newFolder("shots")
         val projects =
             ScreenshotProjects(
@@ -107,7 +151,7 @@ class ScreenshotProjectsTest {
                 CoroutineScope(StandardTestDispatcher(testScheduler)),
             )
         val first = projects.create(100, 100) { it.write(0) }
-        projects.create(100, 100) { it.write(0) }
+        projects.delete(first.id)
 
         projects.saveLater(arrow(first, 40.0)) {}
         runCurrent()
@@ -128,7 +172,7 @@ class ScreenshotProjectsTest {
     }
 
     @Test
-    fun aReplacementThatCannotBeWrittenKeepsThePreviousScreenshotAndItsEdits() = runTest {
+    fun aScreenshotThatCannotBeWrittenLeavesTheOneBeforeItAndItsEdits() = runTest {
         val root = folder.newFolder("shots")
         val projects =
             ScreenshotProjects(

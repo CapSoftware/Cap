@@ -249,12 +249,12 @@ class MarkPainter(
 private val PIXELS = Density(1f)
 private val Dark = Color(0xFF0A0C10)
 private const val TEXT_WIDTH = 0.92
-internal const val TEXT_RIM = 0.08
+internal const val TEXT_RIM = 0.14
 
 // Light ink gets a dark rim and dark ink a white one, so a mark holds on any picture without a box
 // behind it.
 fun rimColour(ink: Rgb): Color =
-    if (ink.bright) Dark.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.94f)
+    if (ink.bright) Dark.copy(alpha = 0.94f) else Color.White.copy(alpha = 0.94f)
 
 fun fontSize(mark: Annotation): Double = mark.strokeWidth * Screenshots.TEXT_SCALE
 
