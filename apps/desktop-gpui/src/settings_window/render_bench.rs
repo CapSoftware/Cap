@@ -50,11 +50,32 @@ fn benchmark_library_frames(cx: &mut gpui::TestAppContext) {
                 cx.notify();
             })
             .unwrap();
+        let list = handle
+            .update(cx, |view, _, _| view.recordings.list.clone())
+            .unwrap();
         for scrolling in [false, true] {
             let mut samples = Vec::new();
             for iteration in 0..120 {
-                let elapsed = cx.update(|cx| frame(handle, iteration, scrolling, cx));
+                let before = list.logical_scroll_top();
+                let delta = if iteration == 0 {
+                    1_000_000.
+                } else if !scrolling {
+                    0.
+                } else if count == 20 && ((iteration - 1) / 10) % 2 == 1 {
+                    43.
+                } else {
+                    -43.
+                };
+                let elapsed = cx.update(|cx| frame(handle, iteration, delta, cx));
                 if iteration >= 20 {
+                    if scrolling {
+                        let after = list.logical_scroll_top();
+                        assert_ne!(
+                            (before.item_ix, before.offset_in_item),
+                            (after.item_ix, after.offset_in_item),
+                            "{count} recordings stopped scrolling at frame {iteration}"
+                        );
+                    }
                     samples.push(elapsed.as_secs_f64() * 1e6);
                 }
             }
@@ -73,7 +94,7 @@ fn benchmark_library_frames(cx: &mut gpui::TestAppContext) {
 fn frame(
     handle: gpui::WindowHandle<SettingsWindow>,
     iteration: usize,
-    scrolling: bool,
+    delta: f32,
     cx: &mut gpui::App,
 ) -> Duration {
     handle
@@ -86,14 +107,11 @@ fn frame(
                 }),
                 cx,
             );
-            if scrolling || iteration == 0 {
+            if delta != 0. {
                 window.dispatch_event(
                     gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
                         position,
-                        delta: gpui::ScrollDelta::Pixels(gpui::point(
-                            px(0.),
-                            px(if iteration == 0 { 1_000_000. } else { -43. }),
-                        )),
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(delta))),
                         ..Default::default()
                     }),
                     cx,

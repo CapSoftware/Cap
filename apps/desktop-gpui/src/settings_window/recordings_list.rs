@@ -75,6 +75,10 @@ impl SettingsWindow {
                                 .into_any_element()
                             } else {
                                 div()
+                                    // A focused offscreen header can paint after the footer.
+                                    .tab_group()
+                                    .tab_index(1)
+                                    .tab_stop(false)
                                     .track_focus(&this.recordings.footer_focus)
                                     .child(this.render_recordings_footer(cx))
                                     .into_any_element()

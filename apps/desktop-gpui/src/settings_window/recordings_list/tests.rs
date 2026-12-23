@@ -172,6 +172,29 @@ fn header_buttons_keep_their_focus_when_scrolled_offscreen(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn tab_from_offscreen_search_reaches_load_more(cx: &mut TestAppContext) {
+    let handle = open(cx, 53);
+    draw(handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            window.focus(&view.recordings.search_input.read(cx).focus_handle(), cx);
+            view.recordings.list.scroll_to_end();
+        })
+        .unwrap();
+    draw(handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.recordings.list.logical_scroll_top().item_ix > 0);
+            assert!(view.recordings.search_input.read(cx).is_focused(window));
+            window.focus_next(cx);
+            assert!(view.recordings.footer_focus.contains_focused(window, cx));
+            window.focus_prev(cx);
+            assert!(view.recordings.search_input.read(cx).is_focused(window));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn load_more_keeps_keyboard_activation_after_appending_a_page(cx: &mut TestAppContext) {
     let handle = open(cx, 53);
     draw(handle, cx);
