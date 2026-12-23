@@ -41,6 +41,7 @@ class SettingsSources(
 class SettingsLinks(
     val openCap: (String) -> Unit,
     val openProject: (String) -> Unit,
+    val openScreenshot: (String) -> Unit,
     val signOut: () -> Unit,
 )
 
@@ -119,7 +120,13 @@ fun SettingsDetail(
         SettingsDestination.Organization -> OrganizationScreen(session, onBack)
         SettingsDestination.Plan -> PlanScreen(session, onBack)
         SettingsDestination.RecordingDefaults ->
-            RecordingDefaultsScreen(sources.preferences, sources.capture, session, onBack)
+            RecordingDefaultsScreen(
+                sources.preferences,
+                sources.capture,
+                sources.storage,
+                session,
+                onBack,
+            )
         SettingsDestination.Notifications ->
             NotificationSettingsScreen(session.notificationSettings, sources.firstRun, onBack)
         SettingsDestination.Captions -> CaptionSettingsScreen(sources.speech, onBack)
@@ -129,6 +136,7 @@ fun SettingsDetail(
                 sources.speech,
                 session.toasts,
                 links.openProject,
+                links.openScreenshot,
                 { onOpen(SettingsDestination.Captions) },
                 onBack,
             )

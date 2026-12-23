@@ -490,7 +490,6 @@ fun CaptionSettingsSample(status: SpeechModelStatus) {
         status = status,
         mobileData = false,
         size = SpeechCatalogue.BASE_EN.bytes,
-        lighter = false,
         onDownload = {},
         onCancel = {},
         onDelete = {},

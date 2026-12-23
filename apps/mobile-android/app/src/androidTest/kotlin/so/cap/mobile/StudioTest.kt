@@ -19,6 +19,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import android.view.Surface
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.hasContentDescription
@@ -26,7 +27,9 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -134,6 +137,12 @@ class StudioTest {
                         "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
                     )
             )
+        compose.waitUntil(WAIT_MILLIS) {
+            compose
+                .onAllNodes(hasContentDescription("Studio Mode"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         compose.onNode(hasContentDescription("Studio Mode")).performClick()
     }
 
@@ -1181,6 +1190,54 @@ class StudioTest {
     }
 
     @Test
+    fun draggingTheTimelineOfANewRecordingMovesThePictureBeforeAnythingPlays() {
+        record(beforeStop = { showBlue(app.services.studioProjects.screen(it)) })
+        assertTrue("${blueShare()}", blueShare() < BLUE_SHARE)
+        val timeline = compose.onNode(hasTestTag("studio-timeline"))
+
+        timeline.performTouchInput { down(center) }
+        compose.waitUntil(WAIT_MILLIS) {
+            timeline.performTouchInput { moveBy(Offset(-DRAG_STEP, 0f)) }
+            blueShare() > BLUE_SHARE
+        }
+
+        timeline.performTouchInput {
+            advanceEventTime(500)
+            up()
+        }
+        compose.waitUntil(WAIT_MILLIS) { blueShare() > BLUE_SHARE }
+    }
+
+    private fun showBlue(screen: File) {
+        val tests = InstrumentationRegistry.getInstrumentation().context
+        app.startActivity(
+            Intent()
+                .setClassName(tests.packageName, BlueActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        compose.waitUntil(WAIT_MILLIS) { blueShare() > 0.5 }
+        val from = recordedSeconds(screen)
+        compose.waitUntil(SAVE_MILLIS) { recordedSeconds(screen) >= from + 3 }
+        device.pressBack()
+        compose.waitUntil(WAIT_MILLIS) { blueShare() < BLUE_SHARE }
+    }
+
+    private fun blueShare(): Double {
+        val shot =
+            InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot() ?: return 0.0
+        var blue = 0
+        var all = 0
+        for (y in 0 until shot.height step 16) for (x in 0 until shot.width step 16) {
+            val colour = shot[x, y]
+            all++
+            if (Color.blue(colour) > 200 && Color.red(colour) < 60 && Color.green(colour) < 60)
+                blue++
+        }
+        shot.recycle()
+        return blue.toDouble() / all
+    }
+
+    @Test
     fun aNewRecordingIsAnalysedForZoomsWhenTheEditorOpens() {
         record()
         awaitZoomAnalysis()
@@ -1231,17 +1288,6 @@ class StudioTest {
         } finally {
             modes.setApplicationNightMode(UiModeManager.MODE_NIGHT_AUTO)
         }
-    }
-
-    @Test
-    fun aStudioRecordingKeepsASteadyFrameCadenceWhileTheScreenIsStill() {
-        val project = record()
-        val times = videoSampleTimes(app.services.studioProjects.screen(project.id))
-        val widest = times.zipWithNext { earlier, later -> later - earlier }.max()
-        assertTrue(
-            "The widest gap between screen frames was $widest µs",
-            widest <= MAX_FRAME_GAP_US,
-        )
     }
 
     @Test
@@ -1574,6 +1620,8 @@ class StudioTest {
         const val WAIT_MILLIS = 10_000L
         const val SAVE_MILLIS = 20_000L
         const val SECOND_STRETCH = 1.5
+        const val BLUE_SHARE = 0.08
+        const val DRAG_STEP = 80f
         const val EXPORT_MILLIS = 120_000L
         const val CHOICE_MILLIS = 3_000L
         const val METADATA_WIDTH = MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
@@ -1582,7 +1630,6 @@ class StudioTest {
         const val CHANGED = 60
         const val CAMERA_ONLY_MIN = 16.0
         const val ZOOM_START = 0.5
-        const val MAX_FRAME_GAP_US = 100_000L
         const val MIN_RAMP_FRAMES = 3
         const val HELD_AFTER = 0.3
         const val CAMERA_LAG = 0.04

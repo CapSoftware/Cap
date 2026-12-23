@@ -58,6 +58,7 @@ import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.StudioProjects
+import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.features.record.RecordingVideoFormats
 
 sealed interface StudioRecordingState {
@@ -372,7 +373,6 @@ class StudioRecordingService : Service() {
                     projection,
                     size,
                     format.fps,
-                    repeatsStillFrames = true,
                     writer,
                 ) {
                     main.post { stop(ScreenRecordingStop.FAILED) }
@@ -675,17 +675,21 @@ class StudioRecordingService : Service() {
                 state.value = StudioRecordingState.Saved(outcome.project.id)
                 val unfinished = screen.isFailure || camera?.isFailure == true
                 val kept = outcome.project.recording.duration.toInt()
-                services.notifications.post(
-                    SAVED_NOTIFICATION_ID,
-                    if (unfinished) {
+                // With Cap on screen its editor opens by itself, so only a loss is worth saying.
+                if (unfinished) {
+                    services.notifications.post(
+                        SAVED_NOTIFICATION_ID,
                         services.notifications.studioSaved(
                             outcome.project.id,
                             getString(R.string.studio_recording_kept, kept),
-                        )
-                    } else {
-                        services.notifications.studioSaved(outcome.project.id)
-                    },
-                )
+                        ),
+                    )
+                } else if (!capOnScreen()) {
+                    services.notifications.post(
+                        SAVED_NOTIFICATION_ID,
+                        services.notifications.studioSaved(outcome.project.id),
+                    )
+                }
                 services.captureCards.recording(
                     projects.screen(outcome.project.id),
                     outcome.project.recording.duration,

@@ -106,11 +106,11 @@ class ScrollStitcher(val usable: Int, private val maxRows: Int = MAX_ROWS) {
         offset = at
         val cleared = if ((match as? ScrollMatch.At)?.exact == true) clearSides(last) else listOf()
         val from =
-            if (at + usable >= page.end)
+            if (at + usable >= page.end - MIN_CHUNK)
                 maxOf(header, minOf(usable * 2 / 5, page.end - at), page.top - at)
             else {
                 val known = page.end - at
-                val shows = known < last.rows && matcher.agreement(last, footer, known, at) >= SAME
+                val shows = known < last.rows && matcher.likeness(last, footer, known, at) >= SAME
                 if (!shows) return StitchStep(StitchStep.Outcome.PLACED, cleared)
                 known
             }
@@ -265,23 +265,56 @@ class ScrollStitcher(val usable: Int, private val maxRows: Int = MAX_ROWS) {
 
     /**
      * A page can be captured before it has finished drawing: blank tiles, a picture's placeholder.
-     * Once the same rows have been seen sharper in two frames running, the sharper ones win.
+     * Once the same rows have been seen sharper in two frames running, the sharper ones win. They
+     * win together, because a picture has plain parts too.
      */
     private fun repair(current: ScrollFrame, before: ScrollFrame, moved: Int): List<PageCopy> {
         val copies = mutableListOf<PageCopy>()
-        var y = maxOf(header, usable * 3 / 10, page.top - offset)
-        while (y + BLOCK <= minOf(footer, page.end - offset)) {
-            if (isSharper(current, before, moved, y)) {
-                val copy = PageCopy(y, BLOCK, offset + y)
-                val last = copies.lastOrNull()
-                if (last != null && last.frameTop + last.rows == y)
-                    copies[copies.lastIndex] = last.copy(rows = last.rows + BLOCK)
-                else copies += copy
+        val start = maxOf(header, usable * 3 / 10, page.top - offset)
+        val end = minOf(footer, page.end - offset)
+        var first = -1
+        var last = -1
+        for (y in start..end) {
+            val steady = y < end && isSteady(current, before, moved, y)
+            if (steady && differs(current, y)) {
+                if (first < 0) first = y
+                last = y
+            } else if (first >= 0 && (!steady || y - last > MAX_GAP)) {
+                // Judged on the whole of it, so not while part of it is still to come.
+                val whole = (first > start && last < end - 1) || last - first >= usable / 4
+                if (whole && isSharper(current, first, last)) {
+                    copies += PageCopy(first, last + 1 - first, offset + first)
+                }
+                first = -1
             }
-            y += BLOCK
         }
         copies.forEach { page.put(current, it) }
         return copies
+    }
+
+    private fun isSteady(current: ScrollFrame, before: ScrollFrame, moved: Int, y: Int): Boolean {
+        val was = y + moved
+        return was in 0 until usable &&
+            (0 until ScrollFrame.ZONES).all {
+                before.cells[was * ScrollFrame.ZONES + it] ==
+                    current.cells[y * ScrollFrame.ZONES + it]
+            }
+    }
+
+    private fun differs(current: ScrollFrame, y: Int): Boolean =
+        (0 until ScrollFrame.ZONES).any {
+            current.cells[y * ScrollFrame.ZONES + it] != page.cell(offset + y, it)
+        }
+
+    private fun isSharper(current: ScrollFrame, first: Int, last: Int): Boolean {
+        var here = 0L
+        var there = 0L
+        for (y in first..last) {
+            here += current.detail[y]
+            there += page.detail(offset + y)
+        }
+        // What is beside it on the same rows counts on both sides, so any clear gain will do.
+        return here > there + (last + 1 - first) * PLAIN_DETAIL
     }
 
     /**
@@ -309,32 +342,6 @@ class ScrollStitcher(val usable: Int, private val maxRows: Int = MAX_ROWS) {
         return copies
     }
 
-    private fun isSharper(
-        current: ScrollFrame,
-        before: ScrollFrame,
-        moved: Int,
-        from: Int,
-    ): Boolean {
-        var here = 0L
-        var there = 0L
-        var differs = 0
-        for (y in from until from + BLOCK) {
-            val was = y + moved
-            if (was !in 0 until usable) return false
-            var other = false
-            for (zone in 0 until ScrollFrame.ZONES) {
-                val cell = current.cells[y * ScrollFrame.ZONES + zone]
-                if (before.cells[was * ScrollFrame.ZONES + zone] != cell) return false
-                if (page.cell(offset + y, zone) != cell) other = true
-            }
-            if (!other) continue
-            differs++
-            here += current.detail[y]
-            there += page.detail(offset + y)
-        }
-        return differs > 0 && here > there * 5 / 4 + differs * PLAIN_DETAIL
-    }
-
     private fun isBlurred(current: ScrollFrame): Boolean {
         var here = 0L
         var there = 0L
@@ -352,7 +359,7 @@ class ScrollStitcher(val usable: Int, private val maxRows: Int = MAX_ROWS) {
         private const val MIN_CHUNK = 48
         private const val MIN_GAP = 6
         private const val SETTLED = 5
-        private const val BLOCK = 24
+        private const val MAX_GAP = 12
         private const val PLAIN_DETAIL = 16
         private const val SIDE_DETAIL = 8
     }

@@ -270,8 +270,7 @@ private fun Header(
             when (stage) {
                 null -> EditActions(model, onExport)
                 StudioExportModel.Stage.CHOOSING ->
-                    if (sizesFitHeader())
-                        ExportQualityChoice(export, Modifier.padding(start = 4.dp, end = 4.dp))
+                    ExportQualityChoice(export, Modifier.padding(start = 4.dp, end = 4.dp))
                 else -> Unit
             }
         }
