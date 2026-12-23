@@ -2,7 +2,7 @@ import { db } from "@cap/database";
 import { organizations, videos, videoUploads } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import type { User, Video } from "@cap/web-domain";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, count, eq, gte, isNull } from "drizzle-orm";
 import { start } from "workflow/api";
 import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import { transcribeVideoWorkflow } from "@/workflows/transcribe";
@@ -31,6 +31,17 @@ const TRANSCRIPTION_ALREADY_HANDLED_MESSAGE =
  * letting a dead workflow block transcription forever. */
 const LIVE_CLAIM_FRESHNESS_MS = 3 * 60 * 1000;
 
+const IMPORT_TRANSCRIPTION_LIMIT = 10;
+
+/** Workflows that died in the past left videos in PROCESSING for good, so
+ * only recently claimed ones count as running. */
+const RUNNING_TRANSCRIPTION_WINDOW_MS = 60 * 60 * 1000;
+
+const IMPORT_TRANSCRIPTION_WAITING: TranscribeResult = {
+	success: false,
+	message: "Transcription is waiting for others to finish, try again shortly",
+};
+
 const getAffectedRows = (result: unknown) => {
 	if (Array.isArray(result)) {
 		return (
@@ -40,6 +51,23 @@ const getAffectedRows = (result: unknown) => {
 
 	return (result as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
 };
+
+async function countRunningTranscriptions() {
+	const [row] = await db()
+		.select({ running: count() })
+		.from(videos)
+		.where(
+			and(
+				eq(videos.isScreenshot, false),
+				eq(videos.transcriptionStatus, "PROCESSING"),
+				gte(
+					videos.updatedAt,
+					new Date(Date.now() - RUNNING_TRANSCRIPTION_WINDOW_MS),
+				),
+			),
+		);
+	return row?.running ?? 0;
+}
 
 export async function transcribeVideo(
 	videoId: Video.VideoId,
@@ -171,6 +199,16 @@ export async function transcribeVideo(
 		}
 	}
 
+	// Imports transcribe on their first view and viewers keep asking, so one
+	// that has to wait stays unclaimed and starts on a later request.
+	const isImport = video.metadata?.transcribeOnView === true;
+	if (
+		isImport &&
+		(await countRunningTranscriptions()) >= IMPORT_TRANSCRIPTION_LIMIT
+	) {
+		return IMPORT_TRANSCRIPTION_WAITING;
+	}
+
 	try {
 		const transitionResult = await db()
 			.update(videos)
@@ -182,6 +220,24 @@ export async function transcribeVideo(
 				success: true,
 				message: TRANSCRIPTION_ALREADY_HANDLED_MESSAGE,
 			};
+		}
+
+		// Requests that passed the check together are counted again once each
+		// holds its claim, so a burst cannot start more than the limit.
+		if (
+			isImport &&
+			(await countRunningTranscriptions()) > IMPORT_TRANSCRIPTION_LIMIT
+		) {
+			await db()
+				.update(videos)
+				.set({ transcriptionStatus: null })
+				.where(
+					and(
+						eq(videos.id, videoId),
+						eq(videos.transcriptionStatus, "PROCESSING"),
+					),
+				);
+			return IMPORT_TRANSCRIPTION_WAITING;
 		}
 
 		console.log(
