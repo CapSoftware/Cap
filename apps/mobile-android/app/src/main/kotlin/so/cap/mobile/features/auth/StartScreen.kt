@@ -76,14 +76,22 @@ private fun StartActions(model: SignInModel, waiting: Boolean, onProvider: (Stri
     val open = { method: String ->
         if (method == SignInModel.EMAIL) model.showEmail() else onProvider(method)
     }
-    if (model.activity == null) {
+    val busy =
+        when {
+            model.activity == null -> null
+            waiting -> R.string.sign_in_waiting
+            else -> R.string.sign_in_saving
+        }
+    if (leading == SignInModel.GOOGLE) {
+        GoogleButton({ open(leading) }, leading = true, busy = busy)
+    } else if (busy != null) {
+        BusyButton(busy)
+    } else {
         CapButton(
             stringResource(continueWith(leading)),
             { open(leading) },
             Modifier.fillMaxWidth(),
         )
-    } else {
-        BusyButton(if (waiting) R.string.sign_in_waiting else R.string.sign_in_saving)
     }
     when {
         waiting ->
@@ -93,13 +101,14 @@ private fun StartActions(model: SignInModel, waiting: Boolean, onProvider: (Stri
                 Modifier.fillMaxWidth(),
                 style = CapButtonStyle.Quiet,
             )
+        other == SignInModel.GOOGLE -> GoogleButton({ open(other) }, enabled = busy == null)
         other != null ->
             CapButton(
                 stringResource(continueWith(other)),
                 { open(other) },
                 Modifier.fillMaxWidth(),
                 style = CapButtonStyle.Quiet,
-                enabled = model.activity == null,
+                enabled = busy == null,
             )
     }
 }
