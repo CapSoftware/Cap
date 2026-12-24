@@ -31,6 +31,14 @@ pub const ONBOARDING_WIDTH: f32 = 860.;
 pub const ONBOARDING_HEIGHT: f32 = 690.;
 pub const ONBOARDING_HEADER_HEIGHT: f32 = 36.;
 
+const TOGGLE_HORIZONTAL_PADDING: f32 = 48.;
+const TOGGLE_CIRCLE_SIZE: f32 = 80.;
+const TOGGLE_CIRCLE_GAP: f32 = 112.;
+const TOGGLE_PILL_PADDING: f32 = 16.;
+const TOGGLE_LABEL_WIDTH: f32 = 184.;
+const TOGGLE_LABEL_GAP: f32 = 8.;
+const TOGGLE_LABEL_FONT_SIZE: f32 = 13.;
+
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const REQUEST_GRACE: Duration = Duration::from_secs(2);
 const WELCOME_EXIT: Duration = Duration::from_millis(1100);
@@ -311,6 +319,9 @@ pub struct OnboardingWindow {
     focus: FocusHandle,
     stage: stage::StageState,
     step_at: std::time::Instant,
+    open_at_login: bool,
+    screenshot_tool_status: ScreenshotToolCache,
+    macos_keys_refresh: Option<gpui::Task<()>>,
 }
 
 impl OnboardingWindow {
@@ -366,12 +377,19 @@ impl OnboardingWindow {
             focus: cx.focus_handle(),
             stage: stage::StageState::new(granted),
             step_at: std::time::Instant::now(),
+            open_at_login: false,
+            screenshot_tool_status: ScreenshotToolCache::default(),
+            macos_keys_refresh: None,
         };
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             this.animated = window.is_window_active();
+            this.screenshot_tool_status.on_window_activation(this.animated);
             if this.animated {
                 if this.permissions_visible() {
                     this.refresh_permissions(window, cx);
+                }
+                if !this.welcome && this.step == Step::Screenshot {
+                    this.refresh_macos_screenshot_keys(cx);
                 }
                 this.arm_demo(window, cx);
             } else {
@@ -394,6 +412,7 @@ impl OnboardingWindow {
         {
             this.step = step;
         }
+        this.refresh_macos_screenshot_keys(cx);
         this.arm_poll(window, cx);
         this.arm_demo(window, cx);
         this
@@ -517,6 +536,7 @@ impl OnboardingWindow {
         self.refresh = None;
         self.demo_task = None;
         self.audio = None;
+        self.macos_keys_refresh = None;
         // A Screen Recording grant made in this session only takes effect in a
         // new process, however onboarding was left (Skip the tour included).
         if self.needs_relaunch() {
@@ -583,9 +603,13 @@ impl OnboardingWindow {
         self.demo_phase = 0;
         self.demo_cycle = 0;
         self.chosen_mode = None;
+        self.screenshot_tool_status.on_step_entered(step);
         self.focus_root(window, cx);
         if self.permissions_visible() {
             self.refresh_permissions(window, cx);
+        }
+        if step == Step::Screenshot {
+            self.refresh_macos_screenshot_keys(cx);
         }
         self.arm_poll(window, cx);
         self.arm_demo(window, cx);
@@ -629,7 +653,7 @@ impl OnboardingWindow {
             return;
         }
         if self.welcome {
-            if key.key == "space" || key.key == " " {
+            if key.key == "enter" {
                 cx.stop_propagation();
                 self.continue_from_welcome(window, cx);
             }
@@ -817,6 +841,51 @@ impl OnboardingWindow {
             )
         }
     }
+
+    fn refresh_macos_screenshot_keys(&mut self, cx: &mut Context<Self>) {
+        if crate::screenshot_shortcuts::SUPPORTED && self.macos_keys_refresh.is_none() {
+            let task = crate::screenshot_shortcuts::refresh_macos_owned(cx);
+            self.macos_keys_refresh = Some(cx.spawn(async move |this, cx| {
+                task.await;
+                this.update(cx, |this, cx| {
+                    this.macos_keys_refresh = None;
+                    this.screenshot_tool_status.invalidate();
+                    if this.step == Step::Screenshot {
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
+        }
+    }
+
+    fn ensure_screenshot_tool_status(&mut self, cx: &gpui::App) -> ScreenshotToolStatus {
+        let Some(keys) = ScreenshotKeys::here() else {
+            return ScreenshotToolStatus::default();
+        };
+        self.screenshot_tool_status.resolve(
+            || keys.taken(&store::hotkeys_raw(), cx),
+            crate::login_item::offer_box,
+        )
+    }
+
+    fn run_screenshot_keys(&mut self, keys: ScreenshotKeys, cx: &mut Context<Self>) {
+        self.screenshot_tool_status.invalidate();
+        let status = self.ensure_screenshot_tool_status(cx);
+        let flow = keys.start(status.offer_login_item, self.open_at_login, cx);
+        cx.spawn(async move |this, cx| {
+            flow.await;
+            crate::login_item::take_choice();
+            this.update(cx, |this, cx| {
+                this.screenshot_tool_status.invalidate();
+                if this.step == Step::Screenshot {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
 }
 
 pub(crate) fn mode_doodle(mode: Mode) -> &'static crate::doodle::Doodle {
@@ -835,6 +904,127 @@ fn surface_visible(window: &Window) -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         window.is_window_active()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ScreenshotToolStatus {
+    taken: bool,
+    offer_login_item: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ScreenshotToolCache {
+    status: Option<ScreenshotToolStatus>,
+}
+
+impl ScreenshotToolCache {
+    fn resolve(
+        &mut self,
+        probe_taken: impl FnOnce() -> bool,
+        probe_offer_login_item: impl FnOnce() -> bool,
+    ) -> ScreenshotToolStatus {
+        *self.status.get_or_insert_with(|| {
+            let taken = probe_taken();
+            let offer_login_item = !taken && probe_offer_login_item();
+            ScreenshotToolStatus {
+                taken,
+                offer_login_item,
+            }
+        })
+    }
+
+    fn invalidate(&mut self) {
+        self.status = None;
+    }
+
+    fn on_window_activation(&mut self, active: bool) {
+        if active {
+            self.invalidate();
+        }
+    }
+
+    fn on_step_entered(&mut self, step: Step) {
+        if step == Step::Screenshot {
+            self.invalidate();
+        }
+    }
+
+    fn cached(&self) -> Option<ScreenshotToolStatus> {
+        self.status
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenshotKeys {
+    Mac,
+    PrintScreen,
+}
+
+impl ScreenshotKeys {
+    fn here() -> Option<Self> {
+        if crate::screenshot_shortcuts::SUPPORTED {
+            Some(Self::Mac)
+        } else if crate::print_screen::SUPPORTED {
+            Some(Self::PrintScreen)
+        } else {
+            None
+        }
+    }
+
+    /// Done only when the keys are bound, registered, and (macOS) no longer
+    /// answered by the system.
+    fn taken(self, bindings: &serde_json::Map<String, serde_json::Value>, cx: &gpui::App) -> bool {
+        use crate::screenshot_entry::ShotAction;
+        let unavailable = crate::hotkeys::unavailable_actions(cx);
+        let live = |action: ShotAction| !unavailable.contains(&action.store_key());
+        match self {
+            Self::Mac => {
+                crate::screenshot_shortcuts::holds_system_defaults(bindings)
+                    && live(ShotAction::Area)
+                    && live(ShotAction::Fullscreen)
+                    && crate::screenshot_shortcuts::keys_free(
+                        &crate::screenshot_shortcuts::macos_owned(),
+                    )
+            }
+            Self::PrintScreen => crate::print_screen::holds_key(bindings) && live(ShotAction::Area),
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::title(),
+            Self::PrintScreen => tr::print_screen::title(),
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::description(),
+            Self::PrintScreen => tr::shot_entry::onboarding::print_screen_description(),
+        }
+    }
+
+    fn done(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::done(),
+            Self::PrintScreen => tr::shot_entry::onboarding::print_screen_done(),
+        }
+    }
+
+    fn start(
+        self,
+        offer_login_item: bool,
+        open_at_login: bool,
+        cx: &mut gpui::App,
+    ) -> gpui::Task<()> {
+        if offer_login_item {
+            crate::login_item::set_choice(open_at_login);
+        }
+        match self {
+            Self::Mac => crate::screenshot_shortcuts::run(false, cx),
+            Self::PrintScreen => crate::print_screen::run(cx),
+        }
     }
 }
 
@@ -1264,7 +1454,7 @@ impl OnboardingWindow {
                         .line_height(px(14.)),
                     )
                     .child(
-                        copy(tr::onboarding::welcome::space_key(), 10., ink.opacity(0.7))
+                        copy(tr::onboarding::welcome::enter_key(), 10., ink.opacity(0.7))
                             .font_weight(FontWeight::MEDIUM)
                             .line_height(px(14.))
                             .px(px(4.))
@@ -1300,7 +1490,21 @@ impl OnboardingWindow {
                     .mb(px(18.))
                     .w(px(380.))
                     .h(px(96.))
-                    .child(welcome_script(written, title_opacity)),
+                    .when(crate::i18n::current() == crate::i18n::Locale::En, |el| {
+                        el.child(welcome_script(written, title_opacity))
+                    })
+                    // The handwritten word is English; every other language
+                    // gets its own word, fading in as the script would write.
+                    .when(crate::i18n::current() != crate::i18n::Locale::En, |el| {
+                        el.flex().items_center().justify_center().child(
+                            copy(tr::onboarding::welcome::title(), 64., gpui::white())
+                                .font_family("Source Serif 4")
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .italic()
+                                .line_height(px(80.))
+                                .opacity((title_opacity * written.clamp(0., 1.)).clamp(0., 1.)),
+                        )
+                    }),
             )
             .child(
                 copy(tr::onboarding::welcome::tagline(), 22., ink.opacity(0.75))
@@ -1411,15 +1615,16 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    fn render_detail(&self, index: usize) -> AnyElement {
+    fn render_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let paper = stage::Paper::new(&self.theme);
         let mode = &MODES[index];
-        div()
+        let keys = (mode.mode == Mode::Screenshot)
+            .then(ScreenshotKeys::here)
+            .flatten();
+        let row = div()
             .flex()
             .items_center()
-            .min_h_full()
-            .px(px(40.))
-            .py(px(24.))
+            .w_full()
             .gap(px(32.))
             .child(
                 div()
@@ -1489,8 +1694,22 @@ impl OnboardingWindow {
                     .rounded(px(16.))
                     .p(px(16.))
                     .child(self.render_demo(index)),
-            )
-            .into_any_element()
+            );
+        let page = div()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .min_h_full()
+            .px(px(40.))
+            .py(px(24.))
+            .gap(px(20.))
+            .child(row);
+        match keys {
+            Some(keys) => page
+                .child(self.render_screenshot_tool_card(keys, cx))
+                .into_any_element(),
+            None => page.into_any_element(),
+        }
     }
 
     fn choose_mode(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1513,7 +1732,7 @@ impl OnboardingWindow {
             .items_center()
             .justify_center()
             .min_h_full()
-            .px(px(48.))
+            .px(px(TOGGLE_HORIZONTAL_PADDING))
             .gap(px(32.))
             .child(self.heading(
                 tr::onboarding::toggle::title(),
@@ -1529,13 +1748,13 @@ impl OnboardingWindow {
                         self.paper_card()
                             .rounded_full()
                             .flex()
-                            .gap(px(24.))
-                            .p(px(16.))
+                            .gap(px(TOGGLE_CIRCLE_GAP))
+                            .p(px(TOGGLE_PILL_PADDING))
                             .children(MODES.iter().enumerate().map(|(index, mode)| {
                                 div()
                                     .id(("onboarding-mode", index))
                                     .tab_index(0)
-                                    .size(px(80.))
+                                    .size(px(TOGGLE_CIRCLE_SIZE))
                                     .rounded_full()
                                     .border_2()
                                     .border_color(if active == index {
@@ -1568,19 +1787,21 @@ impl OnboardingWindow {
                                     )
                             })),
                     )
-                    .child(div().flex().gap(px(24.)).px(px(16.)).children(
+                    .child(div().flex().gap(px(TOGGLE_LABEL_GAP)).children(
                         MODES.iter().enumerate().map(|(index, mode)| {
                             copy(
                                 (mode.title)(),
-                                14.,
+                                TOGGLE_LABEL_FONT_SIZE,
                                 if active == index {
                                     theme.gray_12
                                 } else {
                                     theme.gray_9
                                 },
                             )
-                            .w(px(80.))
+                            .w(px(TOGGLE_LABEL_WIDTH))
+                            .flex_shrink_0()
                             .text_center()
+                            .whitespace_nowrap()
                             .font_weight(FontWeight::MEDIUM)
                             .id(("onboarding-mode-label", index))
                             .cursor_pointer()
@@ -1650,6 +1871,106 @@ impl OnboardingWindow {
                     ),
             )
             .child(copy(tr::onboarding::customize::footer(), 12., theme.gray_9))
+            .into_any_element()
+    }
+
+    fn render_screenshot_tool_card(
+        &self,
+        keys: ScreenshotKeys,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let paper = stage::Paper::new(&theme);
+        let (ink, track) = (paper.ink, paper.track);
+        let status = self.screenshot_tool_status.cached().unwrap_or_default();
+        let taken = status.taken;
+        let description = if taken {
+            keys.done()
+        } else {
+            keys.description()
+        };
+        self.paper_card()
+            .w_full()
+            .rounded(px(16.))
+            .px(px(18.))
+            .py(px(13.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(copy(keys.title(), 13., theme.gray_12).font_weight(FontWeight::MEDIUM))
+                    .child(copy(description, 11., theme.gray_10).line_height(px(15.)))
+                    .when(status.offer_login_item, |el| {
+                        el.child(self.render_open_at_login_box(ink, cx))
+                    }),
+            )
+            .child(if taken {
+                div()
+                    .id("onboarding-screenshot-tool-done")
+                    .flex_shrink_0()
+                    .size(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph("icons/circle-check.svg", 18., ink))
+                    .into_any_element()
+            } else {
+                div()
+                    .id("onboarding-screenshot-tool")
+                    .flex_shrink_0()
+                    .h(px(30.))
+                    .px(px(14.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .border(px(1.5))
+                    .border_color(ink)
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(track))
+                    .child(copy(tr::shot_entry::onboarding::set_up(), 12., ink))
+                    .on_click(cx.listener(move |this, _, _, cx| this.run_screenshot_keys(keys, cx)))
+                    .into_any_element()
+            })
+            .into_any_element()
+    }
+
+    fn render_open_at_login_box(&self, ink: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.open_at_login;
+        div()
+            .id("onboarding-open-at-login")
+            .mt(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(14.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border(px(1.5))
+                    .border_color(ink)
+                    .when(on, |el| el.bg(ink))
+                    .when(on, |el| {
+                        el.child(glyph("icons/check.svg", 10., self.theme.gray_1))
+                    }),
+            )
+            .child(copy(tr::login_item::with_keys(), 11., self.theme.gray_11))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_at_login = !this.open_at_login;
+                this.screenshot_tool_status.invalidate();
+                cx.notify();
+            }))
             .into_any_element()
     }
 
@@ -1893,6 +2214,32 @@ impl OnboardingWindow {
     }
 }
 
+const DEMO_RECORDING_BAR_PADDING: f32 = 24.;
+
+const fn demo_recording_bar_max_width(live_draw_supported: bool) -> f32 {
+    if live_draw_supported {
+        384. - DEMO_RECORDING_BAR_PADDING
+    } else {
+        352. - DEMO_RECORDING_BAR_PADDING
+    }
+}
+
+fn demo_recording_action_icons(studio: bool, live_draw_supported: bool) -> Vec<(&'static str, f32)> {
+    let mut icons = vec![
+        ("icons/pause-circle.svg", 20.),
+        ("icons/restart.svg", 20.),
+        ("icons/trash.svg", 20.),
+    ];
+    if live_draw_supported {
+        icons.push(("icons/pencil.svg", 18.));
+    }
+    if studio {
+        icons.push(("icons/flag.svg", 20.));
+    }
+    icons.push(("icons/settings.svg", 20.));
+    icons
+}
+
 impl OnboardingWindow {
     fn demo_steps(&self, labels: [&'static str; 3], active: usize) -> Div {
         let theme = self.theme;
@@ -2042,67 +2389,99 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    fn demo_recording(&self) -> Div {
+    fn demo_recording(&self, studio: bool) -> Div {
         let theme = self.theme;
         let stopped = self.demo_phase >= 6;
         let time = format!("0:0{}", self.demo_phase.saturating_sub(2).min(3));
-        self.card()
-            .bg(if theme.is_dark() {
-                theme.gray_1.into()
-            } else {
-                gpui::white()
-            })
-            .w_full()
-            .min_w(px(280.))
+        div()
             .h(px(40.))
-            .rounded(px(16.))
+            .flex_shrink_0()
+            .w_full()
+            .max_w(px(demo_recording_bar_max_width(crate::live_draw::SUPPORTED)))
             .flex()
+            .flex_row()
             .items_stretch()
             .overflow_hidden()
+            .rounded(px(16.))
+            .bg(theme.gray_1)
+            .border_1()
+            .border_color(theme.gray_5)
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 0., 0.1),
+                offset: gpui::point(px(0.), px(1.)),
+                blur_radius: px(3.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .child(
                 div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .flex()
+                    .flex_row()
                     .items_center()
                     .justify_between()
+                    .gap(px(4.))
                     .p(px(4.))
                     .child(
                         div()
+                            .min_w_0()
+                            .flex_1()
                             .flex()
+                            .flex_row()
                             .items_center()
                             .gap(px(4.))
-                            .px(px(8.))
-                            .flex_shrink_0()
+                            .rounded(px(8.))
+                            .py(px(4.))
+                            .px(px(6.))
                             .when(stopped, |el| {
-                                el.child(div().size(px(8.)).rounded_full().bg(theme.gray_8))
+                                el.child(
+                                    div()
+                                        .size(px(8.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(theme.gray_8),
+                                )
                             })
                             .when(!stopped, |el| {
-                                el.child(glyph("icons/stop-circle.svg", 20., rgb(0xf87171)))
+                                el.child(
+                                    glyph("icons/stop-circle.svg", 20., theme.red_300)
+                                        .flex_shrink_0(),
+                                )
                             })
-                            .child(copy(
-                                if stopped {
-                                    tr::onboarding::demo::stopped().into()
-                                } else {
-                                    time
-                                },
-                                14.,
-                                if stopped {
-                                    Hsla::from(theme.gray_10)
-                                } else {
-                                    rgb(0xf87171).into()
-                                },
-                            )),
+                            .child(
+                                copy(
+                                    if stopped {
+                                        tr::onboarding::demo::stopped().into()
+                                    } else {
+                                        time
+                                    },
+                                    14.,
+                                    if stopped {
+                                        theme.gray_10
+                                    } else {
+                                        theme.red_300
+                                    },
+                                )
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_row()
                             .items_center()
+                            .gap(px(2.))
+                            .flex_shrink_0()
                             .opacity(if stopped { 0.45 } else { 1. })
                             .child(
                                 div()
                                     .relative()
-                                    .size(px(28.))
+                                    .w(px(28.))
+                                    .h(px(32.))
+                                    .flex_shrink_0()
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2110,11 +2489,12 @@ impl OnboardingWindow {
                                     .child(
                                         div()
                                             .absolute()
-                                            .bottom(px(3.))
+                                            .bottom(px(4.))
                                             .left(px(4.))
                                             .right(px(4.))
                                             .h(px(2.))
                                             .rounded_full()
+                                            .overflow_hidden()
                                             .bg(theme.gray_10)
                                             .child(
                                                 div().w(relative(0.6)).h_full().bg(theme.blue_9),
@@ -2122,35 +2502,35 @@ impl OnboardingWindow {
                                     ),
                             )
                             .children(
-                                [
-                                    "icons/pause-circle.svg",
-                                    "icons/restart.svg",
-                                    "icons/trash.svg",
-                                    "icons/settings.svg",
-                                ]
-                                .into_iter()
-                                .map(|path| {
-                                    div()
-                                        .size(px(28.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(glyph(path, 20., theme.gray_11))
-                                }),
+                                demo_recording_action_icons(studio, crate::live_draw::SUPPORTED)
+                                    .into_iter()
+                                    .map(|(path, size)| {
+                                        div()
+                                            .w(px(28.))
+                                            .h(px(32.))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(8.))
+                                            .child(glyph(path, size, theme.gray_11))
+                                    }),
                             ),
                     ),
             )
             .child(
                 div()
-                    .w(px(32.))
+                    .w(px(24.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded_r(px(15.))
                     .border_l_1()
                     .border_color(theme.gray_5)
+                    .p(px(4.))
                     .opacity(if stopped { 0.45 } else { 1. })
-                    .child(glyph("icons/more-vertical.svg", 20., theme.gray_10)),
+                    .child(glyph("icons/more-vertical.svg", 16., theme.gray_10)),
             )
     }
 
@@ -2736,7 +3116,7 @@ impl OnboardingWindow {
                 .child(self.demo_start(index))
                 .into_any_element()
         } else if phase <= 6 {
-            self.demo_recording().into_any_element()
+            self.demo_recording(index == 1).into_any_element()
         } else if index == 0 {
             self.demo_link().into_any_element()
         } else {
@@ -2770,6 +3150,9 @@ impl Render for OnboardingWindow {
         if self.welcome {
             self.tick_welcome(window, cx);
         }
+        if self.step == Step::Screenshot {
+            self.ensure_screenshot_tool_status(cx);
+        }
         let theme = self.theme;
         let paper = stage::Paper::new(&theme);
         let viewport = window.viewport_size();
@@ -2777,9 +3160,9 @@ impl Render for OnboardingWindow {
         let content = match self.step {
             Step::Permissions => self.render_permissions(cx),
             Step::Overview => self.render_overview(),
-            Step::Instant => self.render_detail(0),
-            Step::Studio => self.render_detail(1),
-            Step::Screenshot => self.render_detail(2),
+            Step::Instant => self.render_detail(0, cx),
+            Step::Studio => self.render_detail(1, cx),
+            Step::Screenshot => self.render_detail(2, cx),
             Step::Toggle => self.render_toggle(cx),
             Step::Shortcuts => self.render_shortcuts(),
             Step::Faq => self.render_faq(cx),
@@ -3003,5 +3386,250 @@ mod tests {
             Step::Permissions.next(false, state.necessary_granted()),
             None
         );
+    }
+
+    #[test]
+    fn screenshot_tool_cache_probes_once_across_animation_frames() {
+        let mut cache = ScreenshotToolCache::default();
+        let mut hotkeys_probes = 0usize;
+        let mut login_item_probes = 0usize;
+
+        for _ in 0..60 {
+            let status = cache.resolve(
+                || {
+                    hotkeys_probes += 1;
+                    false
+                },
+                || {
+                    login_item_probes += 1;
+                    true
+                },
+            );
+            assert_eq!(
+                status,
+                ScreenshotToolStatus {
+                    taken: false,
+                    offer_login_item: true,
+                }
+            );
+        }
+
+        assert_eq!(hotkeys_probes, 1);
+        assert_eq!(login_item_probes, 1);
+    }
+
+    #[test]
+    fn screenshot_tool_cache_refreshes_on_focus_step_entry_and_invalidation() {
+        fn sample(
+            cache: &mut ScreenshotToolCache,
+            hotkeys_probes: &mut usize,
+            login_item_probes: &mut usize,
+            taken: bool,
+            offer: bool,
+        ) -> ScreenshotToolStatus {
+            cache.resolve(
+                || {
+                    *hotkeys_probes += 1;
+                    taken
+                },
+                || {
+                    *login_item_probes += 1;
+                    offer
+                },
+            )
+        }
+
+        let mut cache = ScreenshotToolCache::default();
+        let mut hotkeys = 0usize;
+        let mut login = 0usize;
+
+        assert_eq!(
+            sample(&mut cache, &mut hotkeys, &mut login, false, true),
+            ScreenshotToolStatus {
+                taken: false,
+                offer_login_item: true,
+            }
+        );
+        assert_eq!((hotkeys, login), (1, 1));
+
+        cache.on_window_activation(false);
+        cache.on_step_entered(Step::Toggle);
+        assert_eq!(
+            sample(&mut cache, &mut hotkeys, &mut login, false, false),
+            ScreenshotToolStatus {
+                taken: false,
+                offer_login_item: true,
+            }
+        );
+        assert_eq!((hotkeys, login), (1, 1));
+
+        cache.on_window_activation(true);
+        assert_eq!(
+            sample(&mut cache, &mut hotkeys, &mut login, false, false),
+            ScreenshotToolStatus {
+                taken: false,
+                offer_login_item: false,
+            }
+        );
+        assert_eq!((hotkeys, login), (2, 2));
+
+        cache.on_step_entered(Step::Screenshot);
+        assert_eq!(
+            sample(&mut cache, &mut hotkeys, &mut login, true, true),
+            ScreenshotToolStatus {
+                taken: true,
+                offer_login_item: false,
+            }
+        );
+        assert_eq!((hotkeys, login), (3, 2));
+
+        cache.invalidate();
+        assert_eq!(
+            sample(&mut cache, &mut hotkeys, &mut login, false, true),
+            ScreenshotToolStatus {
+                taken: false,
+                offer_login_item: true,
+            }
+        );
+        assert_eq!((hotkeys, login), (4, 3));
+    }
+
+    #[test]
+    fn demo_recording_bar_matches_controls_width_and_mode_buttons() {
+        assert_eq!(demo_recording_bar_max_width(true), 360.);
+        assert_eq!(demo_recording_bar_max_width(false), 328.);
+        assert_eq!(
+            demo_recording_bar_max_width(crate::live_draw::SUPPORTED),
+            crate::app_windows::CONTROLS_WIDTH - DEMO_RECORDING_BAR_PADDING
+        );
+
+        let studio_draw = demo_recording_action_icons(true, true);
+        let instant_draw = demo_recording_action_icons(false, true);
+        let studio_no_draw = demo_recording_action_icons(true, false);
+        let instant_no_draw = demo_recording_action_icons(false, false);
+
+        assert_eq!(studio_draw.len(), 6);
+        assert_eq!(instant_draw.len(), 5);
+        assert_eq!(studio_no_draw.len(), 5);
+        assert_eq!(instant_no_draw.len(), 4);
+
+        assert!(studio_draw.contains(&("icons/pencil.svg", 18.)));
+        assert!(studio_draw.contains(&("icons/flag.svg", 20.)));
+        assert!(instant_draw.contains(&("icons/pencil.svg", 18.)));
+        assert!(!instant_draw.contains(&("icons/flag.svg", 20.)));
+        assert!(!studio_no_draw.contains(&("icons/pencil.svg", 18.)));
+        assert!(studio_no_draw.contains(&("icons/flag.svg", 20.)));
+        assert!(!instant_no_draw.contains(&("icons/pencil.svg", 18.)));
+        assert!(!instant_no_draw.contains(&("icons/flag.svg", 20.)));
+    }
+
+    #[test]
+    fn toggle_mode_labels_align_with_circles_and_fit_all_locales_on_one_line() {
+        let circle_pitch = TOGGLE_CIRCLE_SIZE + TOGGLE_CIRCLE_GAP;
+        let label_pitch = TOGGLE_LABEL_WIDTH + TOGGLE_LABEL_GAP;
+        assert_eq!(circle_pitch, label_pitch);
+
+        let content_width = ONBOARDING_WIDTH - 2. * TOGGLE_HORIZONTAL_PADDING;
+        let count = MODES.len() as f32;
+        let pill_width = count * TOGGLE_CIRCLE_SIZE
+            + (count - 1.) * TOGGLE_CIRCLE_GAP
+            + 2. * TOGGLE_PILL_PADDING;
+        let label_row_width = count * TOGGLE_LABEL_WIDTH + (count - 1.) * TOGGLE_LABEL_GAP;
+        assert!(pill_width <= content_width);
+        assert!(label_row_width <= content_width);
+
+        use cosmic_text::{
+            Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, fontdb::Database,
+        };
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut database = Database::new();
+        for name in ["Geist.ttf", "Geist-Medium.ttf"] {
+            database.load_font_data(std::fs::read(root.join("assets/fonts").join(name)).unwrap());
+        }
+        let mut system = FontSystem::new_with_locale_and_db("en-US".into(), database);
+        let attrs = Attrs::new()
+            .family(Family::Name("Geist"))
+            .weight(Weight::MEDIUM);
+
+        let mut measure = |text: &str| -> f32 {
+            let mut buffer = Buffer::new(
+                &mut system,
+                Metrics::new(TOGGLE_LABEL_FONT_SIZE, TOGGLE_LABEL_FONT_SIZE * 1.25),
+            );
+            buffer.set_size(&mut system, None, None);
+            buffer.set_text(&mut system, text, &attrs, Shaping::Advanced);
+            buffer.shape_until_scroll(&mut system, false);
+            buffer
+                .layout_runs()
+                .map(|run| {
+                    let mut width = 0.;
+                    let mut missing_cluster = None;
+                    for glyph in run.glyphs {
+                        if glyph.glyph_id != 0 {
+                            width += glyph.w;
+                        } else if missing_cluster != Some((glyph.start, glyph.end)) {
+                            missing_cluster = Some((glyph.start, glyph.end));
+                            width += run.text[glyph.start..glyph.end]
+                                .chars()
+                                .map(|ch| match ch {
+                                    '\u{0900}'..='\u{0902}'
+                                    | '\u{093A}'
+                                    | '\u{093C}'
+                                    | '\u{0941}'..='\u{0948}'
+                                    | '\u{094D}'
+                                    | '\u{0951}'..='\u{0957}'
+                                    | '\u{0962}'..='\u{0963}' => 0.,
+                                    '\u{0903}'
+                                    | '\u{093B}'
+                                    | '\u{093E}'..='\u{0940}'
+                                    | '\u{0949}'..='\u{094C}'
+                                    | '\u{094E}'..='\u{094F}' => 0.34,
+                                    '\u{0900}'..='\u{097F}' => 0.62,
+                                    _ => 1.,
+                                })
+                                .sum::<f32>()
+                                * TOGGLE_LABEL_FONT_SIZE;
+                        }
+                    }
+                    width
+                })
+                .fold(0., f32::max)
+        };
+
+        let sections = [
+            "[onboarding.modes.instant]",
+            "[onboarding.modes.studio]",
+            "[onboarding.modes.screenshot]",
+        ];
+        for locale in crate::i18n::Locale::ALL {
+            let path = root.join(format!("locales/{}.toml", locale.code()));
+            if !path.exists() {
+                continue;
+            }
+            let catalog = std::fs::read_to_string(&path).unwrap();
+            let mut section = "";
+            let mut checked = 0usize;
+            for line in catalog.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                    section = trimmed;
+                    continue;
+                }
+                if sections.contains(&section)
+                    && let Some(raw) = trimmed.strip_prefix("title = ")
+                {
+                    let title: String = serde_json::from_str(raw).unwrap();
+                    let width = measure(&title);
+                    assert!(
+                        width < TOGGLE_LABEL_WIDTH,
+                        "{} {section} {title:?} measured {width:.1}px >= {TOGGLE_LABEL_WIDTH}px",
+                        locale.code()
+                    );
+                    checked += 1;
+                }
+            }
+            assert_eq!(checked, sections.len(), "missing mode titles in {}", locale.code());
+        }
     }
 }

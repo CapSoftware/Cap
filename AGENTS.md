@@ -90,6 +90,13 @@ Additionally, `unused_must_use = "deny"` applies to all Rust code: every `Result
 - Never add `Co-authored-by` or other attribution trailers (Cursor, Cursor Agent, or anyone else). Commit as the user only.
 - PRs: clear description, linked issues, screenshots/GIFs for UI, env/migration notes. Keep scope tight and update docs when behavior changes.
 
+### Following a PR through review
+
+- When asked to open a PR, open it **ready for review** once the code and focused local checks are ready. Drafts defer full engine, recording and performance checks. Reserve them for unfinished work, a known unsafe change or an explicit request. State what will unblock a draft and who owns it. Respect existing holds and other authors' drafts.
+- Start CI, independent review and the relevant platform checks together. For desktop changes, use `scripts/proof/impact.py` to plan the tests. Check what actually ran. A skipped test gives no evidence. Run hardware tests early when the change depends on a device.
+- Own follow-up. Fix actionable failures, push related fixes together and verify the new commit. Use the host's PR watch for waits. Resume on failures, feedback or completion. If progress stops for 15 minutes with nothing running, take the next action or report the specific blocker, owner and next step.
+- Opening a PR grants no merge permission. Before an authorized merge, check the current commit, applicable CI, outstanding feedback, approvals, evidence and release holds. A review score, a comment or admin privileges cannot replace a required GitHub approval. Merge only the verified commit and confirm the result on the base branch.
+
 ## Agent‑Specific Practices
 - Do not start extra servers; use `bun run dev:web` or `bun run dev:desktop` as needed.
 - Prefer existing scripts and Turbo filters over ad‑hoc commands; clear `.turbo` only when necessary.

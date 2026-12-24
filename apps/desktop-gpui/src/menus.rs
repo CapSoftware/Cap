@@ -135,6 +135,7 @@ actions!(
         /// Settings… -- ⌘, on macOS, Ctrl+, on Windows and Linux.
         OpenSettings,
         OpenFile,
+        NewBlankProject,
         ImportMedia,
         Changelog,
         HelpDashboard,
@@ -158,6 +159,45 @@ actions!(
     ]
 );
 
+pub mod timeline {
+    gpui::actions!(
+        cap_timeline,
+        [
+            SplitAtPlayhead,
+            TrimStartToPlayhead,
+            TrimEndToPlayhead,
+            MarkIn,
+            MarkOut,
+            ClearInAndOut,
+            DeleteRange,
+            SelectRangeTool,
+            ZoomIn,
+            ZoomOut,
+            ZoomToFit,
+        ]
+    );
+}
+
+pub const EDITOR_KEY_CONTEXT: &str = "CapEditor";
+
+/// Only modified shortcuts are bound here. A bare letter bound as a key
+/// binding is matched before a text field ever sees it, so I, O, Q and W stay
+/// in the editor's own key handler.
+pub(crate) fn timeline_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(
+            "secondary-k",
+            timeline::SplitAtPlayhead,
+            Some(EDITOR_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "secondary-b",
+            timeline::SplitAtPlayhead,
+            Some(EDITOR_KEY_CONTEXT),
+        ),
+    ]
+}
+
 /// Bind the keys, register the handlers, install the menu bar. Called once from
 /// `main`, after [`crate::app_windows::init`] -- every handler reaches into the
 /// window registry.
@@ -167,6 +207,7 @@ pub fn init(cx: &mut App) {
     // text field's own `TextInput`-scoped bindings (and, for the editor, its
     // `on_key_down` project-undo). A global binding here would shadow both.
     cx.bind_keys(bindings());
+    cx.bind_keys(timeline_bindings());
 
     cx.on_action(|_: &About, cx: &mut App| {
         cx.spawn(async move |_| platform::show_about_panel(APP_NAME, app_version()))
@@ -198,6 +239,9 @@ pub fn init(cx: &mut App) {
             }
         })
         .detach();
+    });
+    cx.on_action(|_: &NewBlankProject, cx: &mut App| {
+        crate::audio_project::open_blank_in_editor(cx);
     });
     cx.on_action(|_: &ImportMedia, cx: &mut App| {
         crate::import::pick_and_import_media(cx);
@@ -377,6 +421,7 @@ pub fn build_menus(update_status: &updates::UpdateStatus, settings_enabled: bool
             name: tr::menu::file::title().into(),
             disabled: false,
             items: vec![
+                MenuItem::action(tr::menu::file::new_blank_project(), NewBlankProject),
                 MenuItem::action(tr::menu::file::open_file(), OpenFile),
                 MenuItem::action(tr::menu::file::import_media(), ImportMedia),
                 MenuItem::separator(),
@@ -403,6 +448,28 @@ pub fn build_menus(update_status: &updates::UpdateStatus, settings_enabled: bool
                     text_input::SelectAll,
                     OsAction::SelectAll,
                 ),
+            ],
+        },
+        Menu {
+            name: tr::menu::timeline::title().into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action(tr::menu::timeline::split(), timeline::SplitAtPlayhead),
+                MenuItem::action(
+                    tr::menu::timeline::trim_start(),
+                    timeline::TrimStartToPlayhead,
+                ),
+                MenuItem::action(tr::menu::timeline::trim_end(), timeline::TrimEndToPlayhead),
+                MenuItem::separator(),
+                MenuItem::action(tr::menu::timeline::mark_in(), timeline::MarkIn),
+                MenuItem::action(tr::menu::timeline::mark_out(), timeline::MarkOut),
+                MenuItem::action(tr::menu::timeline::clear_range(), timeline::ClearInAndOut),
+                MenuItem::action(tr::menu::timeline::delete_range(), timeline::DeleteRange),
+                MenuItem::action(tr::menu::timeline::select_tool(), timeline::SelectRangeTool),
+                MenuItem::separator(),
+                MenuItem::action(tr::menu::timeline::zoom_in(), timeline::ZoomIn),
+                MenuItem::action(tr::menu::timeline::zoom_out(), timeline::ZoomOut),
+                MenuItem::action(tr::menu::timeline::zoom_to_fit(), timeline::ZoomToFit),
             ],
         },
         Menu {
@@ -498,6 +565,15 @@ fn with_key_native(cx: &mut App, action: fn(&platform::NativeWindow)) {
 /// `api.prevent_close()` and hides the window instead
 /// (`apps/desktop/src-tauri/src/lib.rs:5644-5697`).
 pub fn close_key_window(cx: &mut App) {
+    // A pin under the pointer takes ⌘W (a key pin handles it itself).
+    if crate::pinned_screenshots::close_hovered(cx) {
+        return;
+    }
+    // Recent is on top while it is open, so it closes first.
+    if crate::capture_history::is_open(cx) {
+        cx.defer(crate::capture_history::close);
+        return;
+    }
     if let Some(handle) = cx.active_window() {
         close_window_by_handle(handle, cx);
         return;
@@ -566,17 +642,161 @@ pub fn close_window_by_handle(handle: gpui::AnyWindowHandle, cx: &mut App) {
             app_windows::request_close_main(cx);
             return;
         }
-        let native = handle
-            .update(cx, |_, window, _| platform::native_window(window))
-            .ok()
-            .flatten();
-        cx.spawn(async move |_| {
-            if let Some(native) = &native {
-                platform::close_native(native);
-            }
-        })
-        .detach();
+        #[cfg(target_os = "linux")]
+        if handle
+            .update(cx, |_, window, _| request_x11_close(window))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            close_wayland_window(handle, cx);
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let native = handle
+                .update(cx, |_, window, _| platform::native_window(window))
+                .ok()
+                .flatten();
+            cx.spawn(async move |_| {
+                if let Some(native) = &native {
+                    platform::close_native(native);
+                }
+            })
+            .detach();
+        }
     });
+}
+
+#[cfg(target_os = "linux")]
+fn close_wayland_window(handle: gpui::AnyWindowHandle, cx: &mut App) {
+    if let Some(editor) = handle.downcast::<crate::editor_window::EditorWindow>() {
+        editor
+            .update(cx, |editor, window, cx| {
+                editor.close_from_keyboard(window, cx)
+            })
+            .ok();
+        return;
+    }
+    if let Some(editor) = handle.downcast::<crate::screenshot_editor::ScreenshotEditorWindow>() {
+        editor
+            .update(cx, |editor, window, cx| {
+                editor.close_saving_edits(window, cx)
+            })
+            .ok();
+        return;
+    }
+    if let Some(library) = handle.downcast::<crate::library_window::LibraryWindow>() {
+        library
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+        return;
+    }
+    if handle
+        .downcast::<crate::settings_window::SettingsWindow>()
+        .is_some()
+    {
+        app_windows::close_settings(cx);
+        return;
+    }
+    if handle
+        .downcast::<crate::onboarding_window::OnboardingWindow>()
+        .is_some()
+    {
+        app_windows::close_onboarding(cx);
+        return;
+    }
+    if let Some(mode_select) = handle.downcast::<crate::mode_select_window::ModeSelectWindow>() {
+        mode_select
+            .update(cx, |_, window, cx| {
+                cx.defer(app_windows::mode_select_closed);
+                window.remove_window();
+            })
+            .ok();
+        return;
+    }
+    if let Some(teleprompter) = handle.downcast::<crate::teleprompter_window::TeleprompterWindow>()
+    {
+        teleprompter
+            .update(cx, |view, window, cx| view.close_window(window, cx))
+            .ok();
+        return;
+    }
+    if let Some(documents) = handle.downcast::<crate::meetings_ui::documents::DocumentsWindow>() {
+        documents
+            .update(cx, |view, window, cx| view.close_window(window, cx))
+            .ok();
+        return;
+    }
+    if handle
+        .downcast::<crate::meetings_ui::setup::SetupWindow>()
+        .is_some()
+    {
+        crate::meetings_ui::setup::close(cx);
+    }
+    // Leave non-closable panels (capture overlays, controls bar, camera bubble,
+    // popups) alone so Super+W cannot remove a handle without its bookkeeping.
+}
+
+/// X11's form of `performClose:`: the window manager's close request
+/// (`WM_DELETE_WINDOW`), sent to the window itself, so it closes exactly as
+/// its title bar's close button closes it. Windows the window manager does
+/// not manage (override-redirect panels such as the controls bar and the
+/// camera bubble) have no close button and are left alone, as `⌘W` leaves
+/// them on macOS. False when nothing was sent.
+#[cfg(target_os = "linux")]
+fn request_x11_close(window: &gpui::Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt as _, EventMask};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let id = match handle.as_raw() {
+        RawWindowHandle::Xlib(handle) => match u32::try_from(handle.window) {
+            Ok(id) => id,
+            Err(_) => return false,
+        },
+        RawWindowHandle::Xcb(handle) => handle.window.get(),
+        _ => return false,
+    };
+    let send = || -> anyhow::Result<bool> {
+        let (connection, _) = x11rb::connect(None)?;
+        if connection
+            .get_window_attributes(id)?
+            .reply()?
+            .override_redirect
+        {
+            return Ok(false);
+        }
+        let atom = |name: &[u8]| -> anyhow::Result<u32> {
+            Ok(connection.intern_atom(false, name)?.reply()?.atom)
+        };
+        let protocols = atom(b"WM_PROTOCOLS")?;
+        let delete = atom(b"WM_DELETE_WINDOW")?;
+        let event =
+            ClientMessageEvent::new(32, id, protocols, [delete, x11rb::CURRENT_TIME, 0, 0, 0]);
+        connection
+            .send_event(false, id, EventMask::NO_EVENT, event)?
+            .check()?;
+        connection.flush()?;
+        Ok(true)
+    };
+    match send() {
+        Ok(sent) => {
+            if sent {
+                tracing::info!("close window: sent the X11 close request");
+            }
+            sent
+        }
+        Err(error) => {
+            tracing::warn!(%error, "close window: X11 close request failed");
+            false
+        }
+    }
 }
 
 const QUIT_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -591,6 +811,9 @@ pub enum QuitSource {
     NativeQuitHandlerUnavailable,
     #[cfg(target_os = "windows")]
     MainWindowClose,
+    /// SIGTERM or logind's PrepareForShutdown: logout, shutdown or `kill`.
+    #[cfg(target_os = "linux")]
+    SessionEnd,
     UpdateInstaller,
     UpdateRelaunchFailed,
     Relaunch,
@@ -690,6 +913,10 @@ struct QuitCoordinator {
     /// failure stays in `error` while the recording carries on; only an error
     /// raised after the request means the stop itself failed.
     error_at_request: Option<String>,
+    /// A logout, shutdown or SIGTERM is waiting: nobody can answer a dialog,
+    /// so a stop that fails or runs out of time quits with its files kept.
+    #[cfg(target_os = "linux")]
+    session_end: bool,
 }
 
 fn quit_stop_failed(error: Option<&str>, error_at_request: Option<&str>) -> bool {
@@ -798,13 +1025,33 @@ fn quit_now(source: QuitSource, cx: &mut App) {
         .gate
         .request(quit_phase(phase, finishing))
     else {
+        // A quit already under way becomes a session end too, so it cannot
+        // stop at a dialog nobody will answer.
+        #[cfg(target_os = "linux")]
+        if matches!(source, QuitSource::SessionEnd) {
+            cx.global_mut::<QuitCoordinator>().session_end = true;
+        }
         return;
     };
+    #[cfg(target_os = "linux")]
+    let session_end = matches!(source, QuitSource::SessionEnd);
+    #[cfg(target_os = "linux")]
+    {
+        cx.global_mut::<QuitCoordinator>().session_end = session_end;
+    }
     if action == QuitAction::Exit {
         apply_quit_action(action, cx);
         return;
     }
     cx.global_mut::<QuitCoordinator>().error_at_request = session.read(cx).error.clone();
+    #[cfg(target_os = "linux")]
+    let stop_timeout = if session_end {
+        crate::linux_session_end::SESSION_END_STOP_TIMEOUT
+    } else {
+        QUIT_STOP_TIMEOUT
+    };
+    #[cfg(not(target_os = "linux"))]
+    let stop_timeout = QUIT_STOP_TIMEOUT;
 
     tracing::info!("quit requested during a recording; stopping it first");
     let observer = cx.observe(&session, move |_, cx| {
@@ -812,7 +1059,7 @@ fn quit_now(source: QuitSource, cx: &mut App) {
     });
     cx.global_mut::<QuitCoordinator>().observer = Some(observer);
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(QUIT_STOP_TIMEOUT).await;
+        cx.background_executor().timer(stop_timeout).await;
         cx.update(|cx| advance_pending_quit(generation, true, cx));
     })
     .detach();
@@ -859,6 +1106,15 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
             cx.global_mut::<QuitCoordinator>().observer = None;
             cx.defer(|cx| {
                 if let Err(error) = app_windows::flush_pending_editor_saves(cx) {
+                    #[cfg(target_os = "linux")]
+                    if cx.global::<QuitCoordinator>().session_end {
+                        tracing::error!(
+                            %error,
+                            "the session is ending; quitting although editor changes could not be saved"
+                        );
+                        cx.quit();
+                        return;
+                    }
                     cx.global_mut::<QuitCoordinator>().gate.cancel_exit();
                     tracing::error!(%error, "quit canceled because editor changes could not be saved");
                     cx.spawn(async move |_| {
@@ -874,6 +1130,15 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
         }
         QuitAction::Failed | QuitAction::TimedOut => {
             cx.global_mut::<QuitCoordinator>().observer = None;
+            #[cfg(target_os = "linux")]
+            if cx.global::<QuitCoordinator>().session_end {
+                tracing::warn!(
+                    ?action,
+                    "the session is ending; quitting with the recording files kept for recovery"
+                );
+                quit_with_unconfirmed_recording(cx);
+                return;
+            }
             let message = RecordingSession::global(cx).update(cx, |session, cx| {
                 let message = match session.error.as_deref() {
                     Some(error) => {
@@ -1031,6 +1296,7 @@ fn any_window_fullscreen(cx: &mut App) -> bool {
 /// when closed -- except the main one, which is hidden and shown in place, so
 /// that one is asked.
 fn visible_window_classes(cx: &mut App) -> (bool, bool) {
+    let screenshot_editors_dock = crate::screenshot_canvas::window::editors_want_dock(cx);
     let main = cx.global::<AppWindows>().main;
     let main_visible = main
         .update(cx, |_, window, _| platform::window_is_visible(window))
@@ -1046,6 +1312,7 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
 
     let meeting_panel = !crate::meetings_ui::MeetingWindows::panel_windows(cx).is_empty();
     let meeting_dock = !crate::meetings_ui::MeetingWindows::dock_windows(cx).is_empty();
+    let library_dock = crate::library_window::is_open(cx);
     let windows = cx.global::<AppWindows>();
     let panel = windows.camera.is_some()
         || windows.controls.is_some()
@@ -1057,7 +1324,9 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
         || windows.onboarding.is_some()
         || windows.mode_select.is_some()
         || !windows.editors.is_empty()
-        || meeting_dock;
+        || meeting_dock
+        || library_dock
+        || screenshot_editors_dock;
     (panel, dock)
 }
 
@@ -1120,6 +1389,8 @@ mod tests {
         ] {
             assert!(!source_confirms_meeting(source), "{source:?}");
         }
+        #[cfg(target_os = "linux")]
+        assert!(!source_confirms_meeting(QuitSource::SessionEnd));
     }
 
     #[test]
@@ -1463,6 +1734,7 @@ mod tests {
             .map(describe)
             .collect();
         let expected_file_items = vec![
+            "New Blank Project".into(),
             "Open File…".into(),
             "Import Media…".into(),
             "-".into(),
@@ -1498,6 +1770,24 @@ mod tests {
                         "Copy".into(),
                         "Paste".into(),
                         "Select All".into(),
+                    ]
+                ),
+                (
+                    "Timeline".into(),
+                    vec![
+                        "Split at Playhead".into(),
+                        "Trim Start to Playhead".into(),
+                        "Trim End to Playhead".into(),
+                        "-".into(),
+                        "Mark In".into(),
+                        "Mark Out".into(),
+                        "Clear In and Out".into(),
+                        "Delete Range".into(),
+                        "Select Range Tool".into(),
+                        "-".into(),
+                        "Zoom In".into(),
+                        "Zoom Out".into(),
+                        "Zoom to Fit".into(),
                     ]
                 ),
                 ("View".into(), vec!["Enter Full Screen".into()]),

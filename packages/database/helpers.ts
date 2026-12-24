@@ -22,3 +22,14 @@ export type VideoMetadata = {
 	resolution: string;
 	framerate: string;
 };
+
+const placeholderNames = new Set(["your", "yourname", "null", "undefined"]);
+
+export function isPlaceholderName(value: string | null | undefined) {
+	const first = value?.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+	return !first || placeholderNames.has(first);
+}
+
+export function greetingFirstName(name: string | null | undefined) {
+	return isPlaceholderName(name) ? "" : (name?.trim().split(/\s+/)[0] ?? "");
+}
