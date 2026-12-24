@@ -35,8 +35,8 @@ private constructor(
      */
     val format: MediaFormat =
         extractor.getTrackFormat(track).apply {
-            removeKey(MediaFormat.KEY_ENCODER_DELAY)
-            removeKey(MediaFormat.KEY_ENCODER_PADDING)
+            removeKey(ENCODER_DELAY)
+            removeKey(ENCODER_PADDING)
         }
 
     override val timeUs: Long
@@ -73,6 +73,10 @@ private constructor(
     override fun close() = extractor.release()
 
     companion object {
+        /** Android 10 has these too, but only named them for apps in 11. */
+        private const val ENCODER_DELAY = "encoder-delay"
+        private const val ENCODER_PADDING = "encoder-padding"
+
         fun open(file: File, kind: String): TrackReader? {
             val extractor = MediaExtractor()
             try {
