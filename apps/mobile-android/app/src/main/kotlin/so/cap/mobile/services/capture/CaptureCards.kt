@@ -170,27 +170,50 @@ class CaptureCards(
         seconds: Double,
         cutShort: Boolean,
         copied: () -> RecentRecording?,
-    ): Boolean = recording(notices.picture(jobId), seconds, home(), cutShort, copied)
+    ): Boolean {
+        val picture = notices.picture(jobId)
+        val length = CapFormat.timestamp(seconds)
+        val post = { cap: RecentRecording? ->
+            val share = cap?.shareUrl?.let(::shareLink)
+            notices.recording(picture, length, status(cap), open(cap, home()), share)
+        }
+        val notice: suspend () -> Unit = {
+            val now = copied()
+            post(now)
+            if (now == null) {
+                withTimeoutOrNull(CaptureNotices.RECORDING_MILLIS) {
+                        snapshotFlow(copied).filterNotNull().first()
+                    }
+                    ?.takeIf { notices.showsRecording() }
+                    ?.let(post)
+            }
+        }
+        val shown = recording(picture, length, home(), copied) { if (!cutShort) notice() }
+        if (!shown && !cutShort && !context.capOnScreen()) scope.launch { notice() }
+        return shown
+    }
 
     /**
-     * A recording that stays on the phone, in [video], pictured as it is at [cover] seconds. It
-     * opens in Studio.
+     * A recording that stays on the phone and opens in Studio. Its own notice says the rest, and is
+     * told when the card was [hidden] after all.
      */
-    suspend fun recording(
+    fun recording(
         projectId: String,
-        video: File,
+        picture: Bitmap?,
         seconds: Double,
-        cover: Double,
-        cutShort: Boolean,
+        hidden: () -> Unit,
     ): Boolean =
         recording(
-            withContext(Dispatchers.IO) { frame(video, cover) },
-            seconds,
+            picture,
+            CapFormat.timestamp(seconds),
             studioIntent(context, projectId),
-            cutShort,
-        ) {
-            null
-        }
+            copied = { null },
+            hidden,
+        )
+
+    /** The recording in [video] as it is [at] so many seconds. */
+    suspend fun picture(video: File, at: Double): Bitmap? =
+        withContext(Dispatchers.IO) { frame(video, at) }
 
     private fun frame(video: File, at: Double): Bitmap? {
         val retriever = MediaMetadataRetriever()
@@ -211,41 +234,19 @@ class CaptureCards(
 
     private fun recording(
         picture: Bitmap?,
-        seconds: Double,
+        length: String,
         unlinked: Intent,
-        cutShort: Boolean,
         copied: () -> RecentRecording?,
-    ): Boolean {
-        val state = CardState(picture?.asImageBitmap(), CapFormat.timestamp(seconds))
-        val linked = snapshotFlow(copied).filterNotNull()
-        val post = { cap: RecentRecording? ->
-            val share = cap?.shareUrl?.let(::shareLink)
-            notices.recording(
-                picture,
-                state.length.orEmpty(),
-                status(cap),
-                open(cap, unlinked),
-                share,
-            )
-        }
-        val notice: suspend () -> Unit = {
-            val now = copied()
-            post(now)
-            if (now == null) {
-                withTimeoutOrNull(CaptureNotices.RECORDING_MILLIS) { linked.first() }
-                    ?.takeIf { notices.showsRecording() }
-                    ?.let(post)
+        hidden: suspend () -> Unit,
+    ): Boolean =
+        show(CardState(picture?.asImageBitmap(), length)) { card ->
+            card.scope.launch {
+                val linked = snapshotFlow(copied).filterNotNull().first()
+                card.linked(recordingText(card, linked, unlinked))
             }
+            scope.launch { if (card.hidden()) hidden() }
+            recordingText(card, copied(), unlinked)
         }
-        val shown =
-            show(state) { card ->
-                card.scope.launch { card.linked(recordingText(card, linked.first(), unlinked)) }
-                scope.launch { if (card.hidden() && !cutShort) notice() }
-                recordingText(card, copied(), unlinked)
-            }
-        if (!shown && !cutShort && !context.capOnScreen()) scope.launch { notice() }
-        return shown
-    }
 
     private fun recordingText(card: Shown, cap: RecentRecording?, unlinked: Intent): CardText {
         val openIt = { card.leaveFor(open(cap, unlinked).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -605,7 +606,7 @@ class CaptureCards(
     private companion object {
         const val TITLE = "Cap capture"
         const val STAGE_TITLE = "Cap capture picture"
-        const val FRAME_PIXELS = 360
+        const val FRAME_PIXELS = 720
         const val TIME_MILLIS = 6_000
         const val DONE_MILLIS = 700L
         const val FAILED_MILLIS = 2_500L

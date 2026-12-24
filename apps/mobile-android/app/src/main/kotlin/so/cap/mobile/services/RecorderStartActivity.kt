@@ -18,7 +18,6 @@ import so.cap.kit.RecorderLaunchMode
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 import so.cap.mobile.app.RecorderSurfaceCenter
-import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.record.RecordMode
@@ -50,7 +49,8 @@ class RecorderStartActivity : ComponentActivity() {
             val mode = mode()
             when (quickStartStep(facts(mode))) {
                 QuickStartStep.AskConsent ->
-                    consent.launch(if (oneApp(mode)) SharedScreen.ONE_APP else SharedScreen.WHOLE)
+                    // A tap out here means what is on the screen. One app is chosen in Cap.
+                    consent.launch(SharedScreen.WHOLE)
                 QuickStartStep.StartInCap -> openCap(mode, start = true)
                 QuickStartStep.OpenCap -> openCap(mode, start = false)
             }
@@ -75,15 +75,6 @@ class RecorderStartActivity : ComponentActivity() {
         )
     }
 
-    private suspend fun oneApp(mode: RecorderLaunchMode) =
-        mode != RecorderLaunchMode.SCREENSHOT &&
-            SharedScreen.canBeOneApp &&
-            services.capture.selection().oneApp
-
-    // Android leaves the floating camera out of one app's picture; Studio keeps it in its own file.
-    private suspend fun wantsCamera(mode: RecorderLaunchMode, defaults: RecordingDefaults) =
-        defaults.cameraOn && !(mode == RecorderLaunchMode.INSTANT && oneApp(mode))
-
     private suspend fun facts(mode: RecorderLaunchMode): QuickStartFacts {
         val defaults = services.settings.recordingDefaults()
         val firstRun = services.firstRun
@@ -93,7 +84,7 @@ class RecorderStartActivity : ComponentActivity() {
             busy = services.recorderSurfaces.state.value.status != RecorderSurfaceStatus.Idle,
             cameraSource = services.capture.instantMode() == RecordMode.CAMERA.name,
             wantsMicrophone = defaults.microphoneOn,
-            wantsCamera = wantsCamera(mode, defaults),
+            wantsCamera = defaults.cameraOn,
             microphone = RuntimeAppPermission.Microphone.granted(this),
             camera = RuntimeAppPermission.Camera.granted(this),
             notificationsSettled =
@@ -110,8 +101,9 @@ class RecorderStartActivity : ComponentActivity() {
         val mode = mode()
         val defaults = services.settings.recordingDefaults()
         val overlay = Settings.canDrawOverlays(this)
+        val countdownSeen = overlay || intent.hasExtra(EXTRA_FROM_WIDGET)
         val microphone = defaults.microphoneOn && RuntimeAppPermission.Microphone.granted(this)
-        val camera = wantsCamera(mode, defaults) && RuntimeAppPermission.Camera.granted(this)
+        val camera = defaults.cameraOn && RuntimeAppPermission.Camera.granted(this)
         services.capture.setMode(mode.name)
         services.putAwayFinished()
         services.recordingCoordinator.start()
@@ -127,7 +119,7 @@ class RecorderStartActivity : ComponentActivity() {
                     quality = defaults.quality,
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = defaults.countdownSeconds,
-                    countdownSeen = overlay,
+                    countdownSeen = countdownSeen,
                 )
             RecorderLaunchMode.STUDIO ->
                 StudioRecordingService.start(
@@ -140,7 +132,7 @@ class RecorderStartActivity : ComponentActivity() {
                     quality = defaults.quality,
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = defaults.countdownSeconds,
-                    countdownSeen = overlay,
+                    countdownSeen = countdownSeen,
                 )
             RecorderLaunchMode.SCREENSHOT ->
                 ScreenshotService.start(
@@ -178,8 +170,11 @@ class RecorderStartActivity : ComponentActivity() {
         finish()
     }
 
-    private companion object {
+    companion object {
+        /** The widget counts down itself, so nothing has to drop down over it. */
+        const val EXTRA_FROM_WIDGET = "so.cap.mobile.from-widget"
+
         // Set in res/xml/shortcuts.xml.
-        const val EXTRA_FROM_LAUNCHER = "so.cap.mobile.from-launcher"
+        private const val EXTRA_FROM_LAUNCHER = "so.cap.mobile.from-launcher"
     }
 }

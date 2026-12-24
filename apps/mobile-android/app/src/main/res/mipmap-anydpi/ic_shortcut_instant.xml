@@ -3,7 +3,7 @@
     <background android:drawable="@color/widget_primary" />
     <foreground>
         <inset
-            android:drawable="@drawable/ic_instant"
+            android:drawable="@drawable/ic_link"
             android:inset="31%" />
     </foreground>
 </adaptive-icon>
