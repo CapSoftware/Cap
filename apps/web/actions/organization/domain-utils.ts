@@ -133,10 +133,6 @@ export const getRequiredConfig = async (domain: string) => {
 		},
 	).then((res) => res.json());
 
-	// While the domain points elsewhere, aValues holds its current records, not
-	// the one it needs.
-	if (response.misconfigured) response.aValues = [];
-
 	// If we still don't have the A record, try the project domains endpoint
 	if (!response.aValues || response.aValues.length === 0) {
 		const projectResponse = await fetch(
@@ -202,7 +198,11 @@ export const checkDomainStatus = async (domain: string) => {
 			recommendedIPv4 = [{ rank: 0, value: [VERCEL_A_RECORD] }];
 		}
 
-		const requiredAValue = requiredConfigJson.aValues?.[0];
+		// While the domain points elsewhere, these are its current records. The
+		// setup UI then shows recommendedIPv4.
+		const requiredAValue = configJson.misconfigured
+			? undefined
+			: requiredConfigJson.aValues?.[0];
 
 		return {
 			verified,
