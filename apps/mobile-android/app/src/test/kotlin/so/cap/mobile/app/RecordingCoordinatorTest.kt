@@ -41,7 +41,6 @@ class RecordingCoordinatorTest {
     private val deleted = CompletableDeferred<String>()
     private val copied = CompletableDeferred<String>()
     private var onCopy: (String) -> Unit = {}
-    private val screenStopped = CompletableDeferred<Pair<String, String>>()
     private var server: ApiServer? = null
 
     @After
@@ -107,9 +106,6 @@ class RecordingCoordinatorTest {
                     copied.complete(it)
                 },
                 startUploads = {},
-                stopScreenRecording = { jobId, message ->
-                    screenStopped.complete(jobId to message)
-                },
                 saveVideo = saveVideo,
             )
         coordinator.session =
@@ -230,24 +226,40 @@ class RecordingCoordinatorTest {
     }
 
     @Test
-    fun aRecordingStillCapturingWhenItsCapCannotBeCreatedIsStoppedBeforeItsFilesGo() {
+    fun aRecordingWhoseCapIsRefusedGoesOnAndAsksWhatToDoOnceItHasEnded() {
         val coordinator = coordinator(refusesRecordings = true)
         val job = job()
+        val recordings = coordinator.recordings
         RecordingUploads.markActive(job.id, true)
         try {
-            coordinator.recordings.begin(job)
-            val message = "This couldn't be found. It may have been deleted or moved."
-            runBlocking {
-                checkNotNull(coordinator.session).toasts.current.first { it?.message == message }
+            recordings.begin(job)
+            runBlocking { withTimeout(10_000) { recordings.transfer(job.id).first { it.refused } } }
+            for (segment in
+                listOf(
+                    RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                    RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+                )) {
+                File(recordings.directory(job.id), segment.fileName).writeBytes(ByteArray(8))
+                recordings.add(segment, job.id)
             }
-
-            assertTrue(screenStopped.isCompleted)
-            assertEquals(job.id to message, runBlocking { screenStopped.await() })
-            assertEquals(RecordingJob.Phase.FAILED, coordinator.recordings.job(job.id)?.phase)
-            assertTrue(File(coordinator.recordings.root, job.id).isDirectory)
+            assertNull(checkNotNull(coordinator.session).toasts.current.value)
+            assertTrue(coordinator.failedRecordings.isEmpty())
+            recordings.finish(job.id, 2.0)
         } finally {
             RecordingUploads.markActive(job.id, false)
         }
+
+        coordinator.screenRecordingStopped(job.id)
+
+        val item = checkNotNull(coordinator.afterItem())
+        assertEquals(
+            RecentStatus.Failed("Cap couldn't take the upload. The recording is still here."),
+            item.status,
+        )
+        assertEquals(2.0, checkNotNull(item.durationSeconds), 0.0)
+        assertTrue(item.rescue.save)
+        assertEquals(job.id, coordinator.failedRecordings.single().jobId)
+        awaitPhase(coordinator, LivePhase.Failed)
     }
 
     @Test
@@ -677,7 +689,6 @@ class RecordingCoordinatorTest {
                 clock.scope,
                 clipboard = {},
                 startUploads = {},
-                stopScreenRecording = { _, _ -> },
                 saveVideo = { _, _ -> false },
             )
         restored.start()

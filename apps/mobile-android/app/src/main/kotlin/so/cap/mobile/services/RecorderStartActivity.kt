@@ -112,6 +112,7 @@ class RecorderStartActivity : ComponentActivity() {
         val overlay = Settings.canDrawOverlays(this)
         val microphone = defaults.microphoneOn && RuntimeAppPermission.Microphone.granted(this)
         val camera = wantsCamera(mode, defaults) && RuntimeAppPermission.Camera.granted(this)
+        val oneApp = oneApp(mode)
         services.capture.setMode(mode.name)
         services.putAwayFinished()
         services.recordingCoordinator.start()
@@ -128,6 +129,7 @@ class RecorderStartActivity : ComponentActivity() {
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = defaults.countdownSeconds,
                     countdownSeen = overlay,
+                    oneApp = oneApp,
                 )
             RecorderLaunchMode.STUDIO ->
                 StudioRecordingService.start(
@@ -141,6 +143,7 @@ class RecorderStartActivity : ComponentActivity() {
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = defaults.countdownSeconds,
                     countdownSeen = overlay,
+                    oneApp = oneApp,
                 )
             RecorderLaunchMode.SCREENSHOT ->
                 ScreenshotService.start(

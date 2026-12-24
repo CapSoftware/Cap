@@ -25,6 +25,7 @@ import so.cap.kit.StudioZoom
 import so.cap.kit.TrimEdge
 import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
+import so.cap.kit.changingHidden
 import so.cap.kit.editingReframe
 import so.cap.kit.reframed
 import so.cap.mobile.features.edit.PreviewListener
@@ -63,6 +64,14 @@ class StudioEditorModel(
         data class Undone(val change: StudioChange) : Note
 
         data class Redone(val change: StudioChange) : Note
+    }
+
+    val hideHints = HideHints()
+
+    /** Also hides what an area's own thing was before it starts, where [hideHints] found it. */
+    fun hideEarlier(id: String) {
+        val found = hideHints.earlier[id] ?: return
+        change(project.changingHidden(id) { it.startingEarlier(found) })
     }
 
     var history by mutableStateOf(UndoHistory(initial))
