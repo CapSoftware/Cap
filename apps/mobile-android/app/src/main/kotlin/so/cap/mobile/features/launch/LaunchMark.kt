@@ -2,7 +2,10 @@ package so.cap.mobile.features.launch
 
 import android.animation.ValueAnimator
 import android.app.Activity
+import android.graphics.drawable.AnimatedVectorDrawable
+import android.graphics.drawable.InsetDrawable
 import android.os.Build
+import android.os.SystemClock
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
@@ -11,6 +14,7 @@ import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.window.SplashScreenView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,6 +26,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.core.view.children
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import so.cap.mobile.R
@@ -40,17 +45,44 @@ class LaunchMark {
 
     // The system can show the app for a frame between hiding its splash and handing it over, so the
     // app draws the same picture itself and flies that one.
+    //
+    // It waits two seconds for the app to take the splash. Then it closes the splash itself and
+    // slides the whole window up by 20 dp, and an app that wakes up during that shows its ring
+    // 20 dp low. A start that slow opens on its page instead, with no ring on the way.
     fun attach(activity: ComponentActivity) {
         val root = activity.window.decorView as ViewGroup
-        val curtain = curtain(activity)
+        val handsOver = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        val leaving = if (handsOver) ringThatLeaves(activity) else null
+        val icon = ImageView(activity)
+        if (leaving == null) icon.setImageResource(R.drawable.launch_ring)
+        else icon.setImageDrawable(InsetDrawable(leaving, RING_IN_ICON))
+        val curtain = curtain(activity, icon)
         root.addView(curtain)
+        var began = 0L
+        var handed = !handsOver
         var alone = false
         var ready = false
         var lifted = false
+        fun systemCloses() = !handed && SystemClock.uptimeMillis() - began > SPLASH_CLOSES
+        fun stay() {
+            if (leaving == null) return
+            leaving.stop()
+            icon.setImageResource(R.drawable.launch_ring)
+        }
+        fun open() {
+            curtain.alpha = 0f
+            if (!lifted) root.post { root.removeView(curtain) }
+            lifted = true
+        }
         fun liftWhenReady() {
             if (lifted || !alone || !ready) return
+            if (systemCloses()) {
+                open()
+                return
+            }
             lifted = true
-            flyTo(curtain, curtain.getChildAt(0)) { root.removeView(curtain) }
+            stay()
+            flyTo(curtain, icon) { root.removeView(curtain) }
         }
         activity.fullyDrawnReporter.addOnReportDrawnListener {
             ready = true
@@ -60,17 +92,31 @@ class LaunchMark {
             alone = true
             liftWhenReady()
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (handsOver) {
             activity.splashScreen.setOnExitAnimationListener { splash ->
                 splash.remove()
+                if (!systemCloses()) {
+                    handed = true
+                    stay()
+                }
                 handedOver.run()
             }
         }
         root.onFirstFrame {
+            began = SystemClock.uptimeMillis()
+            leaving?.start()
+            if (handsOver) {
+                root.beforeEachFrame { frame ->
+                    if (handed || SystemClock.uptimeMillis() - began > LATEST_HANDOVER) {
+                        root.viewTreeObserver.removeOnPreDrawListener(frame)
+                    } else if (systemCloses()) {
+                        open()
+                        root.children.filterIsInstance<SplashScreenView>().forEach { it.alpha = 0f }
+                    }
+                }
+            }
             root.post { (curtain.background as LaunchGround).letThePageDraw() }
-            val handover =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) LONGEST_HANDOVER else 0
-            root.postDelayed(handedOver, handover)
+            root.postDelayed(handedOver, if (handsOver) LONGEST_HANDOVER else 0)
             root.postDelayed(
                 {
                     ready = true
@@ -79,6 +125,25 @@ class LaunchMark {
                 LONGEST_WAIT,
             )
         }
+    }
+
+    // Runs on the render thread, because a start is this slow when the main thread is held up.
+    private fun ringThatLeaves(activity: Activity) =
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            activity.getDrawable(R.drawable.launch_ring_leaving) as AnimatedVectorDrawable
+        } else {
+            null
+        }
+
+    private fun View.beforeEachFrame(run: (ViewTreeObserver.OnPreDrawListener) -> Unit) {
+        viewTreeObserver.addOnPreDrawListener(
+            object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    run(this)
+                    return true
+                }
+            }
+        )
     }
 
     private fun View.onFirstFrame(then: () -> Unit) {
@@ -93,16 +158,13 @@ class LaunchMark {
         )
     }
 
-    private fun curtain(activity: Activity) =
+    private fun curtain(activity: Activity, icon: ImageView) =
         FrameLayout(activity).apply {
             val density = resources.displayMetrics.density
             background =
                 LaunchGround(activity.getColor(R.color.window_background), SOFTNESS_DP * density)
             val side = (ICON_DP * density).roundToInt()
-            addView(
-                ImageView(activity).apply { setImageResource(R.drawable.launch_ring) },
-                FrameLayout.LayoutParams(side, side, Gravity.CENTER),
-            )
+            addView(icon, FrameLayout.LayoutParams(side, side, Gravity.CENTER))
         }
 
     // The ring swings out to the margin before it climbs, so it passes beside the words, not over
@@ -180,6 +242,8 @@ class LaunchMark {
         const val LANDS_FROM = 0.75f
         const val LONGEST_WAIT = 600L
         const val LONGEST_HANDOVER = 500L
+        const val SPLASH_CLOSES = 1_700L
+        const val LATEST_HANDOVER = 10_000L
         val TRAVEL = PathInterpolator(0.2f, 0f, 0f, 1f)
     }
 }
