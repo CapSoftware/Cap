@@ -500,11 +500,21 @@ class TimelineTest {
     @Test
     fun hidingSomethingHasItsOwnNamesForUndo() {
         val plain = StudioProject("a", "", 0, StudioRecording(10.0, StudioTrack(100, 200)))
-        val area = HiddenArea("one", 1.0, 5.0, listOf(HideKey(1.0, HideBox(0.1, 0.1, 0.2, 0.1))))
+        val area =
+            HiddenArea("one", 1.0, 5.0, listOf(HideKey(1.0, HideBox(0.1, 0.1, 0.2, 0.1), true)))
         val hidden = plain.hiding(area)
         assertEquals(StudioChange.HIDE, StudioChange.between(plain, hidden))
         val shorter = hidden.trimmingHidden("one", 2.0, 5.0)
-        assertEquals(StudioChange.CHANGE_HIDDEN, StudioChange.between(hidden, shorter))
+        assertEquals(StudioChange.RETIME_HIDDEN, StudioChange.between(hidden, shorter))
+        fun changed(change: (HiddenArea) -> HiddenArea) =
+            StudioChange.between(hidden, hidden.changingHidden("one", change))
+        val lower = HideBox(0.1, 0.3, 0.2, 0.1)
+        assertEquals(StudioChange.MOVE_HIDDEN, changed { it.moving(1.0, lower) })
+        assertEquals(
+            StudioChange.RESIZE_HIDDEN,
+            changed { it.resizing(1.0, HideBox(0.1, 0.1, 0.3, 0.1)) },
+        )
+        assertEquals(StudioChange.RESTYLE_HIDDEN, changed { it.copy(style = HideStyle.SOLID) })
         assertEquals(StudioChange.UNHIDE, StudioChange.between(hidden, plain))
     }
 }

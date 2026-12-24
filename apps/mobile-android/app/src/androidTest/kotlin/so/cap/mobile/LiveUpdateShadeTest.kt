@@ -228,14 +228,18 @@ class LiveUpdateShadeTest {
         )
 
         device.openNotification()
-        val body = "64% uploaded, link copied"
-        assertNotNull(device.wait(Until.findObject(By.text(body)), SHADE_OPENS))
+        // Android unfolds only the first notice, and a phone that has just started has its own
+        // there.
+        val title = By.text("Checkout bug repro")
+        assertNotNull(device.wait(Until.findObject(title), SHADE_OPENS))
         if (device.findObject(By.text("Cancel upload")) == null) {
             device
-                .findObject(By.res(NOTIFICATION_ROW).hasDescendant(By.text(body)))
+                .findObject(By.res(NOTIFICATION_ROW).hasDescendant(title))
                 ?.findObject(By.res(EXPAND_BUTTON))
                 ?.click()
         }
+        val body = "64% uploaded, link copied"
+        assertNotNull(device.wait(Until.findObject(By.text(body)), SHADE_OPENS))
         assertNotNull(device.wait(Until.findObject(By.text("Share")), SHADE_OPENS))
         assertNotNull(device.wait(Until.findObject(By.text("Cancel upload")), SHADE_OPENS))
     }
