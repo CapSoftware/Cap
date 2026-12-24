@@ -873,7 +873,7 @@ export const POST = async (req: Request) => {
 					.update(users)
 					.set({
 						stripeSubscriptionId: session.subscription as string,
-						stripeSubscriptionStatus: subscription.status,
+						stripeSubscriptionStatus: proEntitlementStatus(subscription),
 						stripeCustomerId: customer.id,
 						inviteQuota: inviteQuota,
 						onboarding_completed_at: isOnBoarding ? new Date() : undefined,
