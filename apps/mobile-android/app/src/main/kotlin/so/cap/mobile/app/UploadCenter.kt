@@ -35,6 +35,7 @@ import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.kit.CredentialSnapshot
 import so.cap.kit.PendingUpload
+import so.cap.kit.ScreenshotProject
 import so.cap.kit.UploadPhase as ServerPhase
 import so.cap.kit.UploadRequest
 import so.cap.mobile.R
@@ -285,6 +286,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         folderId: String?,
         copyShareLink: Boolean = false,
         title: String? = null,
+        screenshot: ScreenshotProject? = null,
     ): UploadJob? {
         val session = session ?: return null
         val name =
@@ -316,7 +318,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
             }
         val owner = UploadOwner(session.credentials.userId, session.organizationId)
         val called = title ?: name.takeIf { source == UploadSource.Photos }
-        start(job, owner, uri, called, folderId, kind, copyShareLink)
+        start(job, owner, uri, called, folderId, kind, copyShareLink, screenshot)
         return job
     }
 
@@ -343,6 +345,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         folderId: String?,
         kind: LiveKind,
         copyShareLink: Boolean,
+        screenshot: ScreenshotProject? = null,
     ) {
         queue.launch(job) {
             val notice = notifications.temporaryPreparation(job.fileName, kind)
@@ -350,7 +353,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 show = { notifications.post(job.id, notice) },
                 visible = { notifications.isPosted(job.id) },
             ) {
-                run(job, owner, uri, title, folderId, kind, copyShareLink)
+                run(job, owner, uri, title, folderId, kind, copyShareLink, screenshot)
             }
         }
     }
@@ -363,6 +366,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         folderId: String?,
         kind: LiveKind,
         copyShareLink: Boolean,
+        screenshot: ScreenshotProject?,
     ) {
         var prepared: PreparedUpload? = null
         var handedOff = false
@@ -402,6 +406,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     sourceFile = upload.file.path,
                     temporaryBody = null,
                     linkCopied = copyShareLink,
+                    screenshot = screenshot,
                 )
             services.pendingUploads.add(record)
             withContext(Dispatchers.IO) {
