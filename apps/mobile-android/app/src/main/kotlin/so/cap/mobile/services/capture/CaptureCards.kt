@@ -1,6 +1,7 @@
 package so.cap.mobile.services.capture
 
 import android.animation.ValueAnimator
+import android.app.ActivityOptions
 import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
@@ -374,8 +375,21 @@ class CaptureCards(
 
         /** Starts [intent] while the card is still there, which is what lets Android allow it. */
         fun leaveFor(intent: Intent) {
-            context.startActivity(intent)
+            val cap = intent.component?.packageName == context.packageName
+            context.startActivity(intent, if (cap) growing().toBundle() else null)
             leave()
+        }
+
+        private fun growing(): ActivityOptions {
+            val margin = (CARD_MARGIN.value * density).roundToInt()
+            val root = card.root
+            return ActivityOptions.makeScaleUpAnimation(
+                root,
+                margin,
+                margin,
+                root.width - margin * 2,
+                root.height - margin * 2,
+            )
         }
 
         private fun leave() {
