@@ -150,14 +150,16 @@ internal fun MinuteDial(
     val measurer = rememberTextMeasurer()
     val numbers =
         remember(measurer) {
-            StartDelay.STOPS.filter { it > 0 }
-                .map {
-                    it to
-                        measurer.measure(
-                            it.toString(),
-                            CapType.control.copy(fontFeatureSettings = "tnum"),
-                        )
-                }
+            lazy(LazyThreadSafetyMode.NONE) {
+                StartDelay.STOPS.filter { it > 0 }
+                    .map {
+                        it to
+                            measurer.measure(
+                                it.toString(),
+                                CapType.control.copy(fontFeatureSettings = "tnum"),
+                            )
+                    }
+            }
         }
     val ink =
         DialInk(
@@ -239,7 +241,7 @@ private fun CacheDrawScope.dial(
     state: DialState,
     voice: RecorderVoice?,
     ink: DialInk,
-    numbers: List<Pair<Int, TextLayoutResult>>,
+    numbers: Lazy<List<Pair<Int, TextLayoutResult>>>,
 ): DrawResult {
     val radius = size.minDimension * FACE
     val rim = radius * RIM
@@ -303,7 +305,7 @@ private fun CacheDrawScope.dial(
             )
         }
         if (state.lift > .01f) {
-            for ((seconds, text) in numbers) {
+            for ((seconds, text) in numbers.value) {
                 val at = centre + polar(StartDelay.degrees(seconds.toFloat()), radius * .7f)
                 drawText(
                     text,

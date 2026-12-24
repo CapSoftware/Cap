@@ -15,6 +15,7 @@ import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.SpeechPreferences
 import so.cap.mobile.app.imageDiskCache
+import so.cap.mobile.designsystem.prepareType
 import so.cap.mobile.features.cap.NowPlaying
 import so.cap.mobile.services.QuietRecording
 
@@ -61,6 +62,7 @@ open class CapApplication : Application(), Configuration.Provider {
             quietRecording.follow(CoroutineScope(SupervisorJob() + Dispatchers.Default))
         }
         thread(name = "services") { services.prepare() }
+        thread(name = "type") { prepareType(this) }
     }
 
     val services: AppServices
