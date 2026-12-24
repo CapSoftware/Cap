@@ -1,6 +1,6 @@
 #![cfg(target_os = "windows")]
 
-use scap_targets::{Window, WindowId, platform::WindowListCache};
+use scap_targets::{Window, WindowId, WindowImpl, platform::WindowListCache};
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
@@ -16,7 +16,8 @@ use windows::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, IDI_APPLICATION, IDI_WARNING,
                 LoadIconW, MSG, PM_REMOVE, PeekMessageW, SW_MINIMIZE, SendMessageW, ShowWindow,
                 TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETICON, WS_CHILD,
-                WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+                WS_VISIBLE,
             },
         },
     },
@@ -224,4 +225,64 @@ fn discovers_foreign_top_level_windows_and_preserves_target_filters() {
         .write_all(b"stop\n")
         .unwrap();
     assert!(fixture.0.wait().unwrap().success());
+}
+
+#[test]
+fn picker_fixture_process() {
+    if std::env::var_os("CAP_PICKER_FIXTURE").is_none() {
+        return;
+    }
+
+    let window = TestWindow(
+        unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("Cap window picker regression"),
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                8,
+                8,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("create native test window"),
+    );
+    println!("PICKER_FIXTURE {}", window.id());
+    std::io::stdout().flush().unwrap();
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+
+#[test]
+fn the_picker_finds_an_app_with_cap_in_its_file_name() {
+    let folder = std::env::temp_dir().join(format!("cap-window-picker-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let app = folder.join("inkscape.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &app).unwrap();
+    let mut fixture = FixtureProcess(
+        Command::new(&app)
+            .args(["--exact", "picker_fixture_process", "--nocapture"])
+            .env("CAP_PICKER_FIXTURE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start native picker fixture"),
+    );
+    let id = BufReader::new(fixture.0.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| {
+            line.split_once("PICKER_FIXTURE ")
+                .map(|(_, id)| id.to_owned())
+        })
+        .expect("native picker fixture must become ready");
+
+    let picked = WindowImpl::topmost_at(4, 4).map(|window| (window.inner().0 as u64).to_string());
+    drop(fixture);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(picked, Some(id));
 }

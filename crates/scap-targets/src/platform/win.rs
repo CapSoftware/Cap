@@ -523,10 +523,11 @@ impl WindowImpl {
 
     pub fn get_topmost_at_cursor() -> Option<Self> {
         let cursor = get_cursor_position()?;
-        let point = POINT {
-            x: cursor.x() as i32,
-            y: cursor.y() as i32,
-        };
+        Self::topmost_at(cursor.x() as i32, cursor.y() as i32)
+    }
+
+    pub fn topmost_at(x: i32, y: i32) -> Option<Self> {
+        let point = POINT { x, y };
 
         unsafe {
             // Use WindowFromPoint first as a quick check
@@ -1376,15 +1377,9 @@ fn is_window_valid_for_topmost_selection(
         }
 
         if let Ok(exe_path) = pid_to_exe_path(process_id)
-            && let Some(exe_name) = exe_path.file_name().and_then(|n| n.to_str())
+            && is_ignored_executable(&exe_path)
         {
-            let exe_name_lower = exe_name.to_lowercase();
-            if exe_name_lower.contains("webview2")
-                || exe_name_lower.contains("msedgewebview2")
-                || exe_name_lower.contains("cap")
-            {
-                return false;
-            }
+            return false;
         }
 
         // Check if point is actually in this window
