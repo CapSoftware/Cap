@@ -28,6 +28,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
@@ -173,11 +174,7 @@ fun LibraryDisplay(
             },
         )
     CompositionLocalProvider(LocalCapSelection provides selection) {
-        BoxWithConstraints(
-            modifier
-                .background(MaterialTheme.colorScheme.background)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
-        ) {
+        BoxWithConstraints(modifier.background(MaterialTheme.colorScheme.background)) {
             val sides = WindowInsets.safeDrawing
             val whole = maxWidth
             val sidebar = (whole * SIDEBAR_FRACTION).coerceIn(300.dp, 412.dp)
@@ -188,6 +185,7 @@ fun LibraryDisplay(
                     else
                         Modifier.width(sidebar)
                             .fillMaxHeight()
+                            .clipToBounds()
                             .consumeWindowInsets(sides.only(WindowInsetsSides.End)),
                 entryDecorators = entryDecorators,
                 onBack = { backStack.removeAt(path.library.lastIndex) },
@@ -202,7 +200,12 @@ fun LibraryDisplay(
                     Modifier.align(Alignment.CenterEnd)
                         .width(whole - sidebar)
                         .fillMaxHeight()
-                        .graphicsLayer { translationX = size.width * away.value }
+                        .graphicsLayer {
+                            translationX = size.width * away.value
+                            // Its shade falls on the library only while it moves.
+                            clip = away.value == 0f
+                        }
+                        .windowInsetsPadding(sides.only(WindowInsetsSides.Vertical))
                 ) {
                     VerticalDivider(color = CapTheme.colors.hairline)
                     NavDisplay(

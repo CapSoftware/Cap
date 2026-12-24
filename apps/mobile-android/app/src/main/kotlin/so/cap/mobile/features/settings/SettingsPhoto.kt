@@ -46,6 +46,7 @@ internal fun SettingsPhoto(
     round: Boolean,
     local: ImageBitmap?,
     working: Boolean,
+    enabled: Boolean,
     toasts: ToastCenter,
     onUse: (CroppedPhoto) -> Unit,
     onRemove: () -> Unit,
@@ -68,7 +69,7 @@ internal fun SettingsPhoto(
         Box {
             Column(
                 Modifier.clip(RoundedCornerShape(24.dp))
-                    .clickable(enabled = !working, role = Role.Button) {
+                    .clickable(enabled = enabled && !working, role = Role.Button) {
                         if (hasPhoto) choosing = true else choose()
                     }
                     .padding(horizontal = 20.dp, vertical = 8.dp),
@@ -86,7 +87,12 @@ internal fun SettingsPhoto(
                         )
                     }
                 }
-                Text(label, color = CapTheme.colors.link, style = CapType.control)
+                Text(
+                    label,
+                    color =
+                        if (enabled) CapTheme.colors.link else CapTheme.colors.onCanvasSecondary,
+                    style = CapType.control,
+                )
             }
             CapMenu(choosing, { choosing = false }) {
                 CapMenuItem(

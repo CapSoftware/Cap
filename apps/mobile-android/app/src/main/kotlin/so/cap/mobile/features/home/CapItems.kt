@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -34,7 +35,6 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapSummary
@@ -56,6 +56,7 @@ internal data class CapItemState(
     val isOpen: Boolean = false,
     val isLifted: Boolean = false,
     val opensFromHere: Boolean = true,
+    val isUploading: Boolean = false,
     val ownFrame: ImageBitmap? = null,
     val status: String? = null,
 )
@@ -82,17 +83,24 @@ internal fun CapTile(
     val cap = entry.cap
     Column(modifier.fillMaxWidth().capClick(cap, state, actions)) {
         PictureFrame(entry, state, pixels, morph, Modifier.fillMaxWidth(), pictureKey)
-        Row(Modifier.padding(top = 8.dp).fadesWith(morph)) {
+        Box(Modifier.padding(top = 8.dp).fillMaxWidth().fadesWith(morph)) {
             CapCaption(
                 cap = cap,
                 stamp = entry.stamp,
                 owned = state.owned,
                 titleLines = 2,
-                modifier = Modifier.weight(1f).padding(end = 4.dp),
                 titleStyle = if (entry.isWide) CapType.rowTitle else CapType.control,
                 status = state.status,
+                place = entry.place,
+                // The line below the title runs on under the link.
+                besideTitle = 38.dp,
             )
-            CopyLink(cap, state, actions, Modifier.offset(x = 14.dp, y = (-10).dp))
+            CopyLink(
+                cap,
+                state,
+                actions,
+                Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-10).dp),
+            )
         }
     }
 }
@@ -140,12 +148,15 @@ internal fun CapListItem(
                         .then(if (morph == null) Modifier else Modifier.fadesWith(morph)),
                 marks = marks,
                 status = state.status,
+                place = entry.place,
             )
             CopyLink(
                 cap,
                 state,
                 actions,
-                Modifier.offset(x = 14.dp)
+                // As wide as its mark, so the words get the room; the target reaches further.
+                Modifier.width(20.dp)
+                    .wrapContentWidth(unbounded = true)
                     .then(if (morph == null) Modifier else Modifier.fadesWith(morph)),
             )
         }
@@ -203,7 +214,10 @@ private fun PictureFrame(
                         else Modifier.capShared("cap-thumb-${entry.cap.id}")
                     ),
             progress = state.progress,
-            labels = if (morph == null) Modifier else Modifier.fadesWith(morph),
+            labels =
+                (if (morph == null) Modifier else Modifier.fadesWith(morph)).then(
+                    if (pictureKey == null) Modifier else Modifier.showsOnceLanded()
+                ),
         )
         if (state.isChosen || state.isOpen) {
             Box(Modifier.matchParentSize().border(3.dp, focus, PictureShape))
@@ -246,9 +260,8 @@ private fun Modifier.capClick(
     state: CapItemState,
     actions: CapItemActions,
 ): Modifier {
-    val available = CapAction.available(cap, state.owned)
+    val available = CapAction.available(cap, state.owned, state.isUploading)
     val labels = available.map { stringResource(it.label) }
-    val visibility = stringResource(CapAccess.of(cap).label)
     val hold = stringResource(R.string.cap_actions_action)
     val label =
         stringResource(
@@ -257,7 +270,6 @@ private fun Modifier.capClick(
     return (if (state.isChoosing) this else preloadsCap(cap.id))
         .clickable(onClickLabel = label, role = Role.Button) { actions.open(cap) }
         .semantics {
-            stateDescription = visibility
             if (state.isChoosing) selected = state.isChosen else if (state.isOpen) selected = true
             if (!state.isChoosing) {
                 onLongClick(hold) {

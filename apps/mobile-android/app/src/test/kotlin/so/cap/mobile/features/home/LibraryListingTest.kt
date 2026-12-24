@@ -77,6 +77,25 @@ class LibraryListingTest {
     }
 
     @Test
+    fun anEntrySaysItsPlaceApartFromItsDay() {
+        val entries =
+            libraryGroups(
+                    caps,
+                    timeline,
+                    byTime = false,
+                    pairs = false,
+                    finished = true,
+                    place = { cap -> "Onboarding".takeIf { cap.id == "c" } },
+                )
+                .single()
+                .entries
+
+        assertEquals("Onboarding", entries[2].place)
+        assertEquals("Yesterday", entries[2].stamp)
+        assertNull(entries.first().place)
+    }
+
+    @Test
     fun anEmptyLibraryHasNoGroups() {
         assertEquals(0, libraryGroups(emptyList(), timeline, true, true, true).size)
     }
