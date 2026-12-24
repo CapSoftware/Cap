@@ -59,6 +59,7 @@ import so.cap.mobile.designsystem.CapSwitchRow
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.LocalImageLoader
 import so.cap.mobile.designsystem.capIconSize
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
@@ -78,7 +79,13 @@ internal fun ShareSheet(
     val cap = detail.cap
     val management = model.management
     val videos = remember(context) { DeviceVideos(context.applicationContext) }
-    LaunchedEffect(management) { if (model.isOwner) management.loadSharingAudience() }
+    val images = LocalImageLoader.current
+    val pictures =
+        remember(context, images) {
+            images?.let { DevicePictures(context.applicationContext, it) }
+        }
+    val manages = model.isOwner && model.detail != null
+    LaunchedEffect(management) { if (manages) management.loadSharingAudience() }
     CapSheet(
         onDismiss = onDismiss,
         title = stringResource(R.string.cap_action_share),
@@ -86,7 +93,7 @@ internal fun ShareSheet(
     ) {
         val link = SafeUrl.web(cap.shareUrl)
         if (link != null) LinkBlock(model, player, detail, link, toasts)
-        if (model.isOwner) {
+        if (manages) {
             CapListGroup(
                 Modifier.padding(top = 24.dp),
                 title = stringResource(R.string.cap_share_who_can_open),
@@ -108,10 +115,11 @@ internal fun ShareSheet(
                 }
             }
         }
-        if (detail.viewer.canDownload && !detail.viewer.isScreenshot) {
+        if (detail.viewer.canDownload) {
             CapListGroup(Modifier.padding(top = 12.dp)) {
                 DownloadRow(management, enabled = !cap.isProcessing) {
-                    management.saveToDevice(videos)
+                    if (!detail.viewer.isScreenshot) management.saveToDevice(videos)
+                    else pictures?.let(management::saveToDevice)
                 }
             }
         }

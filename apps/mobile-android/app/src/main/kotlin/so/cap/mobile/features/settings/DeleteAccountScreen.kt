@@ -76,7 +76,7 @@ fun DeleteAccountScreen(
             use?.let { phoneOnly(it) }
                 ?.let {
                     SettingsRow(
-                        stringResource(R.string.delete_account_phone),
+                        stringResource(R.string.settings_group_phone),
                         detail = stringResource(R.string.delete_account_phone_detail, it),
                     )
                 }

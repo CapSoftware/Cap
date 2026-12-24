@@ -13,8 +13,11 @@
     <string name="words_show_cost_offline">Needs a connection once, for %1$s. Then it works offline.</string>
     <string name="words_getting_ready">Getting ready, %1$d%%</string>
     <string name="words_waiting_wifi">Waiting for Wi-Fi</string>
+    <string name="words_waiting_connection">Waiting for a connection</string>
+    <string name="words_waiting_start">The download starts soon</string>
     <string name="words_use_mobile_data">Use mobile data</string>
     <string name="words_download_failed">The download stopped.</string>
+    <string name="words_download_not_kept">Couldn’t save it. Check your storage.</string>
     <string name="words_try_again">Try again</string>
     <string name="words_listening">Listening</string>
     <string name="words_reading">Reading</string>
@@ -55,19 +58,19 @@
         <item quantity="other">%d long pauses</item>
     </plurals>
     <plurals name="words_remove_fillers">
-        <item quantity="one">Remove %d filler word</item>
-        <item quantity="other">Remove %d filler words</item>
+        <item quantity="one">Remove %d filler</item>
+        <item quantity="other">Remove %d fillers</item>
     </plurals>
     <plurals name="words_shorten_pauses">
-        <item quantity="one">Shorten %d long pause</item>
-        <item quantity="other">Shorten %d long pauses</item>
+        <item quantity="one">Shorten %d pause</item>
+        <item quantity="other">Shorten %d pauses</item>
     </plurals>
     <plurals name="words_restore_fillers">
-        <item quantity="one">Restore %d filler word</item>
-        <item quantity="other">Restore %d filler words</item>
+        <item quantity="one">Restore %d filler</item>
+        <item quantity="other">Restore %d fillers</item>
     </plurals>
     <plurals name="words_restore_pauses">
-        <item quantity="one">Restore %d long pause</item>
-        <item quantity="other">Restore %d long pauses</item>
+        <item quantity="one">Restore %d pause</item>
+        <item quantity="other">Restore %d pauses</item>
     </plurals>
 </resources>

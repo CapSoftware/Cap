@@ -68,7 +68,11 @@ class StudioSpeech(
             val info = infos.firstOrNull { !it.state.isFinished } ?: infos.lastOrNull()
             val saved = info?.let {
                 if (it.state.isFinished) it.id
-                else it.progress.getDouble(TranscriptionWorker.HEARD, 0.0).takeIf { it > 0 }
+                else
+                    it.progress
+                        .getInt(TranscriptionWorker.SAVED, 0)
+                        .takeIf { it > 0 }
+                        ?.let { saves -> info.id to saves }
             }
             if (saved != null && loaded != saved) {
                 loaded = saved

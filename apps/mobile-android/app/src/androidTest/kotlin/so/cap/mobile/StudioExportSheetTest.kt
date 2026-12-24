@@ -30,6 +30,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.ExportSize
 import so.cap.kit.SocialAspect
 import so.cap.mobile.app.UploadJob
 import so.cap.mobile.app.UploadPhase
@@ -51,7 +52,15 @@ class StudioExportSheetTest {
     @get:Rule val compose = createEmptyComposeRule()
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
     private val editor = StudioEditorModel(sampleStudioProject(), MainScope()) {}
-    private val exports = StudioExportModel(editor, 21_000_000) { true }
+    private val exports =
+        StudioExportModel(
+            editor,
+            sizeOf = { aspect, quality ->
+                ExportSize(quality.shortEdge * 20_000L, exact = aspect == null)
+            },
+        ) {
+            true
+        }
 
     private val asked = mutableListOf<ExportDestination>()
     private var links = 0
@@ -112,18 +121,19 @@ class StudioExportSheetTest {
     fun theSizeIsShownForEachQualityAndFollowsTheShape() {
         exports.open()
         showing {
-            val size =
-                Formatter.formatShortFileSize(app, checkNotNull(exports.size(exports.quality)))
-            compose.onNodeWithText("1080p, about $size").assertIsSelected()
-            compose.onNodeWithText("720p, about", substring = true).performClick()
+            compose.onNodeWithText("1080p, ${size(21_600_000)}").assertIsSelected()
+            compose.onNodeWithText("720p, ${size(14_400_000)}").performClick()
             compose.runOnIdle { assertEquals(ExportQuality.HD, exports.quality) }
             compose.onNodeWithTag("export-shape-square").performScrollTo().performClick()
             compose.runOnIdle {
                 assertEquals(ExportFormat.SQUARE, exports.format)
                 assertEquals(SocialAspect.SQUARE, editor.reframe)
             }
+            compose.onNodeWithText("720p, about ${size(14_400_000)}").assertIsSelected()
         }
     }
+
+    private fun size(bytes: Long) = Formatter.formatShortFileSize(app, bytes)
 
     @Test
     fun everyShapeKeepsItsNameOnASmallScreen() {
@@ -210,7 +220,7 @@ class StudioExportSheetTest {
                 job.shareUrl = "https://cap.so/s/one"
                 job.phase = UploadPhase.Uploading(0.42)
             }
-            compose.onNodeWithText("Link copied").assertIsDisplayed()
+            compose.onNodeWithText("Your link is ready").assertIsDisplayed()
             compose.onNodeWithTag("export-copy").assertIsEnabled().performClick()
             compose.runOnIdle { assertEquals(1, copies) }
         }

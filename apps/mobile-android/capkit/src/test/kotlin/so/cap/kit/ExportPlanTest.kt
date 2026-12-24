@@ -148,31 +148,77 @@ class ExportPlanTest {
         assertEquals(60, frames.first().screen)
     }
 
+    private fun ExportPart.samples(): List<Int> =
+        when (this) {
+            is DrawnPictures -> frames.map { it.screen }
+            is CopiedSamples -> (first until end).toList()
+        }
+
+    private fun List<ExportPart>.copied() =
+        filterIsInstance<CopiedSamples>().flatMap { it.samples() }
+
     @Test
     fun trimsDrawOnlyUpToTheNextGroup() {
-        val copies = plan(steady(10.0), EditRange(0.0, 3.0), EditRange(5.0, 10.0)).copies()
-        assertEquals(emptyList<ExportFrame>(), copies[0].drawn)
-        assertEquals(0 to 90, copies[0].copied!!.let { it.first to it.end })
-        assertEquals((150 until 180).toList(), copies[1].drawn.map { it.screen })
-        val copied = copies[1].copied!!
-        assertEquals(180 to 300, copied.first to copied.end)
-        assertEquals(4_000_000L, copied.outputUs(6_000_000L))
-        assertEquals(3_000_000L, copies[1].drawn.first().outputUs)
+        val (whole, opening, rest) =
+            plan(steady(10.0), EditRange(0.0, 3.0), EditRange(5.0, 10.0)).parts()
+        assertEquals((0 until 90).toList(), (whole as CopiedSamples).samples())
+        assertEquals((150 until 180).toList(), (opening as DrawnPictures).samples())
+        assertEquals(3_000_000L, opening.frames.first().outputUs)
+        assertEquals((180 until 300).toList(), (rest as CopiedSamples).samples())
+        assertEquals(4_000_000L, rest.outputUs(6_000_000L))
     }
 
     @Test
     fun aGroupAlreadyOnScreenIsCopiedFromTheStartOfTheClip() {
-        val copy = plan(samples(listOf(0.0, 4.0), group = 1), EditRange(1.0, 6.0)).copies().single()
-        assertEquals(emptyList<ExportFrame>(), copy.drawn)
-        assertEquals(0L, copy.copied?.outputUs(0L))
-        assertEquals(3_000_000L, copy.copied?.outputUs(4_000_000L))
+        val part = plan(samples(listOf(0.0, 4.0), group = 1), EditRange(1.0, 6.0)).parts().single()
+        assertEquals(0L, (part as CopiedSamples).outputUs(0L))
+        assertEquals(3_000_000L, part.outputUs(4_000_000L))
     }
 
     @Test
-    fun aClipWithoutAGroupIsDrawn() {
-        val copy = plan(steady(10.0), EditRange(2.5, 3.5)).copies().single()
-        assertNull(copy.copied)
-        assertEquals(30, copy.drawn.size)
+    fun clipsWithoutAGroupAreDrawnInOneGo() {
+        val parts = plan(steady(10.0), EditRange(2.5, 3.5), EditRange(6.5, 7.0)).parts()
+        assertEquals((75 until 105).toList() + (195 until 210), parts.single().samples())
+        assertTrue(parts.single() is DrawnPictures)
+    }
+
+    @Test
+    fun aZoomIsDrawnFromItsFirstPictureToTheNextGroupAfterIt() {
+        val zoom = ZoomSegment(3.0, 5.0)
+        val zooms = listOf(zoom)
+        val parts =
+            plan(steady(10.0), EditRange(0.0, 10.0)).parts(zooms) {
+                StudioLayout.zoom(zooms, it.outputUs / 1e6).scale > 1
+            }
+        assertEquals(3, parts.size)
+        assertEquals((0..90).toList(), parts[0].samples())
+        assertEquals((91 until 180).toList(), parts[1].samples())
+        assertEquals((180 until 300).toList(), parts[2].samples())
+    }
+
+    @Test
+    fun aZoomInsideAStillScreenTakesTheWholeStillWithIt() {
+        val zooms = listOf(ZoomSegment(3.0, 5.0))
+        val screen = samples(listOf(0.0, 1.0, 7.0), group = 1)
+        val parts =
+            plan(screen, EditRange(0.0, 10.0)).parts(zooms) {
+                StudioLayout.zoom(zooms, it.outputUs / 1e6).scale > 1
+            }
+        assertEquals(listOf(0, 2), parts.copied())
+        val drawn = parts[1] as DrawnPictures
+        assertEquals(1_000_000L, drawn.frames.first().outputUs)
+        assertTrue(drawn.frames.all { it.screen == 1 })
+        assertTrue("${drawn.frames.size}", drawn.frames.size > 30)
+    }
+
+    @Test
+    fun aPictureThatChangesIsNeverCopiedEvenWhenTheClipIsTooFastToDrawIt() {
+        val screen = steady(10.0, rate = 60, group = 30)
+        for (speed in listOf(1.0, 1.7, 4.0)) for (changing in 0 until 120) {
+            val parts = plan(screen, EditRange(0.0, 10.0, speed)).parts { it.screen == changing }
+            assertFalse("$speed: $changing", changing in parts.copied())
+            assertTrue("$speed: $changing", parts.copied().size >= 600 - 60)
+        }
     }
 
     @Test
