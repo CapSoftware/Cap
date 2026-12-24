@@ -83,12 +83,14 @@ object RecordingCopy {
         studio: Boolean = false,
         paused: Boolean = false,
         clock: String? = null,
+        refused: Boolean = false,
     ): String? =
         when {
             stopping -> null
             paused && clock != null -> "Paused at $clock. Nothing is being recorded."
             paused -> "Paused. Nothing is being recorded."
             studio -> "Ready to edit when you stop"
+            refused -> "Cap couldn't take the upload. It's kept on this phone."
             else -> "Your link is ready when you stop"
         }
 }

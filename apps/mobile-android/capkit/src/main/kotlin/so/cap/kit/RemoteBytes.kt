@@ -25,7 +25,17 @@ class RemoteBytes(
     private val url: String,
     directory: File,
     private val executor: Executor,
+    findKept: () -> Kept? = { null },
 ) : Closeable {
+    /** What somebody else already downloaded of this file, which is [length] bytes long. */
+    class Kept(val length: Long, val pieces: List<Piece>)
+
+    /** The bytes from [position] on are in [file]. */
+    class Piece(val position: Long, val length: Long, val file: File) {
+        val end: Long
+            get() = position + length
+    }
+
     private class Run(val first: Int, val end: Int) {
         var next = first
         var call: Call? = null
@@ -42,6 +52,7 @@ class RemoteBytes(
     private var downloaded = 0L
     private var filling = false
     private var closed = false
+    private val kept by lazy(findKept)
 
     init {
         directory.mkdirs()
@@ -62,6 +73,7 @@ class RemoteBytes(
 
     @Throws(IOException::class)
     fun size(): Long = lock.withLock {
+        if (length < 0) kept?.let { length = it.length }
         while (length < 0) await(0, NEARBY)
         length
     }
@@ -75,7 +87,10 @@ class RemoteBytes(
         if (count == 0) return 0
         lock.withLock {
             val block = (position / BLOCK).toInt()
-            while (!(length in 0..position) && !stored[block]) await(block, ahead)
+            if (length < 0) kept?.let { length = it.length }
+            while (!(length in 0..position) && !stored[block]) {
+                if (!copyKept(block)) await(block, ahead)
+            }
             if (length in 0..position) return -1
             if (ahead > NEARBY) extend(block, ahead)
             var end = stored.nextClearBit(block).toLong() * BLOCK
@@ -89,11 +104,41 @@ class RemoteBytes(
 
     /** Fetches the whole file in the background when it is no bigger than [limit]. */
     fun fill(limit: Long) {
+        var block = 0
+        while (lock.withLock { !closed && block < blocks && length >= 0 }) {
+            lock.withLock { if (!closed) copyKept(block++) }
+        }
         lock.withLock {
             if (closed || length !in 0..limit) return
             filling = true
             fillNext()
         }
+    }
+
+    private fun copyKept(block: Int): Boolean {
+        val pieces = kept?.pieces.orEmpty()
+        if (stored[block] || pieces.isEmpty() || length < 0) return stored[block]
+        val start = block.toLong() * BLOCK
+        val end = minOf(start + BLOCK, length)
+        val bytes = ByteArray((end - start).toInt())
+        var at = start
+        try {
+            while (at < end) {
+                val piece = pieces.firstOrNull { at in it.position until it.end } ?: return false
+                val count = (minOf(end, piece.end) - at).toInt()
+                RandomAccessFile(piece.file, "r").use {
+                    it.seek(at - piece.position)
+                    it.readFully(bytes, (at - start).toInt(), count)
+                }
+                at += count
+            }
+        } catch (_: IOException) {
+            return false
+        }
+        file.seek(start)
+        file.write(bytes)
+        stored.set(block)
+        return true
     }
 
     private fun fillNext() {

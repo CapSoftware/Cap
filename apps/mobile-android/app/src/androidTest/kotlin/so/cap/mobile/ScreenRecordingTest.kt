@@ -1,6 +1,8 @@
 package so.cap.mobile
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ContentUris
 import android.content.Intent
 import android.hardware.display.DisplayManager
@@ -654,6 +656,13 @@ class ScreenRecordingTest {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         compose.waitUntil(WAIT_MILLIS) { uploads.jobs.any { it.id !in existing } }
+        val notifications = app.getSystemService(NotificationManager::class.java)
+        compose.waitUntil(WAIT_MILLIS) {
+            notifications.activeNotifications.any {
+                it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ==
+                    KEPT_HERE
+            }
+        }
         stopOnceRefused(uploads.jobs.single { it.id !in existing }.id)
         device.openNotification()
         val failure = device.wait(Until.findObject(By.text(NOT_TAKEN)), WAIT_MILLIS)
@@ -799,6 +808,7 @@ class ScreenRecordingTest {
         const val RECORDING = "Recording your screen"
         const val NOTIFICATION_ROW = "com.android.systemui:id/expandableNotificationRow"
         const val EXPAND_BUTTON = "android:id/expand_button"
+        const val KEPT_HERE = "Cap couldn't take the upload. It's kept on this phone."
         const val NOT_TAKEN = "Cap couldn't take the upload. The recording is still here."
         val STOP: Pattern = Pattern.compile("Stop", Pattern.CASE_INSENSITIVE)
         val SINGLE_APP: Pattern =

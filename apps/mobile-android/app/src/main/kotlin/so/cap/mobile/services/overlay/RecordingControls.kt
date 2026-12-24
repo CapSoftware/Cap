@@ -122,8 +122,11 @@ internal class RecordingControls(
     private val radius = SpringValue(half.toDouble(), SpringSpec.SNAPPY)
     private val thin = SpringValue(0.0, SpringSpec.SNAPPY, FINE)
     private val shown = SpringValue(0.0, SpringSpec.STILL, FINE)
+
+    // Nothing is recorded while it counts down, so the dial has no time to show.
+    private val clock = SpringValue(0.0, SpringSpec.STILL, FINE)
     private val extents = listOf(left, top, right, bottom, radius, thin)
-    private val springs = extents + listOf(centreX, centreY, shown)
+    private val springs = extents + listOf(centreX, centreY, shown, clock)
     private val loop = FrameLoop(::step)
     private val fold = Runnable { foldAway() }
     private val pulse = Runnable { beat() }
@@ -304,6 +307,7 @@ internal class RecordingControls(
         val clearing = CompletableDeferred<Unit>()
         this.clearing = clearing
         counted = true
+        clock.moveTo(1.0)
         if (absent) state = home() else if (state == State.COUNT) go(home())
         if (sheet.root.windowVisibility != View.VISIBLE) cleared()
         clearing.await()
@@ -1056,7 +1060,8 @@ internal class RecordingControls(
             // Winds up to the twelve while it counts down, and runs on from there.
             val hand = if (counting) 60_000 - startsIn % 60_000 else elapsed % 60_000
             val seconds = hand / 1_000f
-            painter.face(canvas, side / 2f, side / 2f, time, seconds, paused, uncovered())
+            val told = if (counting) clock.value.toFloat().coerceIn(0f, 1f) else 1f
+            painter.face(canvas, side / 2f, side / 2f, time, told, seconds, paused, uncovered())
             bar.set(base.shape)
             bar.offset(-translationX, -translationY)
             val slim = this@RecordingControls.style.dp(SLIVER_WIDTH)

@@ -131,6 +131,9 @@ class TabletLibraryTest {
         assertTrue(isBesideACap())
         field.performTextReplacement("Walkthrough")
         compose.onNode(result).assertIsSelected().performTouchInput { longClick() }
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasTestTag("peek-video")).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNode(hasText("Delete")).performClick()
 
         compose.waitUntil(UI_TIMEOUT) { !isBesideACap() }

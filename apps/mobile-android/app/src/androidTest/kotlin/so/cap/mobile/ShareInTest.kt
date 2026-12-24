@@ -45,6 +45,7 @@ class ShareInTest {
     private lateinit var photo: Uri
     private val photos = mutableListOf<Uri>()
     private var sheet: ActivityScenario<ShareInActivity>? = null
+    private var keyboard: KeyboardSettled? = null
 
     @Before
     fun addAPhoto() {
@@ -55,6 +56,7 @@ class ShareInTest {
 
     @After
     fun removeThePhoto() {
+        keyboard?.let(compose::unregisterIdlingResource)
         sheet?.close()
         relay.close()
         for (added in photos) app.contentResolver.delete(added, null, null)
@@ -153,12 +155,16 @@ class ShareInTest {
         return uri
     }
 
-    /** What stands under [title] in the notice of a finished Cap. */
+    /** What the notice of a finished Cap says, on a locked phone too. */
     private fun said(title: String): String? =
         app.getSystemService(NotificationManager::class.java)
             .activeNotifications
-            .map { it.notification.extras }
-            .firstOrNull { it.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title }
+            .map { it.notification }
+            .firstOrNull {
+                it.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title
+            }
+            ?.publicVersion
+            ?.extras
             ?.getCharSequence(Notification.EXTRA_TEXT)
             ?.toString()
 
@@ -172,6 +178,9 @@ class ShareInTest {
                 .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(*uris))
         }
         sheet = ActivityScenario.launch(intent)
+        // The sheet rides up on the keyboard, and a tap on its way there meets another button.
+        sheet?.onActivity { keyboard = KeyboardSettled(it) }
+        keyboard?.let(compose::registerIdlingResource)
         compose.waitUntil(UI_TIMEOUT) {
             compose.onAllNodes(hasText("Upload to Cap")).fetchSemanticsNodes().isNotEmpty()
         }

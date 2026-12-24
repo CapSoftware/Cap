@@ -117,6 +117,7 @@ internal fun RecorderHome(
     pictureAspect: Float? = null,
     info: (@Composable () -> Unit)? = null,
     notice: RecorderNotice? = null,
+    opening: (@Composable (Modifier) -> Unit)? = null,
     dial: DialState = remember { DialState((clock as? DialClock.Resting)?.seconds ?: 0) },
     motion: StageMotion = remember { StageMotion(form) },
 ) {
@@ -197,6 +198,7 @@ internal fun RecorderHome(
                             picture = picture,
                             notice = notice,
                         )
+                        opening?.invoke(Modifier.at { motion.pose()?.frame })
                         CameraBubble(
                             camera.takeIf { form == StageForm.Dial && notice == null },
                             { motion.space?.seat },

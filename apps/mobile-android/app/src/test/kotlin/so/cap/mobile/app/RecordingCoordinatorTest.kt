@@ -641,6 +641,33 @@ class RecordingCoordinatorTest {
     }
 
     @Test
+    fun aFailureRetriedOutsideTheRecorderIsNoLongerAFailure() {
+        val held = HeldReply(json("""{"success":true}"""))
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val coordinator =
+            coordinator(
+                completion = {
+                    if (attempts.getAndIncrement() == 0) json("{}", status = 403) else held.answer()
+                }
+            )
+        val job = job()
+        coordinator.record(job)
+        awaitPhase(coordinator, LivePhase.Failed)
+        coordinator.dismissAfter()
+        assertEquals(job.id, coordinator.failedRecordings.single().jobId)
+
+        assertTrue(coordinator.recordings.retry(job.id))
+        awaitPhase(coordinator, LivePhase.Uploading)
+        assertTrue(coordinator.failedRecordings.isEmpty())
+        assertTrue(coordinator.recent.single().status is RecentStatus.Uploading)
+
+        held.release.complete(Unit)
+        awaitPhase(coordinator, LivePhase.Done)
+        assertTrue(coordinator.failedRecordings.isEmpty())
+        assertEquals(RecentStatus.Ready, coordinator.recent.single().status)
+    }
+
+    @Test
     fun whatIsNotSentYetIsToldNewestFirstAndCanBeOpened() {
         val coordinator = coordinator(running = false)
         val older = job().copy(phase = RecordingJob.Phase.UPLOADING, durationSeconds = 4.0)

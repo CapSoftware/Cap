@@ -102,6 +102,24 @@ class OverlayTest {
     }
 
     @Test
+    fun aDialNobodyMovedLeavesTheCameraItsCornerEitherWayUp() {
+        for (area in
+            listOf(
+                OverlayArea(0, 136, 1080, 2361, 2.625),
+                OverlayArea(136, 74, 2424, 1017, 2.625),
+            )) {
+            val dial = DockLayout.place(DockSpot.DEFAULT, 147, area).bounds
+            val camera = BubbleLayout.place(BubbleSpot.DEFAULT, area)
+            assertEquals(camera, OverlayRoom.giveWay(camera, area, dial))
+        }
+    }
+
+    @Test
+    fun aDialNobodyMovedStandsBelowTheMiddleOfATallScreen() {
+        assertTrue(DockLayout.place(DockSpot.DEFAULT, 112, phone).y > 1_200)
+    }
+
+    @Test
     fun placingAndLandingAgainGivesTheSameDial() {
         val placed = DockLayout.place(DockSpot(OverlaySide.LEFT, 0.4), 112, phone)
         val again = DockLayout.land(placed.x.toDouble(), placed.y.toDouble(), 112, 0.0, 0.0, phone)

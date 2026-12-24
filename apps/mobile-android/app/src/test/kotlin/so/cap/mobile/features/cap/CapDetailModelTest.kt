@@ -5,6 +5,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -264,6 +265,20 @@ class CapDetailModelTest {
     }
 
     @Test
+    fun thePercentageOfAnEditNeverGoesBack() = runBlocking {
+        val upload = AtomicReference<String?>(Samples.processing(86))
+        val model = model { json(detail(Samples.cap("cap_a", upload = upload.get()))) }
+        session.editSaves.accepted(model.id, EditSaves.Request.Restore, before = 60.0)
+        model.load().join()
+        assertEquals(86.0, model.detail?.cap?.upload?.processingProgress)
+
+        upload.set(null)
+        model.refresh().join()
+
+        assertEquals(86.0, model.detail?.cap?.upload?.processingProgress)
+    }
+
+    @Test
     fun aCapThatStaysProcessingIsPolledLessOftenAndThenLeftAlone() = runBlocking {
         val delays = DelayLog(clock)
         val model =
@@ -279,6 +294,34 @@ class CapDetailModelTest {
 
         assertEquals(listOf(6_000L, 12_000L, 24_000L) + List(31) { 30_000L }, waits)
         assertEquals(35, requests("GET", "/api/mobile/caps/cap_a"))
+        assertNull(model.poll)
+    }
+
+    @Test
+    fun aPercentageThatMovesIsAskedForSooner() = runBlocking {
+        val fetches = AtomicInteger()
+        val delays = DelayLog(clock)
+        val model =
+            model(scope = CoroutineScope(delays)) { request ->
+                when {
+                    request.path.endsWith("/playback") -> json("{}", status = 403)
+                    else -> {
+                        val progress = listOf(10, 30, 60, 60).getOrNull(fetches.getAndIncrement())
+                        json(
+                            detail(
+                                Samples.cap("cap_a", upload = progress?.let(Samples::processing))
+                            )
+                        )
+                    }
+                }
+            }
+        model.load().join()
+        val poll = checkNotNull(model.poll)
+
+        val waits = List(4) { delays.next().also { clock.advance(it.milliseconds) } }
+        poll.join()
+
+        assertEquals(listOf(6_000L, 3_000L, 3_000L, 6_000L), waits)
         assertNull(model.poll)
     }
 

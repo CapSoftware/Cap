@@ -56,7 +56,8 @@ sealed interface ShareInStatus {
 
     data object Sending : ShareInStatus
 
-    class Sent(val count: Int) : ShareInStatus
+    /** Without a network it [isWaiting] for one, and there is no link yet. */
+    class Sent(val count: Int, val isWaiting: Boolean) : ShareInStatus
 }
 
 internal fun acceptsShared(scheme: String?, authority: String?, packageName: String): Boolean =
@@ -69,8 +70,7 @@ internal fun acceptsShared(scheme: String?, authority: String?, packageName: Str
 class ShareInModel(application: Application) : AndroidViewModel(application) {
     private val services = (application as CapApplication).services
     private var owner: UploadOwner? = null
-    private val links = linkedMapOf<Uri, String>()
-    private var closed = false
+    private val links = linkedMapOf<Uri, String?>()
 
     val name = TextFieldState()
     var items: List<SharedItem> by mutableStateOf(emptyList())
@@ -140,47 +140,40 @@ class ShareInModel(application: Application) : AndroidViewModel(application) {
                         item.isVideo,
                         owner,
                         folder?.id,
-                    ) {
-                        linked(item.uri, it)
-                    }
+                        copiedTogether = items.size > 1,
+                    )
                 val failure = handedOver(job)
                 if (failure != null) {
                     services.uploadCenter.dismiss(job)
                     error = failure
                     status = ShareInStatus.Ready
-                    if (links.isNotEmpty()) copyLinks()
+                    copyTogether()
                     return@launch
                 }
+                links[item.uri] = job.shareUrl
             }
+            copyTogether()
             folder?.let { rememberShareTarget(getApplication(), it) }
-            status = ShareInStatus.Sent(items.size)
+            status = ShareInStatus.Sent(items.size, isWaiting = links.values.any { it == null })
         }
     }
 
     private suspend fun handedOver(job: UploadJob): String? {
-        val phase = snapshotFlow { job.phase }.first { it != UploadPhase.Preparing }
-        return (phase as? UploadPhase.Failed)?.message
+        snapshotFlow { job.phase != UploadPhase.Preparing || services.uploadCenter.isWaiting(job) }
+            .first { it }
+        return (job.phase as? UploadPhase.Failed)?.message
     }
 
-    private fun linked(uri: Uri, link: String) {
-        links[uri] = link
-        if (closed || links.size == items.size) copyLinks()
-    }
-
-    // A sheet swiped away while it sends has still promised the links of what went.
-    override fun onCleared() {
-        closed = true
-        if (status == ShareInStatus.Sending && links.isNotEmpty()) copyLinks()
-    }
-
-    private fun copyLinks() {
+    private fun copyTogether() {
+        val made = links.values.filterNotNull()
+        if (items.size == 1 || made.isEmpty()) return
         val application = getApplication<Application>()
         application
             .getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(
                 ClipData.newPlainText(
                     application.getString(R.string.cap_link_clip_label),
-                    links.values.joinToString("\n"),
+                    made.joinToString("\n"),
                 )
             )
     }
