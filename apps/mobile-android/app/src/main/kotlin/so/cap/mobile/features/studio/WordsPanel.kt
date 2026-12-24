@@ -9,10 +9,13 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.PluralsRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -183,7 +186,13 @@ internal fun WordsPanel(
     val offered = bar(words, analysis, state, modelStatus)
     BoxWithConstraints(modifier.testTag("studio-words")) {
         Column(Modifier.fillMaxSize()) {
-            if (words.fixing == null)
+            AnimatedVisibility(
+                words.fixing == null,
+                enter =
+                    expandVertically(CapMotion.smooth(IntSize(1, 1))) + fadeIn(CapMotion.fade()),
+                exit =
+                    shrinkVertically(CapMotion.smooth(IntSize(1, 1))) + fadeOut(CapMotion.fade()),
+            ) {
                 WordsHeader(
                     words,
                     status(state, modelStatus),
@@ -191,6 +200,7 @@ internal fun WordsPanel(
                     isNew,
                     onDone,
                 )
+            }
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 val context = LocalContext.current
                 val density = LocalDensity.current
