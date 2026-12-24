@@ -9,11 +9,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -56,6 +61,7 @@ class StudioToolsTest {
                             Box(Modifier.heightIn(max = height.dp)) {
                                 StudioEditorSample(
                                     tool = null,
+                                    captionsTray = { _, room -> Box(room) },
                                     prepare = {
                                         model = it
                                         it.seek(8.0)
@@ -118,6 +124,54 @@ class StudioToolsTest {
         compose.onNodeWithTag("export-link").assertExists()
         compose.waitForIdle()
         assertTrue(bounds("studio-preview").height >= half)
+    }
+
+    @Test
+    fun onATabletThePaneIsNeverLeftEmptyAndTheTimelineRunsUnderIt() =
+        editing(1280, 900) {
+            val timeline = bounds("studio-timeline")
+            assertEquals(bounds("studio-editor").width, timeline.width, 1f)
+            assertEquals(timeline.center.x, bounds("studio-play").center.x, 1f)
+            assertTrue(bounds("studio-tool-row").bottom <= timeline.top)
+
+            compose.runOnIdle {
+                model.addZoom()
+                model.select(TimelineSelection.Nothing)
+            }
+            compose.onNodeWithTag("studio-tool-zoom").performClick()
+            compose.onAllNodesWithTag("studio-zoom-card").onLast().performClick()
+            val last = compose.runOnIdle { model.project.zoomSegments.lastIndex }
+            compose.runOnIdle { assertEquals(last, model.selectedZoom) }
+            compose.onAllNodesWithTag("studio-zoom-card").onLast().assertIsSelected()
+            compose.onNodeWithTag("studio-zoom-amount").assertIsDisplayed()
+
+            compose.runOnIdle { model.select(TimelineSelection.Clip(0)) }
+            compose.onNodeWithTag("studio-split").assertIsDisplayed()
+            compose.onNodeWithTag("studio-look-sky").assertIsDisplayed()
+
+            compose.runOnIdle { model.choose(StudioEditorModel.Tool.CAPTIONS) }
+            compose.waitForIdle()
+            val large = 240f * timeline.width / 1280f
+            assertTrue(bounds("studio-panel").height >= large)
+            compose.runOnIdle { model.closePanel() }
+            compose.onNodeWithTag("studio-tool-shape").assertIsDisplayed()
+        }
+
+    @Test
+    fun aScreenReaderHearsWholeSecondsWhileTheVideoPlays() = editing {
+        compose.runOnIdle { model.seek(8.4) }
+        compose
+            .onNodeWithTag("studio-time")
+            .assertContentDescriptionContains("0:08.40", substring = true)
+        compose.runOnIdle { model.togglePlay() }
+        val spoken =
+            compose
+                .onNodeWithTag("studio-time")
+                .fetchSemanticsNode()
+                .config[SemanticsProperties.ContentDescription]
+                .single()
+        assertTrue(spoken, "0:08" in spoken && "0:08." !in spoken)
+        compose.runOnIdle { model.pause() }
     }
 
     @Test

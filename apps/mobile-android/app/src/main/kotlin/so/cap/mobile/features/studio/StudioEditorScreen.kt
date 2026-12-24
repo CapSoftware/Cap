@@ -3,6 +3,7 @@ package so.cap.mobile.features.studio
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -198,49 +199,54 @@ fun StudioEditorScreen(
                         modifier,
                     )
                 }
-                Row(Modifier.fillMaxSize()) {
-                    Column(Modifier.weight(1f).fillMaxHeight()) {
-                        if (!plan.beside)
-                            Header(model, export, leave, onExport, Modifier.height(header))
-                        Box(Modifier.weight(1f).fillMaxWidth().testTag("studio-preview")) {
-                            Stage(
-                                model,
-                                export,
-                                picture,
-                                slots,
-                                full,
-                                Modifier.fillMaxSize()
-                                    .padding(
-                                        horizontal = if (full) 0.dp else 16.dp,
-                                        vertical = if (full) 0.dp else 4.dp,
-                                    ),
-                            )
-                            Notes(
-                                model,
-                                onRetrySave.takeUnless { export.isOpen },
-                                Modifier.align(Alignment.BottomCenter).padding(12.dp),
-                            )
+                val transport: @Composable () -> Unit = {
+                    StudioTransport(
+                        model,
+                        full,
+                        { full = !full },
+                        Modifier.toastsStandHere().fillMaxWidth().height(plan.transport),
+                        enabled = !exporting,
+                    )
+                }
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        Column(Modifier.weight(1f).fillMaxHeight()) {
+                            if (!plan.beside)
+                                Header(model, export, leave, onExport, Modifier.height(header))
+                            Box(Modifier.weight(1f).fillMaxWidth().testTag("studio-preview")) {
+                                Stage(
+                                    model,
+                                    export,
+                                    picture,
+                                    slots,
+                                    full,
+                                    Modifier.fillMaxSize()
+                                        .padding(
+                                            horizontal = if (full) 0.dp else 16.dp,
+                                            vertical = if (full) 0.dp else 4.dp,
+                                        ),
+                                )
+                                Notes(
+                                    model,
+                                    onRetrySave.takeUnless { export.isOpen },
+                                    Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                                )
+                            }
+                            if (plan.transportUnderPicture) transport()
                         }
-                        StudioTransport(
-                            model,
-                            full,
-                            { full = !full },
-                            Modifier.toastsStandHere().fillMaxWidth().height(plan.transport),
-                            enabled = !exporting,
-                        )
-                        when {
-                            !plan.beside -> bench(Modifier.fillMaxWidth().height(bottom))
-                            !plan.filmBesidePicture ->
-                                slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
+                        if (plan.beside) {
+                            Column(Modifier.width(plan.pane).fillMaxHeight()) {
+                                Header(model, export, leave, onExport, Modifier.height(plan.header))
+                                if (plan.filmBesidePicture) SideFilm(plan.timeline, slots.timeline)
+                                val settled = if (plan.filmBesidePicture) plan.underFilm else 0.dp
+                                bench(Modifier.fillMaxWidth().weight(1f).atLeast(settled))
+                            }
                         }
                     }
-                    if (plan.beside) {
-                        Column(Modifier.width(plan.pane).fillMaxHeight()) {
-                            Header(model, export, leave, onExport, Modifier.height(plan.header))
-                            if (plan.filmBesidePicture) SideFilm(plan.timeline, slots.timeline)
-                            val settled = if (plan.filmBesidePicture) plan.underFilm else 0.dp
-                            bench(Modifier.fillMaxWidth().weight(1f).atLeast(settled))
-                        }
+                    if (!plan.transportUnderPicture) transport()
+                    when {
+                        !plan.beside -> bench(Modifier.fillMaxWidth().height(bottom))
+                        plan.roomy -> slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
                     }
                 }
             }
@@ -485,7 +491,9 @@ private fun Bench(
     modifier: Modifier,
 ) {
     val tool = model.tool
-    val over = tool?.takeIf { it.tray != StudioTraySize.ROW }
+    val over = tool?.takeIf {
+        it.tray != StudioTraySize.ROW || (plan.roomy && it == StudioEditorModel.Tool.CAPTIONS)
+    }
     val covered = export.isOpen || over != null
     // What leaves is gone before the next comes, so the tools are never read through a tray.
     val uncovered =
@@ -497,7 +505,7 @@ private fun Bench(
     val rest =
         when {
             tool == StudioEditorModel.Tool.ZOOM -> BenchRow.Zooms
-            tool == StudioEditorModel.Tool.CAPTIONS -> BenchRow.Captions
+            tool == StudioEditorModel.Tool.CAPTIONS && over == null -> BenchRow.Captions
             tool == StudioEditorModel.Tool.HIDE && slots.hide != null -> BenchRow.Hide
             model.selection != TimelineSelection.Nothing -> BenchRow.Selected(model.selection)
             else -> BenchRow.Tools
@@ -527,14 +535,23 @@ private fun Bench(
                 val fill = Modifier.fillMaxSize()
                 when (shown) {
                     BenchRow.Tools -> StudioToolRow(model, slots.hide != null, fill)
-                    BenchRow.Zooms -> ZoomTray(model, onSuggestZooms, picture.frameAt, fill)
+                    BenchRow.Zooms ->
+                        ZoomTray(model, onSuggestZooms, picture.frameAt, fill, cards = !plan.roomy)
                     BenchRow.Captions -> slots.captions(fill)
                     BenchRow.Hide -> slots.hide?.invoke(fill)
                     is BenchRow.Selected -> StudioSelectionRow(model, shown.selection, fill)
                 }
             }
-            if (plan.beside && !plan.filmBesidePicture && rest == BenchRow.Tools)
-                Looks(model, picture.stills, Modifier.weight(1f))
+            if (plan.roomy)
+                Crossfade(
+                    model.project.zoomSegments.isNotEmpty() &&
+                        (tool == StudioEditorModel.Tool.ZOOM || model.selectedZoom != null),
+                    Modifier.weight(1f).clipToBounds(),
+                    CapMotion.fade(),
+                    label = "studio pane",
+                ) { zooms ->
+                    if (zooms) ZoomGrid(model, picture.frameAt) else Looks(model, picture.stills)
+                }
         }
         AnimatedContent(
             if (export.isOpen) null to true else over to false,
@@ -564,6 +581,7 @@ private fun Bench(
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.WORDS -> slots.words(fill)
+                shown == StudioEditorModel.Tool.CAPTIONS -> slots.captions(fill)
                 // Nothing is as large as a tray, or the one that leaves would drift to the middle.
                 else -> Spacer(Modifier.fillMaxSize())
             }

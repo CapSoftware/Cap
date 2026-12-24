@@ -14,6 +14,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -220,6 +221,73 @@ class ExportEngineTest {
         assertEquals(1.0, seconds(first, "video/"), 0.001)
     }
 
+    @Test
+    fun aTrimSoundsExactlyAsTheRecordingDid() {
+        val out = export(project(listOf(EditRange(1.234, 6.5))), "ends")
+
+        val recorded = samples(recording, "audio/").map { it.second }.toSet()
+        assertTrue(samples(out, "audio/").all { it.second in recorded })
+        val before = heard(recording)
+        val after = heard(out)
+        val start = (1.234 * RATE).roundToInt()
+        for (frame in 0 until (5.266 * RATE).roundToInt()) {
+            assertEquals("$frame", before[start + frame], after[frame])
+        }
+    }
+
+    @Test
+    fun onlyTheSoundAroundACutIsCompressedAgainAndNoCutClicks() {
+        val clips =
+            listOf(
+                EditRange(0.0, 1.301),
+                EditRange(1.602, 2.803),
+                EditRange(3.104, 4.0, 2.0),
+                EditRange(4.305, 5.506),
+                EditRange(6.007, 7.9),
+            )
+        val timeline = project(clips).timeline
+        val out = export(project(clips), "cuts")
+
+        assertEquals(timeline.outputDuration, seconds(out, "audio/"), ENCODER_DELAY)
+        val recorded = samples(recording, "audio/").map { it.second }.toSet()
+        val packets = samples(out, "audio/")
+        assertEquals(
+            packets.indices.toList(),
+            packets.map { ((it.first - packets[0].first) / 21_333.3).roundToInt() },
+        )
+        val made = packets.count { it.second !in recorded }
+        assertTrue("$made of ${packets.size} made", made in 1..40)
+        val sound = heard(out)
+        val steepest = 2 * 8_000 * 2 * Math.PI * 440 / RATE
+        for (cut in timeline.outputStarts.drop(1)) {
+            val at = (cut * RATE).roundToInt()
+            for (frame in at - RATE / 10 until at + RATE / 10) {
+                val step = abs(sound[frame + 1] - sound[frame])
+                assertTrue("$step at $frame, cut at $at", step < steepest)
+            }
+            assertTrue((at - 40..at + 40).maxOf { abs(sound[it].toInt()) } < 3_000)
+            assertEquals(440.0, pitch(sound, cut - 0.2, cut - 0.01), 12.0)
+            assertEquals(440.0, pitch(sound, cut + 0.01, cut + 0.2), 12.0)
+        }
+    }
+
+    @Test
+    fun soundThatStartsBeforeItsVideoIsCopiedFromItsFirstPacket() {
+        val early = export(project(listOf(EditRange(1.234, 7.9))), "early")
+        assertTrue(samples(early, "audio/").first().first < 0)
+
+        val clips = listOf(EditRange(0.0, 2.503), EditRange(3.507, 6.6))
+        val out = export(project(clips, length = 6.666), "early-cut", early)
+
+        val before = heard(early)
+        val after = heard(out)
+        for (frame in 0 until (2.4 * RATE).roundToInt()) {
+            assertEquals("$frame", before[frame], after[frame])
+        }
+        assertEquals(5.596, seconds(out, "audio/"), ENCODER_DELAY)
+        assertEquals(440.0, pitch(after, 3.0, 5.4), 12.0)
+    }
+
     private fun assertMoments(out: File, clips: List<EditRange>) {
         MediaMetadataRetriever().use { reader ->
             reader.setDataSource(out.path)
@@ -284,7 +352,11 @@ class ExportEngineTest {
             background = BackgroundConfiguration(padding = padding, rounding = 0.0),
         )
 
-    private fun export(project: StudioProject, name: String): File {
+    private fun export(
+        project: StudioProject,
+        name: String,
+        recording: File = this.recording,
+    ): File {
         val out = File(app.cacheDir, "$name.mp4")
         val result = CompletableDeferred<StudioExportResult>()
         val scope = MainScope()
@@ -331,7 +403,7 @@ class ExportEngineTest {
         open(file, kind) { extractor, _ ->
             val buffer = ByteBuffer.allocate(1 shl 20)
             generateSequence {
-                if (extractor.sampleTime < 0) null
+                if (extractor.sampleTrackIndex < 0) null
                 else {
                     buffer.clear()
                     buffer.limit(extractor.readSampleData(buffer, 0))
@@ -345,6 +417,17 @@ class ExportEngineTest {
 
     private fun seconds(file: File, kind: String): Double =
         open(file, kind) { _, format -> format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0 }
+
+    /**
+     * What a player lets out, which skips what lies before the start. Most decoders have already
+     * left that out.
+     */
+    private fun heard(file: File): ShortArray {
+        val sound = decode(file)
+        if (sound.size < samples(file, "audio/").size * 1_024) return sound
+        val startUs = open(file, "audio/") { extractor, _ -> extractor.sampleTime }
+        return sound.copyOfRange((-startUs * RATE / 1e6).roundToInt().coerceAtLeast(0), sound.size)
+    }
 
     private fun decode(file: File): ShortArray =
         open(file, "audio/") { extractor, format ->

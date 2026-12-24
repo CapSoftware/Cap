@@ -131,12 +131,13 @@ internal class RecordingControls(
     private val fold = Runnable { foldAway() }
     private val pulse = Runnable { beat() }
 
-    /** Gone while a screen with the same controls is in front. */
+    /** Gone while a screen with the same controls is in front, unless it [takeOver]s from it. */
     var away = false
         set(value) {
-            if (field == value) return
+            val before = absent
             field = value
-            if (value) leave() else come()
+            if (absent == before) return
+            if (absent) leave() else come()
         }
 
     private var state = State.DIAL
@@ -153,6 +154,8 @@ internal class RecordingControls(
     private var unready = false
     private var counted = false
     private var clearing: CompletableDeferred<Unit>? = null
+    private var takesOver = false
+    private var arriving: CompletableDeferred<Unit>? = null
     private var openedAt = 0L
     private var beats = 0
     private var level = 0f
@@ -178,7 +181,7 @@ internal class RecordingControls(
     private var hidden = false
 
     private val absent
-        get() = hidden || away
+        get() = hidden || (away && !(takesOver && counting && !counted))
 
     val held
         get() = face.gesture.dragging
@@ -299,16 +302,41 @@ internal class RecordingControls(
         dialWindow.remove()
         sheetWindow.remove()
         cleared()
+        arrived()
         actions.shown(null, open = false)
+    }
+
+    /**
+     * Counts over the screen that has the same controls too, and returns once the countdown and its
+     * Cancel are on the screen.
+     */
+    suspend fun takeOver() {
+        val arriving = CompletableDeferred<Unit>()
+        this.arriving = arriving
+        val before = absent
+        takesOver = true
+        if (before && !absent) come()
+        loop.start()
+        arriving.await()
+    }
+
+    private fun arrived() {
+        arriving?.complete(Unit)
+        arriving = null
     }
 
     /** Takes the countdown down, and returns once no picture of the screen can still show it. */
     suspend fun clear() {
         val clearing = CompletableDeferred<Unit>()
         this.clearing = clearing
+        val before = absent
         counted = true
         clock.moveTo(1.0)
-        if (absent) state = home() else if (state == State.COUNT) go(home())
+        when {
+            absent && !before -> leave()
+            absent -> state = home()
+            state == State.COUNT -> go(home())
+        }
         if (sheet.root.windowVisibility != View.VISIBLE) cleared()
         clearing.await()
     }
@@ -565,8 +593,17 @@ internal class RecordingControls(
             base.root.visibility = View.GONE
             dropSheet()
         }
+        if (!moving && arriving != null) arrive()
         if (!moving && !face.gesture.dragging) tell(outline { it.value }.takeUnless { absent })
         return moving
+    }
+
+    private fun arrive() {
+        if (state == State.COUNT && sheet.root.windowVisibility == View.VISIBLE) {
+            sheet.onceDrawn(::arrived)
+        } else {
+            arrived()
+        }
     }
 
     private fun tell(controls: OverlayBounds?) = actions.shown(controls, state == State.CARD)
@@ -859,7 +896,10 @@ internal class RecordingControls(
         // pictures of them to wait for.
         override fun onWindowVisibilityChanged(visibility: Int) {
             super.onWindowVisibilityChanged(visibility)
-            if (panel === sheet && visibility != VISIBLE) cleared()
+            if (panel === sheet && visibility != VISIBLE) {
+                cleared()
+                arrived()
+            }
         }
 
         @SuppressLint("ClickableViewAccessibility")

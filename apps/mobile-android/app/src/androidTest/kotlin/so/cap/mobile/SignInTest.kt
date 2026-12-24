@@ -323,10 +323,11 @@ class SignInTest {
     }
 
     @Test
-    fun theDigitsStayWholeInTheRoomAKeypadLeavesAtTwiceTheTextSize() {
+    fun theDigitsAndBothActionsStayWholeInTheRoomAKeypadLeavesAtTwiceTheTextSize() {
         inTheRoomAKeypadLeavesAtTwiceTheTextSize {
             assertWhole(compose.onNode(code))
-            assertWhole(compose.onNode(hasText("Change")))
+            assertWhole(compose.onNode(hasText("Open email app")))
+            assertWhole(compose.onNode(hasText("Send a new code in", substring = true)))
             assertTrue(compose.onNode(code).getBoundsInRoot().height >= 56.dp)
         }
     }
