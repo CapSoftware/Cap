@@ -88,6 +88,7 @@ object CapIcons {
     @DrawableRes val More: Int = R.drawable.ic_more
     @DrawableRes val Mute: Int = R.drawable.ic_mute
     @DrawableRes val Offline: Int = R.drawable.ic_offline
+    @DrawableRes val OneApp: Int = R.drawable.ic_one_app
     @DrawableRes val Organization: Int = R.drawable.ic_organization
     @DrawableRes val Overlay: Int = R.drawable.ic_overlay
     @DrawableRes val Paste: Int = R.drawable.ic_paste

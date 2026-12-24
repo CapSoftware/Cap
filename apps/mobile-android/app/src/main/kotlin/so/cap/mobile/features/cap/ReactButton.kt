@@ -1,7 +1,9 @@
 package so.cap.mobile.features.cap
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -94,6 +96,7 @@ internal fun ReactButton(
     val scope = rememberCoroutineScope()
     val fan = remember { FanState() }
     val press = remember { Animatable(1f) }
+    val regrow = remember { Animatable(1f) }
     val favourite = model.favouriteReaction
     val label = stringResource(R.string.reaction_label, favourite)
     val hint = stringResource(R.string.reaction_hint)
@@ -106,6 +109,10 @@ internal fun ReactButton(
             fan.hovered = -1
             haptics.confirm()
             model.react(emoji, player?.currentTime ?: 0.0)
+            scope.launch {
+                regrow.snapTo(0f)
+                regrow.animateTo(1f, tween(REGROW_MILLIS, REGROW_AFTER, FastOutSlowInEasing))
+            }
         }
     var onScreen by remember { mutableStateOf(Offset.Zero) }
     Box(
@@ -179,7 +186,15 @@ internal fun ReactButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(favourite, fontSize = with(LocalDensity.current) { 22.dp.toSp() })
+        Text(
+            favourite,
+            modifier =
+                Modifier.graphicsLayer {
+                    scaleX = regrow.value
+                    scaleY = regrow.value
+                },
+            fontSize = with(LocalDensity.current) { 22.dp.toSp() },
+        )
         if (fan.open) ReactionFan(fan) { react(it) }
     }
 }
@@ -281,3 +296,5 @@ private fun ReactionFan(fan: FanState, onChoose: (String) -> Unit) {
 
 private val FAN_PADDING = 6.dp
 private val REACH = 72.dp
+private const val REGROW_MILLIS = 220
+private const val REGROW_AFTER = 120

@@ -153,6 +153,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             return failure(record, error.error.description)
         }
         services.pendingUploads.markUploaded(record.capId)
+        record.screenshot?.let(services.screenshotProjects::markUploaded)
         return null
     }
 

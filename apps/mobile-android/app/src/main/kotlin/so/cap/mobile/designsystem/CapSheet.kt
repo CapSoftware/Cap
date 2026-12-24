@@ -8,11 +8,16 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +31,8 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -77,6 +84,8 @@ fun CapSheet(
     detents: CapSheetDetents = CapSheetDetents.Fit,
     dismissible: Boolean = true,
     scrollable: Boolean = true,
+    // Off for a sheet with nothing to type in, so a keyboard opened over it leaves it in place.
+    typing: Boolean = true,
     closeLabel: String? = stringResource(R.string.action_done),
     contentPadding: PaddingValues = PaddingValues(horizontal = CapTheme.compactMargin),
     action: (@Composable CapSheetScope.() -> Unit)? = null,
@@ -92,7 +101,13 @@ fun CapSheet(
             confirmValueChange = { it != SheetValue.Hidden || canDismiss },
         )
     val scope = rememberCoroutineScope()
-    val lightStatusBar = statusBarBehindIsLight()
+    val ground = LocalStatusBarGround.current
+    val place = remember { StatusBarGround.Sheet() }
+    DisposableEffect(ground, place) {
+        ground?.open(place)
+        onDispose { ground?.close(place) }
+    }
+    val lightBehind = ground?.isLightUnder(place) ?: windowSetsLightStatusBar()
     val statusBar = WindowInsets.statusBars.getTop(LocalDensity.current)
     val underStatusBar by
         remember(state, statusBar) {
@@ -100,6 +115,8 @@ fun CapSheet(
         }
     CapRaisedTheme {
         val colors = CapTheme.colors
+        val lightAtTop = if (underStatusBar) !colors.isDark else null
+        SideEffect { place.isLight = lightAtTop }
         ModalBottomSheet(
             onDismissRequest = { if (canDismiss) onDismiss() },
             modifier = modifier,
@@ -113,11 +130,16 @@ fun CapSheet(
             contentColor = colors.onCanvas,
             scrimColor = colors.scrim,
             dragHandle = null,
-            contentWindowInsets = { BottomSheetDefaults.modalWindowInsets },
+            contentWindowInsets = {
+                if (typing) BottomSheetDefaults.modalWindowInsets
+                else
+                    WindowInsets.systemBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Vertical)
+            },
             properties =
                 ModalBottomSheetProperties(
-                    isAppearanceLightStatusBars =
-                        if (underStatusBar) !colors.isDark else lightStatusBar,
+                    isAppearanceLightStatusBars = lightAtTop ?: lightBehind,
                     isAppearanceLightNavigationBars = !colors.isDark,
                     shouldDismissOnBackPress = dismissible,
                 ),
@@ -136,7 +158,7 @@ fun CapSheet(
                         text = title.orEmpty(),
                         modifier = Modifier.weight(1f).semantics { heading() },
                         style = CapType.heading,
-                        maxLines = 2,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (action != null) {
@@ -152,12 +174,13 @@ fun CapSheet(
                     }
                 }
             }
+            val scroll = rememberScrollState()
             Column(
                 modifier =
                     Modifier.fillMaxWidth()
                         .weight(1f, fill = false)
                         .then(
-                            if (scrollable) Modifier.verticalScroll(rememberScrollState())
+                            if (scrollable) Modifier.fadingTop(scroll).verticalScroll(scroll)
                             else Modifier
                         )
                         .padding(contentPadding)
@@ -179,10 +202,8 @@ private fun SheetState.top(): Float? =
         null
     }
 
-// A sheet has a window of its own, whose icons replace the page's. The page is still what shows
-// behind the status bar, so its choice stands.
 @Composable
-private fun statusBarBehindIsLight(): Boolean {
+private fun windowSetsLightStatusBar(): Boolean {
     val window = LocalActivity.current?.window ?: return !CapTheme.isDark
     return WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars
 }

@@ -196,6 +196,38 @@ class ScreenshotProjectsTest {
     }
 
     @Test
+    fun copiesThatWereSentGoAfterADayExceptTheNewest() = runTest {
+        val exports = folder.newFolder("exports")
+        val root = folder.newFolder("shots")
+        var now = 1_800_000_000_000
+        val saves = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val projects = ScreenshotProjects(root, exports, saves) { now }
+        val first = projects.create(10, 10) { it.write(0) }
+        val second = projects.create(10, 10) { it.write(0) }
+        fun send(id: String) =
+            projects.export(id).apply {
+                writeText("png")
+                setLastModified(now)
+            }
+        val old = send(first.id)
+        now += HOUR
+        val copied = send(second.id)
+
+        now += 24 * HOUR + 1
+        ScreenshotProjects(root, exports, saves) { now }
+        runCurrent()
+        assertFalse(old.exists())
+        assertEquals(listOf(second.id), exports.list()?.toList())
+        assertEquals("png", copied.readText())
+
+        send(first.id)
+        send(first.id)
+        assertFalse(copied.exists())
+        assertEquals(2, exports.walk().count { it.isFile })
+        assertEquals(setOf(first.id, second.id), projects.all().map { it.id }.toSet())
+    }
+
+    @Test
     fun everyExportIsItsOwnFileSoOneAlreadySharedNeverChanges() {
         val projects = ScreenshotProjects(folder.newFolder("shots"), folder.newFolder("exports"))
         val created = projects.create(10, 10) { it.write(0) }
@@ -208,5 +240,9 @@ class ScreenshotProjectsTest {
         assertEquals("first", shared.readText())
         projects.removeAll()
         assertFalse(shared.exists() || next.exists())
+    }
+
+    private companion object {
+        const val HOUR = 60 * 60 * 1000L
     }
 }
