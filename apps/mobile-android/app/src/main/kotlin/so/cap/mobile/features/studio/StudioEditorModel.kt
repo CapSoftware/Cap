@@ -70,7 +70,7 @@ class StudioEditorModel(
 
     /** Also hides what an area's own thing was before it starts, where [hideHints] found it. */
     fun hideEarlier(id: String) {
-        val found = hideHints.earlier.remove(id) ?: return
+        val found = hideHints.earlier[id] ?: return
         change(project.changingHidden(id) { it.startingEarlier(found) })
     }
 

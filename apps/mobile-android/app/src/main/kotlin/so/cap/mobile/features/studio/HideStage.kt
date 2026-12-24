@@ -407,7 +407,8 @@ private fun HiddenOutline(
             )
         if (handles <= 0f) return@Canvas
         val roomy = ((place.height - THIN.toPx()) / (ROOMY - THIN).toPx()).coerceIn(0f, 1f)
-        val radius = lerp(SMALL_HANDLE.toPx(), HANDLE.toPx(), roomy)
+        val small = (place.height / 5).coerceIn(TINY_HANDLE.toPx(), SMALL_HANDLE.toPx())
+        val radius = lerp(small, HANDLE.toPx(), roomy)
         // Beside a thin box and not above or below it, where the next lines of text are.
         val out = (1 - roomy) * (radius + 2.dp.toPx())
         val inward = (1 - roomy) * min(2.dp.toPx(), place.height / 4)
@@ -584,6 +585,7 @@ private val GRIP = 28.dp
 private val TAP = 10.dp
 private val THIN = 24.dp
 private val ROOMY = 56.dp
+private val TINY_HANDLE = 1.75.dp
 private val SMALL_HANDLE = 3.dp
 private val HANDLE = 5.dp
 private const val NUDGE = 0.02

@@ -545,6 +545,27 @@ internal class TimelinePainter(
         canvas.drawText(lane.name, left, y + smallDrop, small)
     }
 
+    /** The block, faint where work on it is still going on. */
+    private fun drawReady(
+        canvas: Canvas,
+        block: TimelineBlock,
+        top: Float,
+        bottom: Float,
+        radius: Float,
+        strength: Float,
+    ) {
+        val ready = block.ready()
+        fill.alpha = (if (ready == null) strength else strength * WAITING).toInt()
+        canvas.drawRoundRect(to, radius, radius, fill)
+        if (ready == null) return
+        fill.alpha = strength.toInt()
+        for (part in ready) {
+            canvas.withClip(view.position(part.start), top, view.position(part.end), bottom) {
+                canvas.drawRoundRect(to, radius, radius, fill)
+            }
+        }
+    }
+
     private fun drawBlock(
         canvas: Canvas,
         block: TimelineBlock,
@@ -561,9 +582,10 @@ internal class TimelinePainter(
         to.set(left, top, right, bottom)
         if (slim) {
             fill.color = if (held) WHITE else light
-            val strength = if (held || block.look != TimelineBlock.Look.QUIET) 230 else 110
-            fill.alpha = (strength * shown).toInt()
-            canvas.drawRoundRect(to, radius, radius, fill)
+            val strength =
+                if (block.look == TimelineBlock.Look.OUTLINE) 60
+                else if (held || block.look != TimelineBlock.Look.QUIET) 230 else 110
+            drawReady(canvas, block, top, bottom, radius, strength * shown)
             return
         }
         val outlined = block.look == TimelineBlock.Look.OUTLINE && !held
@@ -574,25 +596,9 @@ internal class TimelinePainter(
             to.inset(0.625f * d, 0.625f * d)
             canvas.drawRoundRect(to, radius, radius, line)
         } else {
-            val ready = block.ready()
             fill.color = if (held) blue else quiet
-            val strength =
-                shown * if (held || block.look != TimelineBlock.Look.QUIET) 255 else QUIET
-            fill.alpha = (if (ready == null) strength else strength * WAITING).toInt()
-            canvas.drawRoundRect(to, radius, radius, fill)
-            if (ready != null) {
-                fill.alpha = strength.toInt()
-                for (part in ready) {
-                    canvas.withClip(
-                        view.position(part.start),
-                        top,
-                        view.position(part.end),
-                        bottom,
-                    ) {
-                        canvas.drawRoundRect(to, radius, radius, fill)
-                    }
-                }
-            }
+            val strength = if (held || block.look != TimelineBlock.Look.QUIET) 255 else QUIET
+            drawReady(canvas, block, top, bottom, radius, strength * shown)
         }
         for (doubt in block.doubts) {
             fill.color = ground

@@ -42,6 +42,7 @@ import so.cap.kit.CapFormat
 import so.cap.kit.HiddenArea
 import so.cap.kit.HideStyle
 import so.cap.kit.Rgb
+import so.cap.kit.played
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMenu
@@ -284,6 +285,18 @@ private fun WhenButton(
                 style = CapType.secondary.monospacedDigit(),
                 color = CapTheme.colors.onCanvasSecondary,
             )
+            val before =
+                editor.hideHints.earlier[area.id]
+                    ?.takeIf { it.from < area.start }
+                    ?.let { editor.timeline.played(it.from, area.start).firstOrNull() }
+            if (before != null)
+                CapMenuItem(
+                    stringResource(R.string.hide_earlier, CapFormat.timestamp(before.start)),
+                    {
+                        open = false
+                        editor.hideEarlier(area.id)
+                    },
+                )
             for ((text, act) in
                 listOf(
                     R.string.hide_from_here to hide::startHere,
