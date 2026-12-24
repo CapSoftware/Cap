@@ -33,6 +33,7 @@ import {
 	type EditTranscriptWord,
 	getDeletedTranscriptWordIds,
 	groupEditTranscriptWords,
+	intersectCutRangesWithKeepRanges,
 	isFillerWord,
 	normalizeTranscriptSelection,
 	planFillerCuts,
@@ -47,7 +48,7 @@ type TranscriptSidebarProps = {
 	videoId: Video.VideoId;
 	videoRef: RefObject<HTMLVideoElement | null>;
 	keepRanges: VideoEditRange[];
-	onDeleteRanges: (ranges: VideoEditRange[]) => void;
+	onDeleteRanges: (ranges: VideoEditRange[]) => boolean | void;
 };
 
 const SIDEBAR_CLASS_NAME =
@@ -61,13 +62,6 @@ const SKELETON_LINE_WIDTHS = [
 	["w-full", "w-3/4"],
 	["w-10/12", "w-1/2"],
 ];
-
-function isTimeKept(timeMs: number, keepRanges: readonly VideoEditRange[]) {
-	const timeSeconds = timeMs / 1000;
-	return keepRanges.some(
-		(range) => timeSeconds >= range.start && timeSeconds <= range.end,
-	);
-}
 
 function toVideoRanges(
 	ranges: readonly { startMs: number; endMs: number }[],
@@ -398,7 +392,10 @@ export function TranscriptSidebar({
 			return;
 		}
 
-		onDeleteRanges(toVideoRanges([plan]));
+		if (onDeleteRanges(toVideoRanges([plan])) === false) {
+			toast.error("An edit must keep some playable video.");
+			return;
+		}
 		clearSelection();
 		const nextWord = transcript.words[selection.endIndex + 1];
 		if (nextWord) seekToWord(selection.endIndex + 1);
@@ -407,40 +404,42 @@ export function TranscriptSidebar({
 	const deleteFillers = useCallback(() => {
 		if (!transcript) return;
 		const plan = planFillerCuts(transcript.words, transcript.durationMs);
-		const activeRanges = plan.ranges.filter((range) =>
-			isTimeKept((range.startMs + range.endMs) / 2, keepRanges),
+		const activeRanges = intersectCutRangesWithKeepRanges(
+			plan.ranges,
+			keepRanges,
 		);
 		if (activeRanges.length === 0) {
 			toast.info("No safe filler words remain.");
 			return;
 		}
 
-		onDeleteRanges(toVideoRanges(activeRanges));
-		let activeRangeIndex = 0;
 		let removedCount = 0;
 		for (const word of transcript.words) {
 			if (!isFillerWord(word.text) || deletedWordIds.has(word.id)) continue;
 			const midpointMs = (word.startMs + word.endMs) / 2;
-			while (
-				activeRangeIndex < activeRanges.length &&
-				(activeRanges[activeRangeIndex]?.endMs ?? 0) < midpointMs
-			) {
-				activeRangeIndex++;
-			}
-			const activeRange = activeRanges[activeRangeIndex];
 			if (
-				activeRange &&
-				midpointMs >= activeRange.startMs &&
-				midpointMs <= activeRange.endMs
+				activeRanges.some(
+					(range) => midpointMs >= range.startMs && midpointMs <= range.endMs,
+				)
 			) {
 				removedCount++;
 			}
 		}
+		if (removedCount === 0) {
+			toast.info("No safe filler words remain.");
+			return;
+		}
+
+		if (onDeleteRanges(toVideoRanges(activeRanges)) === false) {
+			toast.info("No filler words were removed.");
+			return;
+		}
+
 		const skippedCount = availableFillerCount - removedCount;
 		clearSelection();
 		if (skippedCount > 0) {
 			toast.info(
-				`Removed ${removedCount} fillers and skipped ${skippedCount} unsafe cuts.`,
+				`Removed ${removedCount} filler${removedCount === 1 ? "" : "s"} and skipped ${skippedCount} unsafe cut${skippedCount === 1 ? "" : "s"}.`,
 			);
 		} else {
 			toast.success(
