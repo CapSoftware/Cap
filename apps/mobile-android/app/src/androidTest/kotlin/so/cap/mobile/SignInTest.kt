@@ -2,8 +2,17 @@ package so.cap.mobile
 
 import android.content.Intent
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key as compositionKey
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.IdlingResource
@@ -12,6 +21,8 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasStateDescription
@@ -22,6 +33,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -305,6 +319,43 @@ class SignInTest {
             compose.onNode(code and hasStateDescription("1 2 3 4 5 6")).assertIsNotEnabled()
             compose.onNode(hasText("Send a new code")).assertIsEnabled()
             compose.runOnIdle { assertEquals(1, attempts) }
+        }
+    }
+
+    @Test
+    fun theDigitsStayWholeInTheRoomAKeypadLeavesAtTwiceTheTextSize() {
+        val environment = checkNotNull(CapEnvironment.parse(fixture, allowInsecureLocalhost = true))
+        ActivityScenario.launch(DesignSystemTestActivity::class.java).use { host ->
+            host.onActivity { activity ->
+                val form =
+                    SignInModel(
+                        api = CapApi(environment, "Cap-Android/test", credentials = { null }),
+                        scope = activity.lifecycleScope,
+                        memory = SignInMemory(File(app.cacheDir, "unused-sign-in.json")),
+                        draft = SignInModel.Draft("richie@cap.so", System.currentTimeMillis()),
+                    ) {}
+                activity.setContent {
+                    val large = Density(LocalDensity.current.density, fontScale = 2f)
+                    CompositionLocalProvider(LocalDensity provides large) {
+                        CapTheme {
+                            Box(
+                                Modifier.size(320.dp, 290.dp)
+                                    .clipToBounds()
+                                    .consumeWindowInsets(WindowInsets.safeDrawing)
+                            ) {
+                                SignInScreen(form, null) {}
+                            }
+                        }
+                    }
+                }
+            }
+            for (part in listOf(compose.onNode(code), compose.onNode(hasText("Change")))) {
+                part.assertIsDisplayed()
+                val shown = part.getBoundsInRoot()
+                val whole = part.getUnclippedBoundsInRoot()
+                assertEquals(whole.height.value, shown.height.value, 0.5f)
+            }
+            assertTrue(compose.onNode(code).getBoundsInRoot().height >= 56.dp)
         }
     }
 
