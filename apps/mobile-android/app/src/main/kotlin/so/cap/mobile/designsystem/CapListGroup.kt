@@ -329,22 +329,37 @@ private fun TitleAndValue(modifier: Modifier, content: @Composable () -> Unit) {
     }
 }
 
-// The arrow fills the middle third of its square, so the square would hold it short of the edge
-// that switches and values reach.
-private fun Modifier.trimmedToInk() = layout { measurable, constraints ->
-    val icon = measurable.measure(constraints)
-    val ink = (icon.width * CHEVRON_INK).roundToInt()
-    layout(ink, icon.height) { icon.place((ink - icon.width) / 2, 0) }
+/**
+ * What a row ends in. Every kind takes the same width and its ink reaches the edge, so the values
+ * beside them share one line whatever the row does.
+ */
+enum class CapRowEnd(
+    @param:DrawableRes internal val icon: Int,
+    internal val square: Dp,
+    internal val inkEnd: Float,
+) {
+    Opens(CapIcons.ChevronRight, 20.dp, 16.625f / 24f),
+    Chooses(CapIcons.ChevronDown, 20.dp, 19.375f / 24f),
+    LeavesCap(CapIcons.External, 18.dp, 20.375f / 24f),
 }
 
-private const val CHEVRON_INK = 9f / 24f
-
 @Composable
-fun CapChevron(modifier: Modifier = Modifier) {
+fun CapRowEnd(kind: CapRowEnd, modifier: Modifier = Modifier) {
     Icon(
-        painterResource(CapIcons.ChevronRight),
+        painterResource(kind.icon),
         contentDescription = null,
-        modifier = modifier.trimmedToInk().size(capIconSize(20.dp)),
+        modifier =
+            modifier.endingAtInk(kind.inkEnd, capIconSize(13.dp)).size(capIconSize(kind.square)),
         tint = CapTheme.colors.mutedControl,
     )
 }
+
+private fun Modifier.endingAtInk(inkEnd: Float, box: Dp) = layout { measurable, _ ->
+    val icon = measurable.measure(Constraints())
+    val width = box.roundToPx()
+    layout(width, icon.height) {
+        icon.placeRelative(width - (icon.width * inkEnd).roundToInt(), 0)
+    }
+}
+
+@Composable fun CapChevron(modifier: Modifier = Modifier) = CapRowEnd(CapRowEnd.Opens, modifier)
