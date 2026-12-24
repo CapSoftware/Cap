@@ -63,6 +63,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var pageSize: Int? = null
 
+    /** Hangs up on every request, as a network that leads nowhere does. */
+    @Volatile var unreachable = false
+
     @Volatile var refusal: Hold? = null
 
     @Volatile var uploadHold: Hold? = null
@@ -116,6 +119,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var storageStatus: Int? = null
 
+    /** Keeps a file on its way to storage. */
+    @Volatile var storageHold: Hold? = null
+
     @Volatile var organizationSettingsBody: String? = null
 
     @Volatile var sharingAudienceBody: String? = null
@@ -124,12 +130,16 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var savesNames = false
 
+    @Volatile var savesOrganizations = false
+
     @Volatile var planBody: String? = null
 
     @Volatile var planStatus: Int? = null
 
     /** Plan reads whose answer is already decided, so changing it reaches only the next one. */
     val planAnswers = AtomicInteger()
+
+    private val uploads = AtomicInteger()
 
     @Volatile
     var capTitles: List<String> = emptyList()
@@ -185,6 +195,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
         if (body.isNotEmpty()) bodies["$method $target"] = String(body)
         requests += "$method $target"
+        if (unreachable) return
         val reply = reply(method, target, headers, body)
         val length = if (reply.length >= 0) "Content-Length: ${reply.length}\r\n" else ""
         val head =
@@ -206,6 +217,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         headers: Map<String, String>,
         body: ByteArray,
     ): Reply {
+        if (method == "PUT" && target.startsWith("/upload/")) storageHold?.await()
         val storage = storageStatus
         if (storage != null && method == "PUT" && target.startsWith("/upload/")) {
             return Reply(storage, "text/plain", ByteArray(0))
@@ -326,6 +338,22 @@ class FixtureRelay(private val fixture: String) : Closeable {
         if (refusesLaterPages && isRootList(method, target) && pageOf(target) > 1) {
             return Reply(500, "application/json", "{}".toByteArray())
         }
+        if (
+            savesOrganizations && method == "PATCH" && target == "/api/mobile/organization/settings"
+        ) {
+            val asked = JSONObject(String(body))
+            val saved =
+                JSONObject()
+                    .put("id", "org_cap")
+                    .put("name", asked.getString("name"))
+                    .put("role", "owner")
+                    .put("canManage", true)
+                    .put("allowedEmailDomain", asked.opt("allowedEmailDomain"))
+                    .put("domainVerified", false)
+                    .toString()
+            organizationSettingsBody = saved
+            return Reply(200, "application/json", saved.toByteArray())
+        }
         organizationSettingsBody?.let { settings ->
             if (method == "GET" && target == "/api/mobile/organization/settings") {
                 return Reply(200, "application/json", settings.toByteArray())
@@ -381,11 +409,18 @@ class FixtureRelay(private val fixture: String) : Closeable {
             val body =
                 when {
                     isRootList(method, target) -> paged(text, target)
+                    method == "POST" && target == "/api/mobile/uploads" -> withOwnId(text)
                     isDetail && extraReplies.isNotEmpty() -> withReplies(text)
                     else -> text
                 }
             Reply(response.code, type, body.toByteArray())
         }
+    }
+
+    // The fixture gives the same id again until the file of the first one has arrived.
+    private fun withOwnId(created: String): String {
+        val number = uploads.incrementAndGet()
+        return created.replace(Regex("cap_up[0-9]+")) { "${it.value}_$number" }
     }
 
     private fun withReplies(detail: String): String {
@@ -457,6 +492,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     override fun close() {
         refusal?.release()
+        storageHold?.release()
         folderHold?.release()
         pieceHold?.release()
         commentHold?.release()

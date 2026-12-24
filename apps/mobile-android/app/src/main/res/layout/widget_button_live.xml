@@ -32,8 +32,11 @@
     <TextView
         android:id="@+id/widget_counting"
         style="@style/Widget.Cap.Label"
+        android:fontFeatureSettings="tnum"
         android:gravity="center"
         android:maxLines="2"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
         android:textColor="@color/widget_action"
         android:visibility="gone" />
 

@@ -1,6 +1,7 @@
 package so.cap.mobile.features.home
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -57,6 +58,11 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
+// In one place, the old words are gone before the new ones come.
+internal fun wordsCome() = fadeIn(tween(140, delayMillis = 60))
+
+internal fun wordsGo() = fadeOut(tween(70))
+
 @Composable
 internal fun LibraryBar(
     title: String,
@@ -90,11 +96,9 @@ internal fun LibraryBar(
             targetState = selection.isActive,
             transitionSpec = {
                 val up = if (targetState) 1 else -1
-                (slideInVertically(CapMotion.snappy()) { it / 3 * up } + fadeIn(CapMotion.fade()))
-                    .togetherWith(
-                        slideOutVertically(CapMotion.snappy()) { -it / 3 * up } +
-                            fadeOut(CapMotion.fade())
-                    )
+                (slideInVertically(CapMotion.snappy()) { it / 3 * up } + wordsCome()).togetherWith(
+                    slideOutVertically(CapMotion.snappy()) { -it / 3 * up } + wordsGo()
+                )
             },
         ) { choosing ->
             Row(verticalAlignment = Alignment.CenterVertically) {

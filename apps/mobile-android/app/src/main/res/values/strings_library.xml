@@ -20,6 +20,9 @@
     <string name="library_waiting_kept">Waiting for a network. %1$s kept on this phone until then.</string>
     <string name="library_held_up">Couldn’t get through. It tries again by itself.</string>
     <string name="library_upload_give_up">Don’t upload</string>
+    <string name="library_stop_upload">Stop upload</string>
+    <string name="library_upload_stopped">Upload stopped</string>
+    <string name="library_you_stopped">You stopped it.</string>
     <string name="upload_no_room">Cap keeps a copy until it has been sent, and this one needs %1$s. Free up some space, then try again.</string>
     <string name="upload_not_kept">Cap closed before it had a copy. Choose the file again.</string>
     <string name="library_choose_action">Select this Cap</string>

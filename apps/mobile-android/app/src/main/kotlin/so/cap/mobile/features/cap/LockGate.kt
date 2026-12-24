@@ -89,6 +89,7 @@ internal fun PasswordGate(model: CapDetailModel) {
                     textAlign = TextAlign.Center,
                 )
             }
+            val problem = model.unlockError?.let { unlockProblem(it) }
             PasswordField(
                 password = password,
                 label = stringResource(R.string.cap_password_label),
@@ -99,9 +100,10 @@ internal fun PasswordGate(model: CapDetailModel) {
                         translationX = shake.value.dp.toPx()
                     },
                 onViewer = true,
+                problem = problem,
                 onSubmit = { submit() },
             )
-            model.unlockError?.let { UnlockError(it) }
+            problem?.let { UnlockError(it) }
             CapButton(
                 stringResource(R.string.cap_password_watch),
                 onClick = { submit() },
@@ -114,13 +116,15 @@ internal fun PasswordGate(model: CapDetailModel) {
 }
 
 @Composable
-private fun UnlockError(error: CapApiError) {
-    val message =
-        when (error) {
-            CapApiError.Forbidden -> stringResource(R.string.cap_password_wrong)
-            CapApiError.BadRequest -> stringResource(R.string.cap_password_too_many)
-            else -> error.description
-        }
+private fun unlockProblem(error: CapApiError): String =
+    when (error) {
+        CapApiError.Forbidden -> stringResource(R.string.cap_password_wrong)
+        CapApiError.BadRequest -> stringResource(R.string.cap_password_too_many)
+        else -> error.description
+    }
+
+@Composable
+private fun UnlockError(message: String) {
     val label = stringResource(R.string.error_text_label, message)
     Text(
         message,

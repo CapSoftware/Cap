@@ -9,6 +9,7 @@ import so.cap.mobile.features.home.CapAction.MakePrivate
 import so.cap.mobile.features.home.CapAction.MakePublic
 import so.cap.mobile.features.home.CapAction.Rename
 import so.cap.mobile.features.home.CapAction.Share
+import so.cap.mobile.features.home.CapAction.StopUpload
 
 class CapActionTest {
     private val cap = Samples.decodedCap("a")
@@ -18,6 +19,14 @@ class CapActionTest {
         assertEquals(
             listOf(CopyLink, Share, Rename, MakePrivate, Delete),
             CapAction.available(cap, owned = true),
+        )
+    }
+
+    @Test
+    fun aCapThatIsStillUploadingIsStoppedAndNotDeleted() {
+        assertEquals(
+            listOf(CopyLink, Share, Rename, MakePrivate, StopUpload),
+            CapAction.available(cap, owned = true, isUploading = true),
         )
     }
 

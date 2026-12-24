@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -467,16 +469,32 @@ internal fun MiniatureStrip(
 
 @Composable
 private fun MiniatureItem(choice: MiniatureChoice, stills: StudioStills, picture: Dp) {
+    Pictured(choice.label, choice.selected, choice.tag, choice.onChoose) {
+        Miniatures(choice.projects, stills, picture)
+    }
+}
+
+/** A picture with its name under it, and a ring while it is the chosen one. */
+@Composable
+private fun Pictured(
+    label: String,
+    chosen: Boolean,
+    tag: String,
+    onChoose: () -> Unit,
+    modifier: Modifier = Modifier,
+    picture: @Composable () -> Unit,
+) {
     Column(
-        Modifier.clip(RoundedCornerShape(10.dp))
-            .selectable(choice.selected, role = Role.RadioButton, onClick = choice.onChoose)
-            .testTag(choice.tag),
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .selectable(chosen, role = Role.RadioButton, onClick = onChoose)
+            .testTag(tag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
             Modifier.then(
-                    if (choice.selected)
+                    if (chosen)
                         Modifier.border(
                             2.dp,
                             Color.White,
@@ -486,13 +504,13 @@ private fun MiniatureItem(choice: MiniatureChoice, stills: StudioStills, picture
                 )
                 .padding(MiniatureRing)
         ) {
-            Miniatures(choice.projects, stills, picture)
+            picture()
         }
         Text(
-            choice.label,
+            label,
             Modifier.padding(top = 2.dp),
-            style = CapType.caption,
-            color = if (choice.selected) Color.White else CapTheme.colors.onCanvasSecondary,
+            style = CapType.caption.monospacedDigit(),
+            color = if (chosen) Color.White else CapTheme.colors.onCanvasSecondary,
             maxLines = 1,
         )
     }
@@ -526,6 +544,8 @@ internal fun ZoomTray(
     onSuggest: () -> Unit,
     frameAt: ((Double) -> Flow<ImageBitmap>)?,
     modifier: Modifier = Modifier,
+    /** Off where [ZoomGrid] stands under the row. */
+    cards: Boolean = true,
 ) {
     val project = model.project
     val analysis = model.analysis
@@ -534,7 +554,8 @@ internal fun ZoomTray(
         LazyRow(
             Modifier.weight(1f).fillMaxHeight(),
             contentPadding = PaddingValues(end = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement =
+                if (cards) Arrangement.spacedBy(4.dp) else Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (analysis is StudioEditorModel.ZoomAnalysis.Running) {
@@ -567,7 +588,7 @@ internal fun ZoomTray(
                     )
                 }
             }
-            itemsIndexed(project.zoomSegments) { index, zoom ->
+            itemsIndexed(if (cards) project.zoomSegments else emptyList()) { index, zoom ->
                 ZoomCard(model, zoom, frameAt) { model.select(TimelineSelection.Zoom(index)) }
             }
             item("add") {
@@ -579,7 +600,7 @@ internal fun ZoomTray(
                         enabled = !model.isPlaying && project.addingZoom(model.outputTime) != null,
                         onClick = model::addZoom,
                     ),
-                    width = 76.dp,
+                    width = null,
                 )
             }
             if (project.zoomSegments.isNotEmpty())
@@ -592,6 +613,79 @@ internal fun ZoomTray(
                     )
                 }
         }
+    }
+}
+
+/** Every zoom at once, with the chosen one marked, where there is room under the row. */
+@Composable
+internal fun ZoomGrid(
+    model: StudioEditorModel,
+    frameAt: ((Double) -> Flow<ImageBitmap>)?,
+    modifier: Modifier = Modifier,
+) {
+    val zooms = model.project.zoomSegments
+    val screen = model.project.recording.screen
+    val wide = screen.width.toFloat() / screen.height
+    val chosen = model.selectedZoom
+    val columns = if (wide > 1.2f) 2 else 3
+    val state = rememberLazyGridState(((chosen ?: 0) - columns).coerceAtLeast(0))
+    LaunchedEffect(chosen) {
+        val seen = state.layoutInfo
+        val whole =
+            seen.visibleItemsInfo.any {
+                it.index == chosen &&
+                    it.offset.y >= seen.viewportStartOffset &&
+                    it.offset.y + it.size.height <= seen.viewportEndOffset
+            }
+        if (chosen != null && !whole) state.animateScrollToItem(chosen)
+    }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val cell = (maxWidth - 32.dp - MiniatureGap * (columns - 1)) / columns
+        val picture = min(160.dp, (cell - MiniatureRing * 2) / wide)
+        LazyVerticalGrid(
+            GridCells.Fixed(columns),
+            Modifier.fillMaxSize().selectableGroup().testTag("studio-zoom-grid"),
+            state,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(MiniatureGap),
+            verticalArrangement = Arrangement.spacedBy(MiniatureGap),
+        ) {
+            itemsIndexed(zooms) { index, zoom ->
+                val time = CapFormat.timestamp(zoom.start)
+                val factor = zoomFactor(zoom)
+                val spoken = stringResource(R.string.zoom_spoken, time, factor, zoomPlace(zoom))
+                Pictured(
+                    "$time  $factor",
+                    index == chosen,
+                    "studio-zoom-card",
+                    { model.select(TimelineSelection.Zoom(index)) },
+                    Modifier.semantics { contentDescription = spoken },
+                ) {
+                    ZoomPicture(model, zoom, frameAt, Modifier.size(picture * wide, picture))
+                }
+            }
+        }
+    }
+}
+
+private fun zoomFactor(zoom: ZoomSegment) = String.format(Locale.ROOT, "%.1f×", zoom.amount)
+
+/** What the zoom shows of the recording, from its middle. */
+@Composable
+private fun ZoomPicture(
+    model: StudioEditorModel,
+    zoom: ZoomSegment,
+    frameAt: ((Double) -> Flow<ImageBitmap>)?,
+    modifier: Modifier,
+) {
+    val source = model.timeline.sourceTime(zoom.start + zoom.duration / 2)
+    val image by
+        produceState<ImageBitmap?>(null, source, frameAt) {
+            frameAt?.invoke(source)?.collect { value = it }
+        }
+    Canvas(modifier.clip(RoundedCornerShape(8.dp))) {
+        drawRect(Color.White.copy(alpha = 0.1f))
+        image?.let { drawZoomed(it, zoom, model.project.recording.screen) }
     }
 }
 
@@ -630,14 +724,9 @@ private fun ZoomCard(
     onClick: () -> Unit,
 ) {
     val time = CapFormat.timestamp(zoom.start)
-    val factor = String.format(Locale.ROOT, "%.1f×", zoom.amount)
+    val factor = zoomFactor(zoom)
     val place = zoomPlace(zoom)
     val label = stringResource(R.string.zoom_spoken, time, factor, place)
-    val source = model.timeline.sourceTime(zoom.start + zoom.duration / 2)
-    val image by
-        produceState<ImageBitmap?>(null, source, frameAt) {
-            frameAt?.invoke(source)?.collect { value = it }
-        }
     Row(
         Modifier.fillMaxHeight()
             .clip(RoundedCornerShape(12.dp))
@@ -650,10 +739,7 @@ private fun ZoomCard(
     ) {
         val screen = model.project.recording.screen
         val width = (52.dp * screen.width / screen.height).coerceIn(44.dp, 80.dp)
-        Canvas(Modifier.size(width, 52.dp).clip(RoundedCornerShape(8.dp))) {
-            drawRect(Color.White.copy(alpha = 0.1f))
-            image?.let { drawZoomed(it, zoom, screen) }
-        }
+        ZoomPicture(model, zoom, frameAt, Modifier.size(width, 52.dp))
         Column {
             Text(time, style = CapType.secondary.monospacedDigit(), color = Color.White)
             Text(

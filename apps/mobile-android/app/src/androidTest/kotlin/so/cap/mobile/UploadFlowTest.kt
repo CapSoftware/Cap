@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
@@ -249,6 +250,10 @@ class UploadFlowTest {
 
     private fun startAStuckUpload(): String {
         relay.storageStatus = 503
+        return startAnUpload()
+    }
+
+    private fun startAnUpload(): String {
         launch()
         val uploads = app.services.uploadCenter
         val picked = pickedPhoto()
@@ -274,6 +279,37 @@ class UploadFlowTest {
         await { deletion(capId)?.state == WorkInfo.State.SUCCEEDED }
         assertTrue(relay.requests.toString(), "DELETE /api/mobile/caps/$capId" in relay.requests)
         assertNull(app.services.pendingUploads.ofCap(capId))
+    }
+
+    @Test
+    fun aStoppedUploadGoesOnWithUndo() {
+        relay.storageHold = FixtureRelay.Hold()
+        startAnUpload()
+        val uploads = app.services.uploadCenter
+
+        compose.onNode(hasContentDescription("Stop upload")).performClick()
+        compose.onNode(hasText("Upload stopped")).assertIsDisplayed()
+        compose.onAllNodes(hasContentDescription("Stop upload")).assertCountEquals(0)
+
+        relay.storageHold = null
+        compose.onNode(hasText("Undo") and hasClickAction()).performClick()
+
+        await { uploads.visibleJob?.phase is UploadPhase.Done }
+        assertTrue(app.services.pendingUploads.records.isEmpty())
+    }
+
+    @Test
+    fun aStoppedUploadIsGivenUpOnceTheOfferHasGone() {
+        relay.storageHold = FixtureRelay.Hold()
+        val capId = startAnUpload()
+
+        compose.onNode(hasContentDescription("Stop upload")).performClick()
+        await { "Upload stopped" in shownToasts }
+        assertNull(deletion(capId))
+
+        await { deletion(capId)?.state == WorkInfo.State.SUCCEEDED }
+        assertTrue(relay.requests.toString(), "DELETE /api/mobile/caps/$capId" in relay.requests)
+        assertTrue(app.services.pendingUploads.records.isEmpty())
     }
 
     @Test

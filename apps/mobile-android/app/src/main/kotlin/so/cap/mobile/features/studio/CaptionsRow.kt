@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,9 +17,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -59,6 +65,9 @@ import so.cap.kit.EditTimeline
 import so.cap.kit.SpokenWord
 import so.cap.mobile.R
 import so.cap.mobile.app.SpeechModelStatus
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapButtonSize
+import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -147,6 +156,127 @@ internal fun CaptionsRow(
         model.change(model.project.copy(captions = next))
     }
     val status = status(state, actions)
+    BoxWithConstraints(modifier) {
+        if (maxHeight >= 240.dp)
+            CaptionsPage(model, state, actions, status, ::change, Modifier.fillMaxSize())
+        else CaptionsLine(model, state, actions, status, ::change, Modifier.fillMaxSize())
+    }
+}
+
+/** The styles large, where a tablet has the room. */
+@Composable
+private fun CaptionsPage(
+    model: StudioEditorModel,
+    state: CaptionsState,
+    actions: CaptionsActions,
+    status: CaptionsStatus?,
+    change: (CaptionSettings) -> Unit,
+    modifier: Modifier,
+) {
+    val captions = model.project.captions
+    Column(modifier.testTag("studio-captions")) {
+        TrayHeader(stringResource(R.string.studio_tool_captions), model::closePanel)
+        val said = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 4.dp)
+        if (status?.isAll == true) {
+            StatusAlone(status, said.padding(start = 12.dp))
+            return@Column
+        }
+        LazyVerticalGrid(
+            GridCells.Fixed(2),
+            Modifier.weight(1f).selectableGroup(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                OffCard(captions, change, null, large = true)
+            }
+            items(CaptionStyleChoice.entries) {
+                ChoiceCard(it, captions, state, actions, change, isNamed = true, large = true)
+            }
+            if (status != null)
+                item(span = { GridItemSpan(maxLineSpan) }) { StatusAlone(status, said) }
+            else if (!state.words.isNullOrEmpty())
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    CapButton(
+                        stringResource(R.string.captions_edit_words),
+                        { model.choose(StudioEditorModel.Tool.WORDS) },
+                        Modifier.fillMaxWidth().testTag("studio-captions-words"),
+                        CapButtonStyle.Quiet,
+                        CapButtonSize.Medium,
+                    )
+                }
+        }
+    }
+}
+
+@Composable
+private fun OffCard(
+    captions: CaptionSettings,
+    change: (CaptionSettings) -> Unit,
+    status: CaptionsStatus?,
+    large: Boolean,
+) {
+    StyleCard(
+        stringResource(R.string.captions_off),
+        !captions.enabled,
+        status == null,
+        "studio-captions-style-off",
+        { change(captions.copy(enabled = false)) },
+        large,
+    ) {
+        if (status == null)
+            Icon(
+                painterResource(CapIcons.CaptionsOff),
+                null,
+                Modifier.size(22.dp),
+                tint = CapTheme.colors.onCanvasSecondary,
+            )
+        else
+            Text(
+                stringResource(R.string.captions_off),
+                Modifier.clearAndSetSemantics {},
+                style = CapType.caption,
+                color = Color.White,
+            )
+    }
+}
+
+@Composable
+private fun ChoiceCard(
+    choice: CaptionStyleChoice,
+    captions: CaptionSettings,
+    state: CaptionsState,
+    actions: CaptionsActions,
+    change: (CaptionSettings) -> Unit,
+    isNamed: Boolean,
+    large: Boolean,
+) {
+    StyleCard(
+        stringResource(choice.label),
+        captions.enabled && captions.style.choice() == choice,
+        isNamed,
+        "studio-captions-style-${choice.name.lowercase(Locale.ROOT)}",
+        {
+            change(captions.copy(enabled = true, style = choice.style()))
+            if (state.words == null) actions.onBegin()
+        },
+        large,
+    ) {
+        StyleSample(choice.style(), Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun CaptionsLine(
+    model: StudioEditorModel,
+    state: CaptionsState,
+    actions: CaptionsActions,
+    status: CaptionsStatus?,
+    change: (CaptionSettings) -> Unit,
+    modifier: Modifier,
+) {
+    val captions = model.project.captions
     Row(modifier.testTag("studio-captions"), verticalAlignment = Alignment.CenterVertically) {
         BackButton(model::closePanel)
         if (status != null && status.isAll) {
@@ -160,43 +290,17 @@ internal fun CaptionsRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                item("off") {
-                    StyleCard(
-                        stringResource(R.string.captions_off),
-                        !captions.enabled,
-                        status == null,
-                        "studio-captions-style-off",
-                        { change(captions.copy(enabled = false)) },
-                    ) {
-                        if (status == null)
-                            Icon(
-                                painterResource(CapIcons.CaptionsOff),
-                                null,
-                                Modifier.size(22.dp),
-                                tint = CapTheme.colors.onCanvasSecondary,
-                            )
-                        else
-                            Text(
-                                stringResource(R.string.captions_off),
-                                Modifier.clearAndSetSemantics {},
-                                style = CapType.caption,
-                                color = Color.White,
-                            )
-                    }
-                }
-                items(CaptionStyleChoice.entries) { choice ->
-                    StyleCard(
-                        stringResource(choice.label),
-                        captions.enabled && captions.style.choice() == choice,
-                        status == null,
-                        "studio-captions-style-${choice.name.lowercase(Locale.ROOT)}",
-                        {
-                            change(captions.copy(enabled = true, style = choice.style()))
-                            if (state.words == null) actions.onBegin()
-                        },
-                    ) {
-                        StyleSample(choice.style(), Modifier.fillMaxSize())
-                    }
+                item("off") { OffCard(captions, change, status, large = false) }
+                items(CaptionStyleChoice.entries) {
+                    ChoiceCard(
+                        it,
+                        captions,
+                        state,
+                        actions,
+                        change,
+                        isNamed = status == null,
+                        large = false,
+                    )
                 }
                 if (!state.words.isNullOrEmpty())
                     item("words") {
@@ -355,6 +459,7 @@ private fun StyleCard(
     isNamed: Boolean,
     tag: String,
     onClick: () -> Unit,
+    large: Boolean,
     content: @Composable () -> Unit,
 ) {
     Column(
@@ -367,7 +472,8 @@ private fun StyleCard(
         verticalArrangement = Arrangement.spacedBy(CARD_GAP, Alignment.CenterVertically),
     ) {
         Box(
-            Modifier.size(92.dp, CARD_HEIGHT)
+            (if (large) Modifier.fillMaxWidth().height(LARGE_CARD_HEIGHT)
+                else Modifier.size(92.dp, CARD_HEIGHT))
                 .clip(CardShape)
                 .background(CapTheme.colors.panel)
                 .then(if (selected) Modifier.border(2.dp, Color.White, CardShape) else Modifier),
@@ -413,4 +519,5 @@ private fun StyleSample(style: CaptionStyle, modifier: Modifier) {
 
 private const val SAMPLE_SIZE = 1000
 private val CARD_HEIGHT = 42.dp
+private val LARGE_CARD_HEIGHT = 96.dp
 private val CARD_GAP = 4.dp

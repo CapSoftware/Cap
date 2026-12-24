@@ -1,6 +1,8 @@
 package so.cap.mobile.features.studio
 
 import android.graphics.Bitmap
+import android.graphics.Rect
+import android.media.Image
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -16,8 +18,10 @@ import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import so.cap.kit.ExportFrame
+import so.cap.kit.Rgb
 import so.cap.kit.StudioMotion
 import so.cap.kit.StudioRect
+import so.cap.kit.YuvMatrix
 
 /**
  * Something drawn over the recorded picture, in its own pixels, before it is placed, zoomed and
@@ -46,7 +50,111 @@ internal class Picture(
     val height: Int,
     val external: Boolean,
     val matrix: FloatArray,
+    /** Set when the texture holds only a video's brightness. */
+    val chroma: Chroma? = null,
 )
+
+/** The colour of a picture that is still in its video's own numbers. */
+internal class Chroma(
+    val blue: Int,
+    val red: Int,
+    /** As [Picture.matrix], for these two textures. */
+    val matrix: FloatArray,
+    val conversion: YuvMatrix,
+)
+
+/** Textures that hold a decoded picture as the decoder's own numbers, unconverted. */
+internal class YuvTextures {
+    private val textures = List(3) { texture(GLES20.GL_TEXTURE_2D) }
+    private val sizes = arrayOfNulls<Pair<Int, Int>>(3)
+    private val copies = arrayOfNulls<ByteBuffer>(3)
+
+    /** Takes in [image], which has to be turned by [turned] degrees to be upright. */
+    fun upload(image: Image, turned: Int, conversion: YuvMatrix): Picture {
+        val planes = image.planes
+        val across = IntArray(3) { planes[it].rowStride / planes[it].pixelStride }
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        for (index in 0..2) {
+            val down = if (index == 0) image.height else image.height / 2
+            upload(index, planes[index], across[index], down)
+        }
+        val crop = image.cropRect
+        val upright =
+            if (turned % 180 == 0) crop.width() to crop.height() else crop.height() to crop.width()
+        return Picture(
+            textures[0],
+            upright.first,
+            upright.second,
+            external = false,
+            matrix = within(crop, across[0], image.height, turned),
+            Chroma(
+                textures[1],
+                textures[2],
+                within(crop, across[1] * 2, image.height / 2 * 2, turned),
+                conversion,
+            ),
+        )
+    }
+
+    /** Two bytes a pixel mean another plane is woven in, which the shader leaves out. */
+    private fun upload(index: Int, plane: Image.Plane, across: Int, down: Int) {
+        val kind = if (plane.pixelStride == 1) GLES20.GL_LUMINANCE else GLES20.GL_LUMINANCE_ALPHA
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[index])
+        if (sizes[index] != across to down) {
+            sizes[index] = across to down
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D,
+                0,
+                kind,
+                across,
+                down,
+                0,
+                kind,
+                GLES20.GL_UNSIGNED_BYTE,
+                null,
+            )
+        }
+        val data = plane.buffer.duplicate()
+        data.rewind()
+        val bytes = plane.rowStride * down
+        val copy = copies[index]?.takeIf { it.capacity() == bytes }
+        // A decoder's own memory isn't always there for the graphics chip, and its last row stops
+        // at
+        // its last pixel, short of a whole one.
+        val whole = copy ?: ByteBuffer.allocateDirect(bytes).also { copies[index] = it }
+        whole.clear()
+        whole.put(data.limit(minOf(data.limit(), bytes)) as ByteBuffer)
+        whole.rewind()
+        GLES20.glTexSubImage2D(
+            GLES20.GL_TEXTURE_2D,
+            0,
+            0,
+            0,
+            across,
+            down,
+            kind,
+            GLES20.GL_UNSIGNED_BYTE,
+            whole,
+        )
+    }
+
+    /** From a point of the upright picture to one of a texture [across] by [down]. */
+    private fun within(crop: Rect, across: Int, down: Int, turned: Int): FloatArray =
+        FloatArray(16).also {
+            Matrix.setIdentityM(it, 0)
+            Matrix.translateM(it, 0, crop.left / across.toFloat(), crop.top / down.toFloat(), 0f)
+            Matrix.scaleM(
+                it,
+                0,
+                crop.width() / across.toFloat(),
+                crop.height() / down.toFloat(),
+                1f,
+            )
+            Matrix.translateM(it, 0, 0.5f, 0.5f, 0f)
+            Matrix.rotateM(it, 0, -turned.toFloat(), 0f, 0f, 1f)
+            Matrix.translateM(it, 0, -0.5f, -0.5f, 0f)
+        }
+}
 
 internal class Mask(val rect: StudioRect, val radius: Double)
 
@@ -101,8 +209,9 @@ internal class ExportCanvas : Closeable {
     private var output: EGLSurface = EGL14.EGL_NO_SURFACE
     private var width = 0
     private var height = 0
-    private val external by lazy { PictureProgram(external = true) }
-    private val flat by lazy { PictureProgram(external = false) }
+    private val external by lazy { PictureProgram(EXTERNAL) }
+    private val flat by lazy { PictureProgram(FLAT) }
+    private val yuv by lazy { PictureProgram(YUV) }
     private val blur by lazy { BlurProgram() }
 
     init {
@@ -187,6 +296,37 @@ internal class ExportCanvas : Closeable {
 
     fun externalTexture(): Int = texture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
 
+    /** Fills [at] with one colour, in whole pixels of the encoder's surface. */
+    fun fill(at: Rect, color: Rgb) {
+        GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+        GLES20.glScissor(at.left, height - at.bottom, at.width(), at.height())
+        GLES20.glClearColor(color.red / 255f, color.green / 255f, color.blue / 255f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+    }
+
+    /** The colours in [buffer], a row at a time from the top. */
+    fun read(buffer: Buffer): List<Rgb> {
+        val pixels = ByteBuffer.allocateDirect(buffer.width * buffer.height * 4)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, buffer.framebuffer)
+        GLES20.glReadPixels(
+            0,
+            0,
+            buffer.width,
+            buffer.height,
+            GLES20.GL_RGBA,
+            GLES20.GL_UNSIGNED_BYTE,
+            pixels,
+        )
+        return (buffer.height - 1 downTo 0).flatMap { row ->
+            (0 until buffer.width).map { column ->
+                val at = (row * buffer.width + column) * 4
+                fun byte(channel: Int) = pixels.get(at + channel).toInt() and 0xFF
+                Rgb(byte(0), byte(1), byte(2))
+            }
+        }
+    }
+
     fun upload(bitmap: Bitmap): Picture {
         val id = texture(GLES20.GL_TEXTURE_2D)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
@@ -221,7 +361,12 @@ internal class ExportCanvas : Closeable {
         mask: Mask? = null,
         opaque: Boolean = false,
     ) {
-        val program = if (picture.external) external else flat
+        val program =
+            when {
+                picture.external -> external
+                picture.chroma != null -> yuv
+                else -> flat
+            }
         program.draw(picture, at, across, down, crop, mirrored, mask, opaque)
     }
 
@@ -310,9 +455,7 @@ private open class Program(vertex: String, fragment: String) {
     }
 }
 
-private class PictureProgram(external: Boolean) :
-    Program(PLACE, if (external) EXTERNAL + PICTURE else FLAT + PICTURE) {
-    private val target = if (external) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES20.GL_TEXTURE_2D
+private class PictureProgram(source: String) : Program(PLACE, source + PICTURE) {
     private val place = uniform("uPlace")
     private val size = uniform("uSize")
     private val crop = uniform("uCrop")
@@ -321,6 +464,11 @@ private class PictureProgram(external: Boolean) :
     private val spread = uniform("uSpread")
     private val mask = uniform("uMask")
     private val radius = uniform("uRadius")
+    private val blue = uniform("uBlue")
+    private val red = uniform("uRed")
+    private val chroma = uniform("uChroma")
+    private val columns = uniform("uColumns")
+    private val zero = uniform("uZero")
 
     fun draw(
         picture: Picture,
@@ -333,8 +481,12 @@ private class PictureProgram(external: Boolean) :
         opaque: Boolean,
     ) {
         GLES20.glUseProgram(id)
+        picture.chroma?.let(::use)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(target, picture.texture)
+        GLES20.glBindTexture(
+            if (picture.external) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES20.GL_TEXTURE_2D,
+            picture.texture,
+        )
         GLES20.glUniformMatrix4fv(matrix, 1, false, picture.matrix, 0)
         GLES20.glUniform4f(
             place,
@@ -381,6 +533,17 @@ private class PictureProgram(external: Boolean) :
             GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         }
         drawCorners()
+    }
+
+    private fun use(colour: Chroma) {
+        for ((unit, plane) in listOf(blue to colour.blue, red to colour.red).withIndex()) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1 + unit)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, plane.second)
+            GLES20.glUniform1i(plane.first, 1 + unit)
+        }
+        GLES20.glUniformMatrix4fv(chroma, 1, false, colour.matrix, 0)
+        GLES20.glUniformMatrix3fv(columns, 1, false, colour.conversion.columns, 0)
+        GLES20.glUniform3fv(zero, 1, colour.conversion.zero, 0)
     }
 
     private companion object {
@@ -439,29 +602,54 @@ precision mediump float;
 #endif
 """
 
+private const val CONVERTED =
+    """
+uniform mat4 uMatrix;
+uniform vec2 uInside;
+vec4 read(vec2 point) {
+  return texture2D(uPicture, (uMatrix * vec4(clamp(point, uInside, 1.0 - uInside), 0.0, 1.0)).xy);
+}
+"""
+
 private const val EXTERNAL =
     """#extension GL_OES_EGL_image_external : require
 $HIGH_PRECISION
 uniform samplerExternalOES uPicture;
+$CONVERTED
 """
 
 private const val FLAT =
     """$HIGH_PRECISION
 uniform sampler2D uPicture;
+$CONVERTED
+"""
+
+private const val YUV =
+    """$HIGH_PRECISION
+uniform sampler2D uPicture;
+uniform sampler2D uBlue;
+uniform sampler2D uRed;
+uniform mat4 uMatrix;
+uniform mat4 uChroma;
+uniform vec2 uInside;
+uniform mat3 uColumns;
+uniform vec3 uZero;
+vec4 read(vec2 point) {
+  vec2 light = (uMatrix * vec4(clamp(point, uInside, 1.0 - uInside), 0.0, 1.0)).xy;
+  vec2 color = (uChroma * vec4(clamp(point, 2.0 * uInside, 1.0 - 2.0 * uInside), 0.0, 1.0)).xy;
+  vec3 numbers =
+      vec3(texture2D(uPicture, light).r, texture2D(uBlue, color).r, texture2D(uRed, color).r);
+  return vec4(clamp(uColumns * (numbers - uZero), 0.0, 1.0), 1.0);
+}
 """
 
 private const val PICTURE =
     """
-uniform mat4 uMatrix;
-uniform vec2 uInside;
 uniform vec2 uSpread;
 uniform vec4 uMask;
 uniform float uRadius;
 varying vec2 vPoint;
 varying vec2 vPixel;
-vec4 read(vec2 point) {
-  return texture2D(uPicture, (uMatrix * vec4(clamp(point, uInside, 1.0 - uInside), 0.0, 1.0)).xy);
-}
 void main() {
   vec4 color;
   if (uSpread.x > 0.0) {

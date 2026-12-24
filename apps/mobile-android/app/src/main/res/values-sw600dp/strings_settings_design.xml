@@ -4,7 +4,6 @@
     <string name="settings_android_unavailable">This device doesn\'t have that settings page.</string>
     <string name="settings_no_mail">No email app on this device. Write to %1$s.</string>
     <string name="settings_sign_out_loss">%1$s will be deleted from this device for good.</string>
-    <string name="recording_not_on_phone">This device can\'t record this</string>
     <string name="recording_not_at_quality">Not at %1$dp on this device</string>
     <string name="recording_goes_studio_value">This device, until you share</string>
     <string name="notifications_group_phone">Alerts on this device</string>

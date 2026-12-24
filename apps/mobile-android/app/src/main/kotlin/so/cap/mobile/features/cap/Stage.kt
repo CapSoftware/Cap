@@ -46,6 +46,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.verticalScrollAxisRange
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlin.math.max
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -67,6 +69,7 @@ internal fun Stage(
     picture: PictureView?,
     aspect: () -> Float,
     canPull: Boolean,
+    landed: Boolean,
     onReply: (() -> Unit)?,
 ) {
     val label = stringResource(R.string.player_label)
@@ -75,7 +78,12 @@ internal fun Stage(
     val ratio = aspect()
     val title = model.knownCap?.title.orEmpty()
     val enlarge = stringResource(R.string.player_fullscreen)
-    if (player != null) PresentedEffect(player)
+    if (player != null) {
+        PresentedEffect(player)
+        // The controls outside the app start a service, which would hold up the flying picture.
+        LaunchedEffect(player, landed) { if (landed) player.announce() }
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { player.announce() }
+    }
     // The thumbnail is rarely the frame the video starts on, so it melts into it.
     val moving = player?.hasFrame == true
     val held = model.held

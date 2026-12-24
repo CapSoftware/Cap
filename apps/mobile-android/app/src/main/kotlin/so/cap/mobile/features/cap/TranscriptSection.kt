@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
@@ -92,6 +92,7 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
+import so.cap.mobile.designsystem.SkeletonBlock
 import so.cap.mobile.designsystem.clearOfCursor
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
@@ -127,7 +128,6 @@ internal fun LazyListScope.transcriptSection(
 
 @Composable
 private fun TranscriptPlaceholder(modifier: Modifier) {
-    val ink = CapTheme.colors.panel
     val label = stringResource(R.string.transcript_loading)
     Column(
         modifier
@@ -137,12 +137,7 @@ private fun TranscriptPlaceholder(modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         for (width in listOf(0.96f, 0.9f, 0.98f, 0.54f, 0f, 0.92f, 0.97f, 0.7f)) {
-            Box(
-                Modifier.fillMaxWidth(width)
-                    .size(height = 16.dp, width = 1.dp)
-                    .fillMaxWidth()
-                    .background(ink, RoundedCornerShape(8.dp))
-            )
+            SkeletonBlock(Modifier.fillMaxWidth(width).height(14.dp))
         }
     }
 }
@@ -354,6 +349,7 @@ private fun LazyListScope.matchedSentences(
             EmptyState(
                 icon = CapIcons.Search,
                 title = stringResource(R.string.transcript_no_results, reading.query),
+                modifier = appear,
                 description = stringResource(R.string.transcript_no_results_hint),
                 actions = {
                     TextButton(onClick = { reading.field.clearText() }) {
@@ -442,6 +438,7 @@ private fun MatchRow(
 internal fun TranscriptSearch(
     model: CapDetailModel,
     reading: TranscriptReading,
+    modifier: Modifier,
 ) {
     val colors = CapTheme.colors
     val label = stringResource(R.string.transcript_search)
@@ -454,7 +451,7 @@ internal fun TranscriptSearch(
     }
     BackHandler(enabled = searching) { stop() }
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
+        modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(

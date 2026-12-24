@@ -71,27 +71,8 @@ fun RecordingDefaultsScreen(
             RecordingChoices(
                 defaults,
                 rates,
-                {
-                    val rate = shownFrameRate(defaults.copy(quality = it), rates)
-                    RecordingSize(screen, it, rate).instantBytesPerMinute
-                },
                 settings::setRecordingQuality,
                 settings::setRecordingFramesPerSecond,
-            )
-            SettingsChoice(
-                title = stringResource(R.string.recording_countdown),
-                options = RecordingDefaults.COUNTDOWNS,
-                selected = defaults.countdownSeconds,
-                label = { seconds ->
-                    if (seconds == 0) stringResource(R.string.recording_countdown_off)
-                    else
-                        pluralStringResource(
-                            R.plurals.recording_countdown_seconds,
-                            seconds,
-                            seconds,
-                        )
-                },
-                onSelect = settings::setRecordingCountdownSeconds,
             )
         }
         SettingsGroup(
@@ -119,8 +100,23 @@ fun RecordingDefaultsScreen(
             title = stringResource(R.string.recording_group_during),
             note = stringResource(R.string.recording_screen_off),
         ) {
-            QuietWhileRecording(settings)
+            SettingsChoice(
+                title = stringResource(R.string.recording_countdown),
+                options = RecordingDefaults.COUNTDOWNS,
+                selected = defaults.countdownSeconds,
+                label = { seconds ->
+                    if (seconds == 0) stringResource(R.string.recording_countdown_off)
+                    else
+                        pluralStringResource(
+                            R.plurals.recording_countdown_seconds,
+                            seconds,
+                            seconds,
+                        )
+                },
+                onSelect = settings::setRecordingCountdownSeconds,
+            )
             ShowTaps()
+            QuietWhileRecording(settings)
         }
         RecordFromAnywhere()
         SettingsGroup(title = stringResource(R.string.recording_group_saved)) {
@@ -144,7 +140,6 @@ fun RecordingDefaultsScreen(
 internal fun RecordingChoices(
     defaults: RecordingDefaults,
     rates: Map<Int, Int?>,
-    bytesPerMinute: (Int) -> Long,
     onQuality: (Int) -> Unit,
     onFrameRate: (Int) -> Unit,
 ) {
@@ -152,15 +147,9 @@ internal fun RecordingChoices(
     val slowest = RecordingDefaults.FRAME_RATES.min()
     SettingsChoice(
         title = stringResource(R.string.recording_quality),
-        options = RecordingDefaults.QUALITIES,
+        options = RecordingDefaults.QUALITIES.filter { (rates[it] ?: 0) >= slowest },
         selected = defaults.quality,
         label = { stringResource(R.string.recording_resolution, it) },
-        detail = {
-            if ((rates[it] ?: 0) >= slowest)
-                stringResource(R.string.recording_size, fileSize(bytesPerMinute(it)))
-            else stringResource(R.string.recording_not_on_phone)
-        },
-        enabled = { (rates[it] ?: 0) >= slowest },
         onSelect = onQuality,
     )
     SettingsChoice(
@@ -205,7 +194,7 @@ private enum class CameraCorner(val side: OverlaySide, val along: Double, val la
 private fun CameraChoices(camera: CameraLook, enabled: Boolean, onCamera: (CameraLook) -> Unit) {
     val spot = camera.spot
     SettingsChoice(
-        title = stringResource(R.string.recording_camera_corner),
+        title = stringResource(R.string.recording_camera_position),
         options = CameraCorner.entries,
         selected = CameraCorner.entries.firstOrNull { it.holds(spot) },
         label = {

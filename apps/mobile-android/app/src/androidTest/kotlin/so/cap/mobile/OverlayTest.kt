@@ -48,9 +48,14 @@ import java.util.regex.Pattern
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
@@ -72,16 +77,22 @@ import so.cap.kit.BubbleSpot
 import so.cap.kit.DockSpot
 import so.cap.kit.InkChoice
 import so.cap.kit.OverlayArea
+import so.cap.kit.OverlayBounds
 import so.cap.kit.OverlaySide
 import so.cap.media.CameraCapture
 import so.cap.media.TrackFile
 import so.cap.mobile.services.BubbleCamera
+import so.cap.mobile.services.LiveRecording
 import so.cap.mobile.services.RecorderStartActivity
+import so.cap.mobile.services.RecordingKind
+import so.cap.mobile.services.RecordingOverlay
+import so.cap.mobile.services.RecordingStage
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 import so.cap.mobile.services.TimedRecordingState
+import so.cap.mobile.services.overlay.OverlayFloor
 
 @RunWith(AndroidJUnit4::class)
 class OverlayTest {
@@ -506,6 +517,58 @@ class OverlayTest {
 
         device.pressHome()
         assertNotNull(device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS))
+    }
+
+    @Test
+    fun theCountdownStandsOverCapItselfOnceAskedSoCapCanLeave() {
+        overlay(allowed = true)
+        val live = LiveRecording(RecordingKind.INSTANT)
+        live.stage = RecordingStage.COUNTING
+        live.recordingAt = System.currentTimeMillis() + 60_000
+        var cancelled = false
+        val scope = CoroutineScope(Dispatchers.Main + Job())
+        val overlay = onMain {
+            RecordingOverlay(
+                app,
+                app.services.capture,
+                scope,
+                live,
+                mutedLevel = { 0f },
+                onPauseToggle = {},
+                onStop = { cancelled = true },
+                onMicrophoneToggle = {},
+            )
+        }
+        val (width, height) = displaySize()
+        try {
+            onMain {
+                OverlayFloor.leave(OverlayBounds(0, 0, width, height / 3))
+                assertTrue(overlay.show())
+            }
+            await { window(CONTROLS_WINDOW) != null }
+            assertFalse(device.hasObject(By.desc("Cancel")))
+
+            assertTrue(onMain { overlay.takeOver() })
+            assertNotNull(device.findObject(By.desc("Cancel")))
+
+            onMain { OverlayFloor.leave(null) }
+            device.waitForIdle()
+            tap("Cancel")
+            await { cancelled }
+
+            onMain {
+                OverlayFloor.leave(OverlayBounds(0, 0, width, height / 3))
+                overlay.clear()
+            }
+            compose.waitUntil(WAIT_MILLIS) { !device.hasObject(By.desc("Cancel")) }
+            compose.waitUntil(WAIT_MILLIS) { !device.hasObject(By.desc(HANDLE)) }
+        } finally {
+            onMain {
+                overlay.dismiss()
+                OverlayFloor.leave(null)
+            }
+            scope.cancel()
+        }
     }
 
     @Test
@@ -1269,6 +1332,10 @@ class OverlayTest {
 
     private fun <T> waitFor(block: suspend () -> T): T = runBlocking {
         withTimeout(WAIT_MILLIS) { block() }
+    }
+
+    private fun <T> onMain(block: suspend () -> T): T = waitFor {
+        withContext(Dispatchers.Main) { block() }
     }
 
     private fun startFromTheTile() {

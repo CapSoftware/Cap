@@ -355,7 +355,7 @@ internal fun PhonePicture(
             CapFormat.duration(item.video?.durationSeconds)?.let {
                 PictureLabel(
                     it,
-                    Modifier.align(Alignment.BottomEnd),
+                    Modifier.align(Alignment.BottomEnd).showsOnceLanded(),
                     spoken = stringResource(R.string.thumbnail_duration_label, it),
                 )
             }

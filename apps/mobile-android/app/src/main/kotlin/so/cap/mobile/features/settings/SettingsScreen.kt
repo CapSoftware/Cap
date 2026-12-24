@@ -31,7 +31,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import so.cap.kit.CapApiError
 import so.cap.mobile.R
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
@@ -73,6 +75,7 @@ fun SettingsScreen(
     val use by storage.latest.collectAsState()
     LifecycleResumeEffect(session) {
         if (session.plan?.upgraded == false || session.planError != null) session.refreshPlan()
+        if (session.bootstrapError != null) session.refreshBootstrap()
         onPauseOrDispose {}
     }
     val scope = rememberCoroutineScope()
@@ -81,12 +84,14 @@ fun SettingsScreen(
         onPauseOrDispose { measuring.cancel() }
     }
     LoadWhenOnline(session.planError != null) { session.refreshPlan() }
-    LoadWhenOnline(session.bootstrapError != null) { session.reloadBootstrap() }
+    LoadWhenOnline(session.bootstrapError != null) { session.refreshBootstrap() }
     LaunchedEffect(Unit) { PhoneFrameRates.load() }
     SettingsPage(
         title = stringResource(R.string.settings_title),
         onBack = onClose,
         backLabel = stringResource(R.string.settings_close),
+        onRefresh = { joinAll(session.reloadBootstrap(), session.refreshPlan()) },
+        offline = session.bootstrap != null && isOffline(session.bootstrapError, session.planError),
     ) {
         ContentMark("settings")
         SettingsGroup {
@@ -267,7 +272,12 @@ internal fun planName(session: SessionModel): String? =
     when (session.plan?.upgraded) {
         true -> stringResource(R.string.plan_pro)
         false -> stringResource(R.string.plan_free)
-        null -> if (session.planError != null) stringResource(R.string.plan_unknown) else null
+        null ->
+            when (session.planError) {
+                null,
+                CapApiError.Offline -> null
+                else -> stringResource(R.string.plan_unknown)
+            }
     }
 
 @Composable
@@ -278,14 +288,18 @@ private fun Identity(
 ) {
     val selected = page == SettingsDestination.Profile
     val user = session.bootstrap?.user
-    val online by rememberOnline()
+    val offline = isOffline(session.bootstrapError)
     val name = user?.displayName.orEmpty()
     val missing =
         when {
             user != null || session.bootstrapError == null -> null
-            online -> stringResource(R.string.settings_account_unavailable)
-            else -> stringResource(R.string.settings_offline)
+            offline -> stringResource(R.string.settings_offline)
+            else -> stringResource(R.string.settings_account_unavailable)
         }
+    val detail =
+        user?.email
+            ?: if (missing != null && offline) stringResource(R.string.settings_offline_detail)
+            else null
     Row(
         Modifier.fillMaxWidth()
             .settingsSelection(selected)
@@ -300,7 +314,7 @@ private fun Identity(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar(name, user?.imageUrl, size = 64.dp)
+        if (missing == null) Avatar(name, user?.imageUrl, size = 64.dp)
         Column(Modifier.weight(1f)) {
             Text(
                 missing ?: name,
@@ -309,9 +323,15 @@ private fun Identity(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (user != null)
+            if (missing != null && detail != null)
                 Text(
-                    user.email,
+                    detail,
+                    style = CapType.secondary,
+                    color = CapTheme.colors.onCanvasSecondary,
+                )
+            else if (detail != null)
+                Text(
+                    detail,
                     style = CapType.bodyText,
                     color = CapTheme.colors.onCanvasSecondary,
                     autoSize =

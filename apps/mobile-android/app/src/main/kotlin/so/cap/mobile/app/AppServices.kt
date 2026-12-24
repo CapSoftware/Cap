@@ -100,7 +100,7 @@ class AppServices(
         mediaHttpClient(http.value, MediaRequestInterceptor(environment, api::mediaHeaders))
     }
 
-    val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))
+    val cache = SnapshotCache(context.noBackupFilesDir.resolve("snapshots"))
 
     val editFiles = EditFiles(context.cacheDir)
 
@@ -228,7 +228,6 @@ class AppServices(
                     speech = files.resolve("models"),
                     images = imageCache.directory.toFile(),
                     cache = context.cacheDir,
-                    kept = setOf(context.cacheDir.resolve("snapshots")),
                 ),
             projects = studioProjects,
             screenshots = screenshotProjects,
@@ -258,7 +257,10 @@ class AppServices(
             cache,
             images,
             userId = { vault.credentials?.userId },
-            takenHere = { notifications.art.of(it) },
+            takenHere = { capId ->
+                recordingUploads.recordingOf(capId)?.let { notifications.art.latest(it) }
+                    ?: notifications.art.of(capId)
+            },
             wanted = { RecorderWidgetProvider.capsShown(context) },
         )
 
