@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.math.abs
 import org.junit.After
@@ -39,6 +40,9 @@ import so.cap.kit.StudioTrack
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.studio.StudioBatchResult
+import so.cap.mobile.features.studio.StudioDelivery
+import so.cap.mobile.features.studio.StudioExportState
 import so.cap.mobile.features.studio.StudioRoute
 
 /** Hiding by hand in the real editor, on a recording of a list that scrolls up by four rows. */
@@ -50,6 +54,7 @@ class HideEditorTest {
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
     private lateinit var id: String
+    private lateinit var toasts: ToastCenter
 
     @Before
     fun record() {
@@ -86,7 +91,7 @@ class HideEditorTest {
         ActivityScenario.launch<GalleryActivity>(intent).use { scenario ->
             scenario.onActivity {
                 val uploads = UploadCenter(services, it)
-                val toasts = ToastCenter(it.lifecycleScope)
+                toasts = ToastCenter(it.lifecycleScope)
                 it.setContent {
                     CapTheme {
                         StudioRoute(
@@ -140,8 +145,28 @@ class HideEditorTest {
         val scrolled = -4.0 * LIST_ROW / LIST_HEIGHT
         assertTrue("moved $moved of $scrolled", abs(moved - scrolled) < 0.12 * abs(scrolled))
         compose.onNodeWithTag("hidden-area-1").assertExists()
-        compose.onNode(hasContentDescription("Undo hidden area")).performClick()
+        compose.onNode(hasContentDescription("Undo hiding it")).performClick()
         compose.waitUntil { hidden.isEmpty() }
+    }
+
+    @Test
+    fun anExportAskedForRightAfterDrawingABoxGoesOnWhenTheEditorCloses() {
+        val exports = app.services.studioExports
+        hiding {
+            drag(at(0.2, 7.1), at(0.8, 7.9))
+            compose.onNodeWithTag("studio-export").performClick()
+            compose.onNodeWithTag("export-save").performClick()
+            compose.runOnIdle { assertTrue(exports.state.value is StudioExportState.Running) }
+            Espresso.pressBack()
+            val said = compose.runOnIdle { toasts.current.value?.message }
+            assertEquals(app.getString(R.string.export_goes_on), said)
+        }
+
+        compose.waitUntil(FOLLOWING_MILLIS) { exports.state.value is StudioExportState.Finished }
+        val finished = exports.state.value as StudioExportState.Finished
+        assertTrue(finished.result is StudioBatchResult.Done)
+        assertEquals(StudioDelivery.Phone, finished.delivery)
+        compose.runOnUiThread { exports.seen() }
     }
 
     @Test
@@ -152,6 +177,7 @@ class HideEditorTest {
         }
         val box = hidden.single().boxAt(0.0)
         assertTrue("$box", box.height < 0.6 * LIST_ROW / LIST_HEIGHT && box.width in 0.1..0.7)
+        compose.onNodeWithTag("hide-style").performClick()
         compose.onNodeWithText("Solid").performClick()
         compose.waitUntil { hidden.single().style == HideStyle.SOLID }
         compose.onNodeWithTag("hide-colour").assertIsDisplayed()

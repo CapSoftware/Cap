@@ -4,38 +4,46 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.os.Bundle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 
 // Cap's own window tells how an upload or a recording went. The share sheet and the see-through
 // screens that start a recording are Cap too, but they close without telling.
-fun Context.capOnScreen(): Boolean = (applicationContext as CapApplication).window.inFront
+fun Context.capOnScreen(): Boolean = (applicationContext as CapApplication).window.inFront.value
 
 class CapWindow : Application.ActivityLifecycleCallbacks {
-    @Volatile
-    var inFront = false
-        private set
+    private val resumed = MutableStateFlow(false)
 
-    /** Cap can be seen, if only behind the notices someone has pulled down over it. */
-    var onScreen = false
-        private set
+    /** Whether Cap's own window is the one being used. */
+    val inFront: StateFlow<Boolean> = resumed.asStateFlow()
+
+    private val started = mutableSetOf<Activity>()
+    private val visible = MutableStateFlow(false)
+
+    /** Whether the phone shows Cap's own window, even with something small over it. */
+    val shows: StateFlow<Boolean> = visible.asStateFlow()
 
     override fun onActivityResumed(activity: Activity) {
-        if (activity is MainActivity) inFront = true
+        if (activity is MainActivity) resumed.value = true
     }
 
     override fun onActivityPaused(activity: Activity) {
-        if (activity is MainActivity) inFront = false
+        if (activity is MainActivity) resumed.value = false
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
     override fun onActivityStarted(activity: Activity) {
-        if (activity is MainActivity) onScreen = true
+        if (activity is MainActivity) started += activity
+        visible.value = started.isNotEmpty()
     }
 
     override fun onActivityStopped(activity: Activity) {
-        if (activity is MainActivity) onScreen = false
+        started -= activity
+        visible.value = started.isNotEmpty()
     }
 
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit

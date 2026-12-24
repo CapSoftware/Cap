@@ -6,6 +6,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.pow
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -46,12 +48,15 @@ sealed interface RecordingUploadEvent {
     }
 }
 
+data class UnsentRecording(val job: RecordingJob, val waitingForNetwork: Boolean)
+
 class RecordingUploads(
     val root: File,
     private val api: CapApi,
     private val engine: UploadEngine,
     private val currentUserId: () -> String?,
     private val scope: CoroutineScope,
+    private val freeBytes: () -> Long = root::getUsableSpace,
     private val nanoTime: () -> Long = System::nanoTime,
     private val now: () -> Instant = Instant::now,
 ) {
@@ -69,6 +74,7 @@ class RecordingUploads(
     private val dirty = mutableSetOf<String>()
     private var persistScheduled = false
     private val uploadedFiles = mutableMapOf<String, MutableList<String>>()
+    private val keptFiles = mutableMapOf<String, MutableList<String>>()
     private val speeds = mutableMapOf<String, TransferSpeed>()
     private val waiting = mutableSetOf<String>()
     private val shared =
@@ -84,10 +90,17 @@ class RecordingUploads(
     val feed: Flow<RecordingUploadEvent> = queued.receiveAsFlow()
 
     private val pictures = File(root, PICTURES)
+    private val choices = ConcurrentHashMap<String, PictureChoice>()
 
     init {
         root.mkdirs()
         saved += loadJobs()
+        for (job in saved.values) {
+            keptFiles[job.id] =
+                job.segments
+                    .filter { it.state == RecordedSegment.State.UPLOADED }
+                    .mapTo(mutableListOf()) { it.fileName }
+        }
         forgetPictures()
     }
 
@@ -95,6 +108,49 @@ class RecordingUploads(
 
     /** A short playable clip from early in the recording. It outlives the uploaded segments. */
     fun picture(jobId: String): File? = File(pictures, "$jobId.mp4").takeIf { it.isFile }
+
+    /**
+     * The whole recording as a playlist over its own files, for as long as every part of it is
+     * still on this phone.
+     */
+    fun film(jobId: String): File? {
+        val job = job(jobId)?.takeIf { it.phase != RecordingJob.Phase.RECORDING } ?: return null
+        val directory = File(root, jobId)
+        val tracks =
+            job.tracks
+                .map { track -> track to job.segments.filter { it.track == track } }
+                .filter { (_, parts) -> parts.any { !it.isInitialization } }
+        val parts = tracks.flatMap { it.second }
+        if (tracks.none { it.first == RecordingTrack.VIDEO }) return null
+        if (parts.any { File(directory, it.fileName).length() != it.bytes }) return null
+        return try {
+            for ((track, segments) in tracks) {
+                File(directory, "${track.rawValue}.m3u8")
+                    .writeText(RecordingPlaylist.track(segments))
+            }
+            File(directory, "film.m3u8").also {
+                it.writeText(RecordingPlaylist.film(job, tracks.map { track -> track.first }))
+            }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    /** What has been recorded and is not all on the server, oldest first. */
+    val unsent: Flow<List<UnsentRecording>> =
+        combine(revision, transferRevision) { _, _ ->
+                synchronized(lock) {
+                    saved.values
+                        .filter {
+                            it.phase != RecordingJob.Phase.RECORDING &&
+                                it.phase != RecordingJob.Phase.COMPLETED &&
+                                it.durationSeconds != null
+                        }
+                        .sortedBy { it.createdAt }
+                        .map { UnsentRecording(it, waitingForNetwork = it.id in waiting) }
+                }
+            }
+            .distinctUntilChanged()
 
     fun begin(job: RecordingJob) {
         directory(job.id)
@@ -107,7 +163,7 @@ class RecordingUploads(
     private val RecordingJob.isDrainingAfterFailure: Boolean
         get() = phase == RecordingJob.Phase.FAILED && durationSeconds == null && isActive(id)
 
-    fun add(segment: RecordedSegment, jobId: String) {
+    fun add(segment: RecordedSegment, jobId: String, showsCap: Boolean = false) {
         synchronized(lock) {
             val job = saved[jobId] ?: return
             if (
@@ -120,15 +176,15 @@ class RecordingUploads(
             val others = job.segments.filter { it.subpath != segment.subpath }
             saved[jobId] = job.copy(segments = others + segment)
         }
-        keepPicture(segment, jobId)
+        keepPicture(segment, jobId, showsCap)
         transferChanged()
         persistNow(jobId)
         pump(jobId)
     }
 
-    // Uploaded segments are deleted while the recording still runs, so the clip the finished
+    // Uploaded segments can be deleted while the recording still runs, so the clip the finished
     // recording takes its picture from has to be set aside as the segments arrive.
-    private fun keepPicture(segment: RecordedSegment, jobId: String) {
+    private fun keepPicture(segment: RecordedSegment, jobId: String, showsCap: Boolean) {
         if (segment.track != RecordingTrack.VIDEO || segment.bytes > PICTURE_MAX_BYTES) return
         val recorded = File(File(root, jobId), segment.fileName)
         val header = File(pictures, "$jobId.init")
@@ -137,13 +193,14 @@ class RecordingUploads(
                 ?.segments
                 ?.filter { it.track == RecordingTrack.VIDEO && it.index < segment.index }
                 ?.sumOf { it.duration } ?: return
-        if (before >= PICTURE_BY_SECONDS) return
         try {
-            pictures.mkdirs()
             if (segment.isInitialization) {
+                pictures.mkdirs()
                 recorded.copyTo(header, overwrite = true)
                 return
             }
+            val choice = choices.computeIfAbsent(jobId) { PictureChoice() }
+            if (!choice.takes(before, showsCap)) return
             val next = File(pictures, "$jobId.next")
             next.outputStream().use { out ->
                 header.inputStream().use { it.copyTo(out) }
@@ -158,22 +215,26 @@ class RecordingUploads(
         for (file in pictures.listFiles().orEmpty()) {
             if (file.nameWithoutExtension !in kept) file.delete()
         }
+        choices.keys.retainAll(kept)
     }
 
-    fun finish(jobId: String, durationSeconds: Double) {
+    fun finish(jobId: String, durationSeconds: Double, cut: RecordingCut? = null) {
         synchronized(lock) {
             val job = saved[jobId] ?: return
             saved[jobId] =
                 when {
-                    job.isDrainingAfterFailure -> job.copy(durationSeconds = durationSeconds)
+                    job.isDrainingAfterFailure ->
+                        job.copy(durationSeconds = durationSeconds, cut = cut)
                     job.phase == RecordingJob.Phase.RECORDING ->
                         job.copy(
                             phase = RecordingJob.Phase.UPLOADING,
                             durationSeconds = durationSeconds,
+                            cut = cut,
                         )
                     else -> return
                 }
         }
+        transferChanged()
         persistNow(jobId)
         pump(jobId)
     }
@@ -187,12 +248,15 @@ class RecordingUploads(
                 inFlight.remove(jobId)
                 targets.remove(jobId)
                 uploadedFiles.remove(jobId)
+                keptFiles.remove(jobId)
                 speeds.remove(jobId)
                 waiting.remove(jobId)
                 saved.remove(jobId) to transfers.remove(jobId)
             }
         transfer?.cancel()
-        synchronized(persistLock) { File(root, jobId).deleteRecursively() }
+        synchronized(persistLock) {
+            File(root, jobId).deleteRecursively()
+        }
         forgetPictures()
         if (job != null) send(RecordingUploadEvent.Discarded(job))
         return job?.capId
@@ -223,7 +287,79 @@ class RecordingUploads(
         return discard(jobId, failedFor = owner)
     }
 
-    fun retry(jobId: String): Boolean {
+    fun retry(jobId: String): Boolean =
+        recover(jobId) { job ->
+            job.copy(
+                segments =
+                    job.segments.map {
+                        if (it.state == RecordedSegment.State.UPLOADED) it else it.afresh()
+                    }
+            )
+        }
+
+    /**
+     * Uploads all of a failed recording again, as a new Cap. The one it had is left alone: it's
+     * gone, or it isn't this person's any more.
+     */
+    fun startOver(jobId: String): Boolean {
+        if (job(jobId)?.problem?.canStartOver != true || !isWhole(jobId)) return false
+        return recover(jobId) { job ->
+            // Refused before it had a Cap, it's the organisation that said no. Without one the
+            // server picks the one the person is in now.
+            val refused = job.capId == null && job.problem == RecordingProblem.REFUSED
+            uploadedFiles.remove(jobId)
+            keptFiles.remove(jobId)
+            job.copy(
+                capId = null,
+                shareUrl = null,
+                organizationId = job.organizationId.takeUnless { refused },
+                folderId = job.folderId.takeUnless { refused },
+                segments = job.segments.map { it.afresh() },
+            )
+        }
+    }
+
+    private fun RecordedSegment.afresh() = copy(state = RecordedSegment.State.PENDING, attempts = 0)
+
+    /** Every piece of the recording is still on the phone. */
+    fun isWhole(jobId: String): Boolean {
+        val job = job(jobId) ?: return false
+        return job.problem != RecordingProblem.INCOMPLETE &&
+            job.segments.isNotEmpty() &&
+            job.segments.all { isOnPhone(jobId, it) }
+    }
+
+    /**
+     * The files of each track, in order, that play as one video when joined: all of the recording,
+     * or as much of it from the start as is still on the phone. Empty when none of it can be
+     * watched.
+     */
+    fun playable(jobId: String): List<List<File>> {
+        val job = job(jobId) ?: return emptyList()
+        val tracks =
+            RecordingTrack.entries
+                .map { track -> job.segments.filter { it.track == track }.sortedBy { it.index } }
+                .filter { it.isNotEmpty() }
+        val missing =
+            tracks.minOfOrNull { segments ->
+                segments
+                    .withIndex()
+                    .firstOrNull { (at, segment) ->
+                        segment.index != at || !isOnPhone(jobId, segment)
+                    }
+                    ?.index ?: Int.MAX_VALUE
+            } ?: 0
+        val video = job.segments.count { it.track == RecordingTrack.VIDEO }
+        if (minOf(missing, video) < 2) return emptyList()
+        return tracks.map { track ->
+            track.filter { it.index < missing }.map { File(File(root, jobId), it.fileName) }
+        }
+    }
+
+    private fun isOnPhone(jobId: String, segment: RecordedSegment): Boolean =
+        segment.bytes > 0 && File(File(root, jobId), segment.fileName).length() == segment.bytes
+
+    private fun recover(jobId: String, change: (RecordingJob) -> RecordingJob): Boolean {
         val owner = currentUserId() ?: return false
         val abandoned =
             synchronized(lock) {
@@ -234,21 +370,14 @@ class RecordingUploads(
                 speeds.remove(jobId)
                 waiting.remove(jobId)
                 targets.remove(jobId)
-                val segments =
-                    job.segments.map {
-                        if (it.state == RecordedSegment.State.UPLOADED) {
-                            it
-                        } else {
-                            it.copy(state = RecordedSegment.State.PENDING, attempts = 0)
-                        }
-                    }
                 saved[jobId] =
-                    job.copy(
-                        phase = RecordingJob.Phase.UPLOADING,
-                        durationSeconds = job.durationSeconds ?: job.recordedDuration,
-                        failure = null,
-                        segments = segments,
-                    )
+                    change(job)
+                        .copy(
+                            phase = RecordingJob.Phase.UPLOADING,
+                            durationSeconds = job.durationSeconds ?: job.recordedDuration,
+                            failure = null,
+                            problem = null,
+                        )
                 transfers.remove(jobId)
             }
         abandoned?.cancel()
@@ -272,6 +401,7 @@ class RecordingUploads(
                         recordedBytes = job.totalBytes,
                         bytesPerSecond = speeds[jobId]?.bytesPerSecond(),
                         waitingForNetwork = jobId in waiting,
+                        refused = job.phase == RecordingJob.Phase.FAILED,
                     )
                 }
             }
@@ -291,26 +421,40 @@ class RecordingUploads(
         revision.update { it + 1 }
     }
 
+    /** Keeps what an interrupted recording has. It needs no network, so it can be seen at once. */
+    fun recoverInterrupted() {
+        val recovered =
+            synchronized(lock) {
+                saved.values
+                    .filter { it.phase == RecordingJob.Phase.RECORDING && !isActive(it.id) }
+                    .mapNotNull { job ->
+                        job.recordedDuration?.let { duration ->
+                            job.copy(
+                                phase = RecordingJob.Phase.UPLOADING,
+                                durationSeconds = duration,
+                                cut = RecordingCut.CAP_CLOSED,
+                            )
+                        }
+                    }
+                    .onEach { saved[it.id] = it }
+            }
+        for (job in recovered) {
+            persistNow(job.id)
+            send(RecordingUploadEvent.Recovered(job))
+        }
+    }
+
     suspend fun resumeAll() {
+        recoverInterrupted()
         val empty = mutableListOf<String>()
-        val recovered = mutableListOf<RecordingJob>()
         val ids =
             synchronized(lock) {
                 for ((id, loaded) in saved.toMap()) {
                     if (loaded.isFinished) continue
                     var job = loaded
                     if (job.phase == RecordingJob.Phase.RECORDING && !isActive(id)) {
-                        val duration = job.recordedDuration
-                        if (duration == null) {
-                            empty += id
-                            continue
-                        }
-                        job =
-                            job.copy(
-                                phase = RecordingJob.Phase.UPLOADING,
-                                durationSeconds = duration,
-                            )
-                        recovered += job
+                        empty += id
+                        continue
                     }
                     if (job.phase == RecordingJob.Phase.COMPLETING && "$id|complete" !in busy) {
                         job = job.copy(phase = RecordingJob.Phase.UPLOADING)
@@ -332,7 +476,6 @@ class RecordingUploads(
                 }
                 saved.values.filter { !it.isFinished && it.id !in empty }.map { it.id }
             }
-        recovered.forEach { send(RecordingUploadEvent.Recovered(it)) }
         for (id in empty) {
             val capId = discard(id)?.let(CapId::parse) ?: continue
             try {
@@ -412,6 +555,12 @@ class RecordingUploads(
                 pump(job.id)
             } catch (exception: CapApiException) {
                 release(job.id, "create")
+                if (exception.error == CapApiError.NotFound && job.folderId != null) {
+                    // The folder is gone. The library is a better place than nowhere.
+                    update(job.id) { it.copy(folderId = null) }
+                    pump(job.id)
+                    return@launch
+                }
                 handle(exception.error, job.id)
             }
         }
@@ -466,7 +615,7 @@ class RecordingUploads(
     private fun startUploads(jobId: String) {
         val directory = File(root, jobId)
         val at = now()
-        val (picked, transfer) =
+        val (picked, transfer, capId) =
             synchronized(lock) {
                 val job = saved[jobId]?.takeUnless { it.isFinished } ?: return
                 val running = inFlight.getOrPut(jobId) { mutableSetOf() }
@@ -490,16 +639,17 @@ class RecordingUploads(
                 }
                 saved[jobId] = job.copy(segments = segments)
                 if (picked.isEmpty()) return
-                picked to
+                val transfer =
                     transfers.getOrPut(jobId) {
                         val parent = SupervisorJob(scope.coroutineContext[Job])
                         CoroutineScope(scope.coroutineContext + parent)
                     }
+                Triple(picked, transfer, job.capId)
             }
         for ((segment, target) in picked) {
             val file = File(directory, segment.fileName)
             if (segment.bytes <= 0 || file.length() != segment.bytes) {
-                fail(jobId, RecordingError.MissingSegments.description)
+                fail(jobId, RecordingProblem.INCOMPLETE, RecordingError.MissingSegments)
                 return
             }
             val prepared =
@@ -514,10 +664,10 @@ class RecordingUploads(
                     )
                 } catch (exception: UploadException) {
                     if (exception.error == UploadError.FileUnavailable) {
-                        fail(jobId, RecordingError.MissingSegments.description)
+                        fail(jobId, RecordingProblem.INCOMPLETE, RecordingError.MissingSegments)
                         return
                     }
-                    segmentFinished(jobId, segment.subpath, exception.error)
+                    segmentFinished(jobId, capId, segment.subpath, exception.error)
                     continue
                 }
             transfer.launch {
@@ -536,7 +686,7 @@ class RecordingUploads(
                     speeds[jobId]?.finished(moved, nanoTime())
                     if (failure is UploadError.Transport) waiting += jobId else waiting -= jobId
                 }
-                segmentFinished(jobId, segment.subpath, failure)
+                segmentFinished(jobId, capId, segment.subpath, failure)
             }
         }
     }
@@ -547,7 +697,7 @@ class RecordingUploads(
             try {
                 job.completion()
             } catch (exception: RecordingException) {
-                fail(jobId, exception.error.description)
+                fail(jobId, RecordingProblem.INCOMPLETE, exception.error)
                 return
             }
         if (!claim(jobId, "complete")) return
@@ -562,20 +712,23 @@ class RecordingUploads(
                         inFlight.remove(jobId)
                         failures.remove(jobId)
                         uploadedFiles.remove(jobId)
+                        keptFiles.remove(jobId)
                         speeds.remove(jobId)
                         waiting.remove(jobId)
                         saved.remove(jobId) to transfers.remove(jobId)
                     }
                 transfer?.cancel()
                 if (done == null) return@launch
-                synchronized(persistLock) { File(root, jobId).deleteRecursively() }
+                synchronized(persistLock) {
+                    File(root, jobId).deleteRecursively()
+                }
                 send(
                     RecordingUploadEvent.Completed(done.copy(phase = RecordingJob.Phase.COMPLETED))
                 )
             } catch (exception: CapApiException) {
                 release(jobId, "complete")
                 if (exception.error == CapApiError.Forbidden) {
-                    fail(jobId, RecordingError.TooLong.description)
+                    fail(jobId, RecordingProblem.PLAN, RecordingError.TooLong)
                     return@launch
                 }
                 update(jobId) { it.copy(phase = RecordingJob.Phase.UPLOADING) }
@@ -585,15 +738,24 @@ class RecordingUploads(
     }
 
     private fun handle(error: CapApiError, jobId: String) {
-        if (error.isRetryable || error == CapApiError.MissingSession) {
-            if (error is CapApiError.Transport) {
+        val problem = RecordingProblem.of(error, hasCap = job(jobId)?.capId != null)
+        if (problem == null) {
+            if (error is CapApiError.Transport || error == CapApiError.Offline) {
                 synchronized(lock) { waiting += jobId }
                 transferChanged()
             }
             scheduleRetry(jobId)
-        } else {
-            fail(jobId, error.description)
+            return
         }
+        val message =
+            when {
+                problem == RecordingProblem.CAP_GONE -> RecordingError.CapGone.description
+                problem == RecordingProblem.PLAN -> RecordingError.NoSpace.description
+                error == CapApiError.Forbidden -> RecordingError.NoAccess.description
+                error == CapApiError.NotFound -> RecordingError.NotTaken.description
+                else -> error.description
+            }
+        fail(jobId, problem, message)
     }
 
     private fun scheduleRetry(jobId: String, subpath: String? = null) {
@@ -614,15 +776,22 @@ class RecordingUploads(
         }
     }
 
-    private fun fail(jobId: String, message: String) {
+    private fun fail(jobId: String, problem: RecordingProblem, error: RecordingError) =
+        fail(jobId, problem, error.description)
+
+    private fun fail(jobId: String, problem: RecordingProblem, message: String) {
         val failed =
             synchronized(lock) {
                 val job = saved[jobId]?.takeUnless { it.isFinished } ?: return
-                job.copy(phase = RecordingJob.Phase.FAILED, failure = message).also {
-                    saved[jobId] = it
-                }
+                job.copy(
+                        phase = RecordingJob.Phase.FAILED,
+                        failure = message,
+                        problem = problem,
+                    )
+                    .also { saved[jobId] = it }
             }
         persistNow(jobId)
+        transferChanged()
         send(RecordingUploadEvent.Failed(failed, message))
     }
 
@@ -631,11 +800,17 @@ class RecordingUploads(
         persistNow(jobId)
     }
 
-    private fun segmentFinished(jobId: String, subpath: String, failure: UploadError?) {
+    private fun segmentFinished(
+        jobId: String,
+        capId: String?,
+        subpath: String,
+        failure: UploadError?,
+    ) {
+        val full = failure?.let(RecordingProblem::of)
         val (progress, giveUp) =
             synchronized(lock) {
+                val job = saved[jobId]?.takeIf { it.capId == capId } ?: return
                 inFlight[jobId]?.remove(subpath)
-                val job = saved[jobId] ?: return
                 val index = job.segments.indexOfFirst { it.subpath == subpath }
                 if (index < 0) return
                 val segment = job.segments[index]
@@ -659,7 +834,7 @@ class RecordingUploads(
                 val next = job.copy(segments = segments)
                 saved[jobId] = next
                 val exhausted = refused && finished.attempts >= MAX_SEGMENT_ATTEMPTS
-                if (failure != null && !exhausted) scheduleRetry(jobId, subpath)
+                if (failure != null && full == null && !exhausted) scheduleRetry(jobId, subpath)
                 val progress =
                     RecordingUploadEvent.Progress(jobId, next.uploadedBytes, next.totalBytes)
                 progress to exhausted
@@ -668,7 +843,13 @@ class RecordingUploads(
         transferChanged()
         schedulePersist(jobId)
         when {
-            giveUp -> fail(jobId, "Storage kept refusing part of the recording. Try again later.")
+            full != null -> fail(jobId, full, RecordingError.NoSpace)
+            giveUp ->
+                fail(
+                    jobId,
+                    RecordingProblem.TEMPORARY,
+                    "Storage kept refusing part of the recording. Try again later.",
+                )
             failure == null -> pump(jobId)
         }
     }
@@ -701,16 +882,37 @@ class RecordingUploads(
                     saved[id]?.let { it to uploadedFiles.remove(id).orEmpty() }
                 }
             }
+        val free = freeBytes()
         for ((job, files) in snapshot) {
             val directory = File(root, job.id)
-            if (write(job, directory)) {
+            val written = write(job, directory)
+            if (files.isEmpty()) continue
+            if (written && free < ROOMY_BYTES && !job.isFinished) {
                 files.forEach { File(directory, it).delete() }
-            } else if (files.isNotEmpty()) {
-                synchronized(lock) {
-                    if (job.id in saved) uploadedFiles.getOrPut(job.id) { mutableListOf() } += files
-                }
+                continue
+            }
+            synchronized(lock) {
+                if (job.id !in saved) return@synchronized
+                val kept = if (written) keptFiles else uploadedFiles
+                kept.getOrPut(job.id) { mutableListOf() } += files
             }
         }
+        if (free < TIGHT_BYTES) giveBackRoom()
+    }
+
+    // Uploaded files stay until Cap has the whole recording, so that it can still be saved or
+    // uploaded again if its Cap disappears. A phone that runs short stops keeping new ones, which
+    // leaves the start of the recording in one piece, and only then gives back the rest.
+    private fun giveBackRoom() {
+        val spent =
+            synchronized(lock) {
+                keptFiles.keys
+                    .filter { saved[it]?.isFinished == false }
+                    .flatMap { id ->
+                        keptFiles.remove(id).orEmpty().map { File(File(root, id), it) }
+                    }
+            }
+        spent.forEach { it.delete() }
     }
 
     private fun write(job: RecordingJob, directory: File): Boolean {
@@ -779,8 +981,9 @@ class RecordingUploads(
         internal const val MAX_SEGMENT_ATTEMPTS = 20
         internal const val JOB_FILE = "job.json"
         private const val PICTURES = "pictures"
-        private const val PICTURE_BY_SECONDS = 4.0
         private const val PICTURE_MAX_BYTES = 16L * 1024 * 1024
+        internal const val ROOMY_BYTES = 1024L * 1024 * 1024
+        internal const val TIGHT_BYTES = 300L * 1024 * 1024
         private const val PENDING_JOB_FILE = "job.pending.json"
         internal val TARGET_LIFETIME: Duration = Duration.ofMinutes(25)
         internal val ABANDONED_AFTER: Duration = Duration.ofSeconds(30)

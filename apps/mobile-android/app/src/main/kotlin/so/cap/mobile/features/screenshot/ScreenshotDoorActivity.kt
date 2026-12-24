@@ -38,7 +38,7 @@ class ScreenshotDoorActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val app = application as CapApplication
         val id = intent.getStringExtra(MainActivity.OPEN_SCREENSHOT)
-        if (id == null || app.window.onScreen || !app.services.has(id)) {
+        if (id == null || app.window.shows.value || !app.services.has(id)) {
             goThrough()
             return finish()
         }

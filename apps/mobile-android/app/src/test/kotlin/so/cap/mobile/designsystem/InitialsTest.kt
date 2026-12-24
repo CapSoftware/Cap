@@ -6,8 +6,8 @@ import org.junit.Test
 class InitialsTest {
     @Test
     fun takesTheFirstLetterOfTheFirstTwoWords() {
-        assertEquals("RM", initials("Richie McIlroy"))
-        assertEquals("RM", initials("  richie   mcilroy  junior "))
+        assertEquals("MC", initials("Maya Chen"))
+        assertEquals("MC", initials("  maya   chen  junior "))
         assertEquals("R", initials("richie"))
         assertEquals("", initials("   "))
     }

@@ -243,15 +243,14 @@ private fun DrawScope.drawReadout(
 private fun DrawScope.drawLink(scene: HeroScene, words: HeroWords, colors: CapColors) {
     if (scene.link <= 0f) return
     val side = size.minDimension
-    val large = minOf(1.1f, side * .84f / words.link.size.width)
+    val width = words.link.size.width
+    val onDial = minOf(.6f, side * .6f / width)
+    if (scene.straight == 0f && onDial * CapType.section.fontSize.value < READABLE) return
     drawWords(
         words.link,
-        Offset(
-            center.x,
-            mix(center.y + side * .185f, center.y - side * .17f, scene.straight),
-        ),
-        mix(large * .5f, large, scene.straight),
-        colors.link,
+        Offset(center.x, mix(center.y + side * .2f, center.y - side * .17f, scene.straight)),
+        mix(onDial, minOf(1.1f, side * .84f / width), scene.straight),
+        colors.onCanvas,
         scene.link,
     )
 }
@@ -302,5 +301,8 @@ private const val FACE = .96f
 private const val TIME_LEAVES = 0.3f
 private const val TIME_ARRIVES = 0.7f
 private val ROOM_FOR_REPLY = 240.dp
+
+/** In dp. A link too small to read on the dial isn't drawn there. */
+private const val READABLE = 12f
 private const val ARC_STEPS = 48
 private const val LONGEST_FRAME = 0.05f

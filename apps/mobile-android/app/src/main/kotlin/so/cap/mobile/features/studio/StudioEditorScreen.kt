@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -56,6 +58,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -133,7 +137,7 @@ fun StudioEditorScreen(
             else -> onClose()
         }
     }
-    BackHandler(enabled = !exporting, onBack = back)
+    BackHandler(onBack = back)
     val statusBarPreview = remember { mutableStateOf(false) }
     val tray =
         when {
@@ -295,6 +299,7 @@ private fun EditActions(model: StudioEditorModel, onExport: () -> Unit) {
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        TakenBack(model.note, Modifier.weight(1f))
         CapIconButton(
             CapIcons.Undo,
             model.undoChange?.let {
@@ -318,6 +323,37 @@ private fun EditActions(model: StudioEditorModel, onExport: () -> Unit) {
             Modifier.testTag("studio-export"),
             size = CapButtonSize.Medium,
         )
+    }
+}
+
+/** What Undo or Redo just did, beside the button that did it. */
+@Composable
+private fun TakenBack(note: StudioEditorModel.Note?, modifier: Modifier) {
+    val said =
+        when (note) {
+            is StudioEditorModel.Note.Undone ->
+                stringResource(R.string.timeline_undone, stringResource(note.change.label))
+            is StudioEditorModel.Note.Redone ->
+                stringResource(R.string.timeline_redone, stringResource(note.change.label))
+            else -> null
+        }
+    AnimatedContent(
+        said,
+        modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
+        contentAlignment = Alignment.CenterEnd,
+        label = "taken back",
+    ) { words ->
+        if (words != null)
+            Text(
+                words,
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.secondary,
+                textAlign = TextAlign.End,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
     }
 }
 
@@ -403,6 +439,8 @@ private fun Bench(
     val tool = model.tool
     val over = tool?.takeIf { it.tray != StudioTraySize.ROW }
     val covered = export.isOpen || over != null
+    // A tray slides in from a little below its place, and the tools would show through the gap.
+    val uncovered = animateFloatAsState(if (covered) 0f else 1f, CapMotion.fade(), label = "bench")
     val rest =
         when {
             tool == StudioEditorModel.Tool.ZOOM -> BenchRow.Zooms
@@ -415,6 +453,7 @@ private fun Bench(
         Column(
             Modifier.align(if (plan.beside) Alignment.TopCenter else Alignment.BottomCenter)
                 .fillMaxWidth()
+                .graphicsLayer { alpha = uncovered.value }
                 .then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)
         ) {
             if (!plan.beside) slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
@@ -490,10 +529,13 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
         )
         model.dismissNote()
     }
-    var last by remember { mutableStateOf(note) }
-    if (note != null && note != last) last = note
+    val over = note.takeUnless {
+        it is StudioEditorModel.Note.Undone || it is StudioEditorModel.Note.Redone
+    }
+    var last by remember { mutableStateOf(over) }
+    if (over != null && over != last) last = over
     AnimatedVisibility(
-        note != null || onRetrySave != null,
+        over != null || onRetrySave != null,
         modifier,
         enter =
             fadeIn(CapMotion.fade()) +
@@ -522,17 +564,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                                 shown.count,
                                 shown.count,
                             )
-                        is StudioEditorModel.Note.Undone ->
-                            stringResource(
-                                R.string.timeline_undone,
-                                stringResource(shown.change.label),
-                            )
-                        is StudioEditorModel.Note.Redone ->
-                            stringResource(
-                                R.string.timeline_redone,
-                                stringResource(shown.change.label),
-                            )
-                        null -> ""
+                        else -> ""
                     }
             Text(
                 text,

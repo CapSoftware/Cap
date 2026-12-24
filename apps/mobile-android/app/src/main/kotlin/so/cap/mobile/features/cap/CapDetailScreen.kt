@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,6 +58,7 @@ import so.cap.kit.CapDetail
 import so.cap.kit.CapEditState
 import so.cap.kit.CapFormat
 import so.cap.kit.CapSummary
+import so.cap.kit.PictureFrame
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapIconButton
@@ -95,8 +95,13 @@ fun CapDetailScreen(
                     tint = Color.White,
                     modifier = Modifier.padding(start = 2.dp),
                 )
-                Spacer(Modifier.weight(1f))
-                val detail = model.detail
+                Box(
+                    Modifier.weight(1f).placedWhile { viewer?.isStrip != true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LeavingLine(model, Modifier.padding(horizontal = 8.dp))
+                }
+                val detail = model.known
                 if (detail != null) {
                     // Hidden, not removed: the sheets and dialogs these open belong to them.
                     Row(Modifier.placedWhile { viewer?.isStrip != true }) {
@@ -121,7 +126,7 @@ fun CapDetailScreen(
                 .windowInsetsPadding(WindowInsets.systemBars)
         ) {
             Box(Modifier.fillMaxWidth().height(ViewerSizes.bar)) { bar(null) }
-            PasswordGate(model)
+            CapMediaTheme { PasswordGate(model) }
         }
     } else {
         Viewer(model, player, session, bar, onBack)
@@ -150,22 +155,26 @@ private fun Viewer(
     bar: @Composable (ViewerState?) -> Unit,
     onBack: () -> Unit,
 ) {
-    val viewer = rememberViewerState()
-    val poster = rememberPoster(model.knownCap)
+    val viewer = rememberViewerState(player)
+    val poster = rememberPoster(model.id, model.knownCap, model.ownPicture)
     val detail = model.detail
-    val problem = problemFor(model.content)
+    val problem = problemFor(model)
+    RetryWhenOnline(model)
     val inPane = LocalCapSelection.current != null
     val playable = player?.takeUnless {
         model.playbackFailed ||
-            problem != null ||
+            (problem != null && !(model.isOutOfReach && model.playsOwnFilm)) ||
+            (model.mediaUrl == null && detail?.cap?.isProcessing == true) ||
             detail?.viewer?.isScreenshot == true ||
             detail?.viewer?.overShareLimit == true
     }
+    val showsPicture =
+        problem == null || playable != null || (model.isOutOfReach && poster.image != null)
     val shape =
         when {
-            problem != null -> WIDE
+            !showsPicture -> WIDE
             playable?.knowsAspect == true -> playable.videoAspect
-            else -> poster.aspect ?: WIDE
+            else -> poster.aspect?.let { if (PictureFrame.isPage(it)) PAGE else it } ?: WIDE
         }.coerceIn(TALLEST, WIDEST)
     val aspect = animateFloatAsState(shape, CapMotion.smooth(0.001f), label = "aspect")
     LaunchedEffect(player, playable) {
@@ -173,7 +182,9 @@ private fun Viewer(
             player.isFullscreen = false
         }
     }
-    FullscreenEffect(viewer, playable)
+    val isScreenshot = problem == null && detail?.viewer?.isScreenshot == true
+    val picture = rememberPictureView(viewer, poster, model.knownCap, isScreenshot) { aspect.value }
+    FullscreenEffect(viewer, playable, picture)
     var isWriting by remember { mutableStateOf(false) }
     KeyboardEffect(viewer, isWriting) { model.highlightedCommentId != null }
     Box(Modifier.fillMaxSize()) {
@@ -186,7 +197,7 @@ private fun Viewer(
             bar = { Box(Modifier.placedWhile { !viewer.isFull }) { bar(viewer) } },
             stage = {
                 CapMediaTheme {
-                    if (problem != null) {
+                    if (problem != null && !showsPicture) {
                         ProblemFrame(problem.icon, problem.isMissing)
                     } else {
                         Stage(
@@ -195,6 +206,7 @@ private fun Viewer(
                             detail,
                             viewer,
                             poster,
+                            picture,
                             aspect = { aspect.value },
                             canPull = !inPane,
                             onReply =
@@ -209,12 +221,13 @@ private fun Viewer(
                 }
             },
             timeline = {
-                if (playable != null && detail != null && !playable.isPictureInPicture) {
+                val known = model.known
+                if (playable != null && known != null && !playable.isPictureInPicture) {
                     CapMediaTheme {
                         PlayerTimeline(
                             playable,
-                            detail.chaptersShown,
-                            detail.comments,
+                            known.chaptersShown,
+                            model.timelineComments,
                             onMarker = { model.markerSelected(it) },
                             trackModifier = Modifier.reactionLanding(model),
                         )
@@ -409,23 +422,32 @@ private fun KeyboardEffect(viewer: ViewerState, isWriting: Boolean, hasSent: () 
 }
 
 @Composable
-private fun FullscreenEffect(viewer: ViewerState, player: CapPlayer?) {
+private fun FullscreenEffect(viewer: ViewerState, player: CapPlayer?, picture: PictureView?) {
     val activity = LocalActivity.current
     val window = LocalWindowInfo.current.containerSize
-    val full = player?.isFullscreen == true
-    val floating = player?.isPictureInPicture == true
+    val full = player?.isFullscreen == true || (picture != null && viewer.isReading)
     val wide = (player?.videoAspect ?: 1f) > LANDSCAPE
     val turns = full && wide && window.width < window.height && activity.isPhoneSized()
-    LaunchedEffect(viewer, full, floating) {
-        viewer.fill(full || floating, animated = !floating && !turns)
-        if (full) player.controls.show()
+    LaunchedEffect(viewer, full) {
+        viewer.fill(
+            full,
+            animated = !turns,
+            frame = picture?.frameFor(full),
+        )
+        if (full) player?.controls?.show()
     }
     if (player != null) TurnToFill(player, activity)
-    BackHandler(enabled = full) { player?.isFullscreen = false }
+    BackHandler(enabled = full) {
+        player?.isFullscreen = false
+        viewer.isReading = false
+    }
     if (!full || activity == null) return
     DisposableEffect(activity, wide) {
         val before = activity.requestedOrientation
-        if (wide) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        if (player == null)
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        else if (wide)
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars.hide(WindowInsetsCompat.Type.systemBars())
@@ -472,5 +494,6 @@ private fun Context.turnsByItself(): Boolean =
 
 private const val WIDE = 16f / 9f
 private const val LANDSCAPE = 1.05f
+private const val PAGE = 0.8f
 private const val TALLEST = 0.4f
 private const val WIDEST = 3f

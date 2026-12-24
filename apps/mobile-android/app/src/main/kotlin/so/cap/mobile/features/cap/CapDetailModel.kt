@@ -1,5 +1,6 @@
 package so.cap.mobile.features.cap
 
+import android.graphics.Bitmap
 import androidx.annotation.StringRes
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -54,9 +55,13 @@ import so.cap.kit.TimelineMarker
 import so.cap.kit.TranscriptCue
 import so.cap.kit.TranscriptText
 import so.cap.kit.TranscriptionStatus
+import so.cap.kit.UploadPhase
 import so.cap.kit.UploadProgress
 import so.cap.kit.WebVtt
+import so.cap.kit.alone
 import so.cap.mobile.R
+import so.cap.mobile.app.OutgoingCap
+import so.cap.mobile.app.OutgoingCaps
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
@@ -70,6 +75,7 @@ class CapDetailModel(
     private val session: SessionModel,
     private val scope: CoroutineScope,
     private val edits: CommentEdits = CommentEdits(),
+    private val outgoing: OutgoingCaps? = null,
 ) {
     init {
         edits.pages += this
@@ -121,7 +127,7 @@ class CapDetailModel(
     val id: CapId
         get() = target.id
 
-    val preview: CapSummary? = session.knownCap(target.id.rawValue)
+    val preview: CapSummary? = session.knownCap(target.id.rawValue) ?: leaving?.summary()
 
     val knownCap: CapSummary?
         get() = detail?.cap ?: preview
@@ -143,6 +149,49 @@ class CapDetailModel(
 
     var playbackFailed by mutableStateOf(false)
         private set
+
+    /** The video is this phone's own, because the server doesn't have all of it yet. */
+    val playsOwnFilm: Boolean
+        get() = mediaUrl?.startsWith(ON_THIS_PHONE) == true
+
+    private var ownFilmFailed = false
+    private var hasWholePicture = false
+
+    /** A frame from this phone, for a Cap the server has no picture of yet. */
+    var ownPicture: Bitmap? by mutableStateOf(outgoing?.tile(id.rawValue))
+        private set
+
+    /** This Cap on its way from this phone, until all of it has arrived. */
+    val leaving: OutgoingCap?
+        get() = outgoing?.of(id.rawValue)?.takeIf { it.userId == session.credentials.userId }
+
+    private fun OutgoingCap.summary() =
+        CapSummary(
+            id = target.id.rawValue,
+            shareUrl = api.environment.shareUrl(target.id),
+            title = title,
+            createdAt = createdAt,
+            updatedAt = createdAt,
+            ownerId = userId,
+            durationSeconds = durationSeconds,
+            thumbnailUrl = null,
+            thumbnailCacheKey = null,
+            folderId = folderId,
+            isPublic = true,
+            upload =
+                UploadProgress(
+                    phase = UploadPhase.UPLOADING,
+                    processingMessage = null,
+                    processingError = null,
+                ),
+            ownedByCurrentUser = true,
+        )
+
+    val hasNetwork: Boolean
+        get() = outgoing?.isOffline != true
+
+    internal val length: Double?
+        get() = knownCap?.durationSeconds ?: leaving?.durationSeconds
 
     var transcript: Transcript by mutableStateOf(Transcript.Idle)
         private set
@@ -228,6 +277,13 @@ class CapDetailModel(
 
     internal val flights = ReactionFlightState()
 
+    /** A reaction still in the air isn't on the timeline yet. */
+    internal val timelineComments: List<CapComment> by derivedStateOf {
+        val comments = detail?.comments.orEmpty()
+        val flying = flights.flying
+        if (flying.isEmpty()) comments else comments.filter { it.id !in flying }
+    }
+
     val reactions: List<CapComment> by derivedStateOf {
         detail
             ?.comments
@@ -285,7 +341,20 @@ class CapDetailModel(
     }
 
     val isOwner: Boolean
-        get() = detail?.cap?.isOwned(session.credentials.userId) == true
+        get() = knownCap?.isOwned(session.credentials.userId) == true
+
+    /** The server can't be reached, but the Cap is one this phone knows. */
+    val isOutOfReach: Boolean
+        get() = preview != null && isOffline
+
+    val isOffline: Boolean
+        get() = (content as? Content.Unavailable)?.error == CapApiError.Offline
+
+    private val previewAlone = preview?.alone()
+
+    /** What there is to show: the server's answer, or what this phone knows until there is one. */
+    val known: CapDetail?
+        get() = detail ?: previewAlone?.takeIf { isOutOfReach || playsOwnFilm }
 
     private val viewer: CapViewer
         get() = detail?.viewer ?: CapViewer()
@@ -395,26 +464,31 @@ class CapDetailModel(
         val asked = edits.count
         val early =
             preview
-                ?.takeIf { it.isPlayable && mediaUrl == null }
+                ?.takeIf { mediaUrl == null }
                 ?.let {
-                    scope.launch { requestPlayback() }
+                    scope.launch { if (it.isPlayable) requestPlayback() else attachOwnFilm() }
                 }
+        scope.launch { findOwnPicture() }
         val fresh =
             try {
                 fetch()
             } catch (failure: CapApiException) {
                 early?.cancel()
-                mediaUrl = null
+                val staysHere = failure.error == CapApiError.Offline && attachOwnFilm()
+                if (!staysHere) mediaUrl = null
                 content =
                     if (failure.error == CapApiError.Forbidden) accessContent()
                     else Content.Unavailable(failure.error)
                 return
             }
         apply(fresh, asked)
+        scope.launch { findOwnPicture() }
         restoreFailedComments()
         early?.join()
         if (mediaUrl == null) {
             attachPlaybackIfNeeded(fresh)
+        } else if (playsOwnFilm) {
+            refreshTranscript(fresh, attached = true)
         } else {
             playNewestVersion(fresh.cap)
             loadTranscriptIfNeeded()
@@ -509,9 +583,10 @@ class CapDetailModel(
                     show(fresh, asked)
                     attachPlaybackIfNeeded(fresh)
                     if (
-                        transcript is Transcript.Unavailable &&
-                            (statusChanged ||
-                                fresh.transcriptionStatus == TranscriptionStatus.COMPLETE)
+                        playsOwnFilm ||
+                            transcript is Transcript.Unavailable &&
+                                (statusChanged ||
+                                    fresh.transcriptionStatus == TranscriptionStatus.COMPLETE)
                     ) {
                         refreshTranscript(fresh, attached)
                     }
@@ -536,8 +611,31 @@ class CapDetailModel(
             if (detail.cap.isProcessing) return
             awaitingNewVersion = false
         }
+        if (detail.cap.isProcessing && attachOwnFilm()) {
+            loadTranscriptIfNeeded()
+            return
+        }
         if (!requestPlayback()) playbackFailed = hasPlayback || !detail.cap.isProcessing
         loadTranscriptIfNeeded()
+    }
+
+    private suspend fun attachOwnFilm(): Boolean {
+        if (playsOwnFilm) return true
+        if (!isOwner || ownFilmFailed) return false
+        val film = outgoing?.film(id.rawValue) ?: return false
+        mediaKind = film.kind
+        mediaVersion = null
+        mediaUrl = film.uri.toString()
+        playbackFailed = false
+        playbackAttempt += 1
+        return true
+    }
+
+    private suspend fun findOwnPicture() {
+        if (hasWholePicture || !isOwner || knownCap?.thumbnailUrl != null) return
+        val whole = outgoing?.picture(id.rawValue, whole = true) ?: return
+        hasWholePicture = true
+        ownPicture = whole
     }
 
     private suspend fun requestPlayback(): Boolean {
@@ -754,9 +852,14 @@ class CapDetailModel(
                 } else {
                     edits.failed += comment
                 }
-                session.toasts.show(failure.error)
+                reportUnsent(failure.error)
             }
         }
+    }
+
+    /** The comment itself says it wasn't sent, so being offline is only announced elsewhere. */
+    private fun reportUnsent(error: CapApiError) {
+        if (error != CapApiError.Offline || !scope.isActive) session.toasts.show(error)
     }
 
     private fun keepRow(from: String, to: String) {
@@ -788,6 +891,7 @@ class CapDetailModel(
         return session.scope.launch {
             var created: CapComment? = null
             try {
+                if (keepsAnswered(original)) return@launch
                 created = api.createComment(id, text, original.timestamp, original.parentCommentId)
                 api.deleteComment(original.id)
                 edits.recordCreated(created)
@@ -797,7 +901,7 @@ class CapDetailModel(
                 edits.pages.toList().forEach { it.replaceLocal(original.id, created) }
             } catch (failure: CapApiException) {
                 deliveries = deliveries + (original.id to Delivery.Failed)
-                session.toasts.show(failure.error)
+                reportUnsent(failure.error)
                 val copy = created ?: return@launch
                 edits.recordDeleted(copy.id)
                 try {
@@ -809,17 +913,30 @@ class CapDetailModel(
         }
     }
 
+    /** Replacing a comment takes its replies with it, and one may have come in since we looked. */
+    private suspend fun keepsAnswered(original: CapComment): Boolean {
+        val asked = edits.count
+        val fresh = api.cap(id)
+        if (fresh.comments.none { it.parentCommentId == original.id }) return false
+        replaced -= original.id
+        edits.pages.toList().forEach { it.replaceLocal(original.id, original) }
+        if (scope.isActive) show(fresh, asked)
+        session.toasts.show(COMMENT_ANSWERED, CapIcons.Reply)
+        return true
+    }
+
     fun react(emoji: String, playbackTime: Double): Job? {
         if (detail == null || !reactionsEnabled) return null
         val placeholder =
             localComment(CommentKind.EMOJI, emoji, feedbackTimestamp(playbackTime), null)
-        if (!flights.launch(emoji, placeholder.timestamp)) burst(emoji)
+        if (!flights.launch(emoji, placeholder)) burst(emoji)
         addLocal(placeholder)
         deliveries = deliveries + (placeholder.id to Delivery.Sending)
         return session.scope.launch {
             try {
                 val created = api.createReaction(id, emoji, placeholder.timestamp)
                 edits.recordCreated(created)
+                flights.rename(placeholder.id, created.id)
                 edits.pages.toList().forEach { it.replaceLocal(placeholder.id, created) }
             } catch (failure: CapApiException) {
                 if (scope.isActive) removeLocal(placeholder.id)
@@ -847,11 +964,13 @@ class CapDetailModel(
         val detail = detail ?: return
         val step = current - previous
         if (!playing || step <= 0 || step >= MAX_BURST_STEP || !reactionsEnabled) return
+        val justSent = flights.justSent()
         detail.comments
             .asSequence()
             .filter { comment ->
                 val time = comment.timestamp
                 comment.type == CommentKind.EMOJI &&
+                    comment.id !in justSent &&
                     time != null &&
                     time > previous &&
                     time <= current
@@ -1047,8 +1166,21 @@ class CapDetailModel(
         }
     }
 
+    /**
+     * The files leave this phone once the server has them all, so the server has the video then.
+     */
     fun reportPlaybackFailure() {
-        playbackFailed = true
+        if (!playsOwnFilm) {
+            playbackFailed = true
+            return
+        }
+        ownFilmFailed = true
+        mediaUrl = null
+        if (detail == null) return
+        scope.launch {
+            refresh().join()
+            playbackFailed = mediaUrl == null && detail?.cap?.isProcessing != true
+        }
     }
 
     fun retry(): Job {
@@ -1087,7 +1219,8 @@ class CapDetailModel(
         if (
             attached &&
                 transcriptUrl == null &&
-                fresh.transcriptionStatus == TranscriptionStatus.COMPLETE
+                (fresh.transcriptionStatus == TranscriptionStatus.COMPLETE ||
+                    !hasPlayback && !fresh.cap.isProcessing)
         ) {
             refetchTranscriptUrl()
         }
@@ -1098,15 +1231,18 @@ class CapDetailModel(
     private suspend fun refetchTranscriptUrl() {
         try {
             transcriptUrl = api.playback(id).transcriptUrl
+            hasPlayback = true
         } catch (_: CapApiException) {}
     }
 
     companion object {
         val UNDO_WINDOW = ToastCenter.ACTION_DURATION
         private val DRAFT_PAUSE = 400.milliseconds
+        private const val ON_THIS_PHONE = "file:"
         private const val DEFAULT_REACTION = "👍"
         private const val UNDO = "Undo"
         private const val COMMENT_DELETED = "Comment deleted"
+        private const val COMMENT_ANSWERED = "Someone replied, so your comment stays as it was"
         private const val MIN_FEEDBACK_TIME = 0.5
         private const val MOMENT_SECONDS = 5.0
         private const val MAX_BURSTS = 12

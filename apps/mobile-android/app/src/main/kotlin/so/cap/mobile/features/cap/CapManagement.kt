@@ -179,11 +179,6 @@ class CapManagement(
         }
     }
 
-    fun delete(): Deferred<Boolean>? {
-        val deleting = session.delete(model.detail?.cap ?: return null) ?: return null
-        return scope.async { deleting.await().also { if (it) isGone = true } }
-    }
-
     fun blockOwner(): Deferred<Boolean>? {
         val ownerId = model.detail?.cap?.ownerId ?: return null
         return scope.async {
@@ -229,17 +224,34 @@ class CapManagement(
                 } finally {
                     isSaving = false
                 }
-            if (saved) {
-                session.toasts.show("Saved to your device", CapIcons.CheckCircle)
-            } else {
-                session.toasts.show(
-                    "The video couldn't be saved. Try again.",
-                    CapIcons.Warning,
-                    Toast.Style.Error,
-                )
+            if (saved) saved() else notSaved("The video couldn't be saved. Try again.")
+        }
+    }
+
+    fun saveToDevice(pictures: DevicePictures): Job? {
+        val cap = model.detail?.cap ?: return null
+        if (isSaving) return null
+        isSaving = true
+        saveProgress = null
+        return scope.launch {
+            try {
+                val url =
+                    SafeUrl.media(cap.thumbnailUrl, api.environment)
+                        ?: throw IOException("The Cap has no picture")
+                pictures.add(cap, url)
+                saved()
+            } catch (_: IOException) {
+                notSaved("The picture couldn't be saved. Try again.")
+            } finally {
+                isSaving = false
             }
         }
     }
+
+    private fun saved() = session.toasts.show("Saved to your phone", CapIcons.CheckCircle)
+
+    private fun notSaved(message: String) =
+        session.toasts.show(message, CapIcons.Warning, Toast.Style.Error)
 
     internal companion object {
         private const val MAX_TITLE = 255

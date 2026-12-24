@@ -49,10 +49,13 @@ class CapturePreferencesTest {
         val preferences = CapturePreferences(file)
         preferences.setMode("STUDIO")
         preferences.setInstantMode("SCREEN")
+        preferences.setOneApp(true)
         preferences.setBubble(BubbleSpot(OverlaySide.LEFT, 0.25, 160.0))
         preferences.setOverlayDeclined(true)
         withTimeout(WAIT_MILLIS) {
-            preferences.selectionUpdates.first { it == CaptureSelection("STUDIO", "SCREEN") }
+            preferences.selectionUpdates.first {
+                it == CaptureSelection("STUDIO", "SCREEN", oneApp = true)
+            }
             preferences.overlayDeclined.first { it }
         }
 

@@ -91,7 +91,7 @@ class ScreenshotService : Service() {
             ACTION_START -> start(intent)
             ACTION_DISCARD -> discard()
             ACTION_DONE -> long?.end(mayOpen = false)
-            ACTION_CANCEL -> long?.cancel()
+            ACTION_CANCEL -> cancel()
         }
         return START_NOT_STICKY
     }
@@ -123,7 +123,7 @@ class ScreenshotService : Service() {
         val wholePage = intent.getBooleanExtra(EXTRA_WHOLE_PAGE, false)
         startForeground(
             NOTIFICATION_ID,
-            services.notifications.screenshotCountdown(captureAt),
+            services.notifications.screenshotCountdown(captureAt, services.captureNotices.cancel()),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
         )
         val started =
@@ -135,6 +135,10 @@ class ScreenshotService : Service() {
         projection = started
         state.value = ScreenshotState.Counting(captureAt)
         if (wholePage) scroll(started, captureAt) else main.postDelayed(capture, delayMillis)
+    }
+
+    private fun cancel() {
+        if (state.value is ScreenshotState.Counting) finish(failed = false) else long?.cancel()
     }
 
     private fun scroll(started: MediaProjection, captureAt: Long) {

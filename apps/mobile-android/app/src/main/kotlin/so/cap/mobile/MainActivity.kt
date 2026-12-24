@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -73,6 +74,8 @@ import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
+import so.cap.mobile.designsystem.LocalStatusBarGround
+import so.cap.mobile.designsystem.StatusBarGround
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.auth.underLeavingKeyboard
@@ -84,6 +87,7 @@ import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.features.launch.LaunchMark
 import so.cap.mobile.features.launch.LocalLaunchMark
 import so.cap.mobile.features.screenshot.ScreenshotAhead
+import so.cap.mobile.services.CapDeletionWork
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioRecordingService
@@ -124,6 +128,7 @@ class MainActivity : ComponentActivity() {
                         services.cache,
                         credentials,
                         sessionScope,
+                        deletionWork = CapDeletionWork(services::workManager, credentials.userId),
                         onDeleted = { id ->
                             sessionScope.launch(Dispatchers.IO) { services.editFiles.forget(id) }
                         },
@@ -142,6 +147,7 @@ class MainActivity : ComponentActivity() {
                     services.media,
                     services.playback,
                     (application as CapApplication).nowPlaying,
+                    services.outgoing,
                 )
             }
         }
@@ -150,6 +156,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var pictureInPicture: PictureInPicture
 
     internal val launchMark = LaunchMark()
+    private val statusBarGround = StatusBarGround()
 
     internal val firstFrame = FirstFrame()
 
@@ -199,6 +206,7 @@ class MainActivity : ComponentActivity() {
                     },
                 LocalLaunchMark provides launchMark,
                 LocalFirstFrame provides firstFrame,
+                LocalStatusBarGround provides statusBarGround,
             ) {
                 val appearance by
                     services.settings.appearance.collectAsState(
@@ -284,6 +292,10 @@ class MainActivity : ComponentActivity() {
             services.putAwayFinished()
             StudioRecordingService.reopen(it)
         }
+        intent.getStringExtra(OPEN_RECORDING)?.let {
+            services.putAwayFinished()
+            services.recordingCoordinator.openAfter(it)
+        }
         intent.dataString?.let { url ->
             val link = DeepLink.parse(url)
             if (link is DeepLink.Share || link is DeepLink.OpenRecorder) services.putAwayFinished()
@@ -352,6 +364,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val OPEN_SCREENSHOT = "so.cap.mobile.OpenScreenshot"
+        const val OPEN_RECORDING = "so.cap.mobile.OpenRecording"
         const val OPEN_STUDIO = "so.cap.mobile.OpenStudio"
     }
 }
@@ -361,6 +374,8 @@ internal fun SystemBarIcons(
     darkStatusBar: Boolean = CapTheme.isDark,
     darkNavigationBar: Boolean = CapTheme.isDark,
 ) {
+    val ground = LocalStatusBarGround.current
+    SideEffect { ground?.pageIsLight = !darkStatusBar }
     val window = LocalActivity.current?.window ?: return
     val canvas = CapTheme.colors.canvas.toArgb()
     val configuration = LocalConfiguration.current

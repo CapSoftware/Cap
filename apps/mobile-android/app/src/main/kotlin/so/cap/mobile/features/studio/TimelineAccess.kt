@@ -47,8 +47,8 @@ internal fun TimelineAccess(view: TimelineView, modifier: Modifier = Modifier) {
         }
     Box(modifier) {
         for (span in near) key(span.index) { ClipAccess(view, span) }
-        view.visibleLanes.forEachIndexed { index, lane ->
-            key(lane.name) { LaneAccess(view, index, lane) }
+        view.rows.forEachIndexed { index, row ->
+            key(row.lane.name) { LaneAccess(view, index, row.lane, row.height) }
         }
     }
 }
@@ -186,7 +186,7 @@ private fun HandleAccess(view: TimelineView, span: ClipSpan, edge: TrimEdge) {
 }
 
 @Composable
-private fun LaneAccess(view: TimelineView, laneAt: Int, lane: TimelineLane) {
+private fun LaneAccess(view: TimelineView, laneAt: Int, lane: TimelineLane, height: Float) {
     val model = view.model
     val earlier = stringResource(R.string.timeline_move_earlier)
     val later = stringResource(R.string.timeline_move_later)
@@ -211,7 +211,7 @@ private fun LaneAccess(view: TimelineView, laneAt: Int, lane: TimelineLane) {
                     block.start,
                     block.end,
                     { view.laneTop(laneAt) },
-                    { lane.height.value * view.density },
+                    { height },
                 )
                 .semantics {
                     contentDescription = block.description
@@ -219,11 +219,16 @@ private fun LaneAccess(view: TimelineView, laneAt: Int, lane: TimelineLane) {
                     role = Role.Button
                     selected = model.selection == selection
                     onClick {
+                        block.onTap?.let {
+                            it()
+                            return@onClick true
+                        }
                         model.select(selection)
                         if (model.outputTime !in block.start..block.end) model.seek(block.start)
                         true
                     }
-                    val editing = lane.editing ?: return@semantics
+                    val editing = lane.editing?.takeIf { block.parts.isNotEmpty() }
+                    if (editing == null) return@semantics
                     fun nudge(from: Double, to: Double): Boolean {
                         val low = editing.earliest(index)
                         val high = editing.latest(index)

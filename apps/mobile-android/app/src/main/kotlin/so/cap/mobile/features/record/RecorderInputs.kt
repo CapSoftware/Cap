@@ -225,42 +225,59 @@ internal class RecorderHint(
     @DrawableRes val icon: Int,
     val tag: String? = null,
     val urgent: Boolean = false,
+    @DrawableRes val trailing: Int? = null,
     val onClickLabel: String? = null,
     val picture: Bitmap? = null,
     val onClick: () -> Unit,
 )
 
+/** The height of one line of [RecorderShelf], which is also enough for two smaller ones. */
 @Composable
-internal fun RecorderShelf(hints: List<RecorderHint>, modifier: Modifier = Modifier) {
-    val stacked = choicesAreStacked()
-    val line = with(LocalDensity.current) { CapType.control.lineHeight.toDp() }
-    val row = maxOf(CapTheme.touchTarget, line + 16.dp)
+internal fun recorderHintHeight(): Dp =
+    with(LocalDensity.current) {
+        maxOf(
+            CapTheme.touchTarget,
+            CapType.control.lineHeight.toDp() + 16.dp,
+            CapType.secondary.lineHeight.toDp() * 2 + 4.dp,
+        )
+    }
+
+/** Two lines at most, above each other if [stacked]. Nothing is cut either way. */
+@Composable
+internal fun RecorderShelf(
+    hints: List<RecorderHint>,
+    stacked: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val row = recorderHintHeight()
     val shown = hints.sortedByDescending { it.urgent }.take(2)
     AnimatedContent(
         shown,
         modifier = modifier.fillMaxWidth().height(if (stacked) row * 2 else row),
         contentKey = { items -> items.map { it.id } },
         transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.BottomCenter,
         label = "recorder-shelf",
     ) { items ->
         if (stacked) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Bottom) {
-                items.forEach { Hint(it, Modifier.fillMaxWidth().height(row)) }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                items.forEach { Hint(it, Modifier.height(row)) }
             }
         } else {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
             ) {
-                items.forEach { Hint(it, Modifier.weight(1f, fill = false).height(row)) }
+                items.forEach {
+                    Hint(it, Modifier.weight(1f, fill = false).height(row), items.size > 1)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun Hint(hint: RecorderHint, modifier: Modifier) {
+private fun Hint(hint: RecorderHint, modifier: Modifier, small: Boolean = false) {
     val colors = CapTheme.colors
     val ink = if (hint.urgent) colors.onCanvas else colors.link
     Row(
@@ -268,7 +285,7 @@ private fun Hint(hint: RecorderHint, modifier: Modifier) {
             .clip(RoundedCornerShape(CapTheme.controlRadius))
             .then(hint.tag?.let { Modifier.testTag(it) } ?: Modifier)
             .clickable(role = Role.Button, onClickLabel = hint.onClickLabel, onClick = hint.onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = if (small) 8.dp else 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -287,10 +304,16 @@ private fun Hint(hint: RecorderHint, modifier: Modifier) {
             )
         Text(
             hint.label,
-            style = CapType.control,
+            Modifier.weight(1f, fill = false),
+            style =
+                if (small) CapType.secondary.copy(fontWeight = FontWeight.Medium)
+                else CapType.control,
             color = ink,
-            maxLines = 1,
+            maxLines = if (small) 2 else 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (hint.trailing != null) {
+            Icon(painterResource(hint.trailing), null, Modifier.size(16.dp), tint = ink)
+        }
     }
 }

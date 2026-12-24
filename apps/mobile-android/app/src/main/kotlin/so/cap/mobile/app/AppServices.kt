@@ -54,6 +54,7 @@ import so.cap.mobile.services.UploadWorker
 import so.cap.mobile.services.WidgetPreview
 import so.cap.mobile.services.capture.CaptureCards
 import so.cap.mobile.services.capture.CaptureNotices
+import so.cap.mobile.services.saveRecordingInMovies
 
 class AppVersion(val name: String, val build: Long)
 
@@ -148,6 +149,17 @@ class AppServices(
         )
     }
 
+    val outgoing: OutgoingCaps by lazy {
+        OutgoingCaps(
+            recordings = recordingUploads,
+            imports = pendingUploads,
+            jobs = { uploadCenter.jobs },
+            art = notifications.art,
+            online = context.online(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        )
+    }
+
     val recorderSurfaces: RecorderSurfaceCenter by lazy {
         RecorderSurfaceCenter(
                 capture = capture,
@@ -174,8 +186,10 @@ class AppServices(
                         )
                 },
                 startUploads = { RecordingUploadWorker.enqueue(context) },
-                stopScreenRecording = { jobId, message ->
-                    ScreenRecordingService.uploadFailed(context, jobId, message)
+                saveVideo = { title, tracks ->
+                    withContext(Dispatchers.IO) {
+                        saveRecordingInMovies(context, title, tracks) != null
+                    }
                 },
             )
             .also {
@@ -183,6 +197,7 @@ class AppServices(
                         notifications,
                         capturing = ScreenRecordingService::isCapturing,
                         onScreen = context::capOnScreen,
+                        resources = context.resources,
                     )
                     .follow(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), it)
             }
@@ -229,6 +244,7 @@ class AppServices(
 
     suspend fun resumeUploads() =
         withContext(Dispatchers.IO) {
+            recordingUploads.recoverInterrupted()
             RecordingUploadWorker.enqueueIfUnfinished(context, recordingUploads)
         }
 

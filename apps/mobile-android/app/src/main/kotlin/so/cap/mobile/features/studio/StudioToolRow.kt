@@ -3,7 +3,6 @@ package so.cap.mobile.features.studio
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +48,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import so.cap.kit.CameraConfiguration
 import so.cap.kit.CameraShape
+import so.cap.kit.CapFormat
 import so.cap.kit.Studio
 import so.cap.kit.StudioTouch
 import so.cap.mobile.R
@@ -58,6 +57,7 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
+import so.cap.mobile.features.screenshot.sideways
 
 /** One thing that can be done to what is selected. */
 class StudioAction(
@@ -69,7 +69,7 @@ class StudioAction(
     val onClick: () -> Unit,
 )
 
-private val ActionWidth = 64.dp
+internal val ActionWidth = 64.dp
 private val ControlWidth = 148.dp
 
 @Composable
@@ -90,7 +90,7 @@ internal fun StudioToolRow(
     BoxWithConstraints(modifier.testTag("studio-tool-row")) {
         Row(
             Modifier.fillMaxHeight()
-                .horizontalScroll(rememberScrollState())
+                .sideways()
                 .padding(horizontal = 8.dp)
                 .widthIn(min = maxWidth - 16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -169,7 +169,7 @@ internal fun StudioSelectionRow(
         val fits = room >= ControlWidth
         Row(
             Modifier.fillMaxSize()
-                .then(if (fits) Modifier else Modifier.horizontalScroll(rememberScrollState()))
+                .then(if (fits) Modifier else Modifier.sideways())
                 .padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -414,7 +414,7 @@ private fun SelectionControl(model: StudioEditorModel, selection: TimelineSelect
                     maxLines = 1,
                 )
                 val speed = timeline.clips[selection.index].speed
-                val length = stringResource(R.string.studio_seconds, end - start)
+                val length = CapFormat.precise(end - start)
                 Text(
                     if (speed == 1.0) length else "$length, ${speedLabel(speed)}",
                     style = CapType.secondary.monospacedDigit(),

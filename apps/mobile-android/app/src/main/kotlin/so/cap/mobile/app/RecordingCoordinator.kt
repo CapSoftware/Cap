@@ -3,6 +3,7 @@ package so.cap.mobile.app
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -12,12 +13,13 @@ import kotlinx.coroutines.launch
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
+import so.cap.kit.RecordingCut
 import so.cap.kit.RecordingJob
+import so.cap.kit.RecordingProblem
 import so.cap.kit.RecordingUploadEvent
 import so.cap.kit.RecordingUploads
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.record.CaptureMode
-import so.cap.mobile.features.record.RecordModel
 
 sealed interface RecentStatus {
     data class Uploading(val fraction: Double) : RecentStatus
@@ -25,6 +27,21 @@ sealed interface RecentStatus {
     data object Ready : RecentStatus
 
     data class Failed(val message: String) : RecentStatus
+}
+
+/** What can still be done with a recording that didn't upload. */
+data class RecordingRescue(
+    val retry: Boolean = true,
+    val startOver: Boolean = false,
+    val save: Boolean = false,
+    val limited: Boolean = false,
+    val saving: Saving = Saving.NO,
+) {
+    enum class Saving {
+        NO,
+        RUNNING,
+        DONE,
+    }
 }
 
 data class RecentRecording(
@@ -37,7 +54,9 @@ data class RecentRecording(
     val durationSeconds: Double? = null,
     val createdAt: Instant? = null,
     val title: String? = null,
-    val recovered: Boolean = false,
+    val rescue: RecordingRescue = RecordingRescue(),
+    /** What ended it, if nobody did. */
+    val cut: RecordingCut? = null,
 )
 
 class RecordingCoordinator(
@@ -46,7 +65,7 @@ class RecordingCoordinator(
     private val scope: CoroutineScope,
     private val clipboard: (String) -> Unit,
     private val startUploads: () -> Unit,
-    private val stopScreenRecording: (jobId: String, message: String) -> Unit,
+    private val saveVideo: suspend (title: String, tracks: List<List<File>>) -> Boolean,
 ) : RecordingUploadFeed {
     var session: SessionModel? = null
         set(value) {
@@ -59,10 +78,10 @@ class RecordingCoordinator(
                 afterJobId = null
                 refreshFailures()
                 recovered?.let(::showRecovered)
+                wantedAfter?.let(::openAfter)
             }
         }
 
-    var activeModel: RecordModel? = null
     var isRecorderVisible = false
     var pendingOverlayMode: CaptureMode? by mutableStateOf(null)
 
@@ -83,9 +102,10 @@ class RecordingCoordinator(
             ) = size > KEPT
         }
     private var recovered: RecordingJob? = null
+    private var wantedAfter: String? = null
     private var started = false
 
-    private data class CompletedUpload(val durationSeconds: Double?)
+    private data class CompletedUpload(val durationSeconds: Double?, val cut: RecordingCut?)
 
     private val uploadUpdates = Channel<RecordingUploadUpdate>(Channel.UNLIMITED)
 
@@ -114,18 +134,20 @@ class RecordingCoordinator(
             insert(job.failedItem().copy(screen = screen))
             afterJobId = jobId
             refreshFailures()
+            publish(job, LivePhase.Failed, job.failure)
             return
         }
         insert(
             RecentRecording(
                 jobId,
                 if (completion != null) RecentStatus.Ready else RecentStatus.Uploading(0.0),
-                link?.first,
-                link?.second,
+                link?.first ?: job?.capId,
+                link?.second ?: job?.shareUrl,
                 durationSeconds = job?.durationSeconds ?: completion?.durationSeconds,
                 screen = screen,
                 createdAt = job?.createdAt,
                 title = job?.title,
+                cut = job?.cut ?: completion?.cut,
             )
         )
         afterJobId = jobId
@@ -156,7 +178,7 @@ class RecordingCoordinator(
                     durationSeconds = job.durationSeconds,
                     createdAt = job.createdAt,
                     title = job.title,
-                    recovered = true,
+                    cut = RecordingCut.CAP_CLOSED,
                 )
         )
         afterJobId = job.id
@@ -194,12 +216,43 @@ class RecordingCoordinator(
 
     fun openAfter(jobId: String) {
         if (recent.none { it.jobId == jobId }) {
-            insert(failedRecordings.firstOrNull { it.jobId == jobId } ?: return)
+            val item =
+                failedRecordings.firstOrNull { it.jobId == jobId }
+                    ?: session?.let { unsentItem(jobId) }
+            // A tap on a notice can open Cap before it knows who is signed in.
+            wantedAfter = jobId.takeIf { item == null && session == null }
+            insert(item ?: return)
         }
+        wantedAfter = null
         afterJobId = jobId
     }
 
-    fun recoveryExplained(jobId: String) = update(jobId) { it.copy(recovered = false) }
+    /** Recorded and not sent yet, newest first. */
+    fun waitingRecordings(): List<RecentRecording> {
+        val userId = session?.credentials?.userId
+        return recordings.jobs
+            .filter { it.userId == userId && !RecordingUploads.isActive(it.id) }
+            .mapNotNull { job -> recent.firstOrNull { it.jobId == job.id } ?: unsentItem(job.id) }
+            .asReversed()
+    }
+
+    private fun unsentItem(jobId: String): RecentRecording? {
+        val job =
+            recordings.job(jobId)?.takeUnless {
+                it.isFinished || it.phase == RecordingJob.Phase.RECORDING
+            } ?: return null
+        val sent = if (job.totalBytes > 0) job.uploadedBytes.toDouble() / job.totalBytes else 0.0
+        return RecentRecording(
+            job.id,
+            RecentStatus.Uploading(sent),
+            job.capId,
+            job.shareUrl,
+            durationSeconds = job.durationSeconds,
+            createdAt = job.createdAt,
+            title = job.title,
+            cut = job.cut,
+        )
+    }
 
     fun dismissAfter() {
         afterJobId = null
@@ -212,11 +265,46 @@ class RecordingCoordinator(
             session?.toasts?.show(item.status.message, CapIcons.Warning, Toast.Style.Error)
             return
         }
-        if (!recordings.retry(item.jobId)) return
-        update(item.jobId) { it.copy(status = RecentStatus.Uploading(0.0)) }
+        if (recordings.retry(item.jobId)) uploadsAgain(item.jobId)
+    }
+
+    fun uploadAfterAsNewCap() {
+        val item = afterItem() ?: return
+        if (item.status !is RecentStatus.Failed || !recordings.startOver(item.jobId)) return
+        update(item.jobId) { it.copy(capId = null, shareUrl = null, linkCopied = false) }
+        uploadsAgain(item.jobId)
+    }
+
+    private fun uploadsAgain(jobId: String) {
+        update(jobId) { it.copy(status = RecentStatus.Uploading(0.0)) }
         refreshFailures()
         startUploads()
     }
+
+    fun saveAfter() {
+        val item = afterItem() ?: return
+        if (!item.rescue.save || item.rescue.saving != RecordingRescue.Saving.NO) return
+        val title = item.title ?: return
+        saving(item.jobId, RecordingRescue.Saving.RUNNING)
+        scope.launch {
+            val saved = saveVideo(title, recordings.playable(item.jobId))
+            saving(
+                item.jobId,
+                if (saved) RecordingRescue.Saving.DONE else RecordingRescue.Saving.NO,
+            )
+            session
+                ?.toasts
+                ?.show(
+                    if (saved) "Saved in Movies, in the Cap folder"
+                    else "Couldn't save the video. Check the space on your phone.",
+                    if (saved) CapIcons.CheckCircle else CapIcons.Warning,
+                    if (saved) Toast.Style.Success else Toast.Style.Error,
+                )
+        }
+    }
+
+    private fun saving(jobId: String, state: RecordingRescue.Saving) =
+        update(jobId) { it.copy(rescue = it.rescue.copy(saving = state)) }
 
     fun renameAfter(title: String) {
         val capId = afterItem()?.capId?.let(CapId::parse) ?: return
@@ -253,6 +341,21 @@ class RecordingCoordinator(
             durationSeconds = durationSeconds ?: recordedDuration,
             createdAt = createdAt,
             title = title,
+            cut = cut,
+            rescue = rescue(previous?.rescue?.saving ?: RecordingRescue.Saving.NO),
+        )
+    }
+
+    private fun RecordingJob.rescue(saving: RecordingRescue.Saving): RecordingRescue {
+        val problem = problem ?: RecordingProblem.TEMPORARY
+        val save = recordings.playable(id).isNotEmpty()
+        val startOver = problem.canStartOver && recordings.isWhole(id)
+        return RecordingRescue(
+            retry = problem.canRetry || !(save || startOver),
+            startOver = startOver,
+            save = save,
+            limited = problem == RecordingProblem.PLAN,
+            saving = saving,
         )
     }
 
@@ -301,9 +404,20 @@ class RecordingCoordinator(
             }
             is RecordingUploadEvent.Completed -> {
                 if (recent.any { it.jobId == event.job.id }) completions.remove(event.job.id)
-                else completions[event.job.id] = CompletedUpload(event.job.durationSeconds)
+                else
+                    completions[event.job.id] =
+                        CompletedUpload(event.job.durationSeconds, event.job.cut)
                 if (recovered?.id == event.job.id) recovered = event.job
-                update(event.job.id) { it.copy(status = RecentStatus.Ready) }
+                update(event.job.id) {
+                    // A short upload can be over before the finished page has read its job.
+                    it.copy(
+                        status = RecentStatus.Ready,
+                        durationSeconds = it.durationSeconds ?: event.job.durationSeconds,
+                        createdAt = it.createdAt ?: event.job.createdAt,
+                        title = it.title ?: event.job.title,
+                        cut = it.cut ?: event.job.cut,
+                    )
+                }
                 publish(event.job, LivePhase.Done)
                 session?.refreshLibraries()
             }
@@ -313,12 +427,11 @@ class RecordingCoordinator(
                 val job = recordings.job(event.job.id) ?: return
                 if (job.phase != RecordingJob.Phase.FAILED) return
                 if (session != null && job.userId != session?.credentials?.userId) return
+                // The recording goes on. What to do with it is asked once it has ended.
+                if (RecordingUploads.isActive(job.id) && recent.none { it.jobId == job.id }) return
                 update(job.id) { job.failedItem() }
                 refreshFailures()
                 publish(event.job, LivePhase.Failed, event.message)
-                activeModel?.uploadFailed(event.job.id)
-                val capturing = RecordingUploads.isActive(event.job.id)
-                if (capturing) stopScreenRecording(event.job.id, event.message)
                 if (!isRecorderVisible) {
                     session?.toasts?.show(event.message, CapIcons.Warning, Toast.Style.Error)
                 }
@@ -356,6 +469,9 @@ class RecordingCoordinator(
                     linkCopied = item?.linkCopied == true,
                     artKey = job.id,
                 ),
+                canRetry = job.problem?.canRetry != false,
+                cut = job.cut,
+                seconds = job.durationSeconds ?: 0.0,
             )
         )
     }

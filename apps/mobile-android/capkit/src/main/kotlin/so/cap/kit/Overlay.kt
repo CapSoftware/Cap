@@ -48,6 +48,14 @@ data class OverlayBounds(val left: Int, val top: Int, val right: Int, val bottom
             right > other.left - gap &&
             top < other.bottom + gap &&
             bottom > other.top - gap
+
+    fun around(other: OverlayBounds) =
+        OverlayBounds(
+            minOf(left, other.left),
+            minOf(top, other.top),
+            maxOf(right, other.right),
+            maxOf(bottom, other.bottom),
+        )
 }
 
 data class OverlaySize(val width: Int, val height: Int)

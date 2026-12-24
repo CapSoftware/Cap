@@ -119,7 +119,7 @@ class RecordModelTest {
                 clock.scope,
                 clipboard = {},
                 startUploads = { uploadsStarted++ },
-                stopScreenRecording = { _, _ -> },
+                saveVideo = { _, _ -> false },
             )
         coordinator.session = session
         val model =
@@ -654,41 +654,6 @@ class RecordModelTest {
     }
 
     @Test
-    fun anUploadFailureStopsOnceAndKeepsTheBufferedCameraMedia() {
-        val world = world()
-        val job = world.record()
-        world.model.uploadFailed(job.id)
-        world.model.stop()
-        world.model.uploadFailed(job.id)
-
-        assertEquals(RecordPhase.Finishing, world.model.phase)
-        assertEquals(1, commands.count { it == RecorderCommand.Stop })
-        assertTrue(RecordingUploads.isActive(job.id))
-        world.recordings.add(RecordedSegment(RecordingTrack.VIDEO, 1, 1.5, 10), job.id)
-        world.model.recordingFinished(Result.success(1.5))
-
-        assertEquals(1.5, world.recordings.job(job.id)?.durationSeconds)
-        assertFalse(RecordingUploads.isActive(job.id))
-        assertEquals(job.id, world.coordinator.afterItem()?.jobId)
-        assertEquals(RecordPhase.Ready, world.model.phase)
-    }
-
-    @Test
-    fun anUploadThatFailsWhileRecordingDiscardsTheRecording() {
-        val world = world()
-        val job = world.record()
-        world.model.uploadFailed("another")
-        assertTrue(world.model.phase is RecordPhase.Recording)
-
-        world.model.uploadFailed(job.id)
-        assertEquals(RecorderCommand.Stop, commands.last())
-        assertEquals(RecordPhase.Finishing, world.model.phase)
-        world.model.recordingFinished(Result.success(0.0))
-        assertNull(world.recordings.job(job.id))
-        assertEquals(RecordPhase.Ready, world.model.phase)
-    }
-
-    @Test
     fun anInterruptedCameraStopsTheRecordingAndKeepsIt() {
         val world = world()
         val job = world.record()
@@ -828,6 +793,17 @@ class RecordModelTest {
         world.model.screenChanged(ScreenRecordingState.Idle)
         world.model.choose(RecordMode.CAMERA)
         assertEquals(RecorderCommand.Open(Facing.FRONT), commands.last())
+    }
+
+    @Test
+    fun aScreenRecordingStartedOutsideCapTakesOverFromTheCamera() {
+        val world = world()
+        world.ready()
+
+        world.model.screenChanged(ScreenRecordingState.Recording(startedAt = 0))
+
+        assertEquals(RecordMode.SCREEN, world.model.mode)
+        assertEquals(RecorderCommand.Close, commands.last())
     }
 
     @Test

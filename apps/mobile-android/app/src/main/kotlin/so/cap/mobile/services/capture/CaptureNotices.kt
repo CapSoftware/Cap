@@ -141,7 +141,7 @@ class CaptureNotices(
             .addAction(
                 action(
                     R.string.long_screenshot_cancel_short,
-                    service(ScreenshotService.ACTION_CANCEL),
+                    cancel(),
                 )
             )
             .build()
@@ -156,6 +156,8 @@ class CaptureNotices(
 
     private fun quiet() =
         Notification.Builder(context, Notifications.RECORDING).setSmallIcon(CapIcons.LongScreenshot)
+
+    fun cancel(): PendingIntent = service(ScreenshotService.ACTION_CANCEL)
 
     private fun service(action: String) =
         PendingIntent.getService(

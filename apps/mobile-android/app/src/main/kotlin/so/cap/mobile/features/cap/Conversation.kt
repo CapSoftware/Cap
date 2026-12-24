@@ -3,6 +3,7 @@ package so.cap.mobile.features.cap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -38,7 +39,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -50,6 +58,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.collectLatest
@@ -63,7 +72,9 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTabs
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.capIconSize
 import so.cap.mobile.features.cap.CapDetailModel.Section
+import so.cap.mobile.features.home.CapAccess
 
 @Stable
 internal class ConversationState(
@@ -221,29 +232,41 @@ internal fun ConversationFeed(
     }
     FollowTheVideo(reading, text, player, shown = current == Section.Transcript)
     RevealComment(model, session, state.comments, lead)
-    val appear = remember { Animatable(1f) }
-    var before by remember { mutableStateOf(current) }
-    LaunchedEffect(current) {
-        if (before != current) {
-            before = current
-            appear.snapTo(0f)
-            appear.animateTo(1f, CapMotion.smooth())
-        }
+    // Made with the page it belongs to: reset from an effect, a page would show whole for a frame.
+    var arrived by remember { mutableStateOf(false) }
+    val appear = remember(current) { Animatable(if (arrived) 0f else 1f) }
+    LaunchedEffect(appear) {
+        arrived = true
+        appear.animateTo(1f, CapMotion.smooth())
     }
     val entrance = Modifier.graphicsLayer {
-        alpha = appear.value
+        alpha = FAINTEST + (1f - FAINTEST) * appear.value
         translationY = (1f - appear.value) * 10.dp.toPx()
     }
+    val reads = current == Section.Transcript && text != null
+    val bar = rememberReadingBar(reading, activeSentence)
+    val foot =
+        animateDpAsState(
+            if (reads && bar.value != ReadingBar.Hidden) READING_FOOT else 0.dp,
+            CapMotion.smooth(),
+            label = "foot",
+        )
     Box(modifier.fillMaxSize()) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().marginHand(hand, list, SECTIONS_KEY),
+            modifier =
+                Modifier.fillMaxSize()
+                    .softEdges(list, CapTheme.colors.canvas) { foot.value }
+                    .marginHand(hand, list, SECTIONS_KEY),
             state = list,
-            contentPadding = PaddingValues(top = FEED_TOP, bottom = 24.dp),
+            contentPadding =
+                PaddingValues(
+                    top = FEED_TOP,
+                    bottom = 24.dp + if (reads) READING_FOOT else 0.dp,
+                ),
         ) {
             item(key = HEADER_KEY, contentType = HEADER_KEY) {
                 CapHeader(model, player, detail, Modifier.padding(horizontal = MARGIN))
             }
-            val searches = current == Section.Transcript && text != null
             if (current != null) {
                 stickyHeader(key = SECTIONS_KEY, contentType = SECTIONS_KEY) {
                     Column(Modifier.fillMaxWidth().background(CapTheme.colors.canvas)) {
@@ -256,13 +279,13 @@ internal fun ConversationFeed(
                                 model.section = it
                             },
                         ) {
-                            if (searches) {
+                            if (reads) {
                                 TranscriptOptions(detail.cap.title, text, session.toasts)
                             } else if (current == Section.Comments && showsCommentOrder(model)) {
                                 CommentOrder(model)
                             }
                         }
-                        if (searches) TranscriptSearch(model, reading)
+                        if (reads) TranscriptSearch(model, reading)
                     }
                 }
             }
@@ -275,14 +298,53 @@ internal fun ConversationFeed(
                 null -> {}
             }
         }
-        if (current == Section.Transcript && text != null) {
+        if (reads) {
             ReadingControls(
+                bar.value,
                 reading,
                 text,
                 activeSentence,
                 session.toasts,
                 Modifier.align(Alignment.BottomCenter),
             )
+        }
+    }
+}
+
+/**
+ * No line of words is ever cut in half: they fade out at the foot of the list, above [foot] of
+ * empty room for what floats there, and again where they go under the tabs or the title goes under
+ * the video.
+ */
+private fun Modifier.softEdges(
+    list: LazyListState,
+    canvas: Color,
+    foot: () -> Dp,
+): Modifier = drawWithCache {
+    val fade = SOFT_EDGE.toPx()
+    val clear = canvas.copy(alpha = 0f)
+    val bottom = size.height - foot().toPx() - fade
+    val below = Brush.verticalGradient(listOf(clear, canvas), bottom, bottom + fade)
+    val under = Brush.verticalGradient(listOf(canvas, clear), 0f, fade)
+    onDrawWithContent {
+        drawContent()
+        drawRect(below, Offset(0f, bottom), Size(size.width, size.height - bottom))
+        val rows = list.layoutInfo.visibleItemsInfo
+        val top = list.layoutInfo.viewportStartOffset
+        val tabs = rows.firstOrNull { it.key == SECTIONS_KEY }
+        val title = rows.firstOrNull { it.key == HEADER_KEY }
+        val gone = if (title != null) (top - title.offset) / fade else 0f
+        if (gone > 0f) {
+            val height = minOf(fade, tabs?.let { (it.offset - top).toFloat() } ?: fade)
+            drawRect(under, size = Size(size.width, height), alpha = gone.coerceAtMost(1f))
+        }
+        if (tabs == null) return@onDrawWithContent
+        val first = rows.firstOrNull { it.index > tabs.index } ?: return@onDrawWithContent
+        val edge = tabs.offset + tabs.size
+        val hidden = (edge - first.offset) / fade
+        if (hidden <= 0f) return@onDrawWithContent
+        translate(top = (edge - top).toFloat()) {
+            drawRect(under, size = Size(size.width, fade), alpha = hidden.coerceAtMost(1f))
         }
     }
 }
@@ -307,8 +369,8 @@ private fun RevealComment(
         }
         model.section = Section.Comments
         withTimeoutOrNull(HIGHLIGHT_DURATION) {
-            snapshotFlow { list.layoutInfo.viewportSize.height }
-                .collectLatest { list.animateScrollToItem(ahead + row, -it / 3) }
+            snapshotFlow { list.layoutInfo.viewportSize.height to model.deliveries[id] }
+                .collectLatest { (height) -> list.animateScrollToItem(ahead + row, -height / 3) }
         }
         model.highlightedCommentId = null
     }
@@ -399,9 +461,10 @@ internal fun rememberConversationRoom(title: String?): Density.(width: Int) -> F
                         .toFloat()
             FEED_TOP.toPx() +
                 lines +
-                lineOf(CapType.secondary) +
+                lineOf(CapType.secondary) * (if (fontScale < LARGE_TEXT) 1 else 2) +
                 (HEADER_GAP * 2 + CapTheme.touchTarget).toPx() +
                 firstComment() +
+                SOFT_EDGE.toPx() +
                 composerHeight()
         }
     }
@@ -440,41 +503,21 @@ private fun CapHeader(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (owned) {
-                Icon(
-                    painterResource(if (cap.isPublic) CapIcons.Globe else CapIcons.Lock),
-                    stringResource(if (cap.isPublic) R.string.cap_public else R.string.cap_private),
-                    tint = colors.onCanvasSecondary,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
-            val seen = "${CapFormat.relative(cap.createdAt)} · $views"
-            if (LocalDensity.current.fontScale < LARGE_TEXT) {
-                Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                    Text(
-                        owner,
-                        modifier = Modifier.weight(1f, fill = false),
-                        color = colors.onCanvasSecondary,
-                        style = CapType.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        " · $seen",
-                        color = colors.onCanvasSecondary,
-                        style = CapType.secondary,
-                        maxLines = 1,
+            val access = CapAccess.of(cap).takeIf { owned }
+            WhoAndWhen(
+                if (access == null || access == CapAccess.Public) owner
+                else stringResource(access.label),
+                "${CapFormat.relative(cap.createdAt)} · $views",
+                Modifier.weight(1f).semantics(mergeDescendants = true) {},
+            ) {
+                if (access != null) {
+                    Icon(
+                        painterResource(access.icon),
+                        stringResource(access.label).takeIf { access == CapAccess.Public },
+                        tint = colors.onCanvasSecondary,
+                        modifier = Modifier.size(capIconSize(15.dp)),
                     )
                 }
-            } else {
-                Text(
-                    "$owner · $seen",
-                    modifier = Modifier.weight(1f),
-                    color = colors.onCanvasSecondary,
-                    style = CapType.secondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
             AnimatedVisibility(
                 visible = model.reactionsEnabled && model.reactions.isNotEmpty(),
@@ -487,9 +530,58 @@ private fun CapHeader(
     }
 }
 
+/** A long name gives way to when and how often. Large text gives them a line of their own. */
+@Composable
+private fun WhoAndWhen(
+    who: String,
+    seen: String,
+    modifier: Modifier,
+    mark: @Composable () -> Unit,
+) {
+    @Composable
+    fun Words(text: String) {
+        Text(
+            text,
+            color = CapTheme.colors.onCanvasSecondary,
+            style = CapType.secondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    Layout(
+        contents = listOf(mark, { Words(who) }, { Words(" · ") }, { Words(seen) }),
+        modifier = modifier,
+    ) { (marks, names, dots, times), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val icon = marks.firstOrNull()?.measure(loose)
+        val start = if (icon == null) 0 else icon.width + MARK_GAP.roundToPx()
+        val time = times.single().measure(loose)
+        val dot = dots.single().measure(loose)
+        val room = (constraints.maxWidth - start).coerceAtLeast(0)
+        val left = room - dot.width - time.width
+        val needs = names.single().maxIntrinsicWidth(loose.maxHeight)
+        val fits = left >= minOf(needs, SHORT_NAME.roundToPx())
+        val name = names.single().measure(loose.copy(maxWidth = if (fits) left else room))
+        layout(constraints.maxWidth, if (fits) name.height else name.height + time.height) {
+            icon?.placeRelative(0, (name.height - icon.height) / 2)
+            name.placeRelative(start, 0)
+            if (fits) {
+                dot.placeRelative(start + name.width, 0)
+                time.placeRelative(start + name.width + dot.width, 0)
+            } else {
+                time.placeRelative(0, name.height)
+            }
+        }
+    }
+}
+
 private const val HEADER_KEY = "header"
 internal const val SECTIONS_KEY = "sections"
 internal val FEED_TOP = 16.dp
 private val HEADER_GAP = 4.dp
+private const val FAINTEST = 0.25f
+private val SOFT_EDGE = 20.dp
+private val SHORT_NAME = 72.dp
+private val MARK_GAP = 6.dp
 private const val TITLE_LINES = 2
 private val HIGHLIGHT_DURATION = 3.seconds

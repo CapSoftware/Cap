@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,8 +49,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlin.time.Duration
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.DeepLink
@@ -56,6 +61,7 @@ import so.cap.kit.OverlayPermissionFlow
 import so.cap.kit.OverlayStep
 import so.cap.kit.RecorderLaunchMode
 import so.cap.media.VideoEncoderCapabilities
+import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.CaptureSelection
@@ -79,6 +85,7 @@ import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.permissions.openOverlaySettings
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.screenshot.importScreenshot
+import so.cap.mobile.features.studio.news
 import so.cap.mobile.services.AppStatusBar
 import so.cap.mobile.services.LiveRecordings
 import so.cap.mobile.services.RecorderSurfaceAvailability
@@ -90,6 +97,7 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
+import so.cap.mobile.services.SharedScreen
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 
@@ -98,6 +106,12 @@ private val OverlayFlowSaver =
         save = { flow -> flow?.let { booleanArrayOf(it.declined, it.inSettings) } },
         restore = { OverlayPermissionFlow(declined = it[0], inSettings = it[1]) },
     )
+
+private val StudioRecordingState.isUnderWay
+    get() =
+        this is StudioRecordingState.Counting ||
+            this is StudioRecordingState.Recording ||
+            this == StudioRecordingState.Saving
 
 private fun instantSource(saved: String?): RecordMode =
     if (saved == RecordMode.CAMERA.name) RecordMode.CAMERA else RecordMode.SCREEN
@@ -109,6 +123,9 @@ private fun loadedStart(
     val defaults = settings.loadedRecordingDefaults ?: return null
     return defaults to (capture.loadedSelection ?: return null)
 }
+
+/** The same choices as last time, which is what the recorder keeps, and straight into it. */
+internal val RecordAgain = DeepLink.OpenRecorder(RecorderLaunchMode.INSTANT, start = true)
 
 internal class RecorderLaunchRequests {
     class Request(val link: DeepLink.OpenRecorder) {
@@ -146,11 +163,15 @@ internal class RecorderLaunchRequests {
     }
 }
 
+/** Where the next recording goes, when that is not the library itself. */
+@Immutable internal class RecordFolder(val id: String, val name: String?)
+
 @Composable
 internal fun RecordScreen(
     session: SessionModel,
     coordinator: RecordingCoordinator,
-    folderId: String?,
+    folder: RecordFolder?,
+    onClearFolder: () -> Unit,
     capture: CapturePreferences,
     studioProjects: StudioProjects,
     screenshotProjects: ScreenshotProjects,
@@ -198,6 +219,10 @@ internal fun RecordScreen(
     var screenCamera by rememberSaveable {
         mutableStateOf(defaults.cameraOn && RuntimeAppPermission.Camera.granted(context))
     }
+    var oneApp by rememberSaveable {
+        mutableStateOf(selection.oneApp && SharedScreen.canBeOneApp)
+    }
+    fun shared() = if (oneApp) SharedScreen.ONE_APP else SharedScreen.WHOLE
     var withOverlay by rememberSaveable { mutableStateOf(false) }
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var overlayFlow by
@@ -241,10 +266,16 @@ internal fun RecordScreen(
                     quality = defaults.quality,
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = delaySeconds,
+                    oneApp = oneApp,
                 )
             }
         }
     var lastProject by remember { mutableStateOf<String?>(null) }
+    val exporting by remember {
+        val exports = (context.applicationContext as CapApplication).services.studioExports
+        exports.state.map { it?.news() }.distinctUntilChanged()
+    }
+        .collectAsState(null)
     LaunchedEffect(captureMode, studio) {
         if (captureMode != CaptureMode.STUDIO) return@LaunchedEffect
         lastProject = withContext(Dispatchers.IO) { studioProjects.all().firstOrNull()?.id }
@@ -256,7 +287,7 @@ internal fun RecordScreen(
                     session,
                     coordinator.recordings,
                     coordinator,
-                    folderId,
+                    folder?.id,
                     scope,
                     defaults = defaults,
                     capVideoFrameRate = VideoEncoderCapabilities::capFrameRate,
@@ -270,6 +301,7 @@ internal fun RecordScreen(
     val recorder = remember {
         CameraRecorder(context.applicationContext, model, coordinator.recordings)
     }
+    SideEffect { model.folderId = folder?.id }
     LaunchedEffect(model) { model.commands.collect(recorder::execute) }
     val consent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
@@ -284,12 +316,13 @@ internal fun RecordScreen(
                     context,
                     granted,
                     model.screenMicrophone,
-                    camera = screenCamera,
+                    camera = screenCamera && !oneApp,
                     overlay = withOverlay,
-                    folderId = folderId,
+                    folderId = folder?.id,
                     quality = defaults.quality,
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = delaySeconds,
+                    oneApp = oneApp,
                 )
             }
         }
@@ -298,6 +331,16 @@ internal fun RecordScreen(
             captureStarting = false
             firstRun.setRecorded(true)
         }
+    }
+    LaunchedEffect(captureStarting) {
+        if (!captureStarting) return@LaunchedEffect
+        LiveRecordings.current
+            .combine(LiveRecordings.blocked) { live, refused ->
+                live != null || refused != null
+            }
+            .first { it }
+        LiveRecordings.current.first { it == null }
+        captureStarting = false
     }
     fun proceed(step: OverlayStep) {
         when (step) {
@@ -320,8 +363,8 @@ internal fun RecordScreen(
                 overlayGranted = Settings.canDrawOverlays(context)
                 withOverlay = step.overlay
                 when (overlayFor) {
-                    CaptureMode.INSTANT -> consent.launch(Unit)
-                    CaptureMode.STUDIO -> studioConsent.launch(Unit)
+                    CaptureMode.INSTANT -> consent.launch(shared())
+                    CaptureMode.STUDIO -> studioConsent.launch(shared())
                     else -> Unit
                 }
                 overlayFor = null
@@ -402,11 +445,19 @@ internal fun RecordScreen(
         }
     }
     LaunchedEffect(model) { ScreenRecordingService.current.collect(model::screenChanged) }
-    if (current) ExplainRecovery(session, coordinator)
     ExplainEndings(
         session,
+        coordinator,
         spoken = captureMode == CaptureMode.INSTANT && model.mode == RecordMode.CAMERA,
     )
+    // A recording can also start from the tile, the widget or a notice, in a mode of its own.
+    val running =
+        when {
+            studio.isUnderWay -> CaptureMode.STUDIO
+            model.screen != ScreenRecordingState.Idle -> CaptureMode.INSTANT
+            else -> null
+        }
+    LaunchedEffect(running) { if (running != null) captureMode = running }
     val countingDown =
         countdown.endsAtMillis != null ||
             model.screen is ScreenRecordingState.Counting ||
@@ -510,9 +561,13 @@ internal fun RecordScreen(
             }
         }
     val recording = model.isRecording
+    // The recording can begin while Android's question is still fading, so what is under it must be
+    // the recording's own screen by then.
+    val launching = captureStarting && delaySeconds == 0
     val recorderDark =
         CapTheme.isDark ||
             countingDown ||
+            launching ||
             model.isRecording ||
             model.screen is ScreenRecordingState.Recording ||
             studio is StudioRecordingState.Recording
@@ -545,7 +600,7 @@ internal fun RecordScreen(
     val startCameraRecording = {
         val begin: () -> Unit = { countdown.start(delaySeconds) { model.record() } }
         if (model.screenMicrophone && !model.hasMicrophone) {
-            permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
+            permissions.askUnlessRefused(RuntimeAppPermission.Microphone) { outcome ->
                 model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
                 if (outcome != PermissionOutcome.Cancelled) begin()
             }
@@ -555,7 +610,7 @@ internal fun RecordScreen(
     }
     val startScreenRecording = {
         val askCamera: () -> Unit = {
-            if (screenCamera && !RuntimeAppPermission.Camera.granted(context)) {
+            if (screenCamera && !oneApp && !RuntimeAppPermission.Camera.granted(context)) {
                 permissions.ask(RuntimeAppPermission.Camera) { outcome ->
                     if (outcome != PermissionOutcome.Cancelled) {
                         if (!RuntimeAppPermission.Camera.granted(context)) screenCamera = false
@@ -567,7 +622,7 @@ internal fun RecordScreen(
             }
         }
         if (model.screenMicrophone && !model.hasMicrophone) {
-            permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
+            permissions.askUnlessRefused(RuntimeAppPermission.Microphone) { outcome ->
                 model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
                 if (outcome != PermissionOutcome.Cancelled) askCamera()
             }
@@ -593,7 +648,7 @@ internal fun RecordScreen(
             }
         }
         if (studioMicrophone && !RuntimeAppPermission.Microphone.granted(context)) {
-            permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
+            permissions.askUnlessRefused(RuntimeAppPermission.Microphone) { outcome ->
                 if (outcome != PermissionOutcome.Cancelled) {
                     if (!RuntimeAppPermission.Microphone.granted(context)) {
                         studioMicrophone = false
@@ -632,9 +687,10 @@ internal fun RecordScreen(
         }
     }
     val toggleStudioMicrophone = {
-        if (studioMicrophone) {
+        val granted = RuntimeAppPermission.Microphone.granted(context)
+        if (studioMicrophone && !permissions.wasRefused(RuntimeAppPermission.Microphone)) {
             chooseMicrophone(false)
-        } else if (RuntimeAppPermission.Microphone.granted(context)) {
+        } else if (granted) {
             chooseMicrophone(true)
         } else {
             permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
@@ -730,7 +786,7 @@ internal fun RecordScreen(
                 handled(request)
             }
             RecorderLaunchMode.SCREENSHOT -> {
-                if (screenshot == ScreenshotState.Idle) screenshotConsent.launch(Unit)
+                if (screenshot == ScreenshotState.Idle) screenshotConsent.launch(SharedScreen.WHOLE)
                 handled(request)
             }
         }
@@ -741,13 +797,9 @@ internal fun RecordScreen(
     RecorderNight(recorderDark, still, { motion.space?.seat?.center?.plus(motion.origin) }) {
         if (confirmingDiscard) {
             DiscardRecordingSheet(
-                label = null,
-                warning = stringResource(R.string.recorder_discard_message),
+                stringResource(R.string.recorder_discard_message),
                 onDismiss = { confirmingDiscard = false },
-                onDiscard = {
-                    confirmingDiscard = false
-                    model.discard()
-                },
+                onDiscard = { model.discard() },
             )
         }
         Box(
@@ -758,7 +810,9 @@ internal fun RecordScreen(
                 model = model,
                 coordinator = coordinator,
                 session = session,
-                captureMode = captureMode,
+                captureMode = running ?: captureMode,
+                folder = folder?.name,
+                onClearFolder = onClearFolder,
                 onCaptureMode = chooseMode,
                 motion = motion,
                 countdown = countdown,
@@ -772,8 +826,11 @@ internal fun RecordScreen(
                     StudioControls(
                         state = studio,
                         camera = studioCamera && cameraGranted,
-                        microphone = studioMicrophone,
+                        microphone =
+                            studioMicrophone &&
+                                !permissions.wasRefused(RuntimeAppPermission.Microphone),
                         lastProject = lastProject,
+                        export = exporting,
                         onToggleCamera = toggleStudioCamera,
                         onToggleMicrophone = toggleStudioMicrophone,
                         onRecord = startStudioCapture,
@@ -785,7 +842,7 @@ internal fun RecordScreen(
                         last = lastScreenshot,
                         wholePage = wholePage,
                         onWholePage = { wholePage = it },
-                        onCapture = { screenshotConsent.launch(Unit) },
+                        onCapture = { screenshotConsent.launch(SharedScreen.WHOLE) },
                         onImport = {
                             screenshotPicker.launch(
                                 PickVisualMediaRequest(
@@ -797,7 +854,9 @@ internal fun RecordScreen(
                     ),
                 overlay =
                     OverlayControls(
-                        screenCamera = screenCamera && cameraGranted,
+                        // Android leaves everything but the app out, the floating camera too.
+                        screenCamera = if (oneApp) null else screenCamera && cameraGranted,
+                        floats = overlayGranted,
                         overlayOff = !overlayGranted && firstRun.hasRecorded(),
                         onToggleScreenCamera = toggleScreenCamera,
                         onTurnOnOverlay = { askForOverlay(null) },
@@ -817,8 +876,18 @@ internal fun RecordScreen(
                 failedRecordings = failedRecordings,
                 onOpenFailedRecording = onOpenFailedRecording,
                 onCloseResult = onCloseResult,
+                oneApp = oneApp,
+                onOneApp = {
+                    oneApp = it
+                    capture.setOneApp(it)
+                },
+                onRecordAgain = {
+                    coordinator.dismissAfter()
+                    launches?.offer(RecordAgain)
+                },
                 current = current,
                 starting = captureStarting || importing,
+                launching = launching,
                 finder = { modifier -> Viewfinder(recorder, modifier) },
                 preview = { modifier ->
                     LiveCameraBubble(
@@ -854,19 +923,16 @@ internal fun RecordScreen(
     }
 }
 
+/**
+ * Says why a recording stopped by itself or never began, once, when Cap is next in front. The
+ * finished page says it for a recording that was kept.
+ */
 @Composable
-private fun ExplainRecovery(session: SessionModel, coordinator: RecordingCoordinator) {
-    val item = coordinator.afterItem()?.takeIf { it.recovered } ?: return
-    val message = stringResource(R.string.recording_recovered)
-    LaunchedEffect(item.jobId) {
-        session.toasts.show(message, CapIcons.Record, Toast.Style.Info)
-        coordinator.recoveryExplained(item.jobId)
-    }
-}
-
-/** Says why a recording stopped by itself or never began, once, when Cap is next in front. */
-@Composable
-private fun ExplainEndings(session: SessionModel, spoken: Boolean) {
+private fun ExplainEndings(
+    session: SessionModel,
+    coordinator: RecordingCoordinator,
+    spoken: Boolean,
+) {
     val owner = LocalLifecycleOwner.current
     val resources = LocalResources.current
     val alreadySpoken by rememberUpdatedState(spoken)
@@ -877,6 +943,7 @@ private fun ExplainEndings(session: SessionModel, spoken: Boolean) {
                     val message = ended?.end?.message ?: return@collect
                     LiveRecordings.seen()
                     if (ended.kind == RecordingKind.CAMERA) return@collect
+                    if (coordinator.afterItem()?.cut != null) return@collect
                     session.toasts.show(
                         resources.getString(message),
                         CapIcons.Record,

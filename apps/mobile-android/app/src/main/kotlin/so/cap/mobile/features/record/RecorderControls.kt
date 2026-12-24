@@ -2,6 +2,8 @@ package so.cap.mobile.features.record
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
@@ -22,15 +24,12 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
-import so.cap.kit.SoundLevel
-import so.cap.media.AudioSource
+import so.cap.kit.RecordingSpace
 import so.cap.media.CameraCapture.Facing
-import so.cap.media.MicrophoneCapture
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.FirstRunPreferences
@@ -45,6 +44,7 @@ import so.cap.mobile.features.permissions.PermissionOutcome
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionRequester
 import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.studio.StudioExportNews
 import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.LiveRecording
 import so.cap.mobile.services.LiveRecordings
@@ -52,12 +52,15 @@ import so.cap.mobile.services.RecordingKind
 import so.cap.mobile.services.RecordingReadiness
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.SharedScreen
+import so.cap.mobile.services.SpaceLeft
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 import so.cap.mobile.services.overlay.LeaveRoomForOverlay
 
 internal class OverlayControls(
-    val screenCamera: Boolean,
+    val screenCamera: Boolean?,
+    val floats: Boolean,
     val overlayOff: Boolean,
     val onToggleScreenCamera: () -> Unit,
     val onTurnOnOverlay: () -> Unit,
@@ -68,6 +71,7 @@ internal class StudioControls(
     val camera: Boolean,
     val microphone: Boolean,
     val lastProject: String?,
+    val export: StudioExportNews?,
     val onToggleCamera: () -> Unit,
     val onToggleMicrophone: () -> Unit,
     val onRecord: () -> Unit,
@@ -92,6 +96,8 @@ internal fun RecorderControls(
     model: RecordModel,
     coordinator: RecordingCoordinator,
     session: SessionModel,
+    folder: String?,
+    onClearFolder: () -> Unit,
     captureMode: CaptureMode,
     onCaptureMode: (CaptureMode) -> Unit,
     motion: StageMotion,
@@ -117,8 +123,12 @@ internal fun RecorderControls(
     failedRecordings: List<RecentRecording>,
     onOpenFailedRecording: (jobId: String) -> Unit,
     onCloseResult: () -> Unit,
+    oneApp: Boolean,
+    onOneApp: (Boolean) -> Unit,
+    onRecordAgain: () -> Unit,
     current: Boolean,
     starting: Boolean,
+    launching: Boolean,
     finder: @Composable (Modifier) -> Unit,
     preview: @Composable (Modifier) -> Unit,
 ) {
@@ -135,14 +145,18 @@ internal fun RecorderControls(
         countdown.endsAtMillis
             ?: (screenState as? ScreenRecordingState.Counting)?.recordingAt
             ?: (studio.state as? StudioRecordingState.Counting)?.recordingAt
-    val live = screenRecording != null || studioRecording != null || cameraRecording != null
+    val live =
+        screenRecording != null || studioRecording != null || cameraRecording != null || launching
     val paused =
         screenRecording?.paused ?: studioRecording?.paused ?: cameraRecording?.paused ?: false
     val saving =
         phase == RecordPhase.Finishing ||
             screenState == ScreenRecordingState.Saving ||
             studio.state == StudioRecordingState.Saving
-    val after = coordinator.afterItem().takeIf { !live && endsAt == null && !saving }
+    // Opened from here, a recording stays until its own page has covered this one.
+    var opening by remember { mutableStateOf<RecentRecording?>(null) }
+    LaunchedEffect(current) { if (current) opening = null }
+    val after = (coordinator.afterItem() ?: opening).takeIf { !live && endsAt == null && !saving }
     val visualPhase =
         when {
             endsAt != null && !live -> RecorderVisualPhase.Countdown
@@ -184,10 +198,11 @@ internal fun RecorderControls(
                 coordinator,
                 dial,
                 onOpenCap = {
+                    opening = after
                     coordinator.dismissAfter()
                     onOpenCap(it)
                 },
-                onRecordAnother = coordinator::dismissAfter,
+                onRecordAnother = onRecordAgain,
                 onDiscard = coordinator::discardFailed,
             )
     BackHandler(enabled = after != null && current, onBack = onCloseResult)
@@ -196,7 +211,7 @@ internal fun RecorderControls(
             visualPhase == RecorderVisualPhase.Countdown -> DialClock.Counting(checkNotNull(endsAt))
             live ->
                 DialClock.Running(
-                    screenRecording ?: studioRecording ?: checkNotNull(cameraRecording),
+                    screenRecording ?: studioRecording ?: cameraRecording ?: Unit,
                     paused,
                     elapsed,
                 )
@@ -222,7 +237,6 @@ internal fun RecorderControls(
             else -> model.cameraMicrophoneOn
         }
     val voice = remember { RecorderVoice() }
-    HearTheRoom(voice, listening = current && idle && !starting && !shots && microphoneOn == true)
     val recording by LiveRecordings.current.collectAsState()
     HearTheRecording(voice, recording.takeIf { live && !paused && current })
 
@@ -249,11 +263,22 @@ internal fun RecorderControls(
             else -> StageForm.Finder
         }
 
-    val useScreen = {
+    val source =
+        when {
+            cameraMode -> RecordSource.CAMERA
+            oneApp -> RecordSource.ONE_APP
+            else -> RecordSource.SCREEN
+        }
+    val chooseSource: (RecordSource) -> Unit = {
         onCancelCountdown()
-        capture.setInstantMode(RecordMode.SCREEN.name)
-        model.choose(RecordMode.SCREEN)
+        if (it != RecordSource.CAMERA) onOneApp(it == RecordSource.ONE_APP)
+        if (instant) {
+            val mode = if (it == RecordSource.CAMERA) RecordMode.CAMERA else RecordMode.SCREEN
+            capture.setInstantMode(mode.name)
+            model.choose(mode)
+        }
     }
+    val useScreen = { chooseSource(RecordSource.SCREEN) }
     val stop = {
         haptics.stop()
         when {
@@ -279,6 +304,7 @@ internal fun RecorderControls(
                     stringResource(R.string.record_stop_short),
                     ActionGlyph.Stop,
                     ActionTone.Strong,
+                    enabled = !launching,
                     description = stringResource(R.string.recorder_stop),
                     state = recordingClock(ticking),
                     onClick = stop,
@@ -321,7 +347,11 @@ internal fun RecorderControls(
             else ->
                 RecorderAction(
                     stringResource(
-                        if (cameraMode) R.string.record_from_camera else R.string.record_from_screen
+                        when (source) {
+                            RecordSource.CAMERA -> R.string.record_from_camera
+                            RecordSource.SCREEN -> R.string.record_from_screen
+                            RecordSource.ONE_APP -> R.string.record_from_one_app
+                        }
                     ),
                     ActionGlyph.Record,
                     ActionTone.Go,
@@ -345,6 +375,7 @@ internal fun RecorderControls(
                 ),
                 ActionGlyph.Icon(if (paused) CapIcons.Play else CapIcons.Pause),
                 if (paused) ActionTone.Go else ActionTone.Quiet,
+                enabled = !launching,
                 description =
                     stringResource(
                         if (paused) R.string.recorder_resume else R.string.recorder_pause
@@ -400,13 +431,18 @@ internal fun RecorderControls(
                                 onFlip = model::flip,
                             ),
                     source =
-                        if (instant && !live) {
-                            { mode ->
-                                onCancelCountdown()
-                                capture.setInstantMode(mode.name)
-                                model.choose(mode)
-                            }
-                        } else null,
+                        if (live) null
+                        else
+                            RecordSource.entries
+                                .filter {
+                                    when (it) {
+                                        RecordSource.CAMERA -> instant
+                                        RecordSource.SCREEN -> true
+                                        RecordSource.ONE_APP -> SharedScreen.canBeOneApp
+                                    }
+                                }
+                                .takeIf { it.size > 1 }
+                                ?.let { SourceChoice(source, it, chooseSource) },
                     live = live,
                     camera =
                         when {
@@ -418,7 +454,10 @@ internal fun RecorderControls(
                         if (captureMode == CaptureMode.STUDIO) studio.onToggleCamera
                         else overlay.onToggleScreenCamera,
                     microphoneOn = microphoneOn,
-                    soundsWhenMuted = screenMode && !live,
+                    // Android records an app's own sound only for apps that may use the microphone.
+                    soundsWhenMuted =
+                        if (live) recording?.appSound == true
+                        else model.hasMicrophone && !cameraMode,
                     onMicrophone = microphone,
                     onDiscard = if (live && cameraMode) onConfirmCameraDiscard else null,
                 )
@@ -437,8 +476,13 @@ internal fun RecorderControls(
             },
         )
     }
-    val minutes =
-        rememberMinutesLeft(
+    val online by rememberOnline()
+    val waiting =
+        remember(online, idle, coordinator.recent) {
+            if (online || !idle) emptyList() else coordinator.waitingRecordings()
+        }
+    val space =
+        rememberSpaceLeft(
             idle,
             when {
                 captureMode == CaptureMode.STUDIO -> RecordingKind.STUDIO
@@ -447,11 +491,13 @@ internal fun RecorderControls(
             },
         )
     val hints = buildList {
-        if (minutes != null && !shots) {
+        if (space != null && !shots) {
+            val minutes = (space.seconds / 60).toInt().coerceAtLeast(1)
             add(
                 RecorderHint(
                     "storage",
-                    if (minutes == 0) stringResource(R.string.recorder_storage_full)
+                    if (space.seconds < RecordingSpace.MINIMUM_START_SECONDS)
+                        stringResource(R.string.recorder_storage_full)
                     else pluralStringResource(R.plurals.recorder_storage_low, minutes, minutes),
                     CapIcons.Warning,
                     tag = "recorder-storage",
@@ -461,7 +507,24 @@ internal fun RecorderControls(
                 }
             )
         }
-        if (failedRecordings.isNotEmpty() && !starting) {
+        if (folder != null && !starting) {
+            add(
+                RecorderHint(
+                    "folder",
+                    stringResource(
+                        if (captureMode == CaptureMode.INSTANT) R.string.recorder_saves_to
+                        else R.string.recorder_only_instant_saves_to,
+                        folder,
+                    ),
+                    CapIcons.Folder,
+                    tag = "recorder-folder",
+                    trailing = CapIcons.Close,
+                    onClickLabel = stringResource(R.string.recorder_leave_folder),
+                    onClick = onClearFolder,
+                )
+            )
+        }
+        if (failedRecordings.isNotEmpty() && folder == null && !starting) {
             add(
                 RecorderHint(
                     "failed",
@@ -479,7 +542,32 @@ internal fun RecorderControls(
                 }
             )
         }
-        if (captureMode == CaptureMode.STUDIO) {
+        waiting.firstOrNull()?.let { newest ->
+            add(
+                RecorderHint(
+                    "waiting",
+                    pluralStringResource(R.plurals.recordings_waiting, waiting.size, waiting.size),
+                    CapIcons.Offline,
+                    tag = "recorder-waiting",
+                ) {
+                    coordinator.openAfter(newest.jobId)
+                }
+            )
+        }
+        val export = studio.export
+        if (export != null) {
+            add(
+                RecorderHint(
+                    "export",
+                    stringResource(export.message, export.percent),
+                    CapIcons.Film,
+                    tag = "studio-export-state",
+                ) {
+                    studio.onResume(export.projectId)
+                }
+            )
+        }
+        if (captureMode == CaptureMode.STUDIO && folder == null && export == null) {
             studio.lastProject?.let { id ->
                 add(
                     RecorderHint(
@@ -493,7 +581,7 @@ internal fun RecorderControls(
                 )
             }
         }
-        if (shots) {
+        if (shots && folder == null) {
             screenshot.last?.let { last ->
                 add(
                     RecorderHint(
@@ -517,7 +605,7 @@ internal fun RecorderControls(
                     onClick = useScreen,
                 )
             )
-        } else if (screenMode && overlay.overlayOff) {
+        } else if (screenMode && overlay.overlayOff && folder == null) {
             add(
                 RecorderHint(
                     "overlay",
@@ -549,7 +637,7 @@ internal fun RecorderControls(
     val bubbleFacing by BubbleCamera.facing.collectAsState()
     val withCamera =
         idle &&
-            ((screenMode && overlay.screenCamera) ||
+            ((screenMode && overlay.screenCamera == true) ||
                 (captureMode == CaptureMode.STUDIO && studio.camera))
     if (withCamera) {
         SeatFloatingCamera(
@@ -584,8 +672,13 @@ internal fun RecorderControls(
                 nearLimit,
                 videoOnly = live && cameraMode && microphoneOn == null,
                 trouble = recordingTrouble(recording.takeIf { live }),
+                onlyHere =
+                    !cameraMode &&
+                        !overlay.floats &&
+                        !RuntimeAppPermission.Notifications.granted(context),
                 preparing = cameraMode && phase == RecordPhase.Preparing,
                 wholePage = screenshot.wholePage,
+                offline = !online,
                 first = rememberFirstRecording(firstRun, visualPhase, clock),
             ),
         primary = primary,
@@ -659,6 +752,8 @@ internal fun dialWords(
     videoOnly: Boolean,
     preparing: Boolean,
     trouble: String? = null,
+    onlyHere: Boolean = false,
+    offline: Boolean = false,
     wholePage: Boolean = false,
     first: FirstRecording? = null,
 ): DialWords {
@@ -684,6 +779,7 @@ internal fun dialWords(
                     nearLimit -> stringResource(R.string.recorder_free_limit_caption)
                     trouble != null -> trouble
                     videoOnly -> stringResource(R.string.recorder_camera_video_only)
+                    onlyHere -> stringResource(R.string.recorder_stop_here)
                     else -> stringResource(first?.caption ?: R.string.recorder_recording)
                 }
             RecorderVisualPhase.Paused ->
@@ -705,11 +801,24 @@ internal fun dialWords(
                             )
                         }
                     mode == CaptureMode.STUDIO -> stringResource(R.string.recorder_studio_caption)
+                    offline -> stringResource(R.string.recorder_offline_caption)
                     else -> stringResource(first?.caption ?: R.string.recorder_instant_caption)
                 }
         }
     return DialWords(label, caption, strong = nearLimit || videoOnly || trouble != null)
 }
+
+internal enum class RecordSource(@StringRes val title: Int, @DrawableRes val icon: Int) {
+    CAMERA(R.string.recorder_mode_camera, CapIcons.PhotoCamera),
+    SCREEN(R.string.recorder_mode_screen, CapIcons.Phone),
+    ONE_APP(R.string.recorder_mode_one_app, CapIcons.OneApp),
+}
+
+internal class SourceChoice(
+    val chosen: RecordSource,
+    val options: List<RecordSource>,
+    val onChoose: (RecordSource) -> Unit,
+)
 
 /** Turning the viewfinder's camera round. Its presence means the camera is the source. */
 internal class CameraFlip(val back: Boolean, val enabled: Boolean, val onFlip: () -> Unit)
@@ -718,7 +827,7 @@ internal class CameraFlip(val back: Boolean, val enabled: Boolean, val onFlip: (
 internal fun recordingChoices(
     key: String,
     flip: CameraFlip?,
-    source: ((RecordMode) -> Unit)?,
+    source: SourceChoice?,
     live: Boolean,
     camera: Boolean?,
     onCamera: () -> Unit,
@@ -734,26 +843,20 @@ internal fun recordingChoices(
             add(
                 RecorderChoice(
                     "source",
-                    stringResource(
-                        if (cameraMode) R.string.recorder_mode_camera
-                        else R.string.recorder_mode_screen
-                    ),
-                    if (cameraMode) CapIcons.PhotoCamera else CapIcons.Phone,
+                    stringResource(source.chosen.title),
+                    source.chosen.icon,
                     opens = true,
                     description = stringResource(R.string.record_source),
-                    state =
-                        stringResource(
-                            if (cameraMode) R.string.recorder_mode_camera
-                            else R.string.recorder_mode_screen
-                        ),
+                    state = stringResource(source.chosen.title),
                     tag = "recording-source",
                     menu = {
                         CapMenu(choosing, onDismiss = { choosing = false }) {
                             ModePicker(
-                                if (cameraMode) RecordMode.CAMERA else RecordMode.SCREEN,
+                                source.options,
+                                source.chosen,
                                 onChoose = {
                                     choosing = false
-                                    source(it)
+                                    source.onChoose(it)
                                 },
                             )
                         }
@@ -816,8 +919,8 @@ internal fun recordingChoices(
                 stringResource(
                     when {
                         microphoneOn == true -> R.string.recorder_microphone
-                        microphoneOn == null -> R.string.recorder_no_sound
                         soundsWhenMuted -> R.string.recorder_app_sound
+                        !live || microphoneOn == null -> R.string.recorder_no_sound
                         else -> R.string.recorder_mic_off
                     }
                 ),
@@ -838,30 +941,6 @@ internal fun recordingChoices(
         )
     }
     return RecorderChoices(key, items)
-}
-
-/**
- * Listens only while this screen is in front, idle, and allowed to; the recording owns it after.
- */
-@Composable
-private fun HearTheRoom(voice: RecorderVoice, listening: Boolean) {
-    val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner, voice, listening) {
-        if (!listening) return@LaunchedEffect
-        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            withContext(Dispatchers.IO) {
-                val level = SoundLevel(AudioSource.SAMPLE_RATE, report = voice::heard)
-                val microphone = MicrophoneCapture { pcm, _ -> level.add(pcm) }
-                try {
-                    microphone.start()
-                    awaitCancellation()
-                } finally {
-                    microphone.stop()
-                    voice.silence()
-                }
-            }
-        }
-    }
 }
 
 /** What someone recording would want to know now, while they can still do something about it. */
@@ -886,7 +965,10 @@ private fun recordingTrouble(recording: LiveRecording?): String? {
     }
 }
 
-/** The recording already measures its own microphone, so there is nothing to open twice. */
+/**
+ * The recording measures its own microphone. Nothing listens before someone starts one: Android
+ * shows everyone that a microphone is open.
+ */
 @Composable
 private fun HearTheRecording(voice: RecorderVoice, recording: LiveRecording?) {
     LaunchedEffect(voice, recording) {
@@ -908,22 +990,27 @@ private fun HearTheRecording(voice: RecorderVoice, recording: LiveRecording?) {
 }
 
 private const val LEVEL_MILLIS = 33L
-private const val FEW_MINUTES = 10
+private const val FEW_SECONDS = 10 * 60
 
+/** What is left to record into, once that is little enough to matter. */
 @Composable
-private fun rememberMinutesLeft(idle: Boolean, kind: RecordingKind): Int? {
+private fun rememberSpaceLeft(idle: Boolean, kind: RecordingKind): SpaceLeft? {
     val context = LocalContext.current
-    val minutes by
-        produceState<Int?>(null, idle, kind) {
-            if (!idle) return@produceState
+    // Room is made outside Cap, so it is measured again on the way back.
+    val resumed =
+        LocalLifecycleOwner.current.lifecycle
+            .currentStateAsState()
+            .value
+            .isAtLeast(Lifecycle.State.RESUMED)
+    val left by
+        produceState<SpaceLeft?>(null, idle && resumed, kind) {
+            if (!idle || !resumed) return@produceState
             value =
                 withContext(Dispatchers.IO) {
-                    (RecordingReadiness.spaceLeft(context, kind).seconds / 60).toInt().takeIf {
-                        it < FEW_MINUTES
-                    }
+                    RecordingReadiness.spaceLeft(context, kind).takeIf { it.seconds < FEW_SECONDS }
                 }
         }
-    return minutes
+    return left
 }
 
 private fun Context.openStorageSettings() {
@@ -936,22 +1023,23 @@ private fun Context.openStorageSettings() {
 
 @Composable
 internal fun ModePicker(
-    mode: RecordMode,
-    onChoose: (RecordMode) -> Unit,
+    options: List<RecordSource>,
+    chosen: RecordSource,
+    onChoose: (RecordSource) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier) {
-        for ((option, title, icon) in
-            listOf(
-                Triple(RecordMode.CAMERA, R.string.recorder_mode_camera, CapIcons.PhotoCamera),
-                Triple(RecordMode.SCREEN, R.string.recorder_mode_screen, CapIcons.Phone),
-            )) {
+        for (option in options) {
             CapMenuItem(
-                stringResource(title),
+                stringResource(option.title),
                 onClick = { onChoose(option) },
                 modifier = Modifier.testTag("source-${option.name}"),
-                icon = icon,
-                selected = option == mode,
+                icon = option.icon,
+                detail =
+                    if (option == RecordSource.ONE_APP)
+                        stringResource(R.string.recorder_mode_one_app_detail)
+                    else null,
+                selected = option == chosen,
             )
         }
     }

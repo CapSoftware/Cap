@@ -23,7 +23,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
-import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -39,7 +39,8 @@ class SkyHeroTest {
     private var fontScale by mutableStateOf(1f)
     private var scene by mutableStateOf(HeroScene.at(0f))
     private var background = 0
-    private var link = 0
+    private var ink = 0
+    private var side = SIDE
     private var hand = 0
 
     private fun show() {
@@ -49,14 +50,14 @@ class SkyHeroTest {
             ) {
                 CapTheme(darkTheme = dark) {
                     background = CapTheme.colors.canvas.toArgb()
-                    link = CapTheme.colors.link.toArgb()
+                    ink = CapTheme.colors.onCanvas.toArgb()
                     hand = CapTheme.colors.playhead.toArgb()
                     Box(
                         Modifier.testTag("page")
                             .background(CapTheme.colors.canvas)
                             .padding(MARGIN.dp)
                     ) {
-                        HeroPicture({ scene }, Modifier.size(SIDE.dp))
+                        HeroPicture({ scene }, Modifier.size(side.dp))
                     }
                 }
             }
@@ -103,14 +104,32 @@ class SkyHeroTest {
             dark = theme
             scene = HeroScene.at(0f)
             assertTrue("dark=$theme: no hand", page().count(hand) > 60)
-            assertEquals("dark=$theme: a link before the recording", 0, page().count(link))
             for (moment in listOf(HeroScene.at(HeroScene.DURATION), HeroScene.Still)) {
                 scene = moment
                 val page = page()
                 assertTrue("dark=$theme: no hand at rest", page.count(hand) > 60)
-                assertTrue("dark=$theme: no link at rest", page.count(link) > 400)
+                scene = moment.copy(link = 0f)
+                assertTrue(
+                    "dark=$theme: no link at rest",
+                    page.count(ink) - page().count(ink) > 200,
+                )
             }
         }
+    }
+
+    @Test
+    fun aSmallDialLeavesOutTheLinkItHasNoRoomToWrite() {
+        side = 140
+        show()
+        scene = HeroScene.Still
+        val still = page()
+        scene = HeroScene.Still.copy(link = 0f)
+        assertTrue(still.sameAs(page()))
+
+        scene = HeroScene.at(HeroScene.DURATION)
+        val unrolled = page()
+        scene = scene.copy(link = 0f)
+        assertFalse(unrolled.sameAs(page()))
     }
 
     @Test
