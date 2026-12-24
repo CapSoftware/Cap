@@ -44,7 +44,10 @@ const SummaryChapters = ({
 	if (aiLoading || (!hasSummary && !hasChapters)) return null;
 
 	return (
-		<div className="p-4 bg-white rounded-2xl border border-gray-3">
+		<div
+			data-slot="summary-chapters"
+			className="p-4 bg-white rounded-2xl border border-gray-3"
+		>
 			{hasSummary && (
 				<>
 					<h3 className="text-lg font-medium">Summary</h3>

@@ -1,0 +1,45 @@
+name: Share page size
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/actions/setup-js/**"
+      - ".github/workflows/share-page-size.yml"
+      - "apps/web/**"
+      - "packages/**"
+      - "patches/**"
+      - "bun.lock"
+      - "bunfig.toml"
+      - "package.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: share-page-size-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  share-page-size:
+    name: Share page size
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-js
+
+      # Compiles without prerendering, so it needs no secrets or services.
+      - name: Compile web
+        env:
+          NODE_ENV: production
+          NEXT_PUBLIC_IS_CAP: "true"
+          NEXT_PUBLIC_WEB_URL: https://cap.so
+        run: bun run --cwd apps/web build:web --experimental-build-mode compile
+
+      - name: Check what a share page downloads
+        run: node apps/web/scripts/share-page-size.mjs
