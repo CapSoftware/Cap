@@ -5,9 +5,6 @@ export const NOTE_EXCERPT_CHARS = 360;
 const EXCERPT_SOURCE_CHARS = 4_000;
 const UNTITLED_NOTE = "Untitled note";
 
-export const transferredNoteDocumentId = (videoId: string) =>
-	`transferred-${videoId}`;
-
 const firstCharacters = (value: string, max: number) =>
 	Array.from(value).slice(0, max).join("");
 

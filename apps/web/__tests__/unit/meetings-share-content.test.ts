@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { meetingShareDocumentIdSchema } from "@/lib/meetings/schemas";
 import {
 	NOTE_EXCERPT_CHARS,
 	NOTE_TITLE_COLUMN_CHARS,
 	noteExcerpt,
 	noteTitle,
-	transferredNoteDocumentId,
 } from "@/lib/meetings/share-content";
 
 describe("note title", () => {
@@ -106,15 +104,5 @@ describe("note excerpt", () => {
 		const excerpt = noteExcerpt("🙂".repeat(500));
 
 		expect(Array.from(excerpt)).toHaveLength(NOTE_EXCERPT_CHARS);
-	});
-});
-
-describe("note document id after a transfer", () => {
-	it("is a valid document id that belongs to that cap alone", () => {
-		const id = transferredNoteDocumentId("0123456789abcde");
-
-		expect(id).toBe("transferred-0123456789abcde");
-		expect(meetingShareDocumentIdSchema.safeParse(id).success).toBe(true);
-		expect(transferredNoteDocumentId("edcba9876543210")).not.toBe(id);
 	});
 });

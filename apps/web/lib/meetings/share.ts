@@ -193,7 +193,6 @@ async function isSharedElsewhere(
 	const [note] = await db()
 		.select({ videoId: videoNotes.videoId })
 		.from(videoNotes)
-		.innerJoin(videos, eq(videos.id, videoNotes.videoId))
 		.where(
 			and(
 				eq(videoNotes.documentId, documentId),
@@ -284,7 +283,7 @@ export async function deleteSharedNote(
 		Effect.provide(makeCurrentUserLayer(user)),
 		Effect.catchTags({
 			VideoNotFoundError: () => Effect.succeed(false),
-			PolicyDenied: () => Effect.succeed(false),
+			PolicyDenied: () => Effect.succeed("conflict" as const),
 		}),
 		runPromise,
 	);

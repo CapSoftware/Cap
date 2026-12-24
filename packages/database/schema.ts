@@ -797,10 +797,7 @@ export const videoNotes = mysqlTable(
 		createdAt: timestamp("createdAt").notNull().defaultNow(),
 		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
 	},
-	(table) => [
-		uniqueIndex("owner_document_idx").on(table.ownerId, table.documentId),
-		index("document_idx").on(table.documentId),
-	],
+	(table) => [uniqueIndex("document_idx").on(table.documentId)],
 );
 
 export const videoEdits = mysqlTable("video_edits", {

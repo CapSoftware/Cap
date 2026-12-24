@@ -25,7 +25,6 @@ import {
 	MAX_CONTENT_TRANSFER_VIDEOS,
 	moveContentTransferSourceKeys,
 } from "@/lib/content-transfer";
-import { transferredNoteDocumentId } from "@/lib/meetings/share-content";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -571,42 +570,6 @@ async function copyAndVerifyObjects({
 	return { ...listed, copiedObjects, destinationPrefix: destination.prefix };
 }
 
-// The document id stays, so the app of the person who shared the note still
-// learns that it is shared. It only changes if the new owner already shares a
-// note with the same id.
-async function moveNoteToOwner(
-	tx: Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0],
-	videoId: Video.VideoId,
-	ownerId: User.UserId,
-) {
-	const [note] = await tx
-		.select({ documentId: Db.videoNotes.documentId })
-		.from(Db.videoNotes)
-		.where(eq(Db.videoNotes.videoId, videoId))
-		.limit(1);
-	if (!note) return;
-	const [taken] = await tx
-		.select({ videoId: Db.videoNotes.videoId })
-		.from(Db.videoNotes)
-		.where(
-			and(
-				eq(Db.videoNotes.ownerId, ownerId),
-				eq(Db.videoNotes.documentId, note.documentId),
-			),
-		)
-		.limit(1);
-	await tx
-		.update(Db.videoNotes)
-		.set({
-			ownerId,
-			documentId:
-				taken && taken.videoId !== videoId
-					? transferredNoteDocumentId(videoId)
-					: note.documentId,
-		})
-		.where(eq(Db.videoNotes.videoId, videoId));
-}
-
 async function getCurrentVideo(item: ContentTransferVideoPlan) {
 	const [video] = await db()
 		.select({
@@ -850,7 +813,12 @@ export async function transferOneVideo(
 			.where(eq(Db.videos.id, videoId));
 
 		if (item.sourceOwnerId !== payload.targetUserId) {
-			if (current.isNote) await moveNoteToOwner(tx, videoId, targetUserId);
+			// The document id stays, so the app of the person who shared the note
+			// still learns that it is shared.
+			await tx
+				.update(Db.videoNotes)
+				.set({ ownerId: targetUserId })
+				.where(eq(Db.videoNotes.videoId, videoId));
 			await tx
 				.update(Db.videoUploads)
 				.set({

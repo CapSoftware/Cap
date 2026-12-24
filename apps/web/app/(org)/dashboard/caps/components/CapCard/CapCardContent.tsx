@@ -49,9 +49,13 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	const draftRef = useRef(cap.name);
 	const editingRef = useRef(false);
 
+	// A new name from outside replaces the draft unless the owner changed it.
+	const lastName = useRef(cap.name);
 	useEffect(() => {
+		const untouched = draftRef.current === lastName.current;
+		lastName.current = cap.name;
 		setSavedTitle(cap.name);
-		if (editingRef.current) return;
+		if (editingRef.current && !untouched) return;
 		draftRef.current = cap.name;
 		setTitle(cap.name);
 	}, [cap.name]);

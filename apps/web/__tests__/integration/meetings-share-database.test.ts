@@ -256,6 +256,31 @@ describe.runIf(Boolean(databaseUrl))("shared notes in MySQL", () => {
 		expect(caps).toHaveLength(1);
 	});
 
+	it("keeps one link when two accounts share a document at the same moment", async () => {
+		const users = await Promise.all(Array.from({ length: 4 }, createUser));
+		const input = note();
+
+		const results = await Promise.all(
+			users.map(({ user }) =>
+				share.upsertSharedNote(user, input).catch(() => "failed" as const),
+			),
+		);
+
+		expect(results.filter((result) => typeof result === "object")).toHaveLength(
+			1,
+		);
+		const caps = await database()
+			.select({ id: Db.videos.id })
+			.from(Db.videos)
+			.where(
+				inArray(
+					Db.videos.ownerId,
+					users.map(({ user }) => user.id),
+				),
+			);
+		expect(caps).toHaveLength(1);
+	});
+
 	it("keeps one link per document, whoever is signed in", async () => {
 		const [first, second] = await Promise.all([createUser(), createUser()]);
 		const input = note();
