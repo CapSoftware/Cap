@@ -278,12 +278,9 @@ class HideModel(
         }
     }
 
-    /**
-     * A page is on screen for a moment before anyone can pause on it. What showed that briefly is
-     * hidden with the rest, and anything longer is offered on the timeline.
-     */
+    /** What showed for long is offered on the timeline, and what showed briefly is just hidden. */
     private fun found(area: HiddenArea, earlier: HideEarlier) {
-        if (area.start - earlier.from > JUST_BEFORE) {
+        if (!earlier.isBrief(area)) {
             hints.earlier[area.id] = earlier
             return
         }
@@ -305,10 +302,9 @@ class HideModel(
     /** Waits until everything has been followed, and says whether it all could be. */
     suspend fun followed() {
         follow()
-        while (true) (following ?: return).job.join()
+        while (true) (following ?: break).job.join()
+        lookingBack.values.toList().joinAll()
     }
-
-    suspend fun lookedBack() = lookingBack.values.toList().joinAll()
 
     private fun HiddenArea.coloured(box: HideBox): HiddenArea =
         if (style != HideStyle.SOLID || colorChosen) this
@@ -339,6 +335,5 @@ class HideModel(
     private companion object {
         const val LINES_EDGE = 360
         const val WORTH_SHOWING_MILLIS = 120L
-        const val JUST_BEFORE = 0.6
     }
 }

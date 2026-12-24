@@ -1,5 +1,6 @@
 package so.cap.mobile.features.studio
 
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
@@ -11,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
@@ -27,7 +29,8 @@ import so.cap.kit.LumaFrame
  * box a little then needs no reading at all, and [prepare] has the first seconds ready before a
  * finger has finished drawing.
  */
-internal class FollowedFrames(private val file: File, scope: CoroutineScope) : HideFrames {
+internal class FollowedFrames(private val file: File, scope: CoroutineScope) :
+    HideFrames, Closeable {
     private class Stretch(val frames: Deferred<List<LumaFrame>>) {
         var bytes = 0L
     }
@@ -95,6 +98,8 @@ internal class FollowedFrames(private val file: File, scope: CoroutineScope) : H
         stretches.values.removeAll { it.bytes > 0 }
         closeIdle()
     }
+
+    override fun close() = readers.cancel()
 
     private fun closeIdle() {
         val closed = generateSequence { idle.tryReceive().getOrNull() }.toList()

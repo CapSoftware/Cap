@@ -181,13 +181,24 @@ class StudioProjectsTest {
 
         assertEquals(
             listOf(
-                "Demo  launch plan.mp4",
-                "Demo  launch plan 9x16.mp4",
-                "Demo  launch plan 1x1.mp4",
-                "Demo  launch plan 16x9.mp4",
+                "Demo launch plan.mp4",
+                "Demo launch plan 9x16.mp4",
+                "Demo launch plan 1x1.mp4",
+                "Demo launch plan 16x9.mp4",
             ),
             names,
         )
+    }
+
+    @Test
+    fun aFileNameKeepsWhatAFileNameMayHold() {
+        assertEquals(
+            "Studio Recording Dec 23, 2026, 10.16 PM",
+            exportName("Studio Recording Dec 23, 2026, 10:16 PM"),
+        )
+        assertEquals("Café à deux (日本)", exportName(" Café à deux (日本) "))
+        assertEquals("Studio", exportName("..."))
+        assertTrue(exportName("\uD83C\uDFAC".repeat(99)).toByteArray().size <= 220)
     }
 
     @Test

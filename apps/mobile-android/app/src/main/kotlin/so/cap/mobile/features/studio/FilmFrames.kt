@@ -20,6 +20,7 @@ import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -59,7 +60,10 @@ class FilmFrames(
         val visible: List<EditRange>,
         val step: Int,
         val clips: List<EditRange>,
+        /** Playing or being moved: the rest of the film can wait. */
         val busy: Boolean,
+        /** Being moved, when only quick pictures are worth fetching. */
+        val moving: Boolean = false,
     )
 
     /** Goes up whenever a frame arrives; reading it while drawing redraws the film. */
@@ -100,13 +104,7 @@ class FilmFrames(
 
     private suspend fun load() {
         val executor = Executors.newSingleThreadExecutor { work ->
-            Thread(
-                {
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                    work.run()
-                },
-                "film-frames",
-            )
+            Thread(work, "film-frames")
         }
         try {
             withContext(executor.asCoroutineDispatcher()) {
@@ -115,11 +113,22 @@ class FilmFrames(
                 val sampler = FrameSampler(width, height)
                 var decoder: FrameDecoder? = null
                 var reported = false
+                // The first pictures come at full speed: until then the film is a blank strip.
+                var settled = false
                 try {
                     while (true) {
                         ensureActive()
                         val now = view.first { it != null } ?: continue
-                        val slots = missing(now, disk)
+                        val keys =
+                            disk.keys
+                                ?: (decoder
+                                        ?: FrameDecoder.open(source, spare = true)?.also {
+                                            decoder = it
+                                        }
+                                        ?: return@withContext)
+                                    .keySpacing
+                                    .also { disk.keys = it }
+                        val slots = missing(now, disk, keys)
                         if (slots.isEmpty()) {
                             if (!now.busy && !reported) {
                                 reported = true
@@ -142,6 +151,11 @@ class FilmFrames(
                                     ?: return@withContext
                             decode(reader, unread.sorted(), now, sampler, disk, started)
                         }
+                        if (!settled) {
+                            settled = true
+                            log("first pictures", started)
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                        }
                     }
                 } finally {
                     decoder?.close()
@@ -156,13 +170,15 @@ class FilmFrames(
         }
     }
 
-    private fun missing(now: View, disk: FrameStore): List<Int> =
+    private fun missing(now: View, disk: FrameStore, keys: Double): List<Int> =
         FilmstripPlan.missing(
             duration,
             now.visible,
             now.step,
             if (now.busy) emptyList() else now.clips,
             BATCH,
+            keys,
+            exact = !now.moving,
             has = { it in held || it in failed },
             stored = { it in disk || it in failed },
         )
@@ -176,10 +192,8 @@ class FilmFrames(
         started: Long,
     ) {
         val times = LongArray(slots.size) { micros(FilmstripPlan.time(slots[it])) }
-        val overview = FilmstripPlan.overview(duration)
-        val spacing = if (slots.all { it % overview == 0 }) overview else now.step
         val fetched = arrayOfNulls<Bitmap>(slots.size)
-        val tolerance = micros(FilmstripPlan.time(spacing)) / 2
+        val tolerance = micros(FilmstripPlan.time(FilmstripPlan.level(slots, now.step))) / 2
         reader.read(times, tolerance, sampler, { view.value?.moved(now) != true }) { index, frame ->
             fetched[index] = frame
             show(slots[index], frame, started)
@@ -247,6 +261,9 @@ private class FrameStore(private val file: File, private val width: Int, private
     private val output = ByteArrayOutputStream()
     private var end = 0L
 
+    /** Seconds between the video's key frames, once it has been opened. */
+    var keys: Double? = null
+
     init {
         try {
             open()
@@ -261,6 +278,7 @@ private class FrameStore(private val file: File, private val width: Int, private
         DataInputStream(file.inputStream().buffered()).use { input ->
             if (input.readInt() != MAGIC || input.readInt() != width || input.readInt() != height)
                 return
+            keys = input.readInt() / 1000.0
             end = HEADER
             try {
                 while (true) {
@@ -304,6 +322,7 @@ private class FrameStore(private val file: File, private val width: Int, private
                     it.writeInt(MAGIC)
                     it.writeInt(width)
                     it.writeInt(height)
+                    it.writeInt(((keys ?: 0.0) * 1000).roundToInt())
                     end = HEADER
                 }
                 it.seek(end)
@@ -319,8 +338,8 @@ private class FrameStore(private val file: File, private val width: Int, private
     }
 
     private companion object {
-        const val MAGIC = 0x43415046
-        const val HEADER = 12L
+        const val MAGIC = 0x43415047
+        const val HEADER = 16L
         const val QUALITY = 82
     }
 }

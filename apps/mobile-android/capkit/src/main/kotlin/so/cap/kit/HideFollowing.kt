@@ -28,7 +28,17 @@ fun interface HideFrames {
 }
 
 /** Where the thing being hidden was on screen before that. */
-data class HideEarlier(val from: Double, val keys: List<HideKey>)
+data class HideEarlier(val from: Double, val keys: List<HideKey>) {
+    /**
+     * A page is on screen for a moment before anyone can pause on it. What showed that briefly is
+     * hidden without asking.
+     */
+    fun isBrief(area: HiddenArea): Boolean = area.start - from <= BRIEF
+
+    private companion object {
+        const val BRIEF = 0.6
+    }
+}
 
 object HideFollowing {
     private class Sample(
@@ -104,6 +114,13 @@ object HideFollowing {
         for ((key, next) in placed.zipWithNext()) found += between(key, next, ::run)
         if (last.time < area.end) found += run(last, area.end)
         return path(found, placed)
+    }
+
+    /** Follows all of [area], and what showed just before it, for when nobody is there to ask. */
+    suspend fun whole(area: HiddenArea, frames: HideFrames): HiddenArea {
+        val found = area.following(EditRange(area.start, area.end), follow(area, frames))
+        val before = earlier(area, frames)?.takeIf { it.isBrief(area) } ?: return found
+        return found.startingEarlier(before)
     }
 
     private suspend fun samples(

@@ -47,8 +47,8 @@ internal fun TimelineAccess(view: TimelineView, modifier: Modifier = Modifier) {
         }
     Box(modifier) {
         for (span in near) key(span.index) { ClipAccess(view, span) }
-        view.visibleLanes.forEachIndexed { index, lane ->
-            key(lane.name) { LaneAccess(view, index, lane) }
+        view.rows.forEachIndexed { index, row ->
+            key(row.lane.name) { LaneAccess(view, index, row.lane, row.height) }
         }
     }
 }
@@ -186,7 +186,7 @@ private fun HandleAccess(view: TimelineView, span: ClipSpan, edge: TrimEdge) {
 }
 
 @Composable
-private fun LaneAccess(view: TimelineView, laneAt: Int, lane: TimelineLane) {
+private fun LaneAccess(view: TimelineView, laneAt: Int, lane: TimelineLane, height: Float) {
     val model = view.model
     val earlier = stringResource(R.string.timeline_move_earlier)
     val later = stringResource(R.string.timeline_move_later)
@@ -211,7 +211,7 @@ private fun LaneAccess(view: TimelineView, laneAt: Int, lane: TimelineLane) {
                     block.start,
                     block.end,
                     { view.laneTop(laneAt) },
-                    { lane.height.value * view.density },
+                    { height },
                 )
                 .semantics {
                     contentDescription = block.description

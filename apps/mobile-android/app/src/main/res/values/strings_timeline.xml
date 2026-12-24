@@ -2,6 +2,7 @@
 <resources>
     <string name="timeline_place">%1$s of %2$s</string>
     <string name="timeline_zooms">Zooms</string>
+    <string name="timeline_zoom_words">Zoom %1$s</string>
     <string name="timeline_zoom_label">Zoom, %1$s</string>
     <string name="timeline_suggested_zoom_label">Suggested zoom, %1$s</string>
     <string name="timeline_hidden">Hidden</string>

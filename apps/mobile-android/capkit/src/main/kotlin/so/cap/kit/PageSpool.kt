@@ -10,9 +10,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
-/** Keeps a page's pixels on disk while it grows, in whatever order its rows arrive. */
-class PageSpool(private val file: File, val width: Int) : AutoCloseable {
-    private val storage = RandomAccessFile(file, "rw").apply { setLength(0) }
+/**
+ * Keeps a page's pixels on disk while it grows, in whatever order its rows arrive. [file] loses its
+ * name at once, so its room comes back however this ends, even if Cap is killed.
+ */
+class PageSpool(file: File, val width: Int) : AutoCloseable {
+    private val storage =
+        RandomAccessFile(file, "rw").apply {
+            setLength(0)
+            file.delete()
+        }
     private val channel = storage.channel
     private val stride = width * 4
     private var base = 0
@@ -102,10 +109,7 @@ class PageSpool(private val file: File, val width: Int) : AutoCloseable {
         return pixels
     }
 
-    override fun close() {
-        storage.close()
-        file.delete()
-    }
+    override fun close() = storage.close()
 
     private fun flush(strip: ByteBuffer) {
         strip.flip()

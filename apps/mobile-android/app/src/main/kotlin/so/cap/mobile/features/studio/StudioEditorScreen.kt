@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -135,7 +137,7 @@ fun StudioEditorScreen(
             else -> onClose()
         }
     }
-    BackHandler(enabled = !exporting, onBack = back)
+    BackHandler(onBack = back)
     val statusBarPreview = remember { mutableStateOf(false) }
     val tray =
         when {
@@ -437,6 +439,8 @@ private fun Bench(
     val tool = model.tool
     val over = tool?.takeIf { it.tray != StudioTraySize.ROW }
     val covered = export.isOpen || over != null
+    // A tray slides in from a little below its place, and the tools would show through the gap.
+    val uncovered = animateFloatAsState(if (covered) 0f else 1f, CapMotion.fade(), label = "bench")
     val rest =
         when {
             tool == StudioEditorModel.Tool.ZOOM -> BenchRow.Zooms
@@ -449,6 +453,7 @@ private fun Bench(
         Column(
             Modifier.align(if (plan.beside) Alignment.TopCenter else Alignment.BottomCenter)
                 .fillMaxWidth()
+                .graphicsLayer { alpha = uncovered.value }
                 .then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)
         ) {
             if (!plan.beside) slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))

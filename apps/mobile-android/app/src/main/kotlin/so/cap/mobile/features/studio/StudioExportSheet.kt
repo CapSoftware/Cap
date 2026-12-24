@@ -143,7 +143,7 @@ private fun Choosing(
     failure: String?,
 ) {
     val context = LocalContext.current
-    val size = exports.size(exports.quality).takeUnless { sizesFitHeader() }
+    val size = exports.sizes[exports.quality].takeUnless { sizesFitHeader() }
     Column(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.weight(1f)) {
             val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -159,10 +159,9 @@ private fun Choosing(
             ) {
                 if (size != null)
                     Text(
-                        stringResource(
-                            R.string.export_size,
-                            Formatter.formatShortFileSize(context, size),
-                        ),
+                        Formatter.formatShortFileSize(context, size.bytes).let {
+                            if (size.exact) it else stringResource(R.string.export_size, it)
+                        },
                         Modifier.padding(horizontal = 20.dp).testTag("export-size"),
                         style = CapType.secondary,
                         color = CapTheme.colors.onCanvasSecondary,
@@ -232,6 +231,7 @@ private fun Shapes(
 @Composable
 internal fun ExportQualityChoice(exports: StudioExportModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    LaunchedEffect(exports.format, exports.project) { exports.measure() }
     CapSegmented(
         ExportQuality.entries,
         exports.quality,
@@ -240,14 +240,14 @@ internal fun ExportQualityChoice(exports: StudioExportModel, modifier: Modifier 
         role = Role.RadioButton,
     ) { quality ->
         val name = stringResource(quality.label)
-        exports
-            .size(quality)
-            .takeIf { sizesFitHeader() }
+        exports.sizes[quality]
+            ?.takeIf { sizesFitHeader() }
             ?.let {
                 stringResource(
-                    R.string.export_quality_size,
+                    if (it.exact) R.string.export_quality_exact_size
+                    else R.string.export_quality_size,
                     name,
-                    Formatter.formatShortFileSize(context, it),
+                    Formatter.formatShortFileSize(context, it.bytes),
                 )
             } ?: name
     }
@@ -319,19 +319,20 @@ private fun outcome(model: StudioEditorModel, exports: StudioExportModel): Outco
     val upload = exports.upload
     val saved = exports.saved
     if (upload != null) {
-        val copied = stringResource(R.string.cap_link_copied)
+        // That it was copied is said by Android itself, or by a toast where Android doesn't.
+        val ready = stringResource(R.string.export_link_ready)
         return when (val phase = upload.phase) {
             UploadPhase.Preparing -> Outcome(stringResource(R.string.export_link_making), made)
             is UploadPhase.Uploading ->
                 Outcome(
-                    copied,
+                    ready,
                     stringResource(
                         R.string.export_link_uploading,
                         (phase.fraction * 100).toInt(),
                     ),
                 )
-            UploadPhase.Finishing -> Outcome(copied, stringResource(R.string.export_link_finishing))
-            is UploadPhase.Done -> Outcome(copied, stringResource(R.string.export_link_done))
+            UploadPhase.Finishing -> Outcome(ready, stringResource(R.string.export_link_finishing))
+            is UploadPhase.Done -> Outcome(ready, stringResource(R.string.export_link_done))
             is UploadPhase.Failed ->
                 Outcome(stringResource(R.string.export_link_stopped), phase.message, true)
         }
