@@ -466,23 +466,38 @@ function ChatView({
 			const result = await sendMessengerUserMessage({
 				conversationId: conversation.id,
 				content: text,
-			}).catch(() => ({ error: SEND_FAILED_MESSAGE }));
-			if ("error" in result) {
+			}).catch(() => null);
+			const data =
+				result && "error" in result
+					? null
+					: await fetchMessengerConversation(conversation.id).catch(() => null);
+			// A lost response can still mean the message was saved.
+			const sent = result
+				? !("error" in result)
+				: data?.messages.some(
+						(m) =>
+							m.role === "user" &&
+							m.content === text &&
+							!messages.some((known) => known.id === m.id),
+					);
+			if (!sent) {
 				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
 				setInput(text);
-				setSendError(result.error);
+				setSendError(
+					result && "error" in result ? result.error : SEND_FAILED_MESSAGE,
+				);
 				isSendingRef.current = false;
 				return;
 			}
-			const data = await fetchMessengerConversation(conversation.id).catch(
-				() => null,
-			);
 			if (data) {
 				agentMsgCountRef.current = data.messages.filter(
 					(m) => m.role === "agent" || m.role === "admin",
 				).length;
 				setMessages(data.messages);
 				setConversation(data.conversation);
+			} else {
+				// Polling brings the saved message, so the local copy goes first.
+				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
 			}
 			isSendingRef.current = false;
 			resetPollBackoff();
