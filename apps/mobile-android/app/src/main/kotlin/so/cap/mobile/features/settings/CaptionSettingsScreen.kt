@@ -22,6 +22,7 @@ import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.record.rememberOnline
 
 @Composable
 fun CaptionSettingsScreen(models: SpeechModels, onBack: (() -> Unit)?) {
@@ -49,6 +50,12 @@ internal fun SpeechModelStatus.Downloading.percent(): Int =
     if (total > 0) (received * 100 / total).coerceIn(0, 100).toInt() else 0
 
 @Composable
+internal fun waitingForNetwork(online: Boolean): String =
+    stringResource(
+        if (online) R.string.captions_model_waiting else R.string.settings_captions_waiting
+    )
+
+@Composable
 fun CaptionSettingsContent(
     status: SpeechModelStatus,
     mobileData: Boolean,
@@ -74,6 +81,7 @@ fun CaptionSettingsContent(
         }
     }
     val failure = (status as? SpeechModelStatus.Failed)?.failure
+    val online by rememberOnline()
     SettingsPage(stringResource(R.string.settings_captions), onBack) {
         ContentMark("settings-captions")
         SettingsNote(stringResource(R.string.captions_lead))
@@ -91,6 +99,8 @@ fun CaptionSettingsContent(
                                 else -> R.string.captions_model_failed
                             }
                         )
+                    SpeechModelStatus.Waiting ->
+                        if (online) null else stringResource(R.string.settings_captions_offline)
                     else -> null
                 },
         ) {
@@ -101,8 +111,7 @@ fun CaptionSettingsContent(
                         when (status) {
                             SpeechModelStatus.Ready ->
                                 stringResource(R.string.settings_captions_model_ready)
-                            SpeechModelStatus.Waiting ->
-                                stringResource(R.string.captions_model_waiting)
+                            SpeechModelStatus.Waiting -> waitingForNetwork(online)
                             is SpeechModelStatus.Downloading ->
                                 if (status.received > 0)
                                     stringResource(

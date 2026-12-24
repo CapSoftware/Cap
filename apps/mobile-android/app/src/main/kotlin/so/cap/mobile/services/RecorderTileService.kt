@@ -122,7 +122,7 @@ class RecorderTileService : TileService() {
         tile.icon =
             Icon.createWithResource(
                 this,
-                if (state.status == RecorderSurfaceStatus.Idle) R.drawable.ic_cap_tile
+                if (state.status == RecorderSurfaceStatus.Idle) R.drawable.ic_notification
                 else CapIcons.Stop,
             )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

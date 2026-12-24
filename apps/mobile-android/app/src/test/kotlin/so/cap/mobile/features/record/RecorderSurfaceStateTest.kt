@@ -134,4 +134,31 @@ class RecorderSurfaceStateTest {
 
         assertEquals(RecorderLaunchMode.INSTANT, state.mode)
     }
+
+    @Test
+    fun aCountdownSaysEachSecondOnceAndNothingWhenAPictureCouldShowIt() {
+        val start = RecorderStart(RecorderLaunchMode.STUDIO, atMillis = 10_000)
+        val said = mutableListOf<Int>()
+        var now = 7_000L
+        while (true) {
+            said += start.secondsLeft(now) ?: break
+            now += start.untilNextSecond(now)
+        }
+
+        assertEquals(listOf(3, 2, 1), said)
+        assertEquals(9_400L, now)
+        assertEquals(0L, start.untilNextSecond(now))
+    }
+
+    @Test
+    fun aRecordingThatRunsIsNoLongerStarting() {
+        val start = RecorderStart(RecorderLaunchMode.STUDIO, atMillis = 10_000, floats = true)
+
+        val counting = recorderSurfaceState(emptyList(), null, start)
+        assertEquals(RecorderSurfaceStatus.Starting, counting.status)
+        assertEquals(RecorderLaunchMode.STUDIO, counting.mode)
+        assertEquals(start, counting.start)
+
+        assertNull(recorderSurfaceState(listOf(capture()), null, start).start)
+    }
 }
