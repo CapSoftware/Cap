@@ -73,6 +73,7 @@
     <string name="export_save">Save to phone</string>
     <string name="export_quality_exact_size">%1$s, %2$s</string>
     <string name="export_quality_size">%1$s, about %2$s</string>
+    <string name="export_quality_size_short">%1$s, ~%2$s</string>
     <string name="export_size">About %1$s</string>
     <string name="export_link">Get link</string>
     <string name="export_copy_link">Copy link</string>

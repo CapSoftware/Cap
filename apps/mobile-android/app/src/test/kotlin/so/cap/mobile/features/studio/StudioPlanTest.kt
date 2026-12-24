@@ -41,6 +41,13 @@ class StudioPlanTest {
     }
 
     @Test
+    fun largeTextOnASmallScreenGetsRoomFromThePicture() {
+        val large = StudioPlan(360.dp, 592.dp, 640.dp, StudioTraySize.TEXT, 1.5f, false)
+        assertTrue("${large.bottom}", large.bottom >= 240.dp)
+        assertTrue("${large.picture}", large.picture >= 200.dp)
+    }
+
+    @Test
     fun wordsComeBeforeThePictureWhichStaysInSight() {
         for ((width, height) in listOf(360.dp to 592.dp, 412.dp to 851.dp)) {
             val plan = plan(width, height, StudioTraySize.READ)
