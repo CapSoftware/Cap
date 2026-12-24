@@ -89,6 +89,8 @@ class StudioPicture(
     val camera: (@Composable (Modifier) -> Unit)? = null,
     val captions: StageCaptions? = null,
     val stills: StudioStills = StudioStills.NONE,
+    /** The recording is still on its way here from the page it was made on. */
+    val arriving: Boolean = false,
     /** The recording at a source time, for thumbnails, better as it goes. */
     val frameAt: ((Double) -> Flow<ImageBitmap>)? = null,
 )
@@ -452,6 +454,7 @@ private fun Stage(
         insets = insets,
         layer = slots.stage.takeIf { hiding && !full && !export.isOpen },
         sweep = sweep,
+        arriving = picture.arriving,
         screen = picture.screen,
     )
 }

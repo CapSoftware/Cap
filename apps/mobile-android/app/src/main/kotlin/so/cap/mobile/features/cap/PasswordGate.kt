@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -41,6 +42,7 @@ internal fun PasswordField(
     imeAction: ImeAction,
     modifier: Modifier,
     onViewer: Boolean = false,
+    problem: String? = null,
     onSubmit: () -> Unit,
 ) {
     val interactions = remember { MutableInteractionSource() }
@@ -50,7 +52,12 @@ internal fun PasswordField(
     val shape = RoundedCornerShape(12.dp)
     val ring by
         animateColorAsState(
-            targetValue = if (focused) focus else ink.copy(alpha = 0.18f),
+            targetValue =
+                when {
+                    problem != null -> CapTheme.colors.warning
+                    focused -> focus
+                    else -> ink.copy(alpha = 0.18f)
+                },
             animationSpec = CapMotion.fade(),
         )
     BasicSecureTextField(
@@ -59,6 +66,7 @@ internal fun PasswordField(
             modifier.fillMaxWidth().semantics {
                 contentDescription = label
                 this.contentType = contentType
+                if (problem != null) error(problem)
             },
         textStyle = CapType.bodyText.copy(color = ink),
         keyboardOptions =
@@ -74,7 +82,7 @@ internal fun PasswordField(
                             if (onViewer) CapTheme.colors.tray else CapTheme.colors.panel,
                             shape,
                         )
-                        .border(if (focused) 2.dp else 1.dp, ring, shape)
+                        .border(if (focused || problem != null) 2.dp else 1.dp, ring, shape)
                         .padding(horizontal = 18.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
