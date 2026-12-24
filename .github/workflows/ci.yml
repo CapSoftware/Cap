@@ -28,6 +28,7 @@ jobs:
       gpui: ${{ steps.filter.outputs.rust-without-cli == 'true' || steps.filter.outputs.gpui == 'true' }}
       gpui-patches: ${{ steps.filter.outputs.gpui-patches }}
       ios: ${{ steps.filter.outputs.ios }}
+      js: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || steps.js.outputs.js != 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -88,8 +89,31 @@ jobs:
             ios:
               - 'apps/mobile-ios/**'
 
+      # Everything counts as a JS change except the Rust workspaces, so a new
+      # directory runs these jobs until someone lists it here. The GPUI app's
+      # package.json is part of the Bun workspace.
+      - name: Check for changes outside Rust
+        uses: dorny/paths-filter@v3
+        id: js
+        with:
+          base: ${{ github.event.merge_group.base_sha }}
+          ref: ${{ github.event.merge_group.head_sha }}
+          predicate-quantifier: every
+          filters: |
+            js:
+              - '**'
+              - '!crates/**'
+              - '!vendor/**'
+              - '!apps/cli/**'
+              - '!apps/desktop-gpui/!(package.json)'
+              - '!apps/desktop-gpui/*/**'
+              - '!Cargo.toml'
+              - '!Cargo.lock'
+
   typecheck:
     name: Typecheck
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.js != 'false' }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     steps:
       - name: Checkout
@@ -130,6 +154,8 @@ jobs:
 
   web-tests:
     name: Web tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.js != 'false' }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     steps:
       - name: Checkout
@@ -146,6 +172,8 @@ jobs:
 
   package-tests:
     name: Package tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.js != 'false' }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     steps:
       - name: Checkout
