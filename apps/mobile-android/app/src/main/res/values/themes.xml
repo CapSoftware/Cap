@@ -2,6 +2,7 @@
 <resources>
     <style name="Theme.Cap" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
+        <item name="android:windowActivityTransitions">false</item>
     </style>
 
     <style name="Theme.Cap.Launch">

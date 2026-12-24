@@ -1,5 +1,6 @@
 package so.cap.mobile.features.screenshot
 
+import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -7,7 +8,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
-import android.os.Build
 import android.os.Bundle
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -38,7 +38,10 @@ class ScreenshotDoorActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val app = application as CapApplication
         val id = intent.getStringExtra(MainActivity.OPEN_SCREENSHOT)
-        if (id == null || app.window.onScreen || !app.services.has(id)) return goThrough()
+        if (id == null || app.window.onScreen || !app.services.has(id)) {
+            goThrough()
+            return finish()
+        }
         val dark = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(dark, dark)
         val print = Print(this)
@@ -56,7 +59,7 @@ class ScreenshotDoorActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!through) finish()
+        finish()
     }
 
     private fun AppServices.has(id: String) =
@@ -70,12 +73,10 @@ class ScreenshotDoorActivity : ComponentActivity() {
         startActivity(
             Intent(intent)
                 .setClass(this, MainActivity::class.java)
-                .setFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            // The one kind of start for which Android leaves out Cap's own light first window.
+            ActivityOptions.makeSceneTransitionAnimation(this).toBundle(),
         )
-        finish()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
-        else @Suppress("DEPRECATION") overridePendingTransition(0, 0)
     }
 
     private class Print(context: Context) : View(context) {
