@@ -77,13 +77,14 @@ import so.cap.kit.StudioTrack
 import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
+import so.cap.mobile.app.MadeKind
+import so.cap.mobile.app.madeTitle
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.screenshot.MarkSize
 import so.cap.mobile.features.screenshot.ScreenshotGeometry
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.importScreenshot
 import so.cap.mobile.features.screenshot.renderScreenshot
-import so.cap.mobile.features.screenshot.takenTitle
 import so.cap.mobile.features.studio.drawStatusBar
 import so.cap.mobile.features.studio.exportTextMeasurer
 import so.cap.mobile.services.ScreenshotService
@@ -296,7 +297,7 @@ class ScreenshotTest {
         compose.waitUntil(UPLOAD_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
 
         val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
-        val title = app.resources.takenTitle(app.services.screenshotProjects.takenAt(id))
+        val title = app.madeTitle(MadeKind.Screenshot, app.services.screenshotProjects.takenAt(id))
         assertTrue("$title in $created", title.startsWith("Screenshot ") && title in created)
         compose.waitUntil(WAIT_MILLIS) { app.services.screenshotProjects.all().single().uploaded }
         val project = checkNotNull(app.services.screenshotProjects.load(id))

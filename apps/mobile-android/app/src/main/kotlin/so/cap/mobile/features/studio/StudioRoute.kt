@@ -382,23 +382,26 @@ private fun StudioSession(
         }
     }
     val sendLink = {
-        exports.files.singleOrNull()?.let { file ->
-            exports.uploading(
-                uploads.enqueue(
-                    Uri.fromFile(file),
-                    UploadSource.Files,
-                    null,
-                    copyShareLink = true,
-                    title = model.project.title,
+        val stopped = exports.upload?.takeIf { it.canRetry }
+        if (stopped != null) uploads.retry(stopped.id)
+        else
+            exports.files.singleOrNull()?.let { file ->
+                exports.uploading(
+                    uploads.enqueue(
+                        Uri.fromFile(file),
+                        UploadSource.Files,
+                        null,
+                        copyShareLink = true,
+                        title = model.project.title,
+                    )
                 )
-            )
-            if (exports.upload == null)
-                toasts.show(
-                    resources.getString(R.string.export_link_unavailable),
-                    CapIcons.Warning,
-                    Toast.Style.Error,
-                )
-        }
+                if (exports.upload == null)
+                    toasts.show(
+                        resources.getString(R.string.export_link_unavailable),
+                        CapIcons.Warning,
+                        Toast.Style.Error,
+                    )
+            }
         Unit
     }
     val saveExports = edit::saveExports

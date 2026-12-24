@@ -27,8 +27,13 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -42,8 +47,12 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingCut
+import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingSpace
+import so.cap.kit.RecordingUploadEvent
+import so.cap.kit.RecordingUploads
 import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.services.AppStatusBar
 import so.cap.mobile.services.EndedRecording
@@ -447,6 +456,73 @@ class RecordingEngineTest {
             LiveRecordings.current.filterNotNull().first().reaches(RecordingStage.RECORDING)
         }
         assertEquals(1, app.services.studioProjects.directory("").listFiles().orEmpty().size)
+    }
+
+    // A test can't outlive its own process, so what a kill leaves on the phone is copied from under
+    // a recording that is still running, and opened as Cap does the next time.
+    @Test
+    fun anInstantRecordingCapWasKilledInSendsWhatWasLeftTheNextTime() {
+        startInstant()
+        val live = within { LiveRecordings.current.filterNotNull().first() }
+        within { snapshotFlow { live.transfer.uploadedBytes }.first { it > A_FRAGMENT } }
+        val offline = FixtureRelay.Hold()
+        relay.pieceHold = offline
+        val running = app.services.recordingUploads
+        val id = running.jobs.single().id
+        within {
+            running.transfer(id).first { it.recordedBytes > it.uploadedBytes && offline.arrived }
+        }
+        val left = app.cacheDir.resolve("killed").apply { deleteRecursively() }
+        val folder = running.directory(id)
+        // The list of pieces first: a piece is always on the phone before it is on the list.
+        val list = folder.listFiles().orEmpty().filter { it.extension == "json" }
+        for (file in list + (folder.listFiles().orEmpty().toList() - list.toSet())) {
+            file.copyTo(left.resolve("$id/${file.name}"), overwrite = true)
+        }
+        runBlocking { ScreenRecordingService.discard(app) }
+        relay.stored.clear()
+        relay.pieceHold = null
+
+        val next = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val services = app.services
+            val reopened =
+                RecordingUploads(
+                    left,
+                    services.api,
+                    services.uploads,
+                    { services.vault.credentials?.userId },
+                    next,
+                )
+            val cut = reopened.jobs.single()
+            assertEquals(RecordingJob.Phase.RECORDING, cut.phase)
+            val (sent, unsent) =
+                cut.segments.partition { it.state == RecordedSegment.State.UPLOADED }
+            assertTrue(sent.isNotEmpty() && unsent.isNotEmpty())
+
+            reopened.recoverInterrupted()
+            val told = checkNotNull(reopened.job(id))
+            assertEquals(RecordingCut.CAP_CLOSED, told.cut)
+            assertEquals(cut.capId, told.capId)
+            assertTrue(checkNotNull(told.durationSeconds) > 0)
+            within {
+                reopened.resumeAll()
+                reopened.awaitNoUnfinishedJobs()
+            }
+            val done = within {
+                reopened.feed.filterIsInstance<RecordingUploadEvent.Completed>().first()
+            }
+            assertEquals(RecordingCut.CAP_CLOSED, done.job.cut)
+            assertEquals(unsent.map { it.subpath }.toSet(), relay.stored.keys.toSet())
+            for (piece in unsent) {
+                assertEquals(piece.bytes, relay.stored.getValue(piece.subpath).size.toLong())
+            }
+            assertTrue(relay.completed.isCompleted)
+        } finally {
+            next.cancel()
+            offline.release()
+            left.deleteRecursively()
+        }
     }
 
     // Android lets one app share the screen at a time, so a second share ends the first the way

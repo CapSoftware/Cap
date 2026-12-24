@@ -83,6 +83,7 @@ internal fun CapPicture(
     showsLabels: Boolean = true,
     labels: Modifier = Modifier,
     ownFrame: ImageBitmap? = null,
+    onMissing: () -> Unit = {},
 ) {
     val environment = LocalCapEnvironment.current
     val request =
@@ -103,7 +104,10 @@ internal fun CapPicture(
         RemoteImage(
             request,
             Modifier.fillMaxSize().pictureProgress(progress.takeUnless { isBlank }),
-            onError = { isMissing = true },
+            onError = {
+                isMissing = true
+                onMissing()
+            },
         ) {
             if (ownFrame == null) {
                 BlankPicture(showsDial = isMissing, progress = progress)

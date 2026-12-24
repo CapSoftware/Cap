@@ -64,7 +64,7 @@ data class DockSpot(val side: OverlaySide, val along: Double) {
     fun held(): DockSpot = copy(along = along.coerceIn(0.0, 1.0))
 
     companion object {
-        val DEFAULT = DockSpot(OverlaySide.RIGHT, 0.36)
+        val DEFAULT = DockSpot(OverlaySide.RIGHT, 0.58)
     }
 }
 
@@ -189,6 +189,13 @@ object OverlayRoom {
 
 object DockLayout {
     const val MARGIN = 6.0
+    private const val WIDE_ALONG = 0.36
+
+    // Until it is moved it stands below the middle of a tall screen, clear of a widget at the top.
+    // On a wide one that would be the camera's place.
+    private fun along(spot: DockSpot, area: OverlayArea): Double =
+        if (spot == DockSpot.DEFAULT && area.right - area.left > area.bottom - area.top) WIDE_ALONG
+        else spot.along.coerceIn(0.0, 1.0)
 
     fun place(spot: DockSpot, size: Int, area: OverlayArea): OverlayPlacement {
         val margin = (MARGIN * area.density).roundToInt()
@@ -199,7 +206,7 @@ object DockLayout {
         val lowest = max(first, area.floor - margin - size)
         return OverlayPlacement(
             x,
-            min(first + (spot.along.coerceIn(0.0, 1.0) * (last - first)).roundToInt(), lowest),
+            min(first + (along(spot, area) * (last - first)).roundToInt(), lowest),
             size,
         )
     }

@@ -34,7 +34,7 @@ class ProfileModel(private val session: SessionModel) {
     private var saved: Names? = null
     private var saves = 0
 
-    fun save(first: String, last: String, done: String, undo: String? = null): Job? {
+    fun save(first: String, last: String, done: String?, undo: String? = null): Job? {
         val user = session.bootstrap?.user ?: return null
         val next = Names(first.trim(), last.trim())
         val before = user.names()
@@ -52,13 +52,17 @@ class ProfileModel(private val session: SessionModel) {
                     saved = answer.names()
                     if (save == saves) {
                         show(answer.names())
-                        session.toasts.show(
-                            done,
-                            action =
-                                undo?.let {
-                                    Toast.Action(it) { save(before.first, before.last, done) }
-                                },
-                        )
+                        done?.let { message ->
+                            session.toasts.show(
+                                message,
+                                action =
+                                    undo?.let {
+                                        Toast.Action(it) {
+                                            save(before.first, before.last, done = null)
+                                        }
+                                    },
+                            )
+                        }
                     }
                 } catch (failure: CapApiException) {
                     if (save == saves) {

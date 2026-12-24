@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.widget.Toast
-import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -17,12 +16,13 @@ import so.cap.mobile.R
 import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
-import so.cap.mobile.app.Notifications
 
 object UploadActions {
     private const val ACTION_CANCEL_UPLOAD = "so.cap.mobile.action.CANCEL_UPLOAD"
     internal const val ACTION_COPY_LINK = "so.cap.mobile.action.COPY_LINK"
     internal const val ACTION_RETRY_RECORDING = "so.cap.mobile.action.RETRY_RECORDING"
+    private const val ACTION_RETRY_UPLOAD = "so.cap.mobile.action.RETRY_UPLOAD"
+    private const val EXTRA_UPLOAD_ID = "uploadId"
     internal const val EXTRA_CAP_ID = "capId"
     internal const val EXTRA_JOB_ID = "jobId"
     internal const val EXTRA_TITLE = "title"
@@ -81,6 +81,19 @@ object UploadActions {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+    fun retryUpload(context: Context, uploadId: String): PendingIntent =
+        PendingIntent.getBroadcast(
+            context,
+            uploadId.hashCode(),
+            Intent(context, UploadActionReceiver::class.java)
+                .setAction(ACTION_RETRY_UPLOAD)
+                .putExtra(EXTRA_UPLOAD_ID, uploadId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+    internal fun retryUploadId(intent: Intent) =
+        intent.takeIf { it.action == ACTION_RETRY_UPLOAD }?.getStringExtra(EXTRA_UPLOAD_ID)
+
     internal fun cancelAction(intent: Intent) = intent.action == ACTION_CANCEL_UPLOAD
 
     internal fun cancelCapId(intent: Intent) =
@@ -89,6 +102,12 @@ object UploadActions {
 
 class UploadActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        UploadActions.retryUploadId(intent)?.let { id ->
+            val services = (context.applicationContext as CapApplication).services
+            services.notifications.cancel(id)
+            services.uploadCenter.retry(id)
+            return
+        }
         when (intent.action) {
             UploadActions.ACTION_COPY_LINK -> copyLink(context, intent)
             UploadActions.ACTION_RETRY_RECORDING -> retryRecording(context, intent)
@@ -150,7 +169,7 @@ class UploadActionReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val services = (context.applicationContext as CapApplication).services
-                val record = services.pendingUploads.records.firstOrNull { it.capId == capId }
+                val record = services.pendingUploads.ofCap(capId)
                 val recording = services.recordingUploads.jobs.firstOrNull { it.capId == capId }
                 if (recording != null) {
                     services.recordingUploads.discard(recording.id)
@@ -158,16 +177,9 @@ class UploadActionReceiver : BroadcastReceiver() {
                         .result
                         .get()
                 } else if (record != null) {
-                    services.workManager.cancelUniqueWork(UploadWorker.workName(capId)).result.get()
-                    try {
-                        services.pendingUploads.remove(capId)
-                    } catch (_: IOException) {}
-                    CapDeletionWorker.enqueue(services.workManager, capId, record.userId)
-                        .result
-                        .get()
+                    services.uploadCenter.giveUp(record)
                 }
                 services.notifications.cancel(capId)
-                services.notifications.cancel(Notifications.uploadId(capId))
             } finally {
                 pending.finish()
             }

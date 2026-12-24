@@ -431,7 +431,7 @@ class LibraryTest {
 
         await { uploads.visibleJob?.phase is UploadPhase.Failed }
         compose.onNode(hasText("Upload failed", substring = true)).assertIsDisplayed()
-        compose.onNode(hasText("Choose file again")).assertIsDisplayed()
+        compose.onNode(hasText("Choose another file")).assertIsDisplayed()
         app.services.pendingUploads.removeAll()
         empty.delete()
     }

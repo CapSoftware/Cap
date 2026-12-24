@@ -109,7 +109,11 @@ class LiveUpdateTest {
             "Ready to edit when you stop",
             RecordingCopy.detail(stopping = false, studio = true),
         )
-        assertNull(RecordingCopy.detail(stopping = true))
+        assertEquals(
+            "Cap couldn't take the upload. It's kept on this phone.",
+            RecordingCopy.detail(stopping = false, refused = true),
+        )
+        assertNull(RecordingCopy.detail(stopping = true, refused = true))
     }
 
     @Test
