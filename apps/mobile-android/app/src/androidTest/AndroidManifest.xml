@@ -6,6 +6,12 @@
             android:name="so.cap.mobile.TurnedActivity"
             android:exported="true"
             android:screenOrientation="landscape" />
+        <!-- In a task of its own. In the shared one, the test runner's blank page would bring it back
+             to the front of every test after it. -->
+        <activity
+            android:name="so.cap.mobile.PlainPageActivity"
+            android:exported="true"
+            android:taskAffinity="so.cap.mobile.page" />
         <activity
             android:name="so.cap.mobile.BlueActivity"
             android:exported="true"

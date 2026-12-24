@@ -873,11 +873,13 @@ class CapDetailModel(
         val detail = detail ?: return
         val step = current - previous
         if (!playing || step <= 0 || step >= MAX_BURST_STEP || !reactionsEnabled) return
+        val justSent = flights.justSent()
         detail.comments
             .asSequence()
             .filter { comment ->
                 val time = comment.timestamp
                 comment.type == CommentKind.EMOJI &&
+                    comment.id !in justSent &&
                     time != null &&
                     time > previous &&
                     time <= current

@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.os.Bundle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 
@@ -16,6 +19,12 @@ class CapWindow : Application.ActivityLifecycleCallbacks {
     var inFront = false
         private set
 
+    private val started = mutableSetOf<Activity>()
+    private val visible = MutableStateFlow(false)
+
+    /** Whether the phone shows Cap's own window, even with something small over it. */
+    val shows: StateFlow<Boolean> = visible.asStateFlow()
+
     override fun onActivityResumed(activity: Activity) {
         if (activity is MainActivity) inFront = true
     }
@@ -26,9 +35,15 @@ class CapWindow : Application.ActivityLifecycleCallbacks {
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
-    override fun onActivityStarted(activity: Activity) = Unit
+    override fun onActivityStarted(activity: Activity) {
+        if (activity is MainActivity) started += activity
+        visible.value = started.isNotEmpty()
+    }
 
-    override fun onActivityStopped(activity: Activity) = Unit
+    override fun onActivityStopped(activity: Activity) {
+        started -= activity
+        visible.value = started.isNotEmpty()
+    }
 
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 

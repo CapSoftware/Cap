@@ -74,6 +74,7 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.capIconSize
 import so.cap.mobile.features.cap.CapDetailModel.Section
+import so.cap.mobile.features.home.CapAccess
 
 @Stable
 internal class ConversationState(
@@ -495,17 +496,17 @@ private fun CapHeader(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val access = CapAccess.of(cap).takeIf { owned }
             WhoAndWhen(
-                owner,
+                if (access == null || access == CapAccess.Public) owner
+                else stringResource(access.label),
                 "${CapFormat.relative(cap.createdAt)} · $views",
                 Modifier.weight(1f).semantics(mergeDescendants = true) {},
             ) {
-                if (owned) {
+                if (access != null) {
                     Icon(
-                        painterResource(if (cap.isPublic) CapIcons.Globe else CapIcons.Lock),
-                        stringResource(
-                            if (cap.isPublic) R.string.cap_public else R.string.cap_private
-                        ),
+                        painterResource(access.icon),
+                        stringResource(access.label).takeIf { access == CapAccess.Public },
                         tint = colors.onCanvasSecondary,
                         modifier = Modifier.size(capIconSize(15.dp)),
                     )

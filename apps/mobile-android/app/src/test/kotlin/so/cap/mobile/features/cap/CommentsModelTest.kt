@@ -455,6 +455,8 @@ class CommentsModelTest {
         checkNotNull(model.react("😂", 20.0)).join()
         assertEquals(listOf("r_new"), checkNotNull(model.detail).comments.map { it.id })
         assertTrue(model.timelineComments.isEmpty())
+        model.reactionsPassed(19.9, 20.1, playing = true)
+        assertTrue(model.bursts.isEmpty())
 
         val flight = model.flights.flights.single()
         flight.hasLanded = true

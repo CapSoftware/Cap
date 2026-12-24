@@ -30,6 +30,9 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.launch
 import so.cap.kit.CapComment
 import so.cap.mobile.designsystem.CapMotion
@@ -59,6 +62,14 @@ internal class ReactionFlightState {
 
     private var count = 0L
 
+    private val sent = LinkedHashMap<String, TimeMark>()
+
+    /** Playback reaches a new reaction right after it is sent, and it has only just been seen. */
+    fun justSent(): Set<String> {
+        sent.values.removeAll { it.elapsedNow() > SEEN_FOR }
+        return sent.keys
+    }
+
     val flying: Set<String> by derivedStateOf {
         flights.filterNot { it.hasLanded }.mapTo(HashSet()) { it.comment }
     }
@@ -68,11 +79,13 @@ internal class ReactionFlightState {
         if ((strip ?: timeline)?.isEmpty != false) return false
         val flight = Flight(count++, emoji, comment.timestamp ?: 0.0, from, comment.id)
         flights = (flights + flight).takeLast(MAX_FLIGHTS)
+        sent[comment.id] = TimeSource.Monotonic.markNow()
         return true
     }
 
     fun rename(from: String, to: String) {
         flights.firstOrNull { it.comment == from }?.comment = to
+        sent.remove(from)?.let { sent[to] = it }
     }
 
     /** Where a reaction at [along] of the video goes: into its bar, or the strip's progress. */
@@ -88,6 +101,7 @@ internal class ReactionFlightState {
 
     private companion object {
         const val MAX_FLIGHTS = 8
+        val SEEN_FOR = 3.seconds
     }
 }
 
