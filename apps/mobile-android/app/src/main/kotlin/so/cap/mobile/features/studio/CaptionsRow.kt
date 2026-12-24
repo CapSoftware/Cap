@@ -123,6 +123,7 @@ class CaptionsState(
     val model: SpeechModelStatus,
     val modelBytes: Long,
     val isFetching: Boolean,
+    val connection: Connection = Connection.METERED,
 )
 
 class CaptionsActions(
@@ -264,13 +265,15 @@ private fun status(state: CaptionsState, actions: CaptionsActions): CaptionsStat
             CaptionsStatus(stringResource(R.string.captions_unsupported), isAll = true)
         model == SpeechModelStatus.Waiting ->
             CaptionsStatus(
-                stringResource(R.string.captions_model_waiting),
-                stringResource(R.string.captions_model_use_mobile_data),
+                stringResource(state.connection.wait),
+                stringResource(R.string.captions_model_use_mobile_data).takeIf {
+                    state.connection == Connection.METERED
+                },
                 actions.onUseMobileData,
             )
         model is SpeechModelStatus.Failed ->
             CaptionsStatus(
-                stringResource(R.string.captions_fetch_failed),
+                stringResource(downloadFailed(model)),
                 again,
                 actions.onBegin,
             )

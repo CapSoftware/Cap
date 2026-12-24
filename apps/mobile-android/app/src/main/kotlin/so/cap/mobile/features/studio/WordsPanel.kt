@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.annotation.PluralsRes
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
@@ -82,6 +83,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import so.cap.kit.ModelFailure
 import so.cap.kit.SpeechAnalysis
 import so.cap.kit.SpokenPage
 import so.cap.mobile.R
@@ -93,10 +95,11 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 
-internal enum class Connection {
-    NONE,
-    METERED,
-    FREE,
+/** What the phone has now, and what a download that has not started is waiting for. */
+enum class Connection(@StringRes val wait: Int) {
+    NONE(R.string.words_waiting_connection),
+    METERED(R.string.words_waiting_wifi),
+    FREE(R.string.words_waiting_start),
 }
 
 @Composable
@@ -245,6 +248,7 @@ internal fun WordsPanel(
                     words,
                     editor,
                     offered,
+                    modelStatus,
                     modelBytes,
                     connection,
                     onShowWords,
@@ -294,6 +298,12 @@ private fun bar(
         else -> Bar.NONE
     }
 }
+
+@StringRes
+internal fun downloadFailed(status: SpeechModelStatus): Int =
+    if ((status as? SpeechModelStatus.Failed)?.failure == ModelFailure.STORAGE)
+        R.string.words_download_not_kept
+    else R.string.words_download_failed
 
 private fun notice(
     analysis: SpeechAnalysis?,
@@ -454,6 +464,7 @@ private fun WordsBar(
     words: WordsModel,
     editor: StudioEditorModel,
     bar: Bar,
+    modelStatus: SpeechModelStatus,
     modelBytes: Long,
     connection: Connection,
     onShowWords: () -> Unit,
@@ -489,17 +500,16 @@ private fun WordsBar(
                 Bar.PICKED -> PickedBar(words, editor, onCut)
                 Bar.SHOW -> ShowBar(modelBytes, connection, onShowWords)
                 Bar.WAITING ->
-                    if (connection == Connection.NONE)
-                        AskBar(stringResource(R.string.words_waiting_connection))
-                    else
-                        AskBar(
-                            stringResource(R.string.words_waiting_wifi),
-                            stringResource(R.string.words_use_mobile_data),
-                            onUseMobileData,
-                        )
+                    AskBar(
+                        stringResource(connection.wait),
+                        stringResource(R.string.words_use_mobile_data).takeIf {
+                            connection == Connection.METERED
+                        },
+                        onUseMobileData,
+                    )
                 Bar.DOWNLOAD_FAILED ->
                     AskBar(
-                        stringResource(R.string.words_download_failed),
+                        stringResource(downloadFailed(modelStatus)),
                         stringResource(R.string.words_try_again),
                         onShowWords,
                     )

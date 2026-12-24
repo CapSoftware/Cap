@@ -412,6 +412,7 @@ private fun StudioSession(
                             modelStatus,
                             speechModels.model.bytes,
                             listening.isFetching,
+                            rememberConnection(),
                         ),
                         CaptionsActions(
                             onBegin = { listening.begin(modelStatus) },
