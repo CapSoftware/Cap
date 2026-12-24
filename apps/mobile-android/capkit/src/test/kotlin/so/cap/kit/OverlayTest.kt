@@ -1,5 +1,6 @@
 package so.cap.kit
 
+import kotlin.math.min
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -108,23 +109,98 @@ class OverlayTest {
     }
 
     @Test
-    fun theDialMovesOffTheCameraBubble() {
-        val bubble = BubbleLayout.place(BubbleSpot(OverlaySide.RIGHT, 1.0, 116.0), phone).bounds
-        val wanted = DockLayout.place(DockSpot(OverlaySide.RIGHT, 0.95), 112, phone)
-        assertTrue(wanted.bounds.touches(bubble, 0))
-        val moved = DockLayout.place(DockSpot(OverlaySide.RIGHT, 0.95), 112, phone, bubble)
-        assertFalse(moved.bounds.touches(bubble, 16))
-        assertEquals(wanted.x, moved.x)
+    fun theCameraMovesOffTheControlsByTheShortestWay() {
+        val wanted = BubbleLayout.place(BubbleSpot(OverlaySide.RIGHT, 1.0, 116.0), phone)
+        val dial = DockLayout.place(DockSpot(OverlaySide.RIGHT, 0.95), 112, phone).bounds
+        val moved = OverlayRoom.giveWay(wanted, phone, dial)
+
+        assertTrue(wanted.bounds.touches(dial, 0))
+        assertEquals(OverlayPlacement(dial.left - 16 - 232, wanted.y, 232), moved)
     }
 
     @Test
-    fun theDialStaysPutWhenTheBubbleIsOnTheOtherSide() {
-        val bubble = BubbleLayout.place(BubbleSpot(OverlaySide.LEFT, 1.0, 116.0), phone).bounds
-        val spot = DockSpot(OverlaySide.RIGHT, 1.0)
+    fun theCameraGoesAboveAPaletteThatIsWiderThanWhatIsLeft() {
+        val palette = OverlayBounds(380, 1_700, 1_068, 2_016)
+        val wanted = BubbleLayout.place(BubbleSpot(OverlaySide.RIGHT, 1.0, 116.0), phone)
+        val moved = OverlayRoom.giveWay(wanted.copy(y = 1_800), phone, palette)
+
+        assertEquals(OverlayPlacement(wanted.x, 2_016 + 16, 232), moved.copy(y = 2_032))
+        assertFalse(moved.bounds.touches(palette, 15))
+    }
+
+    @Test
+    fun theCameraStaysWhereItIsWhenNothingWantsItsPlace() {
+        val wanted = BubbleLayout.place(BubbleSpot(OverlaySide.LEFT, 1.0, 116.0), phone)
+        val dial = DockLayout.place(DockSpot(OverlaySide.RIGHT, 1.0), 112, phone).bounds
+        assertEquals(wanted, OverlayRoom.giveWay(wanted, phone, dial))
+        assertEquals(wanted, OverlayRoom.giveWay(wanted, phone, null))
+    }
+
+    @Test
+    fun theCameraGetsSmallerOnlyWhereNoSideHasRoom() {
+        val typing = OverlayArea(0, 100, 720, 700, 2.0)
+        val palette = OverlayBounds(20, 280, 708, 596)
+        val wanted = BubbleLayout.place(BubbleSpot(OverlaySide.RIGHT, 1.0, 116.0), typing)
+        val moved = OverlayRoom.giveWay(wanted, typing, palette)
+
+        assertEquals(280 - 16 - 124, moved.size)
+        assertFalse(moved.bounds.touches(palette, 15))
+    }
+
+    @Test
+    fun noCornerOfThePhoneLeavesTheCameraUnderTheControls() {
+        val turned = OverlayArea(100, 48, 2_300, 1_032, 2.0)
+        val typing = phone.copy(floor = 1_500)
+        for (area in listOf(phone, turned, typing)) {
+            for (side in OverlaySide.entries) for (along in 0..10) {
+                val dial = DockLayout.place(DockSpot(side, along / 10.0), 112, area)
+                for (size in listOf(112 to 112, 688 to 112, 688 to 408)) {
+                    val (wide, tall) = size
+                    val top = min(dial.y, area.floor - 12 - tall)
+                    val left = if (side == OverlaySide.LEFT) dial.x else dial.x + 112 - wide
+                    val controls = OverlayBounds(left, top, left + wide, top + tall)
+                    for (corner in OverlaySide.entries) for (end in listOf(0.0, 1.0)) {
+                        val wanted = BubbleLayout.place(BubbleSpot(corner, end, 116.0), area)
+                        val moved = OverlayRoom.giveWay(wanted, area, controls)
+                        val where = "$area $controls $wanted $moved"
+                        assertFalse(where, moved.bounds.touches(controls, 15))
+                        assertTrue(where, moved.y >= area.top && moved.bounds.bottom <= area.floor)
+                        assertTrue(where, moved.x >= area.left && moved.bounds.right <= area.right)
+                        assertEquals(where, 232, moved.size)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aMessageSitsInTheMiddleWhenNothingIsThere() {
         assertEquals(
-            DockLayout.place(spot, 112, phone),
-            DockLayout.place(spot, 112, phone, bubble),
+            OverlayBounds(340, 2_260 - 96, 740, 2_260),
+            OverlayRoom.message(listOf(OverlaySize(400, 96)), phone, emptyList()),
         )
+    }
+
+    @Test
+    fun aMessageGoesBesideTheCameraAndInTwoLinesWhereOneIsTooLong() {
+        val camera = BubbleLayout.place(BubbleSpot(OverlaySide.RIGHT, 1.0, 116.0), phone).bounds
+        val placed =
+            OverlayRoom.message(
+                listOf(OverlaySize(900, 96), OverlaySize(600, 124)),
+                phone,
+                listOf(camera),
+            )
+        assertEquals(600, placed.right - placed.left)
+        assertEquals(2_260, placed.bottom)
+        assertEquals((24 + camera.left - 16) / 2, (placed.left + placed.right) / 2)
+    }
+
+    @Test
+    fun aMessageGoesAboveACameraThatLeavesNoRoomBesideIt() {
+        val camera = BubbleLayout.place(BubbleSpot(OverlaySide.RIGHT, 1.0, 220.0), phone).bounds
+        val placed = OverlayRoom.message(listOf(OverlaySize(700, 96)), phone, listOf(camera))
+        assertEquals(camera.top - 16, placed.bottom)
+        assertEquals(190, placed.left)
     }
 
     @Test
