@@ -23,7 +23,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -48,6 +47,7 @@ import so.cap.mobile.designsystem.RemoteImage
 import so.cap.mobile.designsystem.RemoteImageRequest
 import so.cap.mobile.designsystem.capShared
 import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.designsystem.pictureShape
 import so.cap.mobile.designsystem.thumbnailBucket
 
 internal data class WatchedCap(
@@ -84,7 +84,7 @@ internal fun CapPicture(
                     maxPixelSize = thumbnailBucket(width),
                 )
             },
-        modifier = modifier.capShared("cap-thumb-$id", shape).size(size).clip(shape),
+        modifier = modifier.capShared("cap-thumb-$id", shape).size(size).pictureShape(shape),
     ) {
         Box(Modifier.fillMaxSize().background(CapTheme.colors.panel))
     }
