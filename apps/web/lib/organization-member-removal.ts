@@ -9,7 +9,7 @@ import {
 	users,
 } from "@cap/database/schema";
 import { Organisation, type User } from "@cap/web-domain";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 type Transaction = Parameters<
 	Parameters<ReturnType<typeof db>["transaction"]>[0]
@@ -62,7 +62,7 @@ export async function deleteOrganizationMembership(
 		.where(
 			and(
 				eq(organizationInvites.organizationId, organizationId),
-				eq(organizationInvites.invitedEmail, member.email.toLowerCase()),
+				sql`LOWER(TRIM(${organizationInvites.invitedEmail})) = ${member.email.toLowerCase()}`,
 			),
 		);
 
