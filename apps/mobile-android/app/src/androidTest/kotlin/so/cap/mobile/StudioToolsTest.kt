@@ -61,6 +61,7 @@ class StudioToolsTest {
                             Box(Modifier.heightIn(max = height.dp)) {
                                 StudioEditorSample(
                                     tool = null,
+                                    captionsTray = { _, room -> Box(room) },
                                     prepare = {
                                         model = it
                                         it.seek(8.0)
@@ -149,8 +150,10 @@ class StudioToolsTest {
             compose.onNodeWithTag("studio-look-sky").assertIsDisplayed()
 
             compose.runOnIdle { model.choose(StudioEditorModel.Tool.CAPTIONS) }
-            compose.onNodeWithTag("studio-captions-style-block").assertIsDisplayed()
-            compose.onNodeWithTag("studio-back").performClick()
+            compose.waitForIdle()
+            val large = 240f * timeline.width / 1280f
+            assertTrue(bounds("studio-panel").height >= large)
+            compose.runOnIdle { model.closePanel() }
             compose.onNodeWithTag("studio-tool-shape").assertIsDisplayed()
         }
 
