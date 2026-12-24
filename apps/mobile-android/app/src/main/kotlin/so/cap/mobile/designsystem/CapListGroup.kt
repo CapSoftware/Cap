@@ -329,37 +329,26 @@ private fun TitleAndValue(modifier: Modifier, content: @Composable () -> Unit) {
     }
 }
 
-/**
- * What a row ends in. Every kind takes the same width and its ink reaches the edge, so the values
- * beside them share one line whatever the row does.
- */
-enum class CapRowEnd(
-    @param:DrawableRes internal val icon: Int,
-    internal val square: Dp,
-    internal val inkEnd: Float,
-) {
-    Opens(CapIcons.ChevronRight, 20.dp, 16.625f / 24f),
-    Chooses(CapIcons.ChevronDown, 20.dp, 19.375f / 24f),
-    LeavesCap(CapIcons.External, 18.dp, 20.375f / 24f),
+// Both arrows take the width of the wider one and end on the edge that switches reach, so the
+// values
+// beside them end on one line too.
+private fun Modifier.endingAt(ink: Float) = layout { measurable, constraints ->
+    val icon = measurable.measure(constraints)
+    val box = (icon.width * CHEVRON_BOX).roundToInt()
+    layout(box, icon.height) { icon.placeRelative(box - (icon.width * ink).roundToInt(), 0) }
 }
 
+private const val CHEVRON_BOX = 14.75f / 24f
+private const val RIGHT_ENDS = 16.625f / 24f
+private const val DOWN_ENDS = 19.375f / 24f
+
 @Composable
-fun CapRowEnd(kind: CapRowEnd, modifier: Modifier = Modifier) {
+fun CapChevron(modifier: Modifier = Modifier, opensMenu: Boolean = false) {
     Icon(
-        painterResource(kind.icon),
+        painterResource(if (opensMenu) CapIcons.ChevronDown else CapIcons.ChevronRight),
         contentDescription = null,
         modifier =
-            modifier.endingAtInk(kind.inkEnd, capIconSize(13.dp)).size(capIconSize(kind.square)),
+            modifier.endingAt(if (opensMenu) DOWN_ENDS else RIGHT_ENDS).size(capIconSize(20.dp)),
         tint = CapTheme.colors.mutedControl,
     )
 }
-
-private fun Modifier.endingAtInk(inkEnd: Float, box: Dp) = layout { measurable, _ ->
-    val icon = measurable.measure(Constraints())
-    val width = box.roundToPx()
-    layout(width, icon.height) {
-        icon.placeRelative(width - (icon.width * inkEnd).roundToInt(), 0)
-    }
-}
-
-@Composable fun CapChevron(modifier: Modifier = Modifier) = CapRowEnd(CapRowEnd.Opens, modifier)

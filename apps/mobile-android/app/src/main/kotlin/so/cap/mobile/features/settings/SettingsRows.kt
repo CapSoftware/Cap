@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApiError
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapChevron
 import so.cap.mobile.designsystem.CapChoiceRow
 import so.cap.mobile.designsystem.CapField
 import so.cap.mobile.designsystem.CapIcons
@@ -68,7 +69,6 @@ import so.cap.mobile.designsystem.CapListRow
 import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
-import so.cap.mobile.designsystem.CapRowEnd
 import so.cap.mobile.designsystem.CapScreen
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapSwitchRow
@@ -184,14 +184,25 @@ internal fun SettingsRow(
         value = value,
         onClick = onClick,
         chevron = onClick != null && arrow,
-        trailing = if (leavesApp) ({ CapRowEnd(CapRowEnd.LeavesCap) }) else null,
+        trailing = if (leavesApp) ({ LeavesApp() }) else null,
     )
 }
 
-// The dots sit inside a square with room around them. Without it they end where switches do.
+// Icons sit inside a square with room around them. Without it they end on the line that switches,
+// arrows and values end on.
 private fun Modifier.reachingTheEdge(blank: Dp) = layout { measurable, constraints ->
     val icon = measurable.measure(constraints)
     layout(icon.width - blank.roundToPx(), icon.height) { icon.placeRelative(0, 0) }
+}
+
+@Composable
+private fun LeavesApp() {
+    Icon(
+        painterResource(CapIcons.External),
+        contentDescription = null,
+        modifier = Modifier.reachingTheEdge(3.dp).size(capIconSize(18.dp)),
+        tint = CapTheme.colors.mutedControl,
+    )
 }
 
 @Composable
@@ -290,7 +301,7 @@ internal fun <T> SettingsChoice(
             enabled = rowEnabled,
             onClick = { open = true },
             chevron = false,
-            trailing = { CapRowEnd(CapRowEnd.Chooses) },
+            trailing = { CapChevron(opensMenu = true) },
         )
         Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
             RowMenu(open, { open = false }) {
