@@ -22,7 +22,7 @@ class MediaProbeTest {
     private val context = ApplicationProvider.getApplicationContext<android.content.Context>()
     private val root = File(context.cacheDir, "media-probe-test").apply { mkdirs() }
     private val staging = File(root, "staging")
-    private val probe = MediaProbe(context.contentResolver, staging)
+    private val probe = MediaProbe(context, staging)
 
     @After
     fun removeFiles() {

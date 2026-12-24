@@ -477,7 +477,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 false
             }
         uploads.add(record)
-        val file = MediaProbe(resolver, uploads.directory).prepare(uri, record.title)
+        val file = MediaProbe(applicationContext, uploads.directory).prepare(uri, record.title)
         var isRecorded = false
         try {
             if (file.size <= 0) throw UploadPreparationException(UploadPreparationException.EMPTY)

@@ -1,10 +1,12 @@
 package so.cap.mobile.app
 
 import android.content.ContentResolver
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.storage.StorageManager
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import java.io.File
@@ -65,7 +67,10 @@ private fun pickedSize(resolver: ContentResolver, uri: Uri): Long? =
         }
     }
 
-class MediaProbe(private val resolver: ContentResolver, private val staging: File) {
+class MediaProbe(context: Context, private val staging: File) {
+    private val resolver = context.contentResolver
+    private val storage = context.getSystemService(StorageManager::class.java)
+
     fun prepare(uri: Uri, title: String? = null): StagedFile = readPicked {
         val type = pickedType(resolver, uri)
         val name = title ?: displayName(resolver, uri)
@@ -121,10 +126,11 @@ class MediaProbe(private val resolver: ContentResolver, private val staging: Fil
         val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "mp4"
         val destination = stagingFile(extension)
         val bytes = pickedSize(resolver, uri)
-        if (bytes != null && bytes > staging.usableSpace - SPARE_ROOM) {
-            throw NotEnoughRoomException(bytes)
-        }
+        if (bytes != null && bytes > room() - SPARE_ROOM) throw NotEnoughRoomException(bytes)
         try {
+            // Android clears old caches of other apps for this, which a plain write doesn't ask
+            // for.
+            if (bytes != null) storage.allocateBytes(storage.getUuidForPath(staging), bytes)
             val input =
                 resolver.openInputStream(uri)
                     ?: throw UploadPreparationException(UploadPreparationException.UNREADABLE)
@@ -132,13 +138,18 @@ class MediaProbe(private val resolver: ContentResolver, private val staging: Fil
         } catch (_: IOException) {
             val copied = destination.length()
             destination.delete()
-            if (staging.usableSpace - copied < SPARE_ROOM) {
-                throw NotEnoughRoomException(bytes ?: copied)
-            }
+            if (room() - copied < SPARE_ROOM) throw NotEnoughRoomException(bytes ?: copied)
             throw UploadPreparationException(UploadPreparationException.UNREADABLE)
         }
         return probe(destination, uploadFileName(name, extension, fallback = "Video"), type)
     }
+
+    private fun room(): Long =
+        try {
+            storage.getAllocatableBytes(storage.getUuidForPath(staging))
+        } catch (_: IOException) {
+            0
+        }
 
     private fun probe(file: File, fileName: String, type: String): StagedFile {
         val retriever = MediaMetadataRetriever()

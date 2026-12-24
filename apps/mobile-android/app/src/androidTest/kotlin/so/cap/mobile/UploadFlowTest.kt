@@ -207,7 +207,7 @@ class UploadFlowTest {
         val picked = pickedPhoto()
         val pick = closedAfterPicking(picked)
         val directory = app.services.pendingUploads.directory
-        val copy = MediaProbe(app.contentResolver, directory).prepare(Uri.fromFile(picked))
+        val copy = MediaProbe(app, directory).prepare(Uri.fromFile(picked))
         app.services.pendingUploads.update(pick.id) { it.copy(file = copy) }
         picked.delete()
 
