@@ -119,6 +119,9 @@ pub fn analyze(
         .video()
         .map_err(|e| format!("video decoder: {e}"))?;
     decoder.set_packet_time_base(time_base);
+    if decoder.format() == ffmpeg::format::Pixel::None {
+        return Err("video has no known pixel format".to_string());
+    }
 
     let width = ((decoder.width() / 2).clamp(320, 720) / 2) * 2;
     let height = ((u64::from(decoder.height()) * u64::from(width) / u64::from(decoder.width()))
