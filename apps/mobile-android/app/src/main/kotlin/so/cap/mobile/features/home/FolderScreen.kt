@@ -28,6 +28,7 @@ fun FolderScreen(
     onBack: () -> Unit,
     onOpenCap: (CapId) -> Unit,
     onAdd: (AddAction) -> Unit,
+    onOpenUnsent: (String) -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -48,6 +49,7 @@ fun FolderScreen(
                     onOpenFolder = {},
                     onOpenCap = onOpenCap,
                     onAdd = onAdd,
+                    onOpenUnsent = onOpenUnsent,
                     folder = LibraryFolder(folderId, name, onBack),
                 )
             }

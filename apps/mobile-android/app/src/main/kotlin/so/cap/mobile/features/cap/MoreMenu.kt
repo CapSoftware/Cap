@@ -34,12 +34,11 @@ import so.cap.mobile.designsystem.CapMenuDivider
 import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.openInBrowser
-import so.cap.mobile.features.home.DeleteCapDialog
+import so.cap.mobile.features.home.deleteCaps
 
 private enum class DetailDialog {
     Rename,
     Password,
-    Delete,
     Report,
     Block,
 }
@@ -60,7 +59,17 @@ internal fun CapMoreActions(
     val isGone = management.isGone
     LaunchedEffect(isGone) { if (isGone) onClose() }
     ShareButton { sharing = true }
-    MoreMenu(model, player, detail, onEdit, onAnalytics) { dialog = it }
+    val context = LocalContext.current
+    MoreMenu(
+        model,
+        player,
+        detail,
+        onEdit,
+        onAnalytics,
+        onDelete = { if (deleteCaps(context, session, listOf(detail.cap))) onClose() },
+    ) {
+        dialog = it
+    }
     // The buttons sit on the video's dark bar. What they open belongs to the page.
     CapTheme {
         if (sharing) {
@@ -114,6 +123,7 @@ private fun MoreMenu(
     detail: CapDetail,
     onEdit: (CapEditState) -> Unit,
     onAnalytics: (CapSummary) -> Unit,
+    onDelete: () -> Unit,
     onDialog: (DetailDialog) -> Unit,
 ) {
     val context = LocalContext.current
@@ -171,9 +181,7 @@ private fun MoreMenu(
                 }
                 CapMenuDivider()
                 if (model.isOwner) {
-                    Item(R.string.cap_action_delete_this_cap, CapIcons.Delete, canChange) {
-                        onDialog(DetailDialog.Delete)
-                    }
+                    Item(R.string.cap_action_delete, CapIcons.Delete, canChange, onDelete)
                 } else {
                     Item(R.string.cap_action_report, CapIcons.Flag, canChange) {
                         onDialog(DetailDialog.Report)
@@ -221,15 +229,6 @@ private fun DetailDialogs(
                 onDismiss = onDone,
             )
         }
-        DetailDialog.Delete ->
-            DeleteCapDialog(
-                cap = cap,
-                onConfirm = {
-                    onDone()
-                    management.delete()
-                },
-                onDismiss = onDone,
-            )
         DetailDialog.Report ->
             ReportDialog(
                 onReport = {
