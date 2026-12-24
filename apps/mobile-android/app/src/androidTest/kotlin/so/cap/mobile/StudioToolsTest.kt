@@ -133,6 +133,10 @@ class StudioToolsTest {
             assertEquals(timeline.center.x, bounds("studio-play").center.x, 1f)
             assertTrue(bounds("studio-tool-row").bottom <= timeline.top)
 
+            compose.runOnIdle {
+                model.addZoom()
+                model.select(TimelineSelection.Nothing)
+            }
             compose.onNodeWithTag("studio-tool-zoom").performClick()
             compose.onAllNodesWithTag("studio-zoom-card").onLast().performClick()
             val last = compose.runOnIdle { model.project.zoomSegments.lastIndex }
