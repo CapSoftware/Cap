@@ -30,7 +30,10 @@ function SwitchAccountButton({ loginUrl }: { loginUrl: string }) {
 			onClick={() =>
 				import("next-auth/react").then(
 					({ signOut }) => signOut({ callbackUrl: loginUrl }),
-					() => window.location.assign("/api/auth/signout"),
+					() =>
+						window.location.assign(
+							`/api/auth/signout?callbackUrl=${encodeURIComponent(loginUrl)}`,
+						),
 				)
 			}
 		>

@@ -12,7 +12,6 @@ import { PurchaseTracker } from "./PurchaseTracker";
 import { ReactQueryProvider } from "./ReactQueryProvider";
 import { StripeContextProvider } from "./StripeContext";
 
-/** Everything `AppProviders` gives a page, with the toaster left to the caller. */
 export async function AppContexts({
 	children,
 	toaster,

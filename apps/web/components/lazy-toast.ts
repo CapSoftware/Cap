@@ -21,15 +21,16 @@ export function toasterEffect() {
 	};
 }
 
+const loadSonner = () => import("sonner");
+
 const lazily =
 	<Kind extends "error" | "success" | "info" | "promise">(kind: Kind) =>
 	(...args: Parameters<(typeof sonnerToast)[Kind]>) => {
-		void Promise.all([
-			untilLoaded(() => import("sonner")),
-			toasterMounted,
-		]).then(([{ toast }]) => {
-			(toast[kind] as (...args: unknown[]) => unknown)(...args);
-		});
+		void Promise.all([untilLoaded(loadSonner), toasterMounted]).then(
+			([{ toast }]) => {
+				(toast[kind] as (...args: unknown[]) => unknown)(...args);
+			},
+		);
 	};
 
 /** `toast` for code in a page's first download: sonner loads with the first message. */
