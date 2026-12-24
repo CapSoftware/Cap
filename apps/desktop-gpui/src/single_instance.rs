@@ -1039,6 +1039,21 @@ fn linux_reopen_channel() -> &'static (
 }
 
 #[cfg(target_os = "linux")]
+fn linux_reopen_peer_closed(stream: &std::os::unix::net::UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut byte = 0_u8;
+    let received = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            (&mut byte as *mut u8).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    received == 0
+}
+
+#[cfg(target_os = "linux")]
 fn receive_linux_reopen(
     stream: &mut std::os::unix::net::UnixStream,
     owner: LinuxInstanceIdentity,
@@ -1054,6 +1069,12 @@ fn receive_linux_reopen(
         sign_in: links,
         token,
     } = read_linux_reopen_request(stream, owner)?;
+    if linux_reopen_peer_closed(stream) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "The activation client closed before the request was handled",
+        ));
+    }
     // Before the actions are queued: a relaunch that is not acknowledged is
     // resent without its sign-in links, so they are never handed over twice.
     if !links.is_empty() {
@@ -1123,9 +1144,8 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("cap-gpui-activation".into())
         .spawn(move || {
-            use std::io::Write;
             for connection in listener.incoming() {
-                let mut stream = match connection {
+                let stream = match connection {
                     Ok(stream) => stream,
                     Err(error) => {
                         tracing::warn!(%error, "Could not accept a Cap GPUI activation request");
@@ -1136,15 +1156,8 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
                     tracing::warn!(%error, "Rejected a Cap GPUI activation peer");
                     continue;
                 }
-                match connections.try_send(stream) {
-                    Ok(()) => {}
-                    Err(flume::TrySendError::Full(mut stream)) => {
-                        let _ =
-                            stream.set_write_timeout(Some(std::time::Duration::from_millis(250)));
-                        let _ = stream.write_all(&[LINUX_REOPEN_BUSY]);
-                        tracing::warn!("Rejected a Cap GPUI activation request: handlers are busy");
-                    }
-                    Err(flume::TrySendError::Disconnected(_)) => return,
+                if connections.send(stream).is_err() {
+                    return;
                 }
             }
         })?;
@@ -3211,6 +3224,21 @@ mod linux_reopen_tests {
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         release.send(()).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_closed_client_does_not_queue_its_stale_request() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let payload =
+            linux_reopen_action_payload([action_url(&DeepLinkAction::OpenSettings { page: None })])
+                .unwrap();
+        let (requests, received) = flume::bounded(1);
+        let (mut server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(&packet(owner, &payload)).unwrap();
+        drop(client);
+        let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        assert!(received.is_empty());
     }
 
     #[test]
