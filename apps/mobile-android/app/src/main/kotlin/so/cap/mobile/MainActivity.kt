@@ -117,7 +117,15 @@ class MainActivity : ComponentActivity() {
                 val services = services
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
                 SessionHolder(model.phase, scope) { credentials, sessionScope ->
-                    SessionModel(services.api, services.cache, credentials, sessionScope)
+                    SessionModel(
+                        services.api,
+                        services.cache,
+                        credentials,
+                        sessionScope,
+                        onDeleted = { id ->
+                            sessionScope.launch(Dispatchers.IO) { services.editFiles.forget(id) }
+                        },
+                    )
                 }
             }
         }

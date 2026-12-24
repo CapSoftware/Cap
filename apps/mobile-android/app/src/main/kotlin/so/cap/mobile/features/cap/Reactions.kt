@@ -3,8 +3,11 @@ package so.cap.mobile.features.cap
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -36,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -43,10 +48,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import so.cap.kit.CapComment
 import so.cap.kit.CapFormat
@@ -58,47 +63,73 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 
+/**
+ * The faces and emoji at the end of the details line. Its tap area reaches up over the title, so it
+ * takes no height of its own and the first reaction moves nothing.
+ */
 @Composable
-internal fun ReactionSummary(model: CapDetailModel, player: CapPlayer?, modifier: Modifier) {
+internal fun ReactionSummary(model: CapDetailModel, player: CapPlayer?) {
     var open by remember { mutableStateOf(false) }
     val reactions = model.reactions
-    val names = reactionNames(model, reactions)
+    val people = reactors(model, reactions)
+    val names = reactionNames(people.map { personName(model, it) })
     val spoken = pluralStringResource(R.plurals.marker_reactions, reactions.size, reactions.size)
     val show = stringResource(R.string.reactions_show)
-    Row(
-        modifier
-            .heightIn(min = CapTheme.touchTarget)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClickLabel = show) { open = true }
-            .semantics(mergeDescendants = true) { contentDescription = "$spoken, $names" },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val touches = remember { MutableInteractionSource() }
+    val canvas = CapTheme.colors.canvas
+    Box(
+        Modifier.layout { measurable, constraints ->
+                val area = measurable.measure(constraints)
+                val line = lineOf(CapType.secondary).roundToInt()
+                layout(area.width, line) {
+                    area.placeRelative(0, line + TOUCH_BELOW.roundToPx() - area.height)
+                }
+            }
+            .clickable(
+                interactionSource = touches,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = show,
+            ) {
+                open = true
+            }
+            .semantics(mergeDescendants = true) { contentDescription = "$spoken, $names" }
+            .defaultMinSize(CapTheme.touchTarget, CapTheme.touchTarget),
+        contentAlignment = Alignment.BottomEnd,
     ) {
-        Text(
-            model.reactionCounts.take(MAX_SHOWN_EMOJI).joinToString("") { it.emoji },
-            modifier = Modifier.clearAndSetSemantics {},
-            style = CapType.bodyText,
-        )
-        Text(
-            names,
-            modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {},
-            color = CapTheme.colors.onCanvasSecondary,
-            style = CapType.secondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            Modifier.clearAndSetSemantics {}
+                .clip(RoundedCornerShape(12.dp))
+                .indication(touches, LocalIndication.current)
+                .padding(start = 6.dp, bottom = TOUCH_BELOW),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                for (person in people.take(MAX_SHOWN_PEOPLE)) {
+                    Avatar(
+                        person.author.name.orEmpty().ifBlank { personName(model, person) },
+                        person.author.imageUrl,
+                        Modifier.background(canvas, CircleShape).padding(1.dp),
+                        size = 20.dp,
+                    )
+                }
+            }
+            Text(
+                model.reactionCounts.take(MAX_SHOWN_EMOJI).joinToString("") { it.emoji },
+                style = CapType.secondary,
+            )
+        }
     }
     if (open) ReactionSheet(model, player) { open = false }
 }
 
+private fun reactors(model: CapDetailModel, reactions: List<CapComment>): List<CapComment> =
+    reactions.sortedByDescending { model.isMine(it) }.distinctBy { it.author.id }
+
 @Composable
-private fun reactionNames(model: CapDetailModel, reactions: List<CapComment>): String {
-    val people =
-        reactions
-            .sortedByDescending { model.isMine(it) }
-            .distinctBy { it.author.id }
-            .map { personName(model, it) }
-    return when (people.size) {
+private fun reactionNames(people: List<String>): String =
+    when (people.size) {
         0 -> ""
         1 -> people[0]
         2 -> stringResource(R.string.marker_and, people[0], people[1])
@@ -111,7 +142,6 @@ private fun reactionNames(model: CapDetailModel, reactions: List<CapComment>): S
                 people.size - 2,
             )
     }
-}
 
 @Composable
 internal fun personName(model: CapDetailModel, comment: CapComment): String =
@@ -281,6 +311,8 @@ private fun BurstView(
     )
 }
 
-private const val MAX_SHOWN_EMOJI = 3
+private const val MAX_SHOWN_EMOJI = 2
+private const val MAX_SHOWN_PEOPLE = 2
+private val TOUCH_BELOW = 4.dp
 private const val BURST_MILLIS = 1500
 private const val BURST_TAIL_MILLIS = 50L
