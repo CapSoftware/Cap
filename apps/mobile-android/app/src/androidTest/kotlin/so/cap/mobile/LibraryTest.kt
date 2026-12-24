@@ -465,6 +465,7 @@ class LibraryTest {
     fun aScreenshotKeptOnThisPhoneIsInTheLibraryAndOnlyGoesOnceTheOfferHasGone() {
         val screenshots = app.services.screenshotProjects
         screenshots.removeAll()
+        app.services.studioProjects.removeAll()
         val picture = Bitmap.createBitmap(90, 200, Bitmap.Config.ARGB_8888)
         val kept =
             screenshots.create(picture.width, picture.height) {
