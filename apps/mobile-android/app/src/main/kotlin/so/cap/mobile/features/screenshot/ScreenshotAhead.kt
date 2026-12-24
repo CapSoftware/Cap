@@ -1,6 +1,8 @@
 package so.cap.mobile.features.screenshot
 
-import java.util.concurrent.atomic.AtomicReference
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -8,19 +10,26 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import so.cap.mobile.app.ScreenshotProjects
 
-/** Reads one picture ahead of its page, while Cap is still on its way to the screen. */
+/** Reads the picture someone asked for ahead of its page, while Cap is still on its way. */
 class ScreenshotAhead(private val projects: ScreenshotProjects) {
     private class Read(val id: String, val images: Deferred<ScreenshotImages?>)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val read = AtomicReference<Read?>()
+    private var read: Read? by mutableStateOf(null)
 
-    fun start(id: String) =
-        read.set(Read(id, scope.async { ScreenshotImages.open(projects.source(id)) }))
+    /** The screenshot that was asked for, until its page takes it. */
+    val wanted: String?
+        get() = read?.id
 
-    suspend fun take(id: String): ScreenshotImages? {
-        val ahead = read.getAndSet(null)?.takeIf { it.id == id }
-        return if (ahead != null) ahead.images.await()
-        else ScreenshotImages.open(projects.source(id))
+    fun start(id: String) {
+        read = Read(id, open(id))
     }
+
+    fun take(id: String): Deferred<ScreenshotImages?> {
+        val images = read?.takeIf { it.id == id }?.images ?: open(id)
+        read = null
+        return images
+    }
+
+    private fun open(id: String) = scope.async { ScreenshotImages.open(projects.source(id)) }
 }

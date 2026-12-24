@@ -206,17 +206,24 @@ fun MainShell(
         if (backStack.lastOrNull() != destination) backStack.add(destination)
     }
     val screenshot by ScreenshotService.current.collectAsState()
-    LaunchedEffect(screenshot, editing) {
+    LaunchedEffect(screenshot, editing, screenshotAhead.wanted) {
         val captured =
             ScreenshotService.current.onceOpened(lifecycle) as? ScreenshotState.Captured
                 ?: return@LaunchedEffect
         val destination = Route.Screenshot(captured.id)
-        if (backStack.lastOrNull().isEditor() && backStack.lastOrNull() != destination) {
+        val inFront = backStack.lastOrNull()
+        // One that was just taken waits for the work in front. One that was asked for goes over
+        // another screenshot, whose marks are kept as they are made.
+        val waits = inFront !is Route.Screenshot || screenshotAhead.wanted != captured.id
+        if (inFront.isEditor() && inFront != destination && waits) {
             firstFrame.release()
             return@LaunchedEffect
         }
         ScreenshotService.opened(captured.id)
-        if (backStack.lastOrNull() != destination) backStack.add(destination)
+        if (inFront != destination) {
+            backStack.remove(destination)
+            backStack.add(destination)
+        }
     }
     val scope = rememberCoroutineScope()
     LifecycleStartEffect(studioProjects) {

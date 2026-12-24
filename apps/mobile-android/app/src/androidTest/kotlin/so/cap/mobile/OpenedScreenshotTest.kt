@@ -35,13 +35,16 @@ class OpenedScreenshotTest {
     @Before
     fun takeOne() {
         app.services.screenshotProjects.removeAll()
+        id = taken()
+    }
+
+    private fun taken(): String {
         val picture = createBitmap(360, 800).apply { eraseColor(Color.MAGENTA) }
-        id =
-            app.services.screenshotProjects
-                .create(picture.width, picture.height) {
-                    picture.compress(Bitmap.CompressFormat.PNG, 100, it)
-                }
-                .id
+        return app.services.screenshotProjects
+            .create(picture.width, picture.height) {
+                picture.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            .id
     }
 
     @After
@@ -69,6 +72,21 @@ class OpenedScreenshotTest {
         }
     }
 
+    @Test
+    fun itOpensOverAnotherOneThatWasLeftOpen() {
+        val other = taken()
+        FirstDrawn(Stage.CREATED, other).use { first ->
+            ActivityScenario.launch<MainActivity>(cap(other)).use { scenario ->
+                assertEquals(other, first.page())
+                scenario.moveToState(Lifecycle.State.CREATED)
+                FirstDrawn(Stage.RESTARTED).use { next ->
+                    app.startActivity(cap(id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    assertEquals(id, next.page())
+                }
+            }
+        }
+    }
+
     private fun cap(screenshot: String?) =
         Intent(app, MainActivity::class.java)
             .putExtra(LaunchArguments.API_BASE_URL, "http://localhost:4310")
@@ -79,7 +97,7 @@ class OpenedScreenshotTest {
             .putExtra(MainActivity.OPEN_SCREENSHOT, screenshot)
 
     /** Which page the window showed when it first drew after reaching [stage]. */
-    private inner class FirstDrawn(private val stage: Stage) :
+    private inner class FirstDrawn(private val stage: Stage, private val page: String = id) :
         ActivityLifecycleCallback, AutoCloseable {
         private val drawn = CompletableDeferred<String?>()
         private var watching = false
@@ -100,7 +118,7 @@ class OpenedScreenshotTest {
             root.viewTreeObserver.addOnDrawListener(
                 object : ViewTreeObserver.OnDrawListener {
                     override fun onDraw() {
-                        drawn.complete(id.takeIf(activity.firstFrame::shows))
+                        drawn.complete(page.takeIf(activity.firstFrame::shows))
                         root.post { root.viewTreeObserver.removeOnDrawListener(this) }
                     }
                 }
