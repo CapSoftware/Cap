@@ -657,7 +657,31 @@ impl Muxer for WindowsMuxer {
 
 #[cfg(test)]
 mod tests {
-    use super::reference_video_frame;
+    use super::{camera_mid_take_software_config, reference_video_frame};
+    use cap_enc_ffmpeg::{PacketQueue, h264::H264Encoder};
+    use cap_media_info::VideoInfo;
+    use ffmpeg::{Rational, format::Pixel, frame::Video};
+    use std::time::Duration;
+
+    #[test]
+    fn mid_take_software_encoder_accepts_repacked_uyvy_camera_frame_when_scaling() {
+        ffmpeg::init().unwrap();
+
+        let video_config = VideoInfo::from_raw_ffmpeg(Pixel::UYVY422, 640, 480, 30);
+        let mut encoder = H264Encoder::builder(camera_mid_take_software_config(video_config))
+            .with_output_size(320, 240)
+            .unwrap()
+            .build_software_on_stream(0, None)
+            .unwrap();
+
+        let mut frame = Video::new(Pixel::YUYV422, 640, 480);
+        frame.data_mut(0).fill(128);
+        let mut packets = PacketQueue::new(Rational(1, 30_000));
+
+        encoder
+            .queue_frame_to(frame, Duration::ZERO, &mut packets)
+            .expect("software encoder should accept the repacked camera frame");
+    }
 
     #[test]
     fn missing_video_planes_cannot_be_retained_for_replay() {
@@ -831,6 +855,13 @@ fn ffmpeg_pixel_to_dxgi(pixel: ffmpeg::format::Pixel) -> DXGI_FORMAT {
         ffmpeg::format::Pixel::BGR24 | ffmpeg::format::Pixel::RGB24 => DXGI_FORMAT_R8G8B8A8_UNORM,
         _ => DXGI_FORMAT_NV12,
     }
+}
+
+fn camera_mid_take_software_config(mut video_config: VideoInfo) -> VideoInfo {
+    if video_config.pixel_format == ffmpeg::format::Pixel::UYVY422 {
+        video_config.pixel_format = ffmpeg::format::Pixel::YUYV422;
+    }
+    video_config
 }
 
 impl Muxer for WindowsCameraMuxer {
@@ -1110,7 +1141,7 @@ impl Muxer for WindowsCameraMuxer {
                                 drop(encoder);
                                 _media_foundation_session = None;
                                 let mut soft = match cap_enc_ffmpeg::h264::H264Encoder::builder(
-                                    video_config,
+                                    camera_mid_take_software_config(video_config),
                                 )
                                 .with_output_size(output_width, output_height)
                                 .and_then(|builder| {
