@@ -13,7 +13,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -185,7 +188,7 @@ class StudioWordsTest {
         compose.runOnIdle { assertEquals(listOf(1..1), words.picked) }
         compose.onNodeWithTag("words-cut").performClick()
         compose.runOnIdle { assertEquals(listOf(1), gone()) }
-        compose.onNode(hasText("Restore 1 filler word")).performClick()
+        compose.onNode(hasText("Restore 1 filler")).performClick()
         compose.runOnIdle { assertEquals(emptyList<Int>(), gone()) }
     }
 
@@ -200,6 +203,36 @@ class StudioWordsTest {
 
         compose.waitUntil { words.page.tokens.count { it.text == "Cap" } == 2 }
         compose.runOnIdle { assertEquals(2, editor.project.wordFixes.size) }
+    }
+
+    @Test
+    fun removingAndRestoringFillersAreInTheSamePlace() {
+        show(read)
+        val fillers = compose.onNodeWithTag("words-fillers")
+        val pauses = compose.onNodeWithTag("words-pauses")
+        val left = fillers.getUnclippedBoundsInRoot().left
+        val right = pauses.getUnclippedBoundsInRoot().right
+
+        fillers.performClick()
+        compose.onNodeWithTag("words-cut").performClick()
+
+        compose.onNode(hasText("Restore 1 filler")).assertIsDisplayed()
+        fillers.assertLeftPositionInRootIsEqualTo(left)
+        assertEquals(right, pauses.getUnclippedBoundsInRoot().right)
+        assertTrue(right <= 360.dp)
+    }
+
+    @Test
+    fun fixingOffersTheWordWithoutItsFullStop() {
+        show(read)
+        compose.runOnIdle { words.select(4..4) }
+        compose.onNodeWithTag("words-fix").performClick()
+
+        compose.onNodeWithTag("words-fix-field").assertTextEquals("now")
+        compose.onNodeWithTag("words-fix-field").performTextReplacement("later")
+        compose.onNodeWithTag("words-fix-one").performClick()
+
+        compose.waitUntil { words.page.tokens.any { it.text == "later." } }
     }
 
     @Test

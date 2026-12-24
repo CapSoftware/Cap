@@ -200,7 +200,8 @@ class SpokenPage(
 
     /**
      * Writes the word at [token] as [text] without moving it in time. [everywhere] also changes the
-     * other places it is written the same way, which keep their own punctuation.
+     * other places it is written the same way. Each keeps its own punctuation, unless [text] brings
+     * some for [token].
      */
     fun fixing(
         token: Int,
@@ -213,7 +214,7 @@ class SpokenPage(
         val changed =
             (if (everywhere) sameWords(token) else listOf(token)).mapNotNull { index ->
                 val said = tokens[index].said ?: return@mapNotNull null
-                WordFix(said.start, said.text, if (index == token) typed else dressed(typed, index))
+                WordFix(said.start, said.text, dressed(typed, index, index == token))
             }
         val replaced = changed.mapTo(mutableSetOf()) { it.start to it.heard }
         return (fixes.filter { (it.start to it.heard) !in replaced } +
@@ -221,11 +222,15 @@ class SpokenPage(
             .sortedBy { it.start }
     }
 
-    private fun dressed(typed: String, token: Int): String {
-        val now = tokens[token].text
-        return now.takeWhile { !it.isLetterOrDigit() } +
-            typed.trim { !it.isLetterOrDigit() } +
-            now.takeLastWhile { !it.isLetterOrDigit() }
+    private fun dressed(typed: String, index: Int, asTyped: Boolean): String {
+        val now = tokens[index].text
+        val core = bare(typed)
+        if (core.isEmpty()) return typed
+        val own = bare(now)
+        val at = now.indexOf(own)
+        val before = if (asTyped) typed.substringBefore(core) else ""
+        val after = if (asTyped) typed.substringAfter(core) else ""
+        return before.ifEmpty { now.take(at) } + core + after.ifEmpty { now.drop(at + own.length) }
     }
 
     fun text(run: IntRange): String {
@@ -354,6 +359,11 @@ class SpokenPage(
         }
 
         private val SENTENCE_ENDS = setOf('.', '?', '!', '…', '。', '？', '！', '؟', '।')
+        private const val PUNCTUATION = ".,?!¿¡;:…\"'“”‘’«»()[]。、，？！；：「」『』؟،؛"
+
+        /** The word without the punctuation around it. */
+        fun bare(text: String): String = text.trim { it in PUNCTUATION }.ifEmpty { text }
+
         private val marks = Regex("\\p{Mn}+")
 
         private fun searchable(text: String): String =

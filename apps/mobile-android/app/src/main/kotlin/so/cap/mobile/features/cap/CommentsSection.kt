@@ -344,7 +344,8 @@ private fun LinkButton(text: String, modifier: Modifier = Modifier, onClick: () 
 private fun MomentLink(time: Double, player: CapPlayer?) {
     val colors = CapTheme.colors
     val style = CapType.secondary.copy(fontWeight = FontWeight.Medium).monospacedDigit()
-    if (player == null) {
+    // A trimmed Cap keeps comments from the part that was cut, and there is nothing left to play.
+    if (player == null || time > (player.mediaDuration ?: time) + 1) {
         Text(CapFormat.timestamp(time), color = colors.onCanvasSecondary, style = style)
         return
     }
