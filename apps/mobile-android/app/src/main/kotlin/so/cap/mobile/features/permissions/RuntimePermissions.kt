@@ -192,7 +192,7 @@ class RuntimePermissionRequester(
 
     /** For what Cap can do without: once turned down it isn't brought up again. */
     fun askOnce(permission: RuntimeAppPermission, onResult: (PermissionOutcome) -> Unit) {
-        if (!isGranted(permission) && preferences.turnedDown(permission.manifestPermission)) {
+        if (wasRefused(permission)) {
             onResult(PermissionOutcome.Denied)
             return
         }
@@ -203,6 +203,26 @@ class RuntimePermissionRequester(
             onResult(outcome)
         }
     }
+
+    /** At the moment it would be used. A no is remembered, closing the question isn't one. */
+    fun askUnlessRefused(
+        permission: RuntimeAppPermission,
+        onResult: (PermissionOutcome) -> Unit,
+    ) {
+        if (wasRefused(permission)) {
+            onResult(PermissionOutcome.Denied)
+            return
+        }
+        ask(permission) { outcome ->
+            if (outcome == PermissionOutcome.Denied) {
+                preferences.turnDown(permission.manifestPermission)
+            }
+            onResult(outcome)
+        }
+    }
+
+    fun wasRefused(permission: RuntimeAppPermission): Boolean =
+        !isGranted(permission) && preferences.turnedDown(permission.manifestPermission)
 
     fun allow() {
         val current = prime ?: return
