@@ -286,25 +286,21 @@ impl From<DeepLinkAction> for UrlAction {
     }
 }
 
-fn exact_editor_raw_path(raw: &str) -> bool {
-    let Some((_, after_scheme)) = raw.split_once("://") else {
-        return false;
-    };
-    let before_fragment = after_scheme
-        .split_once('#')
-        .map_or(after_scheme, |(before, _)| before);
-    let before_query = before_fragment
-        .split_once('?')
-        .map_or(before_fragment, |(before, _)| before);
-    before_query
-        .find('/')
-        .is_some_and(|index| &before_query[index..] == "/new")
+fn exact_editor_raw_url(raw: &str) -> bool {
+    raw.split_once("://").is_some_and(|(scheme, rest)| {
+        scheme.eq_ignore_ascii_case("cap-desktop") && rest == "editor/new"
+    })
 }
 
 pub(crate) fn parse_raw_url(raw: &str) -> Result<UrlAction, ActionParseFromUrlError> {
     let url = Url::parse(raw).map_err(|_| ActionParseFromUrlError::Invalid)?;
-    if url.domain() == Some("editor") && !exact_editor_raw_path(raw) {
-        return Err(ActionParseFromUrlError::Invalid);
+    if url.domain() == Some("editor") {
+        if url.scheme() != "cap-desktop" {
+            return Err(ActionParseFromUrlError::NotAction);
+        }
+        if !exact_editor_raw_url(raw) {
+            return Err(ActionParseFromUrlError::Invalid);
+        }
     }
     parse_url(&url)
 }
@@ -326,9 +322,10 @@ pub fn parse_url(url: &Url) -> Result<UrlAction, ActionParseFromUrlError> {
         Some("settings") => crate::url_commands::parse_settings(url)
             .map(UrlAction::Command)
             .map_err(|_| ActionParseFromUrlError::Invalid),
-        Some("editor") => crate::url_commands::parse_editor(url)
+        Some("editor") if url.scheme() == "cap-desktop" => crate::url_commands::parse_editor(url)
             .map(UrlAction::Command)
             .map_err(|_| ActionParseFromUrlError::Invalid),
+        Some("editor") => Err(ActionParseFromUrlError::NotAction),
         _ => DeepLinkAction::try_from(url).map(UrlAction::Action),
     }
 }
@@ -1410,7 +1407,12 @@ mod tests {
             "cap-desktop://editor/new?x=1",
             "cap-desktop://editor/new#x",
             "cap-desktop://user@editor/new",
+            "cap-desktop://@editor/new",
+            "cap-desktop://:@editor/new",
             "cap-desktop://editor:9/new",
+            "cap-desktop://editor:/new",
+            "cap-desktop://editor\t/new",
+            "cap-desktop://editor\n/new",
             "cap-desktop://editor",
             "cap-desktop://editor/",
             "cap-desktop://editor/blank",
@@ -1425,6 +1427,13 @@ mod tests {
             parse_raw_url("cap-desktop://editor/new"),
             Ok(UrlAction::Command(crate::url_commands::Command::NewEditor))
         );
+        for raw in ["https://editor/new", "cap://editor/new"] {
+            assert_eq!(
+                parse_raw_url(raw),
+                Err(ActionParseFromUrlError::NotAction),
+                "{raw}"
+            );
+        }
     }
 
     #[test]
