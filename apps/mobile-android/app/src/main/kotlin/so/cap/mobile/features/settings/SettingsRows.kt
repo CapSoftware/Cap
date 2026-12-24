@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +43,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -55,6 +58,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import so.cap.kit.CapApiError
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapChevron
 import so.cap.mobile.designsystem.CapChoiceRow
@@ -64,6 +68,7 @@ import so.cap.mobile.designsystem.CapListGroup
 import so.cap.mobile.designsystem.CapListRow
 import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuItem
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapScreen
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapSwitchRow
@@ -72,6 +77,7 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.capIconSize
 import so.cap.mobile.designsystem.dividerAfterLeading
 import so.cap.mobile.designsystem.rememberCapHaptics
+import so.cap.mobile.features.record.rememberOnline
 
 internal val SettingsInset = 16.dp
 
@@ -153,11 +159,6 @@ internal fun SettingsGroup(
 @Composable
 internal fun Modifier.settingsSelection(selected: Boolean): Modifier =
     if (selected) background(CapTheme.colors.link.copy(alpha = 0.1f)) else this
-
-@Composable
-internal fun RowChevron() {
-    CapChevron()
-}
 
 @Composable
 internal fun SettingsRow(
@@ -262,6 +263,18 @@ internal fun SettingsOption(
     )
 }
 
+// The menu hangs over the rows below, so the row it belongs to says so.
+@Composable
+private fun Modifier.markedWhile(open: Boolean): Modifier {
+    val mark by
+        animateColorAsState(
+            CapTheme.colors.onCanvas.copy(alpha = if (open) 0.07f else 0f),
+            CapMotion.fade(),
+            label = "row-mark",
+        )
+    return drawBehind { drawRect(mark) }
+}
+
 // A menu opens beside its anchor, so the anchor is as tall as the row and the row stays readable.
 @Composable
 private fun RowMenu(open: Boolean, onClose: () -> Unit, items: @Composable ColumnScope.() -> Unit) {
@@ -281,21 +294,14 @@ internal fun <T> SettingsChoice(
 ) {
     val haptics = rememberCapHaptics()
     var open by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth().markedWhile(open)) {
         CapListRow(
             title = title,
             value = label(selected),
             enabled = rowEnabled,
             onClick = { open = true },
             chevron = false,
-            trailing = {
-                Icon(
-                    painterResource(CapIcons.ChevronDown),
-                    contentDescription = null,
-                    modifier = Modifier.reachingTheEdge(4.dp).size(capIconSize(20.dp)),
-                    tint = CapTheme.colors.mutedControl,
-                )
-            },
+            trailing = { CapChevron(opensMenu = true) },
         )
         Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
             RowMenu(open, { open = false }) {
@@ -326,7 +332,7 @@ internal fun SettingsActionsRow(
     items: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth().dividerAfterLeading(leadingWidth)) {
+    Box(Modifier.fillMaxWidth().dividerAfterLeading(leadingWidth).markedWhile(open)) {
         CapListRow(
             title = title,
             detail = detail,
@@ -386,6 +392,7 @@ internal fun SettingsField(
             showsLabel = false,
             placeholder = placeholder,
             problem = problem,
+            outlined = true,
             keyboardOptions = keyboardOptions,
             onSubmit = { focus.clearFocus() },
         )
@@ -453,10 +460,42 @@ internal fun SettingsBusy(title: String) {
 }
 
 @Composable
-internal fun SettingsFailure(title: String, detail: String, onRetry: () -> Unit) {
+internal fun SettingsFailure(title: String, error: CapApiError, onRetry: () -> Unit) {
+    val online by rememberOnline()
+    LoadWhenOnline(failed = true, online, onRetry)
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        CapListRow(title, detail = detail)
+        when {
+            !online ->
+                CapListRow(
+                    stringResource(R.string.settings_offline),
+                    detail = stringResource(R.string.settings_offline_detail),
+                )
+            error == CapApiError.Offline ->
+                CapListRow(
+                    stringResource(R.string.settings_offline),
+                    detail = stringResource(R.string.settings_offline_check),
+                )
+            else -> CapListRow(title, detail = error.description)
+        }
         SettingsAction(stringResource(R.string.settings_retry), onClick = onRetry)
+    }
+}
+
+/** What [failed] without a network loads by itself once the phone has one again. */
+@Composable
+internal fun LoadWhenOnline(
+    failed: Boolean,
+    online: Boolean = rememberOnline().value,
+    load: () -> Unit,
+) {
+    var missed by remember { mutableStateOf(!online) }
+    val again by rememberUpdatedState(load)
+    LaunchedEffect(online, failed) {
+        if (!online) missed = true
+        else if (missed && failed) {
+            missed = false
+            again()
+        }
     }
 }
 

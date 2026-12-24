@@ -155,7 +155,7 @@ private fun AccountActivity(model: NotificationSettingsModel) {
             failure != null ->
                 SettingsFailure(
                     stringResource(R.string.notifications_unavailable),
-                    failure.description,
+                    failure,
                 ) {
                     model.load()
                 }
