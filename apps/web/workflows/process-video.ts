@@ -52,10 +52,6 @@ interface VideoProcessingResult {
 	};
 }
 
-// A prefetch can run for up to 4 hours (the media server's lifetime limit), so
-// wait that long, checking every 30s, before deleting its files.
-const PREFETCH_SETTLE_CHECKS = (4 * 60 * 60) / 30;
-
 function getValidDuration(duration: number) {
 	return Number.isFinite(duration) && duration > 0 ? duration : undefined;
 }
@@ -115,7 +111,7 @@ export async function processVideoWorkflow(
 		await queueProcessedVideoTranscription(videoId);
 
 		if (prefetchToken)
-			await deletePrefetchFilesOnceSettled(videoId, rawFileKey, prefetchToken);
+			await deletePrefetchFilesIfStopped(videoId, rawFileKey, prefetchToken);
 
 		return {
 			success: true,
@@ -126,7 +122,7 @@ export async function processVideoWorkflow(
 		const errorMessage = error instanceof Error ? error.message : String(error);
 		await setProcessingError(videoId, errorMessage);
 		if (prefetchToken)
-			await deletePrefetchFilesOnceSettled(videoId, rawFileKey, prefetchToken);
+			await deletePrefetchFilesIfStopped(videoId, rawFileKey, prefetchToken);
 		throw new FatalError(errorMessage);
 	}
 }
@@ -538,17 +534,16 @@ async function prefetchSettled(
 	}
 }
 
-// The media server may still be writing the prefetch, so wait for it to settle before deleting.
-async function deletePrefetchFilesOnceSettled(
+// Deletes a prefetch's files only once the prefetch has stopped. A prefetch
+// that is still running keeps its files: waiting for it could keep the
+// workflow open for hours.
+async function deletePrefetchFilesIfStopped(
 	videoId: string,
 	rawFileKey: string,
 	prefetchToken: string,
 ): Promise<void> {
-	for (let check = 0; check < PREFETCH_SETTLE_CHECKS; check++) {
-		if (await prefetchSettled(videoId, rawFileKey, prefetchToken)) break;
-		await sleep("30s");
-	}
-	await deletePrefetchFiles(videoId, rawFileKey, prefetchToken);
+	if (await prefetchSettled(videoId, rawFileKey, prefetchToken))
+		await deletePrefetchFiles(videoId, rawFileKey, prefetchToken);
 }
 
 async function deletePrefetchFiles(
