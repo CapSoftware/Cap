@@ -17,7 +17,10 @@ enum class StudioChange {
     CHANGE_ZOOM,
     DELETE_ZOOM,
     HIDE,
-    CHANGE_HIDDEN,
+    MOVE_HIDDEN,
+    RESIZE_HIDDEN,
+    RESTYLE_HIDDEN,
+    RETIME_HIDDEN,
     UNHIDE,
     CAMERA,
     CAPTIONS,
@@ -34,7 +37,7 @@ enum class StudioChange {
                     zooms(before.zoomSegments, after.zoomSegments)
                 before.hidden.size != after.hidden.size ->
                     if (after.hidden.size > before.hidden.size) HIDE else UNHIDE
-                before.hidden != after.hidden -> CHANGE_HIDDEN
+                before.hidden != after.hidden -> hidden(before.hidden, after.hidden)
                 before.camera != after.camera -> CAMERA
                 before.wordFixes != after.wordFixes -> FIX_WORD
                 before.captions != after.captions -> CAPTIONS
@@ -66,6 +69,24 @@ enum class StudioChange {
                 val middle = (clip.start + clip.end) / 2
                 before.any { middle in it.start..it.end && it.speed != clip.speed }
             }
+
+        private fun hidden(before: List<HiddenArea>, after: List<HiddenArea>): StudioChange {
+            val (old, new) =
+                before.zip(after).firstOrNull { (a, b) -> a != b } ?: return MOVE_HIDDEN
+            fun sizes(area: HiddenArea) =
+                area.placedKeys.map {
+                    (it.box.width * 1e6).toInt() to (it.box.height * 1e6).toInt()
+                }
+            return when {
+                old.style != new.style ||
+                    old.colorChosen != new.colorChosen ||
+                    (new.colorChosen && old.color != new.color) -> RESTYLE_HIDDEN
+                old.start != new.start || old.end != new.end -> RETIME_HIDDEN
+                old.placedKeys.size == new.placedKeys.size && sizes(old) != sizes(new) ->
+                    RESIZE_HIDDEN
+                else -> MOVE_HIDDEN
+            }
+        }
 
         private fun zooms(before: List<ZoomSegment>, after: List<ZoomSegment>): StudioChange {
             if (after.size < before.size) return DELETE_ZOOM

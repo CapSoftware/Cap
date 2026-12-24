@@ -16,11 +16,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import so.cap.kit.PngReader
 import so.cap.mobile.CapApplication
-import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.app.Notifications
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.features.screenshot.ScreenshotDoorActivity
 import so.cap.mobile.features.screenshot.copyImage
 import so.cap.mobile.features.screenshot.saveImage
 import so.cap.mobile.features.screenshot.shareSheet
@@ -141,7 +141,7 @@ class CaptureNotices(
             .addAction(
                 action(
                     R.string.long_screenshot_cancel_short,
-                    service(ScreenshotService.ACTION_CANCEL),
+                    cancel(),
                 )
             )
             .build()
@@ -156,6 +156,8 @@ class CaptureNotices(
 
     private fun quiet() =
         Notification.Builder(context, Notifications.RECORDING).setSmallIcon(CapIcons.LongScreenshot)
+
+    fun cancel(): PendingIntent = service(ScreenshotService.ACTION_CANCEL)
 
     private fun service(action: String) =
         PendingIntent.getService(
@@ -189,9 +191,7 @@ class CaptureNotices(
         PendingIntent.getActivity(
             context,
             0,
-            Intent(context, MainActivity::class.java)
-                .setAction(MainActivity.OPEN_SCREENSHOT)
-                .putExtra(MainActivity.OPEN_SCREENSHOT, id),
+            ScreenshotDoorActivity.intent(context, id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 

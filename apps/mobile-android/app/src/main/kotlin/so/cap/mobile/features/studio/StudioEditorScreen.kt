@@ -58,6 +58,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -135,6 +137,8 @@ fun StudioEditorScreen(
             else -> onClose()
         }
     }
+    // The cross leaves whatever is open. A tool has its own way back.
+    val leave = if (export.isOpen && !exporting) export::dismiss else onClose
     BackHandler(onBack = back)
     val statusBarPreview = remember { mutableStateOf(false) }
     val tray =
@@ -189,7 +193,7 @@ fun StudioEditorScreen(
                 Row(Modifier.fillMaxSize()) {
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         if (!plan.beside)
-                            Header(model, export, back, onExport, Modifier.height(header))
+                            Header(model, export, leave, onExport, Modifier.height(header))
                         Box(Modifier.weight(1f).fillMaxWidth().testTag("studio-preview")) {
                             Stage(
                                 model,
@@ -224,7 +228,7 @@ fun StudioEditorScreen(
                     }
                     if (plan.beside) {
                         Column(Modifier.width(plan.pane).fillMaxHeight()) {
-                            Header(model, export, back, onExport, Modifier.height(plan.header))
+                            Header(model, export, leave, onExport, Modifier.height(plan.header))
                             if (plan.filmBesidePicture) SideFilm(plan.timeline, slots.timeline)
                             val settled = if (plan.filmBesidePicture) plan.underFilm else 0.dp
                             bench(Modifier.fillMaxWidth().weight(1f).atLeast(settled))
@@ -297,6 +301,7 @@ private fun EditActions(model: StudioEditorModel, onExport: () -> Unit) {
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        TakenBack(model.note, Modifier.weight(1f))
         CapIconButton(
             CapIcons.Undo,
             model.undoChange?.let {
@@ -320,6 +325,37 @@ private fun EditActions(model: StudioEditorModel, onExport: () -> Unit) {
             Modifier.testTag("studio-export"),
             size = CapButtonSize.Medium,
         )
+    }
+}
+
+/** What Undo or Redo just did, beside the button that did it. */
+@Composable
+private fun TakenBack(note: StudioEditorModel.Note?, modifier: Modifier) {
+    val said =
+        when (note) {
+            is StudioEditorModel.Note.Undone ->
+                stringResource(R.string.timeline_undone, stringResource(note.change.label))
+            is StudioEditorModel.Note.Redone ->
+                stringResource(R.string.timeline_redone, stringResource(note.change.label))
+            else -> null
+        }
+    AnimatedContent(
+        said,
+        modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
+        contentAlignment = Alignment.CenterEnd,
+        label = "taken back",
+    ) { words ->
+        if (words != null)
+            Text(
+                words,
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.secondary,
+                textAlign = TextAlign.End,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
     }
 }
 
@@ -466,7 +502,7 @@ private fun Bench(
                     .pointerInput(Unit) {}
                     .testTag("studio-panel")
             when {
-                exports -> slots.export(fill.testTag("studio-export-panel"))
+                exports -> slots.export(fill)
                 shown == StudioEditorModel.Tool.BACKGROUND ->
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
@@ -483,7 +519,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
     val timing = LocalAccessibilityManager.current
     LaunchedEffect(note) {
         if (note == null) return@LaunchedEffect
-        val offers = note is StudioEditorModel.Note.ZoomsAdded
+        val offers = note is StudioEditorModel.Note.Prepared
         val millis = if (offers) NOTE_MILLIS else SAID_MILLIS
         delay(
             timing?.calculateRecommendedTimeoutMillis(
@@ -495,10 +531,13 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
         )
         model.dismissNote()
     }
-    var last by remember { mutableStateOf(note) }
-    if (note != null && note != last) last = note
+    val over = note.takeUnless {
+        it is StudioEditorModel.Note.Undone || it is StudioEditorModel.Note.Redone
+    }
+    var last by remember { mutableStateOf(over) }
+    if (over != null && over != last) last = over
     AnimatedVisibility(
-        note != null || onRetrySave != null,
+        over != null || onRetrySave != null,
         modifier,
         enter =
             fadeIn(CapMotion.fade()) +
@@ -508,7 +547,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 2 },
     ) {
         val failed = onRetrySave != null
-        val offers = failed || last is StudioEditorModel.Note.ZoomsAdded
+        val offers = failed || last is StudioEditorModel.Note.Prepared
         Row(
             Modifier.clip(RoundedCornerShape(12.dp))
                 .background(CapTheme.colors.panel)
@@ -521,23 +560,23 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 if (failed) stringResource(R.string.studio_save_failed)
                 else
                     when (val shown = last) {
-                        is StudioEditorModel.Note.ZoomsAdded ->
-                            pluralStringResource(
-                                R.plurals.studio_zooms_added,
-                                shown.count,
-                                shown.count,
-                            )
-                        is StudioEditorModel.Note.Undone ->
-                            stringResource(
-                                R.string.timeline_undone,
-                                stringResource(shown.change.label),
-                            )
-                        is StudioEditorModel.Note.Redone ->
-                            stringResource(
-                                R.string.timeline_redone,
-                                stringResource(shown.change.label),
-                            )
-                        null -> ""
+                        is StudioEditorModel.Note.Prepared ->
+                            when {
+                                shown.zooms == 0 -> stringResource(R.string.studio_end_left_out)
+                                shown.endLeftOut ->
+                                    pluralStringResource(
+                                        R.plurals.studio_zooms_added_end_left_out,
+                                        shown.zooms,
+                                        shown.zooms,
+                                    )
+                                else ->
+                                    pluralStringResource(
+                                        R.plurals.studio_zooms_added,
+                                        shown.zooms,
+                                        shown.zooms,
+                                    )
+                            }
+                        else -> ""
                     }
             Text(
                 text,

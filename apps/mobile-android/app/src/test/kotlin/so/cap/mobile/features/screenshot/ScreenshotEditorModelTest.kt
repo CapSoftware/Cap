@@ -207,6 +207,7 @@ class ScreenshotEditorModelTest {
         model.choose(Tool.SHAPE)
         model.stroke(at(100.0, 100.0), at(200.0, 200.0))
         val box = only()
+        felt.clear()
 
         model.press(at(100.0, 150.0), REACH)
         model.drag(at(-40.0, 150.0), REACH)
@@ -214,7 +215,11 @@ class ScreenshotEditorModelTest {
         model.drag(at(-80.0, 150.0), REACH)
         assertTrue(model.leaving)
         val left = model.project.annotations.single()
+        model.drag(at(-90.0, 150.0), REACH)
+        model.drag(at(-80.0, 150.0), REACH)
         model.release()
+        assertEquals(1, felt.count { it == ScreenshotEditorModel.Feel.LEAVE })
+        assertFalse(ScreenshotEditorModel.Feel.DELETE in felt)
 
         assertTrue(model.project.annotations.isEmpty())
         val gone = checkNotNull(model.departed)

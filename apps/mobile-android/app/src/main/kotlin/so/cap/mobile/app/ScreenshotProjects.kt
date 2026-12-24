@@ -48,7 +48,7 @@ class KeptScreenshot(
         get() = project.visibleTrack.height
 }
 
-private val ScreenshotProject.edited: Boolean
+internal val ScreenshotProject.edited: Boolean
     get() = annotations.isNotEmpty() || crop != null || background != Screenshots.DEFAULT_BACKGROUND
 
 /** Every screenshot stays until someone deletes it or signs out. */
@@ -201,17 +201,21 @@ class ScreenshotProjects(
             File(File(File(exports, id), UUID.randomUUID().toString()).apply { mkdirs() }, name)
         }
 
+    // Android may empty the cache at any time, and walkTopDown fails on a folder that has just
+    // gone.
+    private fun filesIn(folder: File): List<File> =
+        folder.listFiles().orEmpty().flatMap {
+            if (it.isDirectory) filesIn(it) else listOf(it)
+        }
+
     // The newest may still be what is on the clipboard.
     private fun removeOldExports() =
         synchronized(WRITES) {
             val oldest = now() - EXPORT_MILLIS
-            exports
-                .walkTopDown()
-                .filter { it.isFile }
+            filesIn(exports)
                 .sortedByDescending { it.lastModified() }
                 .drop(1)
                 .filter { it.lastModified() < oldest }
-                .toList()
                 .forEach { file ->
                     val copy = file.parentFile ?: return@forEach
                     copy.deleteRecursively()

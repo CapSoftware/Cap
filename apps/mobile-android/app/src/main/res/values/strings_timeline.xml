@@ -33,9 +33,12 @@
     <string name="timeline_change_keep_zoom">kept zoom</string>
     <string name="timeline_change_zoom">zoom change</string>
     <string name="timeline_change_delete_zoom">zoom deletion</string>
-    <string name="timeline_change_hide">hidden area</string>
-    <string name="timeline_change_hidden">hidden area change</string>
-    <string name="timeline_change_unhide">hidden area removal</string>
+    <string name="timeline_change_hide">hiding it</string>
+    <string name="timeline_change_move_hidden">moving the box</string>
+    <string name="timeline_change_resize_hidden">resizing the box</string>
+    <string name="timeline_change_restyle_hidden">changing the look</string>
+    <string name="timeline_change_retime_hidden">the new timing</string>
+    <string name="timeline_change_unhide">deleting the box</string>
     <string name="timeline_change_camera">camera change</string>
     <string name="timeline_change_captions">captions change</string>
     <string name="timeline_change_background">background change</string>

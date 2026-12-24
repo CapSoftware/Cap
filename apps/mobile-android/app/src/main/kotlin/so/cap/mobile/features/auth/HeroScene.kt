@@ -53,17 +53,16 @@ internal data class HeroScene(
 }
 
 /**
- * The recorded arc as it unrolls. Its length never changes, only its curve, so every tick keeps its
- * neighbours. Angles are clockwise from twelve o'clock.
+ * The recorded arc as it unrolls into a ruler [rulerLength] long. It stretches evenly as it
+ * straightens, so every tick keeps its neighbours. Angles are clockwise from twelve o'clock.
  */
 internal class UnrollingArc(
     private val centerX: Float,
     private val centerY: Float,
     private val radius: Float,
     private val rulerY: Float,
+    private val rulerLength: Float,
 ) {
-    private val sweep = HeroScene.LENGTH / 60f * 2f * PI.toFloat()
-    val length = radius * sweep
 
     var x = 0f
         private set
@@ -75,12 +74,14 @@ internal class UnrollingArc(
     var angle = 0f
         private set
 
+    fun length(straight: Float) = mix(radius * DIAL_SWEEP, rulerLength, straight)
+
     fun moveTo(second: Float, straight: Float) {
-        val along = (second / HeroScene.LENGTH - 0.5f) * length
+        val along = (second / HeroScene.LENGTH - 0.5f) * length(straight)
         val curve = (1f - straight) / radius
-        val lean = sweep / 2f * (1f - straight)
+        val lean = DIAL_SWEEP / 2f * (1f - straight)
         val middleX = centerX + radius * sin(lean) * (1f - straight)
-        val middleY = mix(centerY - radius * cos(sweep / 2f), rulerY, straight)
+        val middleY = mix(centerY - radius * cos(DIAL_SWEEP / 2f), rulerY, straight)
         val turned = curve * along
         val forward: Float
         val inward: Float
@@ -96,5 +97,8 @@ internal class UnrollingArc(
         angle = lean + turned
     }
 }
+
+/** What the recording covers on the dial, in radians. */
+internal const val DIAL_SWEEP = HeroScene.LENGTH / 60f * 2f * PI.toFloat()
 
 internal fun mix(from: Float, to: Float, amount: Float): Float = from + (to - from) * amount

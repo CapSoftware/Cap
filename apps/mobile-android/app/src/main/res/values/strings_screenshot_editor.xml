@@ -52,13 +52,11 @@
     <string name="screenshot_frame_device">Device</string>
     <string name="screenshot_crop_top_edge">Top edge</string>
     <string name="screenshot_crop_bottom_edge">Bottom edge</string>
-    <string name="screenshot_frame_shape">Ratio</string>
-    <string name="screenshot_frame_status_bar">Status bar</string>
+    <string name="screenshot_frame_size">Size</string>
+    <string name="screenshot_frame_edges">Edges</string>
     <string name="screenshot_look_plain">None</string>
     <string name="screenshot_look_match">Match</string>
-    <string name="screenshot_no_camera_hole">No camera hole</string>
-    <string name="screenshot_status_bar_original">As it was</string>
-    <string name="screenshot_status_bar_clean">Clean, 9:41</string>
+    <string name="screenshot_status_bar_clean">Clean status bar</string>
     <string name="screenshot_status_bar_check">Check that nothing you need is covered.</string>
     <string name="screenshot_status_bar_keep">Keep it</string>
     <string name="screenshot_mark_text">Text: %1$s</string>
