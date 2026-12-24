@@ -26,7 +26,19 @@ vi.mock("@/lib/rate-limit", () => ({
 	isRateLimited: async () => false,
 	RATE_LIMIT_IDS: { CHECKOUT: "checkout" },
 }));
-const update = vi.hoisted(() => vi.fn(async () => ({})));
+const { discounts, update } = vi.hoisted(() => {
+	const discounts = new Map<string, { coupon: { id: string } }>();
+	const update = vi.fn(
+		async (
+			id: string,
+			params: { coupon: string; cancel_at_period_end: boolean },
+		) => {
+			discounts.set(id, { coupon: { id: params.coupon } });
+			return {};
+		},
+	);
+	return { discounts, update };
+});
 vi.mock("@cap/utils", () => ({
 	isProSubscription: () => true,
 	stripe: () => ({
@@ -34,6 +46,7 @@ vi.mock("@cap/utils", () => ({
 		subscriptions: {
 			retrieve: async (id: string) => ({
 				id,
+				discount: discounts.get(id) ?? null,
 				customer: id.replace(/^sub_/, "cus_"),
 				status: "active",
 				collection_method: "charge_automatically",
@@ -94,7 +107,7 @@ it.runIf(hasTestDatabase)(
 			viewer = current;
 			expect((await acceptRetentionDiscount()).ok).toBe(true);
 			const redeemed = await read();
-			expect((await acceptRetentionDiscount()).ok).toBe(false);
+			expect((await acceptRetentionDiscount()).ok).toBe(true);
 			expect(await read()).toEqual(redeemed);
 			expect(update).toHaveBeenCalledExactlyOnceWith(`sub_${current}`, {
 				coupon: RETENTION_COUPONS.month.id,
