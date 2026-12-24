@@ -203,10 +203,11 @@ describe.runIf(hasTestDatabase)("Sign-in", () => {
 			expect((await send(revoked.key)).status).toBe(401);
 			expect(await read(revoked.id)).toEqual(before);
 			const response = await send(active.key);
-			await expect
-				.poll(() => read(active.id))
-				.toMatchObject([{ lastUsedAt: expect.any(Date) }]);
 			expect(response.status).toBe(200);
+			// The transaction uses one MySQL connection, so this read follows the queued last-used update.
+			expect(await read(active.id)).toMatchObject([
+				{ lastUsedAt: expect.any(Date) },
+			]);
 			expect(await response.json()).toEqual({
 				appId,
 				ownerId,
