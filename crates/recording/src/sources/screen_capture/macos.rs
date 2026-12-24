@@ -42,12 +42,12 @@ const WINDOW_GONE_CHECKS: u32 = 2;
 // checked; once it is shown, the exclusion moves so the video stays complete.
 const HIDDEN_SINK_WATCH_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a stream stop waits for ScreenCaptureKit to acknowledge it. An
-/// acknowledgement normally takes tens of milliseconds.
-const STREAM_STOP_ACK_LIMIT: Duration = Duration::from_secs(1);
-/// How long freeing a stream whose stop was not acknowledged may take. An
-/// Instant recording with a microphone gives all its audio sources
-/// `MIXER_STOP_TIMEOUT` to stop, and this has to fit in it after the wait above.
-const STREAM_RELEASE_LIMIT: Duration = Duration::from_millis(500);
+/// acknowledgement normally takes tens of milliseconds. Together with
+/// [`STREAM_RELEASE_LIMIT`] this has to fit in `MIXER_STOP_TIMEOUT`, which is
+/// all the audio sources of an Instant recording with a microphone get.
+const STREAM_STOP_ACK_LIMIT: Duration = Duration::from_millis(750);
+/// How long freeing a stream whose stop was not acknowledged may take.
+const STREAM_RELEASE_LIMIT: Duration = Duration::from_secs(1);
 const STREAM_RELEASE_THREAD: &str = "cap-capture-stream-release";
 
 /// The window server still lists a minimized, hidden or off-Space window; only
