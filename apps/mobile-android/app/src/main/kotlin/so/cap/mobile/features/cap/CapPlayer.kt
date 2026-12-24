@@ -67,7 +67,7 @@ internal constructor(
     val resumedAt: Double?,
     autoplay: Boolean,
     aspect: Float?,
-    private val onPresented: (CapPlayer) -> Unit,
+    private val onAnnounced: (CapPlayer) -> Unit,
     private val onFailed: () -> Unit,
 ) {
     private val lease = engine.acquire()
@@ -316,11 +316,15 @@ internal constructor(
     fun presented() {
         presentations += 1
         if (released) return
-        onPresented(this)
         if (playsWhenPresented) {
             playsWhenPresented = false
             player.play()
         }
+    }
+
+    /** Hands the player that is on screen to the phone's own controls. */
+    fun announce() {
+        if (!released && presentations > 0) onAnnounced(this)
     }
 
     private fun savePosition() {

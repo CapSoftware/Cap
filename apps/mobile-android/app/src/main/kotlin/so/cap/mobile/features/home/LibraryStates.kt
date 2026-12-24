@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -47,6 +48,8 @@ import so.cap.mobile.app.UploadJob
 import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonStyle
+import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.SkeletonBlock
@@ -167,6 +170,7 @@ internal fun UploadTile(
     ownFrame: ImageBitmap?,
     isOffline: Boolean,
     onRetry: () -> Unit,
+    onStop: () -> Unit,
     onChooseFile: (() -> Unit)?,
     onGiveUp: () -> Unit,
     modifier: Modifier = Modifier,
@@ -218,6 +222,7 @@ internal fun UploadTile(
         ownFrame,
         progress.takeUnless { isWaiting },
         modifier,
+        onStop = onStop.takeIf { !isWaiting && job.isActive },
         actions =
             if (!isWaiting) null
             else
@@ -259,6 +264,7 @@ private fun LeavingTile(
     modifier: Modifier,
     durationSeconds: Double? = null,
     hasFailed: Boolean = false,
+    onStop: (() -> Unit)? = null,
     actions: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier.fillMaxWidth()) {
@@ -277,20 +283,35 @@ private fun LeavingTile(
                 )
             }
         }
-        Text(
-            title,
-            Modifier.padding(top = 8.dp),
-            color = CapTheme.colors.onCanvas,
-            style = CapType.rowTitle.balanced(),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            status,
-            Modifier.padding(top = 1.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            color = if (hasFailed) CapTheme.colors.warning else CapTheme.colors.onCanvasSecondary,
-            style = CapType.secondary,
-        )
+        Box(Modifier.padding(top = 8.dp).fillMaxWidth()) {
+            Column {
+                Text(
+                    title,
+                    Modifier.padding(end = 38.dp),
+                    color = CapTheme.colors.onCanvas,
+                    style = CapType.rowTitle.balanced(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    status,
+                    Modifier.padding(top = 1.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    color =
+                        if (hasFailed) CapTheme.colors.warning
+                        else CapTheme.colors.onCanvasSecondary,
+                    style = CapType.secondary,
+                )
+            }
+            if (onStop != null) {
+                CapIconButton(
+                    CapIcons.Close,
+                    stringResource(R.string.library_stop_upload),
+                    onClick = onStop,
+                    tint = CapTheme.colors.onCanvasSecondary,
+                    modifier = Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-10).dp),
+                )
+            }
+        }
         if (actions != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { actions() }
         }
