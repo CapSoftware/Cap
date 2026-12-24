@@ -6,8 +6,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.CapInPictureLog
+import so.cap.kit.PictureArea
 import so.cap.kit.RecordingSpace
 import so.cap.kit.RecordingUploads
 import so.cap.kit.SoundLevel
@@ -28,6 +31,8 @@ internal class LiveRecordingFeed(
 
     private var spaceWatch: Job? = null
 
+    val cap = CapInPictureLog()
+
     @Volatile private var muted = false
     @Volatile private var signal = MicrophoneSignal.LIVE
 
@@ -44,6 +49,19 @@ internal class LiveRecordingFeed(
             }
         }
     }
+
+    /** Cap being in front is what the picture shows then, which nobody wants as its cover. */
+    fun followCap(shows: Flow<Boolean>, onChange: () -> Unit = {}) {
+        jobs += scope.launch {
+            shows.collect {
+                cap.screen(it, live.elapsedMillis() / 1_000.0)
+                onChange()
+            }
+        }
+    }
+
+    fun controls(area: PictureArea?, open: Boolean) =
+        cap.controls(area, open, live.elapsedMillis() / 1_000.0)
 
     fun followUpload(uploads: RecordingUploads, jobId: String) {
         jobs += scope.launch {

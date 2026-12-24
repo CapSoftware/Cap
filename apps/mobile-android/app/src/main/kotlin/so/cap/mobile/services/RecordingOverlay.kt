@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Size
 import android.view.Display
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -25,6 +26,7 @@ import so.cap.kit.BubbleSpot
 import so.cap.kit.DockSpot
 import so.cap.kit.InkChoice
 import so.cap.kit.OverlayArea
+import so.cap.kit.OverlayBounds
 import so.cap.kit.TalkingWhileMuted
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
@@ -47,6 +49,9 @@ class RecordingOverlay(
     private val onStop: () -> Unit,
     private val onMicrophoneToggle: () -> Unit,
     private val onCamera: ((on: Boolean) -> Boolean)? = null,
+    private val onShown: (controls: OverlayBounds?, display: Size, open: Boolean) -> Unit =
+        { _, _, _ ->
+        },
 ) {
     private val context: Context =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -82,6 +87,9 @@ class RecordingOverlay(
         get() = pieces.controls
 
     private var shown = false
+    private var begun = false
+    private var covers: OverlayBounds? = null
+    private var open = false
     private var lifting: Job? = null
     private var standing: Job? = null
     private var keyboard = 0
@@ -138,6 +146,8 @@ class RecordingOverlay(
         scope.launch {
             standing?.join()
             if (!shown) return@launch
+            begun = true
+            tell()
             if (withCamera) film(true)
             update()
         }
@@ -175,6 +185,8 @@ class RecordingOverlay(
         pieces = Pieces()
         stand(filming)
     }
+
+    private fun tell() = onShown(covers, whole(), open)
 
     fun update() {
         if (shown) describe()
@@ -220,6 +232,16 @@ class RecordingOverlay(
 
     private fun granted(): Boolean =
         context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun whole(): Size {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return windows.maximumWindowMetrics.bounds.run { Size(width(), height()) }
+        }
+        val mode = display.mode
+        return if (ScreenInsetsProbe.isTurned(display.rotation))
+            Size(mode.physicalHeight, mode.physicalWidth)
+        else Size(mode.physicalWidth, mode.physicalHeight)
+    }
 
     private fun area(): OverlayArea {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -347,6 +369,12 @@ class RecordingOverlay(
         override fun undoInk() = ink.undo()
 
         override fun clearInk() = ink.clear()
+
+        override fun shown(controls: OverlayBounds?, open: Boolean) {
+            covers = controls
+            this@RecordingOverlay.open = open
+            if (begun) tell()
+        }
 
         override fun beat() {
             watchKeyboard()

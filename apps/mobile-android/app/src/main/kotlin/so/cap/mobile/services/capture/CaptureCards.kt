@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import so.cap.kit.CapFormat
 import so.cap.kit.CapId
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
@@ -160,32 +161,46 @@ class CaptureCards(
 
     /**
      * An Instant recording. [copied] is the recording once its link is on the clipboard, which can
-     * be a while after it ends, and is never when the phone is offline.
+     * be a while after it ends, and is never when the phone is offline. If it was [cutShort], the
+     * notice that says why is the only one.
      */
     suspend fun recording(
         jobId: String,
         seconds: Double,
+        cutShort: Boolean,
         copied: () -> RecentRecording?,
-    ): Boolean = recording(notices.picture(jobId), seconds, home(), copied)
+    ): Boolean = recording(notices.picture(jobId), seconds, home(), cutShort, copied)
 
-    /** A recording that stays on the phone, in [video], and opens in Studio. */
-    suspend fun recording(projectId: String, video: File, seconds: Double): Boolean =
+    /**
+     * A recording that stays on the phone, in [video], pictured as it is at [cover] seconds. It
+     * opens in Studio.
+     */
+    suspend fun recording(
+        projectId: String,
+        video: File,
+        seconds: Double,
+        cover: Double,
+        cutShort: Boolean,
+    ): Boolean =
         recording(
-            withContext(Dispatchers.IO) { firstFrame(video) },
+            withContext(Dispatchers.IO) { frame(video, cover) },
             seconds,
             studioIntent(context, projectId),
+            cutShort,
         ) {
             null
         }
 
-    private fun firstFrame(video: File): Bitmap? {
+    private fun frame(video: File, at: Double): Bitmap? {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(video.path)
-            retriever.getFrameAtTime(0)?.let {
-                val scale = FRAME_PIXELS.toFloat() / minOf(it.width, it.height)
-                it.scale((it.width * scale).roundToInt(), (it.height * scale).roundToInt())
-            }
+            retriever
+                .getFrameAtTime((at * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+                ?.let {
+                    val scale = FRAME_PIXELS.toFloat() / minOf(it.width, it.height)
+                    it.scale((it.width * scale).roundToInt(), (it.height * scale).roundToInt())
+                }
         } catch (_: RuntimeException) {
             null
         } finally {
@@ -197,9 +212,10 @@ class CaptureCards(
         picture: Bitmap?,
         seconds: Double,
         unlinked: Intent,
+        cutShort: Boolean,
         copied: () -> RecentRecording?,
     ): Boolean {
-        val state = CardState(picture?.asImageBitmap(), clock(seconds))
+        val state = CardState(picture?.asImageBitmap(), CapFormat.timestamp(seconds))
         val linked = snapshotFlow(copied).filterNotNull()
         val post = { cap: RecentRecording? ->
             val share = cap?.shareUrl?.let(::shareLink)
@@ -223,10 +239,10 @@ class CaptureCards(
         val shown =
             show(state) { card ->
                 card.scope.launch { card.linked(recordingText(card, linked.first(), unlinked)) }
-                scope.launch { if (card.hidden()) notice() }
+                scope.launch { if (card.hidden() && !cutShort) notice() }
                 recordingText(card, copied(), unlinked)
             }
-        if (!shown && !context.capOnScreen()) scope.launch { notice() }
+        if (!shown && !cutShort && !context.capOnScreen()) scope.launch { notice() }
         return shown
     }
 
@@ -286,12 +302,6 @@ class CaptureCards(
         val card = Shown(overlay, state, text)
         current = card
         return card.open().also { if (!it) card.close() }
-    }
-
-    private fun clock(seconds: Double): String {
-        val whole = seconds.roundToInt()
-        return if (whole < 3600) "%d:%02d".format(whole / 60, whole % 60)
-        else "%d:%02d:%02d".format(whole / 3600, whole / 60 % 60, whole % 60)
     }
 
     private class CardText(
