@@ -244,6 +244,7 @@ class AppServices(
 
     suspend fun resumeUploads() =
         withContext(Dispatchers.IO) {
+            recordingUploads.recoverInterrupted()
             RecordingUploadWorker.enqueueIfUnfinished(context, recordingUploads)
         }
 

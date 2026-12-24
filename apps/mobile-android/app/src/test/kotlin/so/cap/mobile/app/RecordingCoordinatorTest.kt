@@ -165,7 +165,7 @@ class RecordingCoordinatorTest {
 
         coordinator.session = session
         val item = checkNotNull(coordinator.afterItem())
-        assertTrue(item.recovered)
+        assertEquals(RecordingCut.CAP_CLOSED, item.cut)
         assertEquals("cap_rec", item.capId)
         assertEquals(RecentStatus.Ready, item.status)
         assertFalse(copied.isCompleted)
@@ -638,6 +638,34 @@ class RecordingCoordinatorTest {
         assertEquals(2, attempts.get())
         assertFalse(deleted.isCompleted)
         assertTrue(coordinator.failedRecordings.isEmpty())
+    }
+
+    @Test
+    fun whatIsNotSentYetIsToldNewestFirstAndCanBeOpened() {
+        val coordinator = coordinator(running = false)
+        val older = job().copy(phase = RecordingJob.Phase.UPLOADING, durationSeconds = 4.0)
+        val newer =
+            older.copy(
+                id = UUID.randomUUID().toString(),
+                createdAt = older.createdAt.plusSeconds(60),
+            )
+        val others =
+            listOf(
+                job(),
+                older.copy(id = UUID.randomUUID().toString(), userId = "another"),
+                older.copy(
+                    id = UUID.randomUUID().toString(),
+                    phase = RecordingJob.Phase.FAILED,
+                    failure = "Not uploaded",
+                ),
+            )
+        (others + older + newer).forEach(coordinator.recordings::begin)
+
+        assertEquals(listOf(newer.id, older.id), coordinator.waitingRecordings().map { it.jobId })
+        coordinator.openAfter(older.id)
+        val opened = checkNotNull(coordinator.afterItem())
+        assertEquals(RecentStatus.Uploading(0.0), opened.status)
+        assertEquals(4.0, opened.durationSeconds)
     }
 
     @Test

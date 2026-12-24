@@ -13,7 +13,7 @@ import org.junit.Rule
 import org.junit.Test
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.record.ModePicker
-import so.cap.mobile.features.record.RecordMode
+import so.cap.mobile.features.record.RecordSource
 
 class ModePickerTest {
     @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
@@ -26,11 +26,11 @@ class ModePickerTest {
             CompositionLocalProvider(
                 LocalDensity provides Density(density.density, fontScale = 3f)
             ) {
-                CapTheme { ModePicker(mode = RecordMode.CAMERA, onChoose = {}) }
+                CapTheme { ModePicker(RecordSource.entries, RecordSource.CAMERA, onChoose = {}) }
             }
         }
 
-        for (label in listOf("Camera", "Screen")) {
+        for (label in listOf("Camera", "Screen", "One app")) {
             val node = compose.onNode(hasText(label), useUnmergedTree = true).fetchSemanticsNode()
             val layouts = mutableListOf<TextLayoutResult>()
             node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)

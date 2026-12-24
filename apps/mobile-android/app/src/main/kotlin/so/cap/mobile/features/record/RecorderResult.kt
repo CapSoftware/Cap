@@ -10,21 +10,27 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.selectAll
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -41,22 +47,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -71,7 +90,11 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.LocalImageLoader
+import so.cap.mobile.designsystem.capShared
 import so.cap.mobile.designsystem.rememberCapHaptics
+import so.cap.mobile.features.cap.keepRecorded
+import so.cap.mobile.services.message
 
 /** A finished recording, told with the same dial, strip and button that made it. */
 internal class RecorderResult(
@@ -95,6 +118,7 @@ internal fun rememberResult(
 ): RecorderResult {
     val context = LocalContext.current
     val haptics = rememberCapHaptics()
+    val images = LocalImageLoader.current
     val picture by rememberRecordingPicture(coordinator.recordings, item.jobId)
     val cap = coordinator.capOf(item)
     val status = item.status
@@ -122,13 +146,9 @@ internal fun rememberResult(
     var discarding by rememberSaveable(item.jobId) { mutableStateOf(false) }
     if (discarding) {
         DiscardRecordingSheet(
-            recordingLabel(item),
             stringResource(R.string.discard_failed_warning),
             onDismiss = { discarding = false },
-            onDiscard = {
-                discarding = false
-                onDiscard(item.jobId)
-            },
+            onDiscard = { onDiscard(item.jobId) },
         )
     }
     val share = stringResource(R.string.after_share_link)
@@ -212,12 +232,21 @@ internal fun rememberResult(
                             description = openDescription,
                             tag = "afterOpenCap",
                         ) {
-                            item.capId?.let(onOpenCap)
+                            item.capId?.let { id ->
+                                picture?.image?.let { images?.keepRecorded(id, it) }
+                                onOpenCap(id)
+                            }
                         },
                     )
                 },
             ),
-        picture = { RecordingPicture(picture, cap, it) },
+        picture = { modifier ->
+            // The same key as every other place a Cap is opened from: the picture becomes the
+            // player.
+            val shared =
+                item.capId?.let { modifier.capShared("cap-thumb-$it", RoundedCornerShape(20.dp)) }
+            RecordingPicture(picture, cap, shared ?: modifier)
+        },
         info = {
             ResultInfo(
                 item,
@@ -287,6 +316,15 @@ private fun ResultInfo(
         } else {
             TitleField(title, editable, onRename)
         }
+        item.cut?.let { cut ->
+            Text(
+                cut.message(LocalResources.current, item.durationSeconds ?: 0.0),
+                style = CapType.bodyText,
+                color = colors.onCanvas,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(bottom = 4.dp).testTag("afterCut"),
+            )
+        }
         val status = item.status
         val line =
             when {
@@ -347,30 +385,47 @@ private fun ResultInfo(
 
 private fun resultTitle() = CapType.panelHeading.copy(fontSize = CapType.control.fontSize * 1.375f)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TitleField(title: String, editable: Boolean, onRename: (String) -> Unit) {
     val colors = CapTheme.colors
     val focus = LocalFocusManager.current
+    val requester = remember { FocusRequester() }
     val draft = rememberTextFieldState(title)
     var focused by remember { mutableStateOf(false) }
     val rename = stringResource(R.string.after_rename)
     LaunchedEffect(title) { if (!focused) draft.setTextAndPlaceCursorAtEnd(title) }
+    // Putting the keyboard away is being done, and so is Enter on a real one.
+    val keyboard = WindowInsets.isImeVisible
+    var typing by remember { mutableStateOf(false) }
+    LaunchedEffect(focused, keyboard) {
+        if (typing && focused && !keyboard) focus.clearFocus()
+        typing = focused && keyboard
+    }
     fun save() {
         val wanted = draft.text.toString().trim()
         if (wanted.isEmpty()) draft.setTextAndPlaceCursorAtEnd(title)
         else if (wanted != title) onRename(wanted)
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
+    // A tap would put the cursor in the middle of the old name, which is what someone renaming
+    // wants to replace, so the first tap goes to the row and selects all of it.
+    var lines by remember { mutableStateOf<TextLayoutResult?>(null) }
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         BasicTextField(
             draft,
             enabled = editable,
-            lineLimits = TextFieldLineLimits.SingleLine,
+            onTextLayout = { result -> lines = result() },
+            inputTransformation = OneLine,
+            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = TITLE_LINES),
             textStyle =
                 resultTitle()
-                    .merge(TextStyle(color = colors.onCanvas, textAlign = TextAlign.Center)),
+                    .merge(
+                        TextStyle(
+                            color = colors.onCanvas,
+                            textAlign = TextAlign.Center,
+                            lineBreak = LineBreak.Heading,
+                        )
+                    ),
             cursorBrush = SolidColor(colors.link),
             keyboardOptions =
                 KeyboardOptions(
@@ -379,17 +434,24 @@ private fun TitleField(title: String, editable: Boolean, onRename: (String) -> U
                 ),
             onKeyboardAction = { focus.clearFocus() },
             modifier =
-                Modifier.weight(1f, fill = false)
-                    .width(IntrinsicSize.Min)
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 26.dp)
+                    .focusRequester(requester)
+                    .onPreviewKeyEvent {
+                        val enter = it.key == Key.Enter || it.key == Key.NumPadEnter
+                        if (enter && it.type == KeyEventType.KeyDown) focus.clearFocus()
+                        enter
+                    }
                     .testTag("afterRename")
                     .semantics { if (editable) contentDescription = rename }
                     .onFocusChanged {
                         if (focused && !it.isFocused) save()
+                        if (!focused && it.isFocused) draft.edit { selectAll() }
                         focused = it.isFocused
                     },
             decorator = { field ->
                 Box(
-                    Modifier.widthIn(min = 48.dp).heightIn(min = 40.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 40.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     field()
@@ -400,15 +462,55 @@ private fun TitleField(title: String, editable: Boolean, onRename: (String) -> U
             Icon(
                 painterResource(CapIcons.Edit),
                 null,
-                Modifier.size(18.dp),
+                Modifier.matchParentSize().behindTheLastWord { lines },
                 tint = colors.onCanvasSecondary,
+            )
+        }
+        if (editable && !focused) {
+            Box(
+                Modifier.matchParentSize()
+                    .clearAndSetSemantics {}
+                    .clickable(
+                        remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        requester.requestFocus()
+                    }
             )
         }
     }
 }
 
+/** The name stays in the middle of the page; the pencil hangs on its end, on whatever line. */
+private fun Modifier.behindTheLastWord(lines: () -> TextLayoutResult?): Modifier =
+    layout { measurable, constraints ->
+        val side = 18.dp.roundToPx()
+        val icon = measurable.measure(Constraints.fixed(side, side))
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            val text = lines() ?: return@layout
+            val last = text.lineCount - 1
+            val left = (constraints.maxWidth - text.size.width) / 2f
+            val top = (constraints.maxHeight - text.size.height) / 2f
+            val middle = (text.getLineTop(last) + text.getLineBottom(last)) / 2f
+            icon.place(
+                (left + text.getLineRight(last) + 6.dp.toPx()).roundToInt(),
+                (top + middle - side / 2f).roundToInt(),
+            )
+        }
+    }
+
+/** It wraps to fit, but a name has no line breaks of its own. */
+private val OneLine = InputTransformation {
+    val text = asCharSequence()
+    for (index in text.length - 1 downTo 0) {
+        if (text[index] == '\n') replace(index, index + 1, " ")
+    }
+}
+
+private const val TITLE_LINES = 3
+
 @Composable
-private fun rememberOnline(): State<Boolean> {
+internal fun rememberOnline(): State<Boolean> {
     val context = LocalContext.current.applicationContext
     val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
     val online = remember(manager) { mutableStateOf(manager.connected()) }

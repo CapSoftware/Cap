@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
@@ -62,9 +63,29 @@ import so.cap.mobile.app.Notifications
 import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.features.record.RecordingVideoFormats
 
-class ScreenCaptureConsent : ActivityResultContract<Unit, Intent?>() {
-    override fun createIntent(context: Context, input: Unit): Intent =
-        context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent()
+/** What Android asks the person to share. Before Android 14 it is always the whole screen. */
+enum class SharedScreen {
+    WHOLE,
+    ONE_APP;
+
+    companion object {
+        val canBeOneApp: Boolean
+            get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+    }
+}
+
+class ScreenCaptureConsent : ActivityResultContract<SharedScreen, Intent?>() {
+    override fun createIntent(context: Context, input: SharedScreen): Intent {
+        val projection = context.getSystemService(MediaProjectionManager::class.java)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+            return projection.createScreenCaptureIntent()
+        return projection.createScreenCaptureIntent(
+            when (input) {
+                SharedScreen.WHOLE -> MediaProjectionConfig.createConfigForDefaultDisplay()
+                SharedScreen.ONE_APP -> MediaProjectionConfig.createConfigForUserChoice()
+            }
+        )
+    }
 
     override fun parseResult(resultCode: Int, intent: Intent?): Intent? = intent.takeIf {
         resultCode == Activity.RESULT_OK
