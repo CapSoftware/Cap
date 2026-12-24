@@ -300,8 +300,8 @@ describe("embed page server load", () => {
 	});
 
 	it.each([
-		{ pro: true, expectedRounds: 3, expectedQueries: 3 },
-		{ pro: false, expectedRounds: 4, expectedQueries: 4 },
+		{ pro: true, expectedRounds: 2, expectedQueries: 3 },
+		{ pro: false, expectedRounds: 3, expectedQueries: 4 },
 	])(
 		"bounds database rounds with one owner read, Pro=$pro",
 		async ({ pro, expectedRounds, expectedQueries }) => {
