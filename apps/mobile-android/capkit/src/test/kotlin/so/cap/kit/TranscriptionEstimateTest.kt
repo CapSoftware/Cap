@@ -20,6 +20,7 @@ class TranscriptionEstimateTest {
             1e-3,
         )
         assertNull(TranscriptionEstimate.rate(wallSeconds = 3.0, audioSeconds = 0.0))
+        assertNull(TranscriptionEstimate.rate(wallSeconds = 3.4, audioSeconds = 8.0))
     }
 
     @Test

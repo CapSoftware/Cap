@@ -1,5 +1,7 @@
 package so.cap.mobile
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
@@ -41,6 +43,7 @@ class ShareInTest {
                 ?: "http://localhost:4310"
         )
     private lateinit var photo: Uri
+    private val photos = mutableListOf<Uri>()
     private var sheet: ActivityScenario<ShareInActivity>? = null
     private var keyboard: KeyboardSettled? = null
 
@@ -48,18 +51,7 @@ class ShareInTest {
     fun addAPhoto() {
         app.services.pendingUploads.removeAll()
         runBlocking { app.services.cache.removeAll() }
-        val values =
-            ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, "IMG_20261223_101500.png")
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            }
-        val resolver = app.contentResolver
-        photo = checkNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
-        val image = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
-        checkNotNull(resolver.openOutputStream(photo)).use {
-            image.compress(Bitmap.CompressFormat.PNG, 100, it)
-        }
-        image.recycle()
+        photo = photo("IMG_20261223_101500.png")
     }
 
     @After
@@ -67,7 +59,7 @@ class ShareInTest {
         keyboard?.let(compose::unregisterIdlingResource)
         sheet?.close()
         relay.close()
-        app.contentResolver.delete(photo, null, null)
+        for (added in photos) app.contentResolver.delete(added, null, null)
         app.services.vault.clear()
         app.services.pendingUploads.removeAll()
         runBlocking { app.services.cache.removeAll() }
@@ -91,6 +83,19 @@ class ShareInTest {
         val upload = app.services.uploadCenter.jobs.single()
         assertEquals("Whiteboard", upload.fileName)
         assertTrue(app.services.uploadCenter.visibleJob?.shareUrl.orEmpty().startsWith("https://"))
+    }
+
+    @Test
+    fun everyPhotoOfSeveralSaysItsLinkWasCopied() {
+        signIn()
+        app.services.firstRun.setRecorded(false)
+        share(photo("Whiteboard.png"), photo("Sketch.png"))
+
+        compose.onNode(hasText("Upload 2 and copy links")).performClick()
+
+        for (name in listOf("Whiteboard", "Sketch")) {
+            compose.waitUntil(UI_TIMEOUT) { said(name) == "Link copied" }
+        }
     }
 
     @Test
@@ -132,14 +137,47 @@ class ShareInTest {
         main.close()
     }
 
-    private fun share(uri: Uri) {
-        sheet =
-            ActivityScenario.launch(
-                Intent(app, ShareInActivity::class.java)
-                    .setAction(Intent.ACTION_SEND)
-                    .setType("image/png")
-                    .putExtra(Intent.EXTRA_STREAM, uri)
-            )
+    private fun photo(name: String): Uri {
+        val values =
+            ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            }
+        val resolver = app.contentResolver
+        val uri =
+            checkNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
+        photos += uri
+        val image = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+        checkNotNull(resolver.openOutputStream(uri)).use {
+            image.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+        image.recycle()
+        return uri
+    }
+
+    /** What the notice of a finished Cap says, on a locked phone too. */
+    private fun said(title: String): String? =
+        app.getSystemService(NotificationManager::class.java)
+            .activeNotifications
+            .map { it.notification }
+            .firstOrNull {
+                it.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title
+            }
+            ?.publicVersion
+            ?.extras
+            ?.getCharSequence(Notification.EXTRA_TEXT)
+            ?.toString()
+
+    private fun share(vararg uris: Uri) {
+        val intent = Intent(app, ShareInActivity::class.java).setType("image/png")
+        if (uris.size == 1) {
+            intent.setAction(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris.single())
+        } else {
+            intent
+                .setAction(Intent.ACTION_SEND_MULTIPLE)
+                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(*uris))
+        }
+        sheet = ActivityScenario.launch(intent)
         // The sheet rides up on the keyboard, and a tap on its way there meets another button.
         sheet?.onActivity { keyboard = KeyboardSettled(it) }
         keyboard?.let(compose::registerIdlingResource)

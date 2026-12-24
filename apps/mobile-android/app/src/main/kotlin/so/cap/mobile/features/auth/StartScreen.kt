@@ -44,6 +44,7 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.openInAppBrowser
 import so.cap.mobile.features.auth.SignInModel.Activity
+import so.cap.mobile.features.launch.LaunchFlight
 import so.cap.mobile.features.launch.LaunchLockup
 
 @Composable
@@ -96,8 +97,11 @@ internal fun StartScreen(
 /** What Cap does, beside the sign-in it belongs to. It gives way to the keyboard. */
 @Composable
 internal fun HeroBesideSignIn(modifier: Modifier = Modifier) {
-    Column(modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Lockup()
+    Column(
+        modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Lockup(Modifier.widthIn(max = PAGE_WIDTH).fillMaxWidth())
         Box(
             Modifier.fillMaxWidth().weight(1f).padding(horizontal = 32.dp).padding(bottom = 32.dp),
             contentAlignment = Alignment.Center,
@@ -167,7 +171,8 @@ internal fun BusyButton(text: Int, modifier: Modifier = Modifier) {
 
 /**
  * The recorder's dial takes whatever height the words and buttons leave it. When that is too little
- * to read, the words and buttons have the screen to themselves.
+ * to read, the words and buttons have the screen to themselves. On a screen taller than all of it,
+ * the dial, the words and the buttons stay together in the middle.
  */
 @Composable
 private fun StartPage(words: @Composable () -> Unit, actions: @Composable () -> Unit) {
@@ -203,24 +208,26 @@ private fun StartPage(words: @Composable () -> Unit, actions: @Composable () -> 
             val height = maxOf(viewport.roundToPx(), taken)
             layout(constraints.maxWidth, height) {
                 lockup.place(0, 0)
-                art?.place(
-                    (constraints.maxWidth - art.width) / 2,
-                    lockup.height + (free - art.height) / 3,
-                )
-                text.place(0, height - buttons.height - text.height)
-                buttons.place(0, height - buttons.height)
+                val spare = if (art == null) 0 else free - art.height
+                val gap = minOf(spare * 2 / 3, LARGEST_GAP.roundToPx())
+                val foot = (spare - gap * 3 / 2) / 2
+                val buttonsTop = height - foot - buttons.height
+                val textTop = buttonsTop - text.height
+                art?.place((constraints.maxWidth - art.width) / 2, textTop - gap - art.height)
+                text.place(0, textTop)
+                buttons.place(0, buttonsTop)
             }
         }
     }
 }
 
 @Composable
-private fun Lockup() {
+private fun Lockup(modifier: Modifier = Modifier) {
     Box(
-        Modifier.height(64.dp).padding(start = CapTheme.compactMargin),
+        modifier.height(64.dp).padding(start = CapTheme.compactMargin),
         contentAlignment = Alignment.CenterStart,
     ) {
-        LaunchLockup()
+        LaunchLockup(LaunchFlight.Introduction)
     }
 }
 
@@ -252,6 +259,7 @@ private fun LegalLink(text: Int, onClick: () -> Unit) {
 
 internal val PAGE_WIDTH = 512.dp
 private val HERO_MARGIN = 14.dp
-private val LARGEST_DIAL = 382.dp
+private val LARGEST_DIAL = 480.dp
 private val LARGEST_DIAL_BESIDE = 480.dp
+private val LARGEST_GAP = 48.dp
 private val SMALLEST_DIAL = 140.dp
