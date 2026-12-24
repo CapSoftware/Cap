@@ -39,7 +39,8 @@ interface ActiveConversation {
 type PanelView = "closed" | "loading" | "home" | "chat";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-const SEND_FAILED_MESSAGE = "Your message couldn't be sent. Try again.";
+const SEND_UNCONFIRMED_MESSAGE =
+	"We couldn't confirm that your message was sent. Check the chat before you try again.";
 
 function relativeTime(dateStr: string | null) {
 	if (!dateStr) return "";
@@ -431,7 +432,16 @@ function ChatView({
 			const hasNewReply = newAgentCount > agentMsgCountRef.current;
 			agentMsgCountRef.current = newAgentCount;
 
-			setMessages(data.messages);
+			// When the refresh after a send failed, the local copy is still here and
+			// goes as soon as polling brings the saved message.
+			const saved = data.messages.filter(
+				(m) => !m.id.startsWith("optimistic-"),
+			);
+			const sentMessageArrived = saved.some(
+				(m) =>
+					m.role === "user" && !messages.some((known) => known.id === m.id),
+			);
+			setMessages(sentMessageArrived ? saved : data.messages);
 			setConversation(data.conversation);
 
 			if (hasNewReply) {
@@ -466,38 +476,24 @@ function ChatView({
 			const result = await sendMessengerUserMessage({
 				conversationId: conversation.id,
 				content: text,
-			}).catch(() => null);
-			const data =
-				result && "error" in result
-					? null
-					: await fetchMessengerConversation(conversation.id).catch(() => null);
-			// A lost response can still mean the message was saved.
-			const sent = result
-				? !("error" in result)
-				: data?.messages.some(
-						(m) =>
-							m.role === "user" &&
-							m.content === text &&
-							!messages.some((known) => known.id === m.id),
-					);
-			if (!sent) {
+			}).catch(() => ({ error: SEND_UNCONFIRMED_MESSAGE }));
+			if ("error" in result) {
 				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
 				setInput(text);
-				setSendError(
-					result && "error" in result ? result.error : SEND_FAILED_MESSAGE,
-				);
+				setSendError(result.error);
 				isSendingRef.current = false;
+				resetPollBackoff();
 				return;
 			}
+			const data = await fetchMessengerConversation(conversation.id).catch(
+				() => null,
+			);
 			if (data) {
 				agentMsgCountRef.current = data.messages.filter(
 					(m) => m.role === "agent" || m.role === "admin",
 				).length;
 				setMessages(data.messages);
 				setConversation(data.conversation);
-			} else {
-				// Polling brings the saved message, so the local copy goes first.
-				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
 			}
 			isSendingRef.current = false;
 			resetPollBackoff();
