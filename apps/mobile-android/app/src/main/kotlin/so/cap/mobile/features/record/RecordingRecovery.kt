@@ -1,30 +1,23 @@
 package so.cap.mobile.features.record
 
 import android.text.format.DateUtils
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import so.cap.kit.RecordingUploads
 import so.cap.mobile.R
 import so.cap.mobile.app.RecentRecording
-import so.cap.mobile.designsystem.CapButton
-import so.cap.mobile.designsystem.CapButtonStyle
+import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapListGroup
 import so.cap.mobile.designsystem.CapListRow
 import so.cap.mobile.designsystem.CapSheet
-import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapType
 
 @Composable
 internal fun FailedRecordingsSheet(
@@ -72,38 +65,12 @@ private fun recordedAt(item: RecentRecording): String {
 }
 
 @Composable
-internal fun recordingLabel(item: RecentRecording): String =
-    item.durationSeconds?.let {
-        stringResource(R.string.failed_recording_duration, recordedAt(item), formatDuration(it))
-    } ?: recordedAt(item)
-
-/** Keeping is the easy way out; discarding for good takes a second, deliberate tap. */
-@Composable
-internal fun DiscardRecordingSheet(
-    label: String?,
-    warning: String,
-    onDismiss: () -> Unit,
-    onDiscard: () -> Unit,
-) {
-    val colors = CapTheme.colors
-    CapSheet(
-        onDismiss,
+internal fun DiscardRecordingSheet(body: String, onDismiss: () -> Unit, onDiscard: () -> Unit) {
+    CapConfirm(
         title = stringResource(R.string.recorder_discard_title),
-        closeLabel = null,
-    ) {
-        if (label != null) Text(label, color = colors.onCanvas, style = CapType.control)
-        Text(warning, color = colors.onCanvasSecondary, style = CapType.bodyText)
-        CapButton(
-            stringResource(R.string.recorder_keep),
-            onClick = { close() },
-            modifier = Modifier.padding(top = 20.dp).fillMaxWidth().testTag("keepRecording"),
-        )
-        CapButton(
-            stringResource(R.string.discard_failed_recording),
-            onClick = { close(onDiscard) },
-            modifier =
-                Modifier.padding(top = 8.dp).fillMaxWidth().testTag("confirmDiscardRecording"),
-            style = CapButtonStyle.Quiet,
-        )
-    }
+        body = body,
+        act = stringResource(R.string.discard_failed_recording),
+        onAct = onDiscard,
+        onDismiss = onDismiss,
+    )
 }

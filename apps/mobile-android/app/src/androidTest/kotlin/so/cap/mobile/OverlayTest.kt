@@ -610,7 +610,9 @@ class OverlayTest {
             compose.onAllNodes(hasTestTag("afterRecordAnother")).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasTestTag("afterRecordAnother")).performClick()
-        beginInstant()
+        // The start waits for a frame, and waiting on the phone alone never draws one.
+        compose.waitForIdle()
+        awaitInstant()
         device.pressHome()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
         await { frame(BUBBLE_WINDOW) == snapped }
@@ -1168,6 +1170,10 @@ class OverlayTest {
         compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
+        awaitInstant()
+    }
+
+    private fun awaitInstant() {
         acceptCaptureConsent()
         waitFor {
             ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
@@ -1336,12 +1342,6 @@ class OverlayTest {
     }
 
     private fun acceptCaptureConsent() {
-        val spinner =
-            device.wait(Until.findObject(By.clazz("android.widget.Spinner")), CHOICE_MILLIS)
-        if (spinner != null) {
-            spinner.click()
-            device.wait(Until.findObject(By.text(ENTIRE_SCREEN)), WAIT_MILLIS)?.click()
-        }
         val start = device.wait(Until.findObject(By.text(START)), WAIT_MILLIS)
         assertNotNull(start)
         start.click()
@@ -1429,7 +1429,6 @@ class OverlayTest {
         const val SETUP_MILLIS = 60_000L
         const val SHORT_MILLIS = 1_000L
         const val ABSENT_MILLIS = 3_000L
-        const val CHOICE_MILLIS = 3_000L
         const val AUTO_HIDE_MILLIS = 3_000L
         const val SLACK_MILLIS = 1_500L
         const val PAUSE_DRIFT_SECONDS = 0.05
@@ -1446,8 +1445,6 @@ class OverlayTest {
         val DISPLAY = Regex("cur=(\\d+)x(\\d+)")
         val FOREGROUND_TYPES = Regex("types=0x(\\p{XDigit}+)")
         val FRAME = Regex("(?:mFrame| frame)=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]")
-        val ENTIRE_SCREEN: Pattern =
-            Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
         val START: Pattern =
             Pattern.compile("Start( now| recording)?|Share screen|Next", Pattern.CASE_INSENSITIVE)
     }
