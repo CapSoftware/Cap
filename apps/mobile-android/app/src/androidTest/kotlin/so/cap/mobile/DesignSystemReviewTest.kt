@@ -12,7 +12,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -24,6 +27,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -51,6 +55,7 @@ import org.junit.Test
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapColorSwatch
+import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapScopeSegmentedControl
 import so.cap.mobile.designsystem.CapSheet
@@ -237,6 +242,43 @@ class DesignSystemReviewTest {
         restoration.emulateSavedInstanceStateRestore()
 
         compose.onNodeWithText("Copy link").assertIsDisplayed()
+    }
+
+    @Test
+    fun aQuestionPutsWhatItDoesAboveTheOneWayToSayNo() {
+        var asking by mutableStateOf(true)
+        var acted = 0
+        compose.setContent {
+            CapTheme {
+                if (asking) {
+                    CapConfirm(
+                        title = "Sign out?",
+                        body = "Your Caps stay in your account.",
+                        act = "Sign out",
+                        onAct = {
+                            assertFalse(asking)
+                            acted++
+                        },
+                        onDismiss = { asking = false },
+                    )
+                }
+            }
+        }
+        val act = compose.onNodeWithText("Sign out")
+        val leave = compose.onNodeWithText("Cancel")
+        assertTrue(act.getBoundsInRoot().bottom < leave.getBoundsInRoot().top)
+
+        leave.performClick()
+        compose.runOnIdle {
+            assertFalse(asking)
+            assertEquals(0, acted)
+            asking = true
+        }
+        act.performClick()
+        compose.runOnIdle {
+            assertFalse(asking)
+            assertEquals(1, acted)
+        }
     }
 
     @Test

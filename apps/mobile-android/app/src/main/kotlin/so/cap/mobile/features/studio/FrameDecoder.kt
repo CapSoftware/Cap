@@ -41,6 +41,7 @@ private constructor(
     private val waiting = ArrayDeque<Waiting>()
     private var fed = NOWHERE
     private var ended = false
+    private var isDrained = false
     private var used = false
     private var movedAt = 0L
 
@@ -54,49 +55,59 @@ private constructor(
         return index.sampleTime
     }
 
-    /** When the frame on show at [time] appeared. A still screen is one long frame. */
-    private fun shown(time: Long, sync: Long): Long {
-        val shown = longArrayOf(sync)
-        shownAt(index, longArrayOf(time), 0, sync, shown)
-        return shown[0]
-    }
-
     /**
      * The frame on show at [time], or null when it is the one given last. Moving forward carries on
-     * from where the decoder is, which makes following a finger much cheaper than [read].
+     * from where the decoder is, which makes following a finger much cheaper than [read]. A frame
+     * passed on the way is given instead when [isEnough] says so of its time; asking again carries
+     * on from there.
+     *
+     * Frames come out in the order they are shown, so the one on show is the last before a later
+     * one. Looking its time up instead would read the whole group a second time.
      */
-    fun follow(time: Long, sampler: FrameSampler): Bitmap? {
-        val sync = group(time)
-        if (sync < 0) return null
-        val target = shown(time, sync)
-        if (target == position) return null
-        if (target < position || sync > fed || ended || position == NOWHERE) {
-            stopFollowing()
-            extractor.seekTo(sync, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            fed = sync
+    fun follow(
+        time: Long,
+        sampler: FrameSampler,
+        isEnough: (at: Long) -> Boolean = { false },
+    ): Bitmap? {
+        val restarts = position == NOWHERE || time < position
+        if (restarts || time > fed) {
+            val sync = group(time)
+            if (sync < 0) return null
+            if (restarts || sync > fed) {
+                stopFollowing()
+                extractor.seekTo(sync, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                fed = sync
+            }
         }
         moved()
         while (true) {
             while (waiting.isNotEmpty()) {
-                val frame = waiting.removeFirst()
-                if (frame.time < target) {
-                    codec.releaseOutputBuffer(frame.buffer, false)
-                    continue
+                val frame = waiting.first()
+                if (frame.time > time && position != NOWHERE) return null
+                val next = waiting.getOrNull(1)
+                val isOnShow = if (next == null) isDrained else next.time > time
+                if (isOnShow || frame.time > time || isEnough(frame.time)) {
+                    position = minOf(frame.time, time)
+                    return give(sampler)
                 }
-                position = target
-                val image = codec.getOutputImage(frame.buffer)
-                val bitmap = image?.use { sampler.sample(it, format) }
-                codec.releaseOutputBuffer(frame.buffer, false)
-                return bitmap
+                if (next == null) break
+                codec.releaseOutputBuffer(waiting.removeFirst().buffer, false)
             }
+            if (isDrained) return null
             if (!ended) feedNext()
             val output = codec.dequeueOutputBuffer(info, if (ended) WAIT_MICROS else SHORT_WAIT)
             if (!arrived(output)) continue
-            val last = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+            isDrained = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
             if (info.size > 0) waiting += Waiting(output, info.presentationTimeUs)
             else codec.releaseOutputBuffer(output, false)
-            if (last && waiting.none { it.time >= target }) return null
         }
+    }
+
+    private fun give(sampler: FrameSampler): Bitmap? {
+        val buffer = waiting.removeFirst().buffer
+        val picture = codec.getOutputImage(buffer)?.use { sampler.sample(it, format) }
+        codec.releaseOutputBuffer(buffer, false)
+        return picture
     }
 
     private fun feedNext() {
@@ -133,7 +144,9 @@ private constructor(
     private fun stopFollowing() {
         waiting.clear()
         ended = false
+        isDrained = false
         position = NOWHERE
+        fed = NOWHERE
         flush()
     }
 

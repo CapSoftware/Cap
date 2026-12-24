@@ -1,6 +1,8 @@
 package so.cap.kit
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FilmFoldTest {
@@ -63,5 +65,26 @@ class FilmFoldTest {
         assertEquals(20.0, fold.hand(0.0), 1e-9)
         assertEquals(20.0, fold.hand(0.5), 1e-9)
         assertEquals(20.0, fold.hand(1.0), 1e-9)
+    }
+
+    @Test
+    fun theMarkOfARemovedPartStaysOnItWhileItCloses() {
+        val removed = EditRange(10.0, 30.0)
+        val fold = FilmFold(whole, 45.0).towards(cut, cut.outputTime(45.0), 1.0)
+
+        assertEquals(10.0, fold.place(removed.start, 0.5), 1e-9)
+        assertEquals(20.0, fold.place(removed.end, 0.5), 1e-9)
+        assertEquals(10.0, fold.place(removed.end, 1.0), 1e-9)
+        assertTrue(fold.isLeaving(removed))
+        assertFalse(FilmFold(cut, 0.0).isLeaving(removed))
+    }
+
+    @Test
+    fun aMarkThatWasThereIsNotLeavingAgain() {
+        val more = EditTimeline(60.0, listOf(EditRange(0.0, 10.0), EditRange(30.0, 40.0)))
+        val fold = FilmFold(cut, 0.0).towards(more, 0.0, 1.0)
+
+        assertFalse(fold.isLeaving(EditRange(10.0, 30.0)))
+        assertTrue(fold.isLeaving(EditRange(40.0, 60.0)))
     }
 }

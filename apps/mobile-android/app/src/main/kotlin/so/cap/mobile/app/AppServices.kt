@@ -36,6 +36,7 @@ import so.cap.kit.UploadEngine
 import so.cap.mobile.R
 import so.cap.mobile.features.cap.PlaybackService
 import so.cap.mobile.features.cap.WatchedCache
+import so.cap.mobile.features.edit.EditFiles
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.screenshot.ScreenshotAhead
@@ -99,6 +100,8 @@ class AppServices(
     }
 
     val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))
+
+    val editFiles = EditFiles(context.cacheDir)
 
     val uploads = UploadEngine(environment, http)
 
