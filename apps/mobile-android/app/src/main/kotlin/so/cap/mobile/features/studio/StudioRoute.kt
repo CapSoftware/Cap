@@ -78,7 +78,11 @@ import so.cap.mobile.features.edit.EditorPreview
 import so.cap.mobile.features.home.copyLink
 
 /** An edit lasts until its page is closed. A Cap or a recording can cover the page meanwhile. */
-private class StudioEdit(val opened: StudioProject, private val projects: StudioProjects) {
+private class StudioEdit(
+    val opened: StudioProject,
+    private val projects: StudioProjects,
+    app: Context,
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var latest = opened
 
@@ -86,6 +90,14 @@ private class StudioEdit(val opened: StudioProject, private val projects: Studio
         private set
 
     val model = StudioEditorModel(opened, scope, ::save)
+    val exports =
+        StudioExportModel(model, projects.screen(opened.id).length()) {
+            saveToMovies(app, it) != null
+        }
+
+    fun saveExports() {
+        scope.launch { exports.save(exports.unsaved.ifEmpty { exports.files }) }
+    }
 
     private fun save(next: StudioProject) {
         latest = next
@@ -129,11 +141,12 @@ fun StudioRoute(
     onClose: () -> Unit,
 ) {
     val opening = retain { StudioOpening() }
+    val app = LocalContext.current.applicationContext
     LaunchedEffect(opening) {
         val found = withContext(Dispatchers.IO) { projects.load(projectId) }
         if (found == null) opening.edit = EditorLoad.Missing
         else if (opening.edit !is EditorLoad.Ready)
-            opening.edit = EditorLoad.Ready(StudioEdit(found, projects))
+            opening.edit = EditorLoad.Ready(StudioEdit(found, projects, app))
     }
     val state = opening.edit
     if (state == EditorLoad.Loading) {
@@ -262,9 +275,7 @@ private fun StudioSession(
     }
     val suggest = { model.suggestZooms(find) }
     LaunchedEffect(Unit) { model.suggestZoomsOnOpen(find) }
-    val exports = remember {
-        StudioExportModel(model, screenFile.length()) { saveToMovies(context, it) != null }
-    }
+    val exports = edit.exports
     val studioExports = remember {
         (context.applicationContext as CapApplication).services.studioExports
     }
@@ -316,6 +327,7 @@ private fun StudioSession(
                         captionTrack?.takeIf { model.project.captions.enabled },
                     )
             }
+            beginning.invokeOnCompletion { if (begun == null) exports.failed() }
             StudioExportHandle {
                 beginning.cancel()
                 begun?.cancel()
@@ -336,13 +348,10 @@ private fun StudioSession(
         }
         Unit
     }
-    val saveExports = {
-        scope.launch { exports.save(exports.unsaved.ifEmpty { exports.files }) }
-        Unit
-    }
+    val saveExports = edit::saveExports
     LaunchedEffect(exports.stage) {
         if (exports.stage != StudioExportModel.Stage.DONE) return@LaunchedEffect
-        when (exports.destination) {
+        when (exports.takeDestination()) {
             ExportDestination.LINK -> sendLink()
             ExportDestination.PHONE -> saveExports()
             null -> Unit

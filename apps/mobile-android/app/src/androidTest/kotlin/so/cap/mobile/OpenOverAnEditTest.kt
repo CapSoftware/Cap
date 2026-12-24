@@ -13,6 +13,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -209,6 +210,24 @@ class OpenOverAnEditTest {
 
         theEditIsAsItWas()
         undoAndCheckThePlace()
+    }
+
+    @Test
+    fun theExportSheetIsStillOpenOnTheShapeThatWasChosen() {
+        launch(MainActivity.OPEN_STUDIO, studio)
+        await(hasTestTag("studio-timeline"))
+        compose.onNodeWithTag("studio-export").performClick()
+        compose.onNodeWithTag("export-shape-square").performScrollTo().performClick()
+
+        tapLink("cap_stress")
+        awaitCap("cap_stress")
+        Espresso.pressBack()
+
+        await(hasTestTag("export-shape-square"))
+        compose.onNodeWithTag("export-shape-square").assertIsSelected()
+        Espresso.pressBack()
+        compose.onNodeWithTag("export-shape-square").assertDoesNotExist()
+        await(hasTestTag("studio-timeline"))
     }
 
     @Test
