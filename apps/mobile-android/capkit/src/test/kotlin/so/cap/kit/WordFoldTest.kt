@@ -30,27 +30,57 @@ class WordFoldTest {
     private val hebrew = "אני שלום לך כל היום לכולם".split(" ")
     private val steps = (0..80).map { it / 80f }
 
+    private fun FoldedBox.standsFor(other: FoldedBox) =
+        box.cut && other.box.tokens.first in box.tokens && other.box.tokens.last in box.tokens
+
+    /** Only a mark and what it stands for may be in the same place. */
+    private fun apart(line: List<FoldedBox>): Pair<FoldedBox, FoldedBox>? {
+        for ((index, one) in line.withIndex()) for (other in line.drop(index + 1)) {
+            if (one.standsFor(other) || other.standsFor(one)) continue
+            val shared = minOf(one.box.right, other.box.right) - maxOf(one.box.left, other.box.left)
+            if (shared > 0.01f) return one to other
+        }
+        return null
+    }
+
     private fun check(what: String, from: WordFlow, to: WordFlow) {
         val fold = WordFold(from, to)
+        val stay =
+            from.boxes
+                .filter { !it.cut && to.box(it.tokens.first)?.cut == false }
+                .mapTo(mutableSetOf()) { it.tokens.first }
         for (time in steps) {
             val shown = fold.at(time)
-            val lines = fold.lines(time)
-            for (line in shown.groupBy { it.box.line }.values) {
-                line
-                    .sortedBy { it.box.left }
-                    .zipWithNext { one, next ->
-                        assertTrue(
-                            "$what at $time: $one over $next",
-                            one.box.right <= next.box.left + 0.01f,
-                        )
-                    }
-                assertTrue("$what at $time", line.first().box.line + 1 <= lines + 0.01f)
+            val lines = shown.groupBy { it.box.line }
+            for (line in lines.values) apart(line)?.let { error("$what at $time: $it") }
+            for (line in lines.values) {
+                val edge =
+                    if (to.rightToLeft) metrics.width - line.maxOf { it.box.right }
+                    else line.minOf { it.box.left }
+                assertEquals("$what at $time", 0f, edge, 0.01f)
+                assertTrue("$what at $time", line.all { it.box.left >= -OVER })
+                assertTrue("$what at $time", line.all { it.box.right <= metrics.width + OVER })
+            }
+            assertTrue("$what at $time", lines.keys.max() + 1 <= fold.lines(time) + 0.01f)
+
+            val words = shown.filter { !it.box.cut && it.box.tokens.first in stay }
+            assertEquals("$what at $time", stay.size, words.size)
+            assertEquals(
+                "$what at $time",
+                stay,
+                words.mapTo(mutableSetOf()) { it.box.tokens.first },
+            )
+            assertTrue("$what at $time", words.all { it.alpha >= WordFold.FAINT - 0.001f })
+
+            for (line in 0 until if (time < WordFold.TURN) from.lines else to.lines) {
+                val most = lines[line].orEmpty().maxOfOrNull { it.alpha } ?: 0f
+                assertTrue("$what at $time: line $line is $most", most >= WordFold.FAINT - 0.001f)
             }
         }
     }
 
     @Test
-    fun noTwoWordsEverShareAPlace() {
+    fun everyWordIsThereOnceAndNoLineIsEverEmpty() {
         val random = Random(7)
         repeat(1_500) { round ->
             val from =
@@ -85,29 +115,52 @@ class WordFoldTest {
     }
 
     @Test
-    fun aLineNeverShowsARaggedStart() {
+    fun theLineOfTheCutClosesUpAndTheRestChangesInOnePiece() {
         val words =
             "um hello everyone so uh today I want to show you the new um the new share page it loads"
                 .split(" ")
         val fold = WordFold(lay(words, emptySet()), lay(words, setOf(0, 4, 13)))
 
         for (time in steps) {
-            for (line in fold.at(time).groupBy { it.box.line }.values) {
-                val solid = line.filter { it.alpha > 0.5f }
-                if (solid.size > 1) assertTrue("$time", solid.minOf { it.box.left } <= 34f)
+            val shown = fold.at(time)
+            val first = shown.filter { it.box.tokens.first in setOf(1, 2, 3, 5) }
+            assertTrue("$time", first.all { it.alpha == 1f && it.box.line == 0 })
+            for (line in shown.filter { it.box.line > 0 }.groupBy { it.box.line }.values) {
+                val alphas = line.mapTo(mutableSetOf()) { it.alpha }
+                assertTrue("$time", alphas.size == 1 || line.minBy { it.box.left }.alpha == 1f)
             }
         }
     }
 
     @Test
-    fun theParagraphIsNeverEmptyWhileItIsSetAnew() {
-        val words = List(60) { english[it % english.size] }
-        val fold = WordFold(lay(words, emptySet()), lay(words, setOf(0, 1, 2)))
-
-        for (time in steps) {
-            val lines = fold.at(time).groupBy { it.box.line }.values
-            assertTrue("$time", lines.count { line -> line.any { it.alpha > 0.6f } } >= 3)
+    fun aCutLeavesNoHoleWhileItsMarkAppears() {
+        val words = List(6) { "today" }
+        val from = lay(words, emptySet())
+        val to = lay(words, setOf(1))
+        for (fold in listOf(WordFold(from, to), WordFold(to, from))) {
+            for (time in steps) {
+                val shown = fold.at(time)
+                assertTrue(
+                    "$time",
+                    shown.filter { 1 in it.box.tokens }.maxOf { it.alpha } > WordFold.FAINT,
+                )
+                val line = shown.filter { it.box.line == 0 }.sortedBy { it.box.left }
+                line.zipWithNext { one, next ->
+                    assertTrue("$time", next.box.left - one.box.right <= metrics.space + 0.01f)
+                }
+            }
         }
+    }
+
+    @Test
+    fun theMarkingShrinksWithTheWordsItIsBehind() {
+        val words = List(6) { "today" }
+        val fold = WordFold(lay(words, emptySet()), lay(words, setOf(1, 2)))
+
+        assertEquals(listOf(FlowBand(0, 61f, 177f)), fold.cutting(0f))
+        val later = fold.cutting(0.2f).single()
+        assertTrue(later.right - later.left < 116f)
+        assertTrue(fold.cutting(1f).isEmpty())
     }
 
     @Test
@@ -120,5 +173,10 @@ class WordFoldTest {
             assertEquals(61f, first.box.left)
             assertEquals(1f, first.alpha)
         }
+    }
+
+    private companion object {
+        /** The margin beside the text is 20. */
+        const val OVER = 18f
     }
 }

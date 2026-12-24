@@ -126,7 +126,7 @@ fun CapDetailScreen(
                 .windowInsetsPadding(WindowInsets.systemBars)
         ) {
             Box(Modifier.fillMaxWidth().height(ViewerSizes.bar)) { bar(null) }
-            PasswordGate(model)
+            CapMediaTheme { PasswordGate(model) }
         }
     } else {
         Viewer(model, player, session, bar, onBack)
@@ -227,7 +227,7 @@ private fun Viewer(
                         PlayerTimeline(
                             playable,
                             known.chaptersShown,
-                            known.comments,
+                            model.timelineComments,
                             onMarker = { model.markerSelected(it) },
                             trackModifier = Modifier.reactionLanding(model),
                         )

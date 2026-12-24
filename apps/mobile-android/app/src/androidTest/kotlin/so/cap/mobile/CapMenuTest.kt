@@ -226,13 +226,12 @@ class CapMenuTest {
     }
 
     @Test
-    fun aFailedAudienceReadKeepsPrivateAvailableAndRetries() {
+    fun aFailedAudienceReadShowsNoChoicesUntilItIsReadAgain() {
         relay.sharingAudienceStatus = 500
         open("cap_link")
 
         openShareSheet()
 
-        compose.onNode(hasText("Only you and your team") and hasClickAction()).assertIsDisplayed()
         compose.waitUntil(10_000) {
             compose
                 .onAllNodes(hasText("Sharing choices couldn't be loaded."))
@@ -240,6 +239,7 @@ class CapMenuTest {
                 .isNotEmpty()
         }
         compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
+        compose.onNode(hasText("Only you and your team")).assertDoesNotExist()
 
         relay.sharingAudienceStatus = null
         choose("Try again")
@@ -251,6 +251,7 @@ class CapMenuTest {
                 .isNotEmpty()
         }
         compose.onNode(hasText("Sharing choices couldn't be loaded.")).assertDoesNotExist()
+        compose.onNode(hasText("Only you and your team") and hasClickAction()).assertIsDisplayed()
     }
 
     @Test

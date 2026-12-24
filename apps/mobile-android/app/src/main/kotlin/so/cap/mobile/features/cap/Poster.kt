@@ -13,6 +13,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -21,6 +23,7 @@ import coil3.ImageLoader
 import coil3.asImage
 import coil3.compose.asPainter
 import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -43,8 +46,8 @@ internal class Poster(image: LoadedImage?) {
     var image by mutableStateOf(image)
         internal set
 
-    /** The server's picture is here, so this phone's own is no longer needed. */
-    var isServed = false
+    /** All of the picture is here, so a tile's part of it is no longer needed. */
+    var isWhole = false
         internal set
 
     var failed by mutableStateOf(false)
@@ -66,13 +69,13 @@ internal fun rememberPoster(id: CapId, cap: CapSummary?, own: Bitmap?): Poster {
     val url = SafeUrl.media(address, LocalCapEnvironment.current)
     val poster =
         remember(id) {
-            val served = loader?.drawn(key)
-            Poster(served ?: own?.asImage()).apply { isServed = served != null }
+            val whole = loader?.drawn(key) ?: loader?.drawn(recorded(id.rawValue))
+            Poster(whole ?: own?.asImage()).apply { isWhole = whole != null }
         }
     LaunchedEffect(poster, loader, url, key, width, own) {
-        if (own != null && !poster.isServed) poster.image = own.asImage()
+        if (own != null && !poster.isWhole) poster.image = own.asImage()
         if (loader == null || url == null) {
-            poster.failed = cap != null && own == null
+            poster.failed = cap != null && poster.image == null
             return@LaunchedEffect
         }
         val size = thumbnailBucket(width.toFloat())
@@ -87,12 +90,22 @@ internal fun rememberPoster(id: CapId, cap: CapSummary?, own: Bitmap?): Poster {
                     .build()
             )
         if (result is SuccessResult) {
-            poster.isServed = true
+            poster.isWhole = true
             poster.image = result.image
         }
         poster.failed = poster.image == null
     }
     return poster
+}
+
+private fun recorded(id: String) = "cap-recorded:$id"
+
+/** Until the server has a picture of a new recording, the phone's own stands in for the video. */
+internal fun ImageLoader.keepRecorded(id: String, picture: ImageBitmap) {
+    memoryCache?.set(
+        MemoryCache.Key("${recorded(id)}@${picture.width}"),
+        MemoryCache.Value(picture.asAndroidBitmap().asImage()),
+    )
 }
 
 internal val CapSummary.pictureKey: String
