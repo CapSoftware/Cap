@@ -290,7 +290,7 @@ private fun StudioSession(
         }
     }
     val screenFile = remember { projects.screen(initial.id) }
-    val hide = remember { HideModel(model, recordedFrames(screenFile), scope) }
+    val hide = remember { HideModel(model, FollowedFrames(screenFile, scope), scope) }
     val covered = remember { HideStills(scope, frames.screenStill, model.project.hidden) }
     LaunchedEffect(frames) {
         snapshotFlow { frames.screenStill }.first { it != null && it !== edit.opening?.screen }

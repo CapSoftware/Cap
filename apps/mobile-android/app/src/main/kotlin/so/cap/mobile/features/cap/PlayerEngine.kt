@@ -9,6 +9,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.ContentMetadataMutations
@@ -74,6 +75,7 @@ internal class PlayerEngine(private val context: Context, client: OkHttpClient) 
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val network = OkHttpDataSource.Factory(client)
+    private val phone = FileDataSource.Factory()
     private var idle: Lease? = null
     private var cooling: Job? = null
 
@@ -120,7 +122,8 @@ internal class PlayerEngine(private val context: Context, client: OkHttpClient) 
         kind: PlaybackKind,
         item: MediaItem,
     ): MediaSource {
-        val media = if (cacheable) cached(prefix) else network
+        val source = if (item.localConfiguration?.uri?.scheme == "file") phone else network
+        val media = if (cacheable) cached(prefix) else source
         return when (kind) {
             PlaybackKind.MP4 ->
                 ProgressiveMediaSource.Factory(media)
@@ -130,7 +133,7 @@ internal class PlayerEngine(private val context: Context, client: OkHttpClient) 
                 HlsMediaSource.Factory(
                         HlsDataSourceFactory { type ->
                             if (type == C.DATA_TYPE_MEDIA) media.createDataSource()
-                            else network.createDataSource()
+                            else source.createDataSource()
                         }
                     )
                     .createMediaSource(item.buildUpon().setUri(url).build())
