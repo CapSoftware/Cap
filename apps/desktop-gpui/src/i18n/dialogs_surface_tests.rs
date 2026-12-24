@@ -867,6 +867,11 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::permission::help::meeting_step_add_apps(),
             "Click + and add Zoom, Teams or your browser.",
         ),
+        (tr::screenshot_editor::measure(), "Ruler"),
+        (
+            tr::screenshot_editor::measure_hint(),
+            "Drag or click a gap · Shift-click ↕ · 1–3 scale · Enter to add",
+        ),
         (
             tr::screenshot_editor::loading_preview(),
             "Loading preview...",
