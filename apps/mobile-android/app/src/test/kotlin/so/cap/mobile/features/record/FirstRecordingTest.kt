@@ -6,14 +6,14 @@ import org.junit.Test
 
 class FirstRecordingTest {
     @Test
-    fun `it says ten seconds will do, then that it has enough`() {
+    fun saysTenSecondsWillDoThenThatItHasEnough() {
         assertEquals(FirstRecording.Ready, firstRecording(true, RecorderVisualPhase.Idle, 0))
         assertEquals(FirstRecording.Rolling, firstRecording(true, RecorderVisualPhase.Live, 9))
         assertEquals(FirstRecording.Enough, firstRecording(true, RecorderVisualPhase.Live, 10))
     }
 
     @Test
-    fun `it leaves the countdown, a pause and saving to the recorder`() {
+    fun leavesTheCountdownAPauseAndSavingToTheRecorder() {
         listOf(
                 RecorderVisualPhase.Countdown,
                 RecorderVisualPhase.Paused,
@@ -24,7 +24,7 @@ class FirstRecordingTest {
     }
 
     @Test
-    fun `it says nothing once someone has recorded`() {
+    fun saysNothingOnceSomeoneHasRecorded() {
         RecorderVisualPhase.entries.forEach { assertNull(firstRecording(false, it, 4)) }
     }
 }
