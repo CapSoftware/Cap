@@ -136,7 +136,7 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
         HandlerThread("so.cap.media.GlFrameRenderer", Process.THREAD_PRIORITY_DISPLAY).apply {
             start()
         }
-    private val handler = Handler(thread.looper)
+    internal val handler = Handler(thread.looper)
     private val matrix = FloatArray(16)
     private val lastMatrix = FloatArray(16)
     private val hold = Runnable {
@@ -144,6 +144,10 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
         if (encoder != null) scheduleHold()
     }
     private val beginStill = Runnable { open() }
+    private val backInSight = Runnable {
+        outOfSight = false
+        latch(newest = true)
+    }
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var idle: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -161,6 +165,7 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
     private var target: Target? = null
     private var encoder: Output? = null
     private var holding = false
+    private var outOfSight = false
     private var beginNs: Long? = null
     private var settleNs = 0L
     private var current: EGLSurface? = null
@@ -228,6 +233,18 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
             if (released) return@post
             displayRotation = degrees
             show()
+        }
+    }
+
+    // From Android 17 an app that is recorded on its own turns black once it is out of sight.
+    // Closing it is announced just before, so the recording ends on the app's last picture. Going
+    // home is announced a third of a second after, and then the black is what is held.
+    fun setOutOfSight(outOfSight: Boolean) {
+        handler.post {
+            handler.removeCallbacks(backInSight)
+            if (released) return@post
+            if (outOfSight) this.outOfSight = true
+            else if (this.outOfSight) handler.postDelayed(backInSight, OPENING_MILLIS)
         }
     }
 
@@ -412,13 +429,16 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
         return program
     }
 
-    private fun latch() {
+    private fun latch(newest: Boolean = false) {
         val frames = input
         val source = source
         val clock = clock
-        if (released || frames == null) return
+        if (released || frames == null || (outOfSight && frame != null)) return
         try {
-            frames.updateTexImage()
+            do {
+                val before = frames.timestamp
+                frames.updateTexImage()
+            } while (newest && frames.timestamp != before)
         } catch (_: RuntimeException) {
             return
         }
@@ -588,6 +608,7 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
         if (released) return
         released = true
         handler.removeCallbacks(beginStill)
+        handler.removeCallbacks(backInSight)
         dropEncoder()
         dropViewfinder()
         frame = null
@@ -648,6 +669,7 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
 
     private companion object {
         const val STILL_NS = 120_000_000L
+        const val OPENING_MILLIS = 250L
 
         val QUAD =
             ByteBuffer.allocateDirect(32)
