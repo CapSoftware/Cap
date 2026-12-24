@@ -59,13 +59,16 @@ fun Modifier.sideways(scroll: ScrollState = rememberScrollState()): Modifier {
         .horizontalScroll(scroll)
 }
 
-/** Keeps the chosen item clear of the fade, with the start of its neighbour showing. */
+/**
+ * Keeps the chosen item of [row] clear of the fade, with the start of its neighbour showing. Where
+ * the row fits it asks for nothing, as the page around it would move instead.
+ */
 @Composable
-fun Modifier.inView(chosen: Boolean): Modifier {
+fun Modifier.inView(chosen: Boolean, row: ScrollState): Modifier {
     val view = remember { BringIntoViewRequester() }
     var size by remember { mutableStateOf(Size.Zero) }
     val room = with(LocalDensity.current) { (FADE * 1.5f).toPx() }
-    if (chosen && size != Size.Zero)
+    if (chosen && size != Size.Zero && row.maxValue > 0)
         LaunchedEffect(size) {
             view.bringIntoView(Rect(-room, 0f, size.width + room, size.height))
         }

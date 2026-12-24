@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -126,7 +127,7 @@ fun FramePanel(model: ScreenshotEditorModel, images: ScreenshotImages) {
 @Composable
 fun FrameInspector(model: ScreenshotEditorModel, images: ScreenshotImages) {
     val scroll = rememberScrollState()
-    Column(Modifier.fillMaxWidth().softFoot(scroll).verticalScroll(scroll)) {
+    Column(Modifier.fillMaxWidth().softEnds(scroll).verticalScroll(scroll)) {
         LookGrid(model, images)
         for (setting in FrameSetting.entries - FrameSetting.LOOKS) {
             Text(
@@ -135,31 +136,34 @@ fun FrameInspector(model: ScreenshotEditorModel, images: ScreenshotImages) {
                 color = CapTheme.colors.onCanvasSecondary,
                 style = CapType.label,
             )
-            Setting(setting, model, images)
+            Setting(setting, model, images, wide = true)
         }
     }
 }
 
-/** What is further down goes out of sight softly, so no row is cut through. */
+/** What is further up or down goes out of sight softly, so no row is cut through. */
 @Composable
-private fun Modifier.softFoot(scroll: ScrollState): Modifier {
+private fun Modifier.softEnds(scroll: ScrollState): Modifier {
     val canvas = CapTheme.colors.canvas
     return drawWithContent {
         drawContent()
         val deep = 56.dp.toPx()
-        val below = ((scroll.maxValue - scroll.value) / deep).coerceIn(0f, 1f)
-        if (below > 0f)
+        fun fade(edge: Float, inside: Float, hidden: Int) {
+            if (hidden <= 0) return
             drawRect(
                 Brush.verticalGradient(
-                    0f to canvas.copy(alpha = 0f),
-                    1f to canvas,
-                    startY = size.height - deep,
-                    endY = size.height,
+                    0f to canvas,
+                    1f to canvas.copy(alpha = 0f),
+                    startY = edge,
+                    endY = inside,
                 ),
-                Offset(0f, size.height - deep),
+                Offset(0f, min(edge, inside)),
                 Size(size.width, deep),
-                alpha = below,
+                alpha = (hidden / deep).coerceAtMost(1f),
             )
+        }
+        fade(0f, deep, scroll.value)
+        fade(size.height, size.height - deep, scroll.maxValue - scroll.value)
     }
 }
 
@@ -168,10 +172,11 @@ private fun Setting(
     setting: FrameSetting,
     model: ScreenshotEditorModel,
     images: ScreenshotImages,
+    wide: Boolean = false,
 ) {
     when (setting) {
         FrameSetting.LOOKS -> Unit
-        FrameSetting.BACKGROUND -> Backgrounds(model, images)
+        FrameSetting.BACKGROUND -> Backgrounds(model, images, wide)
         FrameSetting.SIZE ->
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 val padding = model.project.background.padding
@@ -224,15 +229,20 @@ private fun LookRow(model: ScreenshotEditorModel, images: ScreenshotImages) {
         val least = 54.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
         val slot =
             ((maxWidth - 16.dp) / offered.looks.size).coerceAtMost(72.dp).coerceAtLeast(least)
-        Row(Modifier.sideways().selectableGroup().padding(horizontal = 8.dp)) {
-            for (look in offered.looks) Look(
-                look,
-                offered.dressed(look),
-                model,
-                images,
-                slot,
-                min(slot - 6.dp, 54.dp),
-            )
+        val row = rememberScrollState()
+        Row(Modifier.sideways(row).selectableGroup().padding(horizontal = 8.dp)) {
+            for (look in offered.looks) {
+                val background = offered.dressed(look)
+                Look(
+                    look,
+                    background,
+                    model,
+                    images,
+                    slot,
+                    min(slot - 6.dp, 54.dp),
+                    Modifier.inView(model.project.background == background, row),
+                )
+            }
         }
     }
 }
@@ -261,11 +271,12 @@ private fun Look(
     images: ScreenshotImages,
     slot: Dp,
     picture: Dp,
+    modifier: Modifier = Modifier,
 ) {
     val haptics = rememberCapHaptics()
     val chosen = model.project.background == background
     Column(
-        Modifier.inView(chosen)
+        modifier
             .width(slot)
             .selectable(
                 chosen,
@@ -366,7 +377,7 @@ private fun LookPicture(
 }
 
 @Composable
-private fun Backgrounds(model: ScreenshotEditorModel, images: ScreenshotImages) {
+private fun Backgrounds(model: ScreenshotEditorModel, images: ScreenshotImages, wide: Boolean) {
     val current = model.project.background
     val suggested = remember(images) { ScreenshotLooks.suggested(images.map.palette) }
     val sources =
@@ -379,34 +390,38 @@ private fun Backgrounds(model: ScreenshotEditorModel, images: ScreenshotImages) 
                     BackgroundSource.Color(Rgb(0x11, 0x11, 0x11)),
                 )
         }
-    Row(
-        Modifier.sideways().selectableGroup().padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        sources.forEachIndexed { index, source ->
-            Swatch(
-                source,
-                stringResource(R.string.screenshot_background_number, index + 1, sources.size),
-                source == current.source,
-                {
-                    val size = model.project.visibleTrack
-                    val spare =
-                        if (source == BackgroundSource.None || current.padding > 0.0) current
-                        else ScreenshotLooks.balanced(source, size, current.device)
-                    model.change(
-                        model.project.copy(
-                            background =
-                                spare.copy(
-                                    source = source,
-                                    shadow =
-                                        if (source == BackgroundSource.None) 0.0 else spare.shadow,
-                                )
-                        )
+    @Composable
+    fun Swatches() = sources.forEachIndexed { index, source ->
+        Swatch(
+            source,
+            stringResource(R.string.screenshot_background_number, index + 1, sources.size),
+            source == current.source,
+            {
+                val size = model.project.visibleTrack
+                val spare =
+                    if (source == BackgroundSource.None || current.padding > 0.0) current
+                    else ScreenshotLooks.balanced(source, size, current.device)
+                model.change(
+                    model.project.copy(
+                        background =
+                            spare.copy(
+                                source = source,
+                                shadow = if (source == BackgroundSource.None) 0.0 else spare.shadow,
+                            )
                     )
-                },
-            )
-        }
+                )
+            },
+        )
     }
+    val across = Modifier.selectableGroup().padding(horizontal = 12.dp)
+    if (wide) FlowRow(across) { Swatches() }
+    else
+        Row(
+            Modifier.sideways().then(across),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Swatches()
+        }
 }
 
 @Composable

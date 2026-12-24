@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -91,8 +92,9 @@ fun ToolRow(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
                 CapMotion.fade(),
                 label = "in hand",
             )
+        val row = rememberScrollState()
         Box(
-            Modifier.align(Alignment.Center).sideways().padding(horizontal = 8.dp).drawBehind {
+            Modifier.align(Alignment.Center).sideways(row).padding(horizontal = 8.dp).drawBehind {
                 val bar = Size(20.dp.toPx(), 2.dp.toPx())
                 drawRoundRect(
                     Color.White,
@@ -113,7 +115,7 @@ fun ToolRow(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
                             label = "ink",
                         )
                     Column(
-                        Modifier.inView(selected)
+                        Modifier.inView(selected, row)
                             .width(slot)
                             .heightIn(min = 60.dp)
                             .selectable(
@@ -432,13 +434,14 @@ fun <T> WordChoices(
     tag: String? = null,
 ) {
     val haptics = rememberCapHaptics()
-    Row(modifier.sideways().selectableGroup()) {
+    val row = rememberScrollState()
+    Row(modifier.sideways(row).selectableGroup()) {
         options.forEachIndexed { index, (option, label) ->
             val chosen = option == selected
             Word(
                 label,
                 chosen,
-                Modifier.inView(chosen)
+                Modifier.inView(chosen, row)
                     .selectable(
                         chosen,
                         remember { MutableInteractionSource() },
