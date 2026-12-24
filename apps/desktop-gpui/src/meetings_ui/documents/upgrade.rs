@@ -89,6 +89,7 @@ pub fn render_sheet(
     let title: String = match phase {
         Phase::Pitch | Phase::Closed => pitch
             .as_ref()
+            .filter(|_| !crate::streaming_mode::enabled())
             .map(pitch::Pitch::headline)
             .unwrap_or_else(pitch::generic_headline),
         Phase::SigningIn => tr::cap_ai::sheet::signing_in_title().into(),

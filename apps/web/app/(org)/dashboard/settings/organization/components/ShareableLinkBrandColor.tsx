@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { updateShareableLinkBrandColor } from "@/actions/organization/shareable-link-icon";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { UpgradeModal } from "@/components/UpgradeModal";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import {
 	playerBrandAttributes,
 	playerColorFromOrganizationMetadata,
@@ -69,9 +70,7 @@ export const ShareableLinkBrandColor = () => {
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Couldn't save brand color",
-			);
+			toast.error(getClientErrorMessage(error, "Couldn't save brand color"));
 		},
 	});
 

@@ -60,6 +60,7 @@ import {
 import { ThumbnailRequest } from "@/lib/Requests/ThumbnailRequest";
 import { startBrowserDownload } from "@/lib/start-browser-download";
 import {
+	copyPlainVideoLink,
 	copyRichVideoLink,
 	videoPreviewImageUrl,
 } from "@/lib/video-share-clipboard";
@@ -341,21 +342,26 @@ export const CapCard = ({
 		setIsDragging(false);
 	};
 
-	const handleCopy = async (text: string) => {
+	const handleCopy = async (text: string, plain = false) => {
 		try {
-			if (isNote) await navigator.clipboard.writeText(text);
-			else
+			if (plain) {
+				await copyPlainVideoLink(text);
+			} else if (isNote) {
+				await navigator.clipboard.writeText(text);
+			} else {
 				await copyRichVideoLink({
 					url: text,
 					title: cap.name || "Cap Recording",
 					previewImageUrl: videoPreviewImageUrl(webUrl, cap.id),
 				});
+			}
 		} catch (error) {
 			console.error("Failed to copy link:", error);
 			toast.error("Couldn't copy the link. Please try again.");
 			return;
 		}
 		toast.success("Link copied to clipboard");
+		if (plain) return;
 		setCopyPressed(true);
 		setTimeout(() => {
 			setCopyPressed(false);
@@ -385,9 +391,10 @@ export const CapCard = ({
 		}
 	};
 
-	const copyLinkHandler = () => {
+	const copyLinkHandler = (plain = false) => {
 		void handleCopy(
 			videoShareUrl(webUrl, cap.id, activeOrganization?.organization),
+			plain,
 		);
 	};
 	const canEditVideo =
@@ -598,6 +605,18 @@ export const CapCard = ({
 								<FontAwesomeIcon className="size-3" icon={faLink} />
 								<p className="text-sm text-gray-12">Copy link</p>
 							</DropdownMenuItem>
+							{!isNote && (
+								<DropdownMenuItem
+									onClick={(e) => {
+										e.stopPropagation();
+										copyLinkHandler(true);
+									}}
+									className="flex gap-2 items-center rounded-lg"
+								>
+									<FontAwesomeIcon className="size-3" icon={faLink} />
+									<p className="text-sm text-gray-12">Copy plain link</p>
+								</DropdownMenuItem>
+							)}
 							{moveEnabled && (
 								<DropdownMenuItem
 									onClick={(event) => {

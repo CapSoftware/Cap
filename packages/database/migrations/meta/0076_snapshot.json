@@ -1,7 +1,7 @@
 {
 	"version": "5",
 	"dialect": "mysql",
-	"id": "919b91f5-a624-4485-8c36-03c679c4d8bc",
+	"id": "c14dc35f-3ad6-464d-8d8b-596d7eca5841",
 	"prevId": "1bd0d9d7-c85e-4839-9403-c55ee2868faf",
 	"tables": {
 		"accounts": {
@@ -3300,6 +3300,14 @@
 					"notNull": true,
 					"autoincrement": false
 				},
+				"scope": {
+					"name": "scope",
+					"type": "varchar(255)",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false,
+					"default": "'caps:read'"
+				},
 				"expiresAt": {
 					"name": "expiresAt",
 					"type": "timestamp",
@@ -3430,6 +3438,14 @@
 					"primaryKey": false,
 					"notNull": true,
 					"autoincrement": false
+				},
+				"scope": {
+					"name": "scope",
+					"type": "varchar(255)",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false,
+					"default": "'caps:read'"
 				},
 				"accessHash": {
 					"name": "accessHash",
@@ -6687,118 +6703,6 @@
 			"uniqueConstraints": {},
 			"checkConstraint": {}
 		},
-		"video_notes": {
-			"name": "video_notes",
-			"columns": {
-				"videoId": {
-					"name": "videoId",
-					"type": "varchar(15)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false
-				},
-				"ownerId": {
-					"name": "ownerId",
-					"type": "varchar(15)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false
-				},
-				"documentId": {
-					"name": "documentId",
-					"type": "varchar(64)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false
-				},
-				"excerpt": {
-					"name": "excerpt",
-					"type": "varchar(512)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false,
-					"default": "''"
-				},
-				"summaryMarkdown": {
-					"name": "summaryMarkdown",
-					"type": "mediumtext",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"notesMarkdown": {
-					"name": "notesMarkdown",
-					"type": "mediumtext",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"transcript": {
-					"name": "transcript",
-					"type": "json",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"participants": {
-					"name": "participants",
-					"type": "json",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"meetingStartedAt": {
-					"name": "meetingStartedAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"createdAt": {
-					"name": "createdAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false,
-					"default": "(now())"
-				},
-				"updatedAt": {
-					"name": "updatedAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false,
-					"onUpdate": true,
-					"default": "(now())"
-				}
-			},
-			"indexes": {
-				"owner_document_idx": {
-					"name": "owner_document_idx",
-					"columns": ["ownerId", "documentId"],
-					"isUnique": true
-				}
-			},
-			"foreignKeys": {
-				"video_notes_videoId_videos_id_fk": {
-					"name": "video_notes_videoId_videos_id_fk",
-					"tableFrom": "video_notes",
-					"tableTo": "videos",
-					"columnsFrom": ["videoId"],
-					"columnsTo": ["id"],
-					"onDelete": "cascade",
-					"onUpdate": "no action"
-				}
-			},
-			"compositePrimaryKeys": {
-				"video_notes_videoId": {
-					"name": "video_notes_videoId",
-					"columns": ["videoId"]
-				}
-			},
-			"uniqueConstraints": {},
-			"checkConstraint": {}
-		},
 		"video_processing_jobs": {
 			"name": "video_processing_jobs",
 			"columns": {
@@ -7309,14 +7213,6 @@
 					"autoincrement": false,
 					"default": false
 				},
-				"isNote": {
-					"name": "isNote",
-					"type": "boolean",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false,
-					"default": false
-				},
 				"archivedAt": {
 					"name": "archivedAt",
 					"type": "timestamp",
@@ -7430,19 +7326,6 @@
 				"screenshot_transcription_created_idx": {
 					"name": "screenshot_transcription_created_idx",
 					"columns": ["isScreenshot", "transcriptionStatus", "createdAt"],
-					"isUnique": false
-				},
-				"org_owner_folder_archived_kind_effective_idx": {
-					"name": "org_owner_folder_archived_kind_effective_idx",
-					"columns": [
-						"orgId",
-						"ownerId",
-						"folderId",
-						"archivedAt",
-						"isNote",
-						"isScreenshot",
-						"effectiveCreatedAt"
-					],
 					"isUnique": false
 				}
 			},

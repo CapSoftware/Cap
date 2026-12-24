@@ -20,7 +20,7 @@ export const LoomBridge = () => (
 				>
 					Paste a Loom link or upload a CSV of your library and Cap re-hosts
 					every video with its title, a transcript and chapters. Your recordings
-					land in storage you own, on a plan that stays free.
+					land in storage you own. Loom import is part of Cap Pro.
 				</p>
 			</div>
 

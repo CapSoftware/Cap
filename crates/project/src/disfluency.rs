@@ -2,18 +2,31 @@ pub const HESITATION_FILLERS: &[&str] = &[
     "um", "umm", "uh", "uhh", "uhm", "er", "erm", "ah", "ahh", "eh", "hm", "hmm", "mm", "mmm",
 ];
 
-pub fn normalize_word(text: &str) -> String {
+fn trim_word(text: &str) -> &str {
     text.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
-        .to_lowercase()
+}
+
+pub fn normalize_word(text: &str) -> String {
+    trim_word(text).to_lowercase()
 }
 
 pub fn is_hesitation_filler(text: &str) -> bool {
-    HESITATION_FILLERS.contains(&normalize_word(text).as_str())
+    let word = trim_word(text);
+    if word.is_ascii() {
+        HESITATION_FILLERS
+            .iter()
+            .any(|filler| filler.eq_ignore_ascii_case(word))
+    } else {
+        HESITATION_FILLERS.contains(&word.to_lowercase().as_str())
+    }
 }
 
 pub fn is_hesitation(text: &str) -> bool {
-    let normalized = normalize_word(text);
-    HESITATION_FILLERS.contains(&normalized.as_str()) || is_drawn_out_hesitation(&normalized)
+    normalized_is_hesitation(&normalize_word(text))
+}
+
+fn normalized_is_hesitation(normalized: &str) -> bool {
+    HESITATION_FILLERS.contains(&normalized) || is_drawn_out_hesitation(normalized)
 }
 
 #[cfg(test)]
@@ -27,19 +40,25 @@ const DRAWN_OUT_HESITATIONS: &[&str] = &["um", "uh", "uhm", "er", "erm", "ehm", 
 /// once repeated letters are squeezed. Backchannels such as "uh-huh" and
 /// "mm-hmm" keep their hyphen, so they never match and are left in.
 fn is_drawn_out_hesitation(normalized: &str) -> bool {
-    if normalized.is_empty() || !normalized.chars().all(|c| c.is_ascii_alphabetic()) {
-        return false;
-    }
-    if normalized.len() >= 2 && normalized.chars().all(|c| c == 'm') {
-        return true;
-    }
-    let mut squeezed = String::with_capacity(normalized.len());
-    for c in normalized.chars() {
-        if !squeezed.ends_with(c) {
-            squeezed.push(c);
+    let mut squeezed = [0; 3];
+    let mut len = 0;
+    for c in normalized.bytes() {
+        if !c.is_ascii_alphabetic() {
+            return false;
+        }
+        if len == 0 || squeezed[len - 1] != c {
+            let Some(slot) = squeezed.get_mut(len) else {
+                return false;
+            };
+            *slot = c;
+            len += 1;
         }
     }
-    DRAWN_OUT_HESITATIONS.contains(&squeezed.as_str())
+    let squeezed = &squeezed[..len];
+    (normalized.len() >= 2 && squeezed == b"m")
+        || DRAWN_OUT_HESITATIONS
+            .iter()
+            .any(|word| word.as_bytes() == squeezed)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -133,6 +152,8 @@ struct Word {
     start: f64,
     end: f64,
     hesitation: bool,
+    starts_sentence: bool,
+    starts_sentence_or_pause: bool,
 }
 
 fn words_of(tokens: &[DisfluencyToken<'_>]) -> Vec<Word> {
@@ -149,9 +170,22 @@ fn words_of(tokens: &[DisfluencyToken<'_>]) -> Vec<Word> {
         let trimmed = token.text.trim().trim_end_matches(['"', '\'', '”', '’']);
         let cut_off = (trimmed.ends_with('-') || trimmed.ends_with('—') || trimmed.ends_with('–'))
             && !trimmed.ends_with("--");
+        let (starts_sentence, starts_sentence_or_pause) = match words.last() {
+            Some(previous) if !previous.trailing.ends_sentence() => {
+                let carries_start = previous.hesitation || is_opening_marker(&previous.norm);
+                (
+                    carries_start && previous.starts_sentence,
+                    token.start - previous.end >= SENTENCE_PAUSE
+                        || (carries_start && previous.starts_sentence_or_pause),
+                )
+            }
+            _ => (true, true),
+        };
         words.push(Word {
             index,
-            hesitation: is_hesitation(&norm),
+            hesitation: normalized_is_hesitation(&norm),
+            starts_sentence,
+            starts_sentence_or_pause,
             norm,
             trailing,
             cut_off,
@@ -361,26 +395,8 @@ impl Context<'_> {
         }
     }
 
-    fn starts_sentence(&self, at: usize, pauses: bool) -> bool {
-        let mut cursor = at;
-        loop {
-            let Some(previous) = cursor.checked_sub(1) else {
-                return true;
-            };
-            if self.words[previous].trailing.ends_sentence()
-                || (pauses && self.gap_before(cursor) >= SENTENCE_PAUSE)
-            {
-                return true;
-            }
-            if !self.words[previous].hesitation && !is_opening_marker(&self.words[previous].norm) {
-                return false;
-            }
-            cursor = previous;
-        }
-    }
-
     fn set_off_before(&self, at: usize) -> bool {
-        if self.starts_sentence(at, true) {
+        if self.words[at].starts_sentence_or_pause {
             return true;
         }
         let previous = &self.words[at - 1];
@@ -646,7 +662,7 @@ fn detect_discourse(words: &[Word], out: &mut Vec<(DisfluencyKind, usize, usize)
             let last = at + phrase.len() - 1;
             let surrounded =
                 context.set_off_before(at) && context.set_off_after(last, *sentence_end);
-            let opening = context.starts_sentence(at, false)
+            let opening = words[at].starts_sentence
                 && matches!(words[last].trailing, Trailing::Comma | Trailing::Break);
             if surrounded || opening {
                 out.push((DisfluencyKind::Discourse, at, last + 1));
@@ -661,7 +677,7 @@ fn detect_discourse(words: &[Word], out: &mut Vec<(DisfluencyKind, usize, usize)
             out.push((DisfluencyKind::Discourse, at, at + 1));
             continue;
         }
-        if !context.starts_sentence(at, false) {
+        if !words[at].starts_sentence {
             continue;
         }
         if words[at].norm == "so" {

@@ -537,8 +537,15 @@
 		{
 			"idx": 76,
 			"version": "5",
-			"when": 1796770336281,
-			"tag": "0076_concerned_blue_marvel",
+			"when": 1797516605902,
+			"tag": "0076_mcp_oauth_scope",
+			"breakpoints": true
+		},
+		{
+			"idx": 77,
+			"version": "5",
+			"when": 1798149987559,
+			"tag": "0077_concerned_blue_marvel",
 			"breakpoints": true
 		}
 	]
