@@ -79,10 +79,14 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.ZoneId
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import so.cap.kit.CapApiError
 import so.cap.kit.CapId
 import so.cap.kit.CapSummary
 import so.cap.kit.Folder
@@ -105,6 +109,8 @@ import so.cap.mobile.designsystem.openInBrowser
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.designsystem.thumbnailBucket
 import so.cap.mobile.features.cap.RenameDialog
+
+private val BACK_ONLINE = listOf(Duration.ZERO, 2.seconds, 8.seconds)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -376,6 +382,15 @@ internal fun LibraryContent(
         val jobs = uploads.jobs
         val ownFrames = remember { mutableStateMapOf<String, ImageBitmap>() }
         val outgoing = uploads.outgoing
+        LaunchedEffect(library, outgoing.isOffline) {
+            if (outgoing.isOffline) return@LaunchedEffect
+            // The first request on a network that has just come back is often lost.
+            for (wait in BACK_ONLINE) {
+                if (library.refreshError != CapApiError.Offline) break
+                delay(wait)
+                library.refresh().join()
+            }
+        }
         val unsent = outgoing.items.filter { it.userId == userId }
         val sent = jobs.map { it.capId ?: it.id } + unsent.map { it.capId ?: it.id }
         LaunchedEffect(sent) {
@@ -576,6 +591,8 @@ internal fun LibraryContent(
                                 contents = {
                                     session.library(library.key.copy(folderId = it.id))
                                 },
+                                known = { session.foldered.known(session.credentials.userId, it) },
+                                isOffline = outgoing.isOffline,
                                 onOpen = openFolder,
                                 onManage = manageFolder?.let { manage -> { manage(it.id) } },
                                 phone = phone,

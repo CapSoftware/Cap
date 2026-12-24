@@ -128,6 +128,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         } catch (_: IOException) {}
         live?.stop()
         notifications.cancel(Notifications.uploadId(record.id))
+        notifications.cancel(record.id)
         if (!applicationContext.capOnScreen()) {
             notifications.post(
                 cap.id,
@@ -303,7 +304,11 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                 )
             )
             notifications.cancel(record.id)
-        } catch (_: IllegalStateException) {}
+        } catch (_: IllegalStateException) {
+            // Android lets nothing into the foreground while Cap is closed. The notice that said it
+            // was waiting then follows the upload instead.
+            notifications.post(record.id, notification)
+        }
     }
 
     private fun waitForAnotherTry(id: String) {
