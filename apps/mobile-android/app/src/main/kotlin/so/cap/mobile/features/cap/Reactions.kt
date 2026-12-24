@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +62,7 @@ import so.cap.mobile.designsystem.Avatar
 import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.fadingTop
 import so.cap.mobile.designsystem.monospacedDigit
 
 /**
@@ -152,7 +154,6 @@ internal fun personName(model: CapDetailModel, comment: CapComment): String =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: () -> Unit) {
-    val colors = CapTheme.colors
     val reactions = model.reactions
     val at = remember { player?.currentTime ?: 0.0 }
     CapSheet(
@@ -173,7 +174,7 @@ private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: 
                         Box(
                             Modifier.size(CapTheme.touchTarget)
                                 .clip(CircleShape)
-                                .background(colors.panel)
+                                .background(CapTheme.colors.panel)
                                 .clickable(role = Role.Button) {
                                     sheet.close { model.react(emoji, at) }
                                 }
@@ -189,7 +190,8 @@ private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: 
                     }
                 }
             }
-            LazyColumn(Modifier.fillMaxWidth()) {
+            val list = rememberLazyListState()
+            LazyColumn(Modifier.fillMaxWidth().fadingTop(list), list) {
                 items(reactions, key = { model.rowKey(it.id) }, contentType = { "reaction" }) {
                     ReactionRow(
                         model,

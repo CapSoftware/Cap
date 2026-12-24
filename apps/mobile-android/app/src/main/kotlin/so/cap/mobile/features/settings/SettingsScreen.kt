@@ -1,5 +1,6 @@
 package so.cap.mobile.features.settings
 
+import android.icu.text.ListFormatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -330,17 +331,14 @@ private fun SignOutSheet(use: StorageUse?, onStay: () -> Unit, onSignOut: () -> 
 
 @Composable
 internal fun phoneOnly(use: StorageUse): String? {
-    val projects =
-        use.projects.size
-            .takeIf { it > 0 }
-            ?.let { pluralStringResource(R.plurals.settings_projects, it, it) }
-    val unsent =
-        use.unsentCount
-            .takeIf { it > 0 }
-            ?.let { pluralStringResource(R.plurals.settings_unsent, it, it) }
-    return when {
-        projects != null && unsent != null ->
-            stringResource(R.string.settings_sign_out_both, projects, unsent)
-        else -> projects ?: unsent
-    }
+    val screenshots = use.screenshots.count { !it.uploaded }
+    val lost =
+        listOf(
+                R.plurals.settings_projects to use.projects.size,
+                R.plurals.settings_screenshots to screenshots,
+                R.plurals.settings_unsent to use.unsentCount,
+            )
+            .filter { (_, count) -> count > 0 }
+            .map { (name, count) -> pluralStringResource(name, count, count) }
+    return if (lost.isEmpty()) null else ListFormatter.getInstance().format(lost)
 }

@@ -292,7 +292,11 @@ class CapDetailModel(
     }
 
     val isOwner: Boolean
-        get() = detail?.cap?.isOwned(session.credentials.userId) == true
+        get() = knownCap?.isOwned(session.credentials.userId) == true
+
+    /** The server can't be reached, but the Cap is one this phone knows. */
+    val isOutOfReach: Boolean
+        get() = preview != null && (content as? Content.Unavailable)?.error == CapApiError.Offline
 
     private val viewer: CapViewer
         get() = detail?.viewer ?: CapViewer()

@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.Lifecycle
@@ -398,11 +400,63 @@ class CapMenuTest {
         saved().forEach { resolver.delete(ContentUris.withAppendedId(videos, it), null, null) }
 
         choose("Save to phone")
-        awaitToast("Saved to your device")
+        awaitToast("Saved to your phone")
 
         val added = saved()
         assertEquals(1, added.size)
         added.forEach { resolver.delete(ContentUris.withAppendedId(videos, it), null, null) }
+    }
+
+    @Test
+    fun aSavedScreenshotIsAddedToThePhonesPictures() {
+        open("cap_shot")
+        val resolver = app.contentResolver
+        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val where =
+            "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ? AND " +
+                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
+        val arguments = arrayOf("Screenshot of the pricing page%", "Pictures/Cap%")
+        fun saved(): List<Long> =
+            resolver
+                .query(pictures, arrayOf(MediaStore.Images.Media._ID), where, arguments, null)
+                ?.use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+                .orEmpty()
+        saved().forEach { resolver.delete(ContentUris.withAppendedId(pictures, it), null, null) }
+
+        choose("Save to phone")
+        awaitToast("Saved to your phone")
+
+        val added = saved()
+        assertEquals(1, added.size)
+        added.forEach { resolver.delete(ContentUris.withAppendedId(pictures, it), null, null) }
+    }
+
+    @Test
+    fun aScreenshotOpensFullScreenAndComesBack() {
+        open("cap_shot")
+        val picture = hasContentDescription("Screenshot of the pricing page")
+        compose.waitUntil(10_000) { compose.onAllNodes(picture).fetchSemanticsNodes().isNotEmpty() }
+
+        compose.onNode(picture).performSemanticsAction(SemanticsActions.OnClick)
+        compose
+            .onNode(hasContentDescription("Close full screen"))
+            .assertIsDisplayed()
+            .performClick()
+
+        compose.onNode(hasContentDescription("Close full screen")).assertDoesNotExist()
+        compose.onNode(labelled("Share") and hasClickAction()).assertIsDisplayed()
+    }
+
+    @Test
+    fun theVideoWaitsWhileItsCapIsRenamed() {
+        open("cap_london")
+        await { models.player(Route.Cap("cap_london"))?.isPlaying == true }
+
+        chooseInMenu("Rename")
+        await { models.player(Route.Cap("cap_london"))?.isPlaying == false }
+        compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
+
+        await { models.player(Route.Cap("cap_london"))?.isPlaying == true }
     }
 
     @Test

@@ -13,6 +13,7 @@ import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
@@ -339,6 +340,7 @@ internal class PictureEncoder(
     private val codec: MediaCodec
     private val direct: Surface
     private val relay: EncoderSurfaceRelay?
+    private var aimed = format.bitrate
     private var ended = false
     private var closed = false
     private var failure: Throwable? = null
@@ -393,6 +395,15 @@ internal class PictureEncoder(
 
     /** Throws if the encoder has failed. Called between pictures. */
     fun check() = lock.withLock { failure?.let { throw EncoderFailed(it) } }
+
+    /** Changes how many bits a second the pictures from about now on get. */
+    fun aim(bitrate: Int) {
+        if (bitrate == aimed) return
+        aimed = bitrate
+        codec.setParameters(
+            Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate) }
+        )
+    }
 
     /** Waits for the last picture to be compressed. */
     fun finish() {

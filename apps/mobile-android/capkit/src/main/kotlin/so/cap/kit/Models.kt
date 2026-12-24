@@ -384,6 +384,10 @@ data class CapDetail(
     @Serializable(with = CapViewer.Lenient::class) val viewer: CapViewer = CapViewer(),
 )
 
+/** The page of a Cap whose details couldn't be fetched. */
+fun CapSummary.alone(): CapDetail =
+    CapDetail(cap = this, summary = null, transcriptionStatus = null, shareUrl = shareUrl)
+
 @Serializable
 data class CapsPage(
     @Serializable(with = LossyListSerializer::class) val folders: List<Folder> = emptyList(),
