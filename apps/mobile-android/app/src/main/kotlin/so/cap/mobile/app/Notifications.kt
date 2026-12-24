@@ -22,6 +22,7 @@ import so.cap.kit.DeepLink
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.features.screenshot.ScreenshotDoorActivity
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.UploadActions
@@ -330,9 +331,7 @@ class Notifications(
                 PendingIntent.getActivity(
                     context,
                     0,
-                    Intent(context, MainActivity::class.java)
-                        .setAction(MainActivity.OPEN_SCREENSHOT)
-                        .putExtra(MainActivity.OPEN_SCREENSHOT, id),
+                    ScreenshotDoorActivity.intent(context, id),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
             )

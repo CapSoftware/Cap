@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import so.cap.kit.OverlayBounds
 import so.cap.kit.PictureArea
 import so.cap.kit.RecordingClock
@@ -65,6 +66,7 @@ import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.app.madeTitle
 import so.cap.mobile.features.record.RecordingVideoFormats
+import so.cap.mobile.features.studio.OpeningPicture
 
 sealed interface StudioRecordingState {
     data object Idle : StudioRecordingState
@@ -514,7 +516,7 @@ class StudioRecordingService : Service() {
                 targetFrameRate = format.fps,
             ) {}
         renderer.encodeInto(writer, format.width, format.height)
-        capture.open(BubbleCamera.available(this))
+        capture.open(BubbleCamera.facing.value)
         return CameraTrack(renderer, capture, writer, format.width, format.height)
     }
 
@@ -663,11 +665,19 @@ class StudioRecordingService : Service() {
         val stopUs = CaptureClock.nowUs()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             launch(Dispatchers.Default) { current.audio?.stop() }
+            // The editor opens on it, and its start is in the file long before Stop.
+            val opening =
+                launch(Dispatchers.IO) {
+                    OpeningPicture.keep(projects, draft(current), beingWritten = true)
+                }
             val camera =
                 current.camera?.let {
                     async(start = CoroutineStart.UNDISPATCHED) { it.finish(stopUs) }
                 }
-            conclude(current, reason, current.pipeline.finish(stopUs), camera?.await())
+            val screen = current.pipeline.finish(stopUs)
+            val filmed = camera?.await()
+            withTimeoutOrNull(OPENING_MILLIS) { opening.join() }
+            conclude(current, reason, screen, filmed)
         }
         releaseProjection()
     }
@@ -835,6 +845,8 @@ class StudioRecordingService : Service() {
     companion object {
         val microphoneOn = MutableStateFlow<Boolean?>(null)
 
+        // Saving is worth no longer wait than this for the editor's first picture.
+        private const val OPENING_MILLIS = 400L
         private const val ACTION_TOGGLE_PAUSE = "so.cap.mobile.studio-recording.toggle-pause"
         private const val ACTION_TOGGLE_MICROPHONE =
             "so.cap.mobile.studio-recording.toggle-microphone"

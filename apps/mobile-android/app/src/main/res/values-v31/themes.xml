@@ -4,4 +4,9 @@
         <item name="android:windowSplashScreenBackground">@color/window_background</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_ring</item>
     </style>
+
+    <style name="Theme.Cap.Editor" parent="Base.Cap.Editor">
+        <item name="android:windowSplashScreenBackground">@color/editor_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+    </style>
 </resources>
