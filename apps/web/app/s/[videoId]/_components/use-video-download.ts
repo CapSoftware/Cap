@@ -2,11 +2,11 @@
 
 import type { Video } from "@cap/web-domain";
 import { useCallback, useState } from "react";
-import { toast } from "@/components/lazy-toast";
 import {
 	getVideoDownloadInfo,
 	type VideoDownloadVariant,
 } from "@/actions/videos/download";
+import { toast } from "@/components/lazy-toast";
 import { getClientErrorMessage } from "@/lib/client-error-message";
 import { startBrowserDownload } from "@/lib/start-browser-download";
 

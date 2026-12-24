@@ -18,18 +18,20 @@ const PARTS = [
 export function AfterPlayable() {
 	const isMember = useCurrentUser() !== null;
 	const isEditor = usePathname()?.endsWith("/edit") ?? false;
-	const [parts, setParts] = useState<ComponentType[]>([]);
+	const [parts, setParts] = useState<Record<number, ComponentType>>({});
 
 	useEffect(() => {
 		let active = true;
 		const load = () => {
 			// The page works without either, so a failed download stays quiet
 			// instead of reaching the error page.
-			for (const importPart of PARTS)
+			PARTS.forEach((importPart, index) => {
 				importPart().then(
-					(Part) => active && setParts((loaded) => [...loaded, Part]),
+					(Part) =>
+						active && setParts((loaded) => ({ ...loaded, [index]: Part })),
 					() => {},
 				);
+			});
 		};
 		if (isMember || isEditor) load();
 		else void whenPlayable().then(() => active && load());
@@ -38,8 +40,5 @@ export function AfterPlayable() {
 		};
 	}, [isMember, isEditor]);
 
-	return parts.map((Part, index) => (
-		// biome-ignore lint/suspicious/noArrayIndexKey: parts are only ever added
-		<Part key={index} />
-	));
+	return Object.entries(parts).map(([index, Part]) => <Part key={index} />);
 }
