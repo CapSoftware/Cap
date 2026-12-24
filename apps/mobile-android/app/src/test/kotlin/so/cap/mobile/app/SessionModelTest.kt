@@ -889,7 +889,7 @@ class SessionModelTest {
 
         model.refreshBootstrap().join()
         assertEquals(3, bootstrapRequests())
-        assertEquals("Richie", model.bootstrap?.user?.name)
+        assertEquals("Maya", model.bootstrap?.user?.name)
     }
 
     @Test
@@ -912,7 +912,7 @@ class SessionModelTest {
         stale.join()
 
         assertEquals(3, bootstrapRequests())
-        assertEquals("Richie", model.bootstrap?.user?.name)
+        assertEquals("Maya", model.bootstrap?.user?.name)
     }
 
     @Test

@@ -479,9 +479,9 @@ class EnvironmentTest {
 
     @Test
     fun validatesEmailsAndCodes() {
-        assertTrue(EmailValidator.isValid(" Richie@Cap.so "))
-        assertEquals("richie@cap.so", EmailValidator.normalize(" Richie@Cap.so "))
-        assertFalse(EmailValidator.isValid("richie@cap"))
+        assertTrue(EmailValidator.isValid(" Maya@Cap.so "))
+        assertEquals("maya@cap.so", EmailValidator.normalize(" Maya@Cap.so "))
+        assertFalse(EmailValidator.isValid("maya@cap"))
         assertFalse(EmailValidator.isValid("richie cap@cap.so"))
         assertFalse(EmailValidator.isValid("@cap.so"))
         assertEquals("123456", VerificationCode.sanitize("12a3 45-678"))

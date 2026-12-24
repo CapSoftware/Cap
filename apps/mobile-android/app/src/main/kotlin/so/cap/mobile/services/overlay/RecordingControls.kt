@@ -28,6 +28,7 @@ import android.widget.TextView
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import so.cap.kit.DockLayout
 import so.cap.kit.DockSpot
 import so.cap.kit.InkChoice
@@ -147,6 +148,8 @@ internal class RecordingControls(
 
     // The dial's own window can't show a bigger shape, so nothing grows until the other one is up.
     private var unready = false
+    private var counted = false
+    private var clearing: CompletableDeferred<Unit>? = null
     private var openedAt = 0L
     private var beats = 0
     private var level = 0f
@@ -292,7 +295,23 @@ internal class RecordingControls(
         loop.stop()
         dialWindow.remove()
         sheetWindow.remove()
+        cleared()
         actions.shown(null, open = false)
+    }
+
+    /** Takes the countdown down, and returns once no picture of the screen can still show it. */
+    suspend fun clear() {
+        val clearing = CompletableDeferred<Unit>()
+        this.clearing = clearing
+        counted = true
+        if (absent) state = home() else if (state == State.COUNT) go(home())
+        if (sheet.root.windowVisibility != View.VISIBLE) cleared()
+        clearing.await()
+    }
+
+    private fun cleared() {
+        clearing?.complete(Unit)
+        clearing = null
     }
 
     fun relayout(area: OverlayArea) {
@@ -383,10 +402,9 @@ internal class RecordingControls(
         go(home())
     }
 
-    // It folds just before the recording starts, so the first picture is of the app underneath.
     private fun home() =
         when {
-            counting && startsIn > FOLDS_BEFORE_MILLIS -> State.COUNT
+            counting && !counted -> State.COUNT
             drawing -> State.DOCK
             else -> State.DIAL
         }
@@ -541,7 +559,7 @@ internal class RecordingControls(
         if (still() && groupOf(state)?.host !== sheet) closeSheet()
         if (!moving && absent) {
             base.root.visibility = View.GONE
-            sheet.root.visibility = View.GONE
+            dropSheet()
         }
         if (!moving && !face.gesture.dragging) tell(outline { it.value }.takeUnless { absent })
         return moving
@@ -616,6 +634,7 @@ internal class RecordingControls(
 
     private fun openSheet() {
         closing = false
+        sheet.empty = false
         if (sheet.root.isVisible) {
             rises = rises || opensUp
             base.bare = true
@@ -641,18 +660,33 @@ internal class RecordingControls(
         base.onceDrawn {
             if (closing) {
                 closing = false
-                sheet.root.visibility = View.GONE
+                dropSheet()
             }
+        }
+    }
+
+    private fun dropSheet() {
+        if (clearing == null) sheet.root.visibility = View.GONE
+        else if (sheet.root.isVisible && !sheet.empty) wipeSheet(MOST_QUEUED_PICTURES)
+    }
+
+    // Android shows a window's pictures one after another and lets only a few wait. Once this many
+    // empty ones have been handed over, the last one with the countdown on it is off the screen.
+    private fun wipeSheet(pictures: Int) {
+        sheet.empty = true
+        sheet.onceDrawn {
+            if (!sheet.empty) return@onceDrawn cleared()
+            if (pictures > 1) return@onceDrawn wipeSheet(pictures - 1)
+            sheet.root.visibility = View.GONE
+            sheet.empty = false
+            cleared()
         }
     }
 
     private fun beat() {
         beats++
         actions.beat()
-        if (state == State.COUNT) {
-            count()
-            if (home() != State.COUNT) go(home())
-        }
+        if (state == State.COUNT) count()
         val heard = live.level
         val listening = state == State.CARD && microphone == true
         level += (heard - level) * if (heard > level) LEVEL_RISE else LEVEL_FALL
@@ -817,6 +851,13 @@ internal class RecordingControls(
             return false
         }
 
+        // Android hides these windows from some of its own screens, and then there are no more
+        // pictures of them to wait for.
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            if (panel === sheet && visibility != VISIBLE) cleared()
+        }
+
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (event.actionMasked != MotionEvent.ACTION_UP) return true
@@ -842,6 +883,12 @@ internal class RecordingControls(
                 field = value
                 clipToOutline = !value
                 restyle()
+            }
+
+        var empty = false
+            set(value) {
+                field = value
+                if (value) alpha = 0f
             }
 
         private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE }
@@ -881,7 +928,7 @@ internal class RecordingControls(
                 fromX + this@RecordingControls.right.value.toFloat(),
                 fromY + this@RecordingControls.bottom.value.toFloat(),
             )
-            alpha = shown.value.toFloat().coerceIn(0f, 1f)
+            alpha = if (empty) 0f else shown.value.toFloat().coerceIn(0f, 1f)
             elevation =
                 this@RecordingControls.style.dp(
                     mixed(8f, 2f, thin.value.toFloat().coerceIn(0f, 1f))
@@ -1183,7 +1230,7 @@ internal class RecordingControls(
         const val SLOW_BEAT = 100L
         const val SLIVER_BEATS = 5
         const val STOP_GUARD_MILLIS = 250L
-        const val FOLDS_BEFORE_MILLIS = 350L
+        const val MOST_QUEUED_PICTURES = 8
     }
 }
 
