@@ -35,9 +35,10 @@ import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapLockup
 
 /**
- * Carries the ring from the splash to the logo on the first screen, so the app opens on one mark
- * instead of swapping two. No frame is held back for it: until there is a screen to show, the app
- * draws the splash's own picture.
+ * Carries the ring from the splash to the logo on the sign-in screen, so the app introduces itself
+ * with one mark instead of swapping two. Someone who is signed in came to do something: the splash
+ * clears at once and the recorder is there. No frame is held back for it: until there is a screen
+ * to show, the app draws the splash's own picture.
  */
 class LaunchMark {
     internal var ring: Rect? = null
@@ -184,7 +185,15 @@ class LaunchMark {
             return
         }
         if (target == null || icon.width == 0) {
-            play({ cover.alpha = 1f - it }, done)
+            // The ring stands on the dial's digits, so it goes first and is never seen across them.
+            play(
+                FADE,
+                { at ->
+                    icon.alpha = 1f - part(0f, RING_GONE, at)
+                    cover.showPage(part(RING_LEAVING, 1f, at))
+                },
+                done,
+            )
             return
         }
         val place = IntArray(2)
@@ -195,6 +204,7 @@ class LaunchMark {
         ringShown = 0f
         nameShown = 0f
         play(
+            FLIGHT,
             { at ->
                 val moved = TRAVEL.getInterpolation(at)
                 val across = 1f - (1f - moved).pow(3)
@@ -202,8 +212,7 @@ class LaunchMark {
                 icon.translationY = dy * moved
                 icon.scaleX = 1f + shrink * across
                 icon.scaleY = icon.scaleX
-                val page = part(PAGE_FROM, PAGE_TO, at)
-                cover.background.alpha = minOf(254, ((1f - page) * 255).roundToInt())
+                cover.showPage(part(PAGE_FROM, PAGE_TO, at))
                 nameShown = part(NAME_FROM, 1f, at)
                 ringShown = part(RING_FROM, 1f, at)
             },
@@ -213,7 +222,7 @@ class LaunchMark {
 
     // The first frames of a cold start are the slowest ones Cap draws. Counting each of them as a
     // short step keeps the flight whole, where an animator would skip to its end.
-    private fun play(onFrame: (Float) -> Unit, done: () -> Unit) {
+    private fun play(length: Float, onFrame: (Float) -> Unit, done: () -> Unit) {
         val choreographer = Choreographer.getInstance()
         choreographer.postFrameCallback(
             object : Choreographer.FrameCallback {
@@ -221,13 +230,17 @@ class LaunchMark {
                 private var last = 0L
 
                 override fun doFrame(now: Long) {
-                    if (last != 0L) at += minOf(now - last, LONGEST_STEP) / FLIGHT
+                    if (last != 0L) at += minOf(now - last, LONGEST_STEP) / length
                     last = now
                     onFrame(at.coerceAtMost(1f))
                     if (at < 1f) choreographer.postFrameCallback(this) else done()
                 }
             }
         )
+    }
+
+    private fun View.showPage(part: Float) {
+        background.alpha = minOf(254, ((1f - part) * 255).roundToInt())
     }
 
     private fun part(from: Float, to: Float, at: Float) =
@@ -237,6 +250,9 @@ class LaunchMark {
         const val ICON_DP = 288
         const val RING_IN_ICON = 1f / 3f
         const val FLIGHT = 200_000_000f
+        const val FADE = 70_000_000f
+        const val RING_LEAVING = 0.25f
+        const val RING_GONE = 0.4f
         const val LONGEST_STEP = 34_000_000L
         const val PAGE_FROM = 0.54f
         const val PAGE_TO = 0.8f
@@ -252,7 +268,7 @@ class LaunchMark {
 
 val LocalLaunchMark = staticCompositionLocalOf<LaunchMark?> { null }
 
-/** Cap's ring and name on the screen the app opens on, where the splash's ring lands. */
+/** Cap's ring and name on the sign-in screen, where the splash's ring lands. */
 @Composable
 fun LaunchLockup(modifier: Modifier = Modifier) {
     val mark = LocalLaunchMark.current
