@@ -420,27 +420,40 @@ class RecordingUploads(
         revision.update { it + 1 }
     }
 
+    /** Keeps what an interrupted recording has. It needs no network, so it can be seen at once. */
+    fun recoverInterrupted() {
+        val recovered =
+            synchronized(lock) {
+                saved.values
+                    .filter { it.phase == RecordingJob.Phase.RECORDING && !isActive(it.id) }
+                    .mapNotNull { job ->
+                        job.recordedDuration?.let { duration ->
+                            job.copy(
+                                phase = RecordingJob.Phase.UPLOADING,
+                                durationSeconds = duration,
+                                cut = RecordingCut.CAP_CLOSED,
+                            )
+                        }
+                    }
+                    .onEach { saved[it.id] = it }
+            }
+        for (job in recovered) {
+            persistNow(job.id)
+            send(RecordingUploadEvent.Recovered(job))
+        }
+    }
+
     suspend fun resumeAll() {
+        recoverInterrupted()
         val empty = mutableListOf<String>()
-        val recovered = mutableListOf<RecordingJob>()
         val ids =
             synchronized(lock) {
                 for ((id, loaded) in saved.toMap()) {
                     if (loaded.isFinished) continue
                     var job = loaded
                     if (job.phase == RecordingJob.Phase.RECORDING && !isActive(id)) {
-                        val duration = job.recordedDuration
-                        if (duration == null) {
-                            empty += id
-                            continue
-                        }
-                        job =
-                            job.copy(
-                                phase = RecordingJob.Phase.UPLOADING,
-                                durationSeconds = duration,
-                                cut = RecordingCut.CAP_CLOSED,
-                            )
-                        recovered += job
+                        empty += id
+                        continue
                     }
                     if (job.phase == RecordingJob.Phase.COMPLETING && "$id|complete" !in busy) {
                         job = job.copy(phase = RecordingJob.Phase.UPLOADING)
@@ -462,7 +475,6 @@ class RecordingUploads(
                 }
                 saved.values.filter { !it.isFinished && it.id !in empty }.map { it.id }
             }
-        recovered.forEach { send(RecordingUploadEvent.Recovered(it)) }
         for (id in empty) {
             val capId = discard(id)?.let(CapId::parse) ?: continue
             try {
