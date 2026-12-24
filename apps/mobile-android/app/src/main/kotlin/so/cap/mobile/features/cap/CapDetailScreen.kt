@@ -61,6 +61,7 @@ import so.cap.kit.CapSummary
 import so.cap.kit.PictureFrame
 import so.cap.kit.UploadPhase
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
@@ -162,6 +163,7 @@ private fun Viewer(
     val problem = problemFor(model)
     RetryWhenOnline(model)
     val inPane = LocalCapSelection.current != null
+    if (model.knownCap != null) ContentMark("cap")
     val playable = player?.takeUnless {
         model.playbackFailed ||
             (problem != null && !(model.isOutOfReach && model.playsOwnFilm)) ||
@@ -291,6 +293,7 @@ private fun Talk(
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
     val conversation = rememberConversationState(model)
+    ContentMark("cap-talk")
     ConversationEffects(model, player, detail)
     ScrolledEffect(conversation.list(model.currentSection), viewer)
     PullToRefreshBox(
