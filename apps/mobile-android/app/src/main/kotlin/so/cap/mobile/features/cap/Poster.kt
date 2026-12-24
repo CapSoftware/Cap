@@ -1,5 +1,6 @@
 package so.cap.mobile.features.cap
 
+import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -20,10 +21,15 @@ import coil3.Image as LoadedImage
 import coil3.ImageLoader
 import coil3.asImage
 import coil3.compose.asPainter
+import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.size.Scale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import so.cap.kit.CapId
 import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.mobile.designsystem.CapTheme
@@ -47,20 +53,18 @@ internal class Poster(image: LoadedImage?) {
 }
 
 @Composable
-internal fun rememberPoster(id: String, cap: CapSummary?): Poster {
+internal fun rememberPoster(id: CapId, cap: CapSummary?): Poster {
     val loader = LocalImageLoader.current
     val context = LocalContext.current
     val width = LocalWindowInfo.current.containerSize.width
-    val key = cap?.let {
-        it.thumbnailCacheKey ?: "cap-thumbnail:${it.id}:${it.updatedAt.toEpochMilli()}"
-    }
-    val url = SafeUrl.media(cap?.thumbnailUrl, LocalCapEnvironment.current)
-    val poster =
-        remember(id, cap?.id) {
-            Poster(key?.let { loader?.drawn(it) } ?: loader?.drawn(recorded(id)))
-        }
+    // A Cap this phone knows nothing about yet still has a picture, and a list that showed it has
+    // it.
+    val key = cap?.pictureKey ?: "cap-thumbnail:${id.rawValue}:latest"
+    val address = if (cap != null) cap.thumbnailUrl else "/api/mobile/caps/${id.rawValue}/thumbnail"
+    val url = SafeUrl.media(address, LocalCapEnvironment.current)
+    val poster = remember(id) { Poster(loader?.drawn(key) ?: loader?.drawn(recorded(id.rawValue))) }
     LaunchedEffect(poster, loader, url, key, width) {
-        if (loader == null || url == null || key == null) {
+        if (loader == null || url == null) {
             poster.failed = cap != null
             return@LaunchedEffect
         }
@@ -70,7 +74,7 @@ internal fun rememberPoster(id: String, cap: CapSummary?): Poster {
                 ImageRequest.Builder(context)
                     .data(url)
                     .memoryCacheKey("$key@$size")
-                    .diskCacheKey("$key@$size")
+                    .diskCacheKey(key)
                     .size(size)
                     .scale(Scale.FIT)
                     .build()
@@ -90,6 +94,31 @@ internal fun ImageLoader.keepRecorded(id: String, picture: ImageBitmap) {
         MemoryCache.Value(picture.asAndroidBitmap().asImage()),
     )
 }
+
+internal val CapSummary.pictureKey: String
+    get() = thumbnailCacheKey ?: "cap-thumbnail:$id:${updatedAt.toEpochMilli()}"
+
+/** The picture as it was uploaded. The server gives a screenshot out in full as its thumbnail. */
+internal suspend fun ImageLoader.original(
+    context: Context,
+    url: String,
+    key: String,
+): DiskCache.Snapshot? =
+    withContext(Dispatchers.IO) {
+        val disk = diskCache ?: return@withContext null
+        disk.openSnapshot(key)?.let {
+            return@withContext it
+        }
+        execute(
+            ImageRequest.Builder(context)
+                .data(url)
+                .diskCacheKey(key)
+                .memoryCachePolicy(CachePolicy.DISABLED)
+                .size(1)
+                .build()
+        )
+        disk.openSnapshot(key)
+    }
 
 private fun ImageLoader.drawn(key: String): LoadedImage? {
     val memory = memoryCache ?: return null

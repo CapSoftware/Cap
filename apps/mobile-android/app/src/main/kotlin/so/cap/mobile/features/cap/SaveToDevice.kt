@@ -2,8 +2,11 @@ package so.cap.mobile.features.cap
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import coil3.ImageLoader
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -11,42 +14,83 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import so.cap.kit.CapSummary
 
 class DeviceVideos(private val context: Context) {
     val scratch: File
         get() = context.cacheDir
 
     suspend fun add(file: File, displayName: String) =
-        runInterruptible(Dispatchers.IO) {
-            val resolver = context.contentResolver
-            val pending =
-                ContentValues().apply {
-                    put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
-                    put(MediaStore.Video.Media.MIME_TYPE, videoMimeType(file.name))
-                    put(
-                        MediaStore.Video.Media.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_MOVIES}/Cap",
-                    )
-                    put(MediaStore.Video.Media.IS_PENDING, 1)
-                }
-            val collection =
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri =
-                resolver.insert(collection, pending)
-                    ?: throw IOException("The video library refused the video")
-            try {
-                val output =
-                    resolver.openOutputStream(uri)
-                        ?: throw IOException("The video library gave no place to write")
-                output.use { file.inputStream().use { input -> input.copyTo(it) } }
-                val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                resolver.update(uri, done, null, null)
-            } catch (failure: IOException) {
-                resolver.delete(uri, null, null)
-                throw failure
-            }
-        }
+        context.addMedia(
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            "${Environment.DIRECTORY_MOVIES}/Cap",
+            displayName,
+            videoMimeType(file.name),
+            file,
+        )
 }
+
+class DevicePictures(private val context: Context, private val images: ImageLoader) {
+    suspend fun add(cap: CapSummary, url: String) {
+        val original =
+            images.original(context, url, cap.pictureKey)
+                ?: throw IOException("The picture couldn't be loaded")
+        original.use {
+            val file = it.data.toFile()
+            val type =
+                BitmapFactory.Options()
+                    .apply { inJustDecodeBounds = true }
+                    .also { size -> BitmapFactory.decodeFile(file.path, size) }
+                    .outMimeType ?: throw IOException("The file isn't a picture")
+            context.addMedia(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                "${Environment.DIRECTORY_PICTURES}/Cap",
+                "${cap.title.trim().ifEmpty { "Cap" }}.${pictureExtension(type)}",
+                type,
+                file,
+            )
+        }
+    }
+}
+
+private suspend fun Context.addMedia(
+    collection: Uri,
+    folder: String,
+    name: String,
+    type: String,
+    file: File,
+) =
+    runInterruptible(Dispatchers.IO) {
+        val pending =
+            ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, type)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        val resolver = contentResolver
+        val uri =
+            resolver.insert(collection, pending)
+                ?: throw IOException("The media library refused the file")
+        try {
+            val output =
+                resolver.openOutputStream(uri)
+                    ?: throw IOException("The media library gave no place to write")
+            output.use { file.inputStream().use { input -> input.copyTo(it) } }
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+        } catch (failure: IOException) {
+            resolver.delete(uri, null, null)
+            throw failure
+        }
+    }
+
+internal fun pictureExtension(type: String): String =
+    when (type) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        else -> "jpg"
+    }
 
 internal suspend fun OkHttpClient.downloadVideo(
     url: String,

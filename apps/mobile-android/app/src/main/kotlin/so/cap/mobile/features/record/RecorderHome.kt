@@ -4,7 +4,6 @@ import android.provider.Settings
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -60,6 +59,7 @@ import so.cap.kit.CapSummary
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapLockup
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
@@ -368,12 +368,9 @@ private fun RecorderHeaderBar(header: RecorderHeader, idle: Boolean, after: Bool
                         onClick = header.onLibrary,
                     )
                 } else {
-                    Image(
-                        painterResource(CapTheme.lockup),
-                        "Cap",
-                        Modifier.padding(start = 12.dp, end = 10.dp)
-                            .size(106.dp, 40.dp)
-                            .launchMark(),
+                    CapLockup(
+                        Modifier.padding(start = 12.dp, end = 10.dp),
+                        ring = Modifier.launchMark(),
                     )
                 }
             },

@@ -319,12 +319,8 @@ private fun ScreenshotSession(
                             null,
                             copyShareLink = true,
                             title = resources.takenTitle(projects.takenAt(model.project.id)),
+                            screenshot = sent,
                         )
-                        withContext(Dispatchers.IO) {
-                            try {
-                                projects.markUploaded(sent)
-                            } catch (_: IOException) {}
-                        }
                         toasts.show(
                             resources.getString(R.string.screenshot_uploading),
                             CapIcons.Upload,
