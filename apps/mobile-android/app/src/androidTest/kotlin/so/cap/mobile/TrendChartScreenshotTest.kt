@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
@@ -85,6 +86,36 @@ class TrendChartScreenshotTest {
         val held = picture()
         val red = held.red()
         assertEquals(trend.x(12, held.width), (red.first() + red.last() + 1) / 2f, 1.5f)
+    }
+
+    @Test
+    fun theHandAndTheNumberComeAndGoInTheSameFrame() {
+        trend.show()
+        val hand = LightCapColors.playhead.toArgb()
+        val number = compose.onNode(hasContentDescription("days", substring = true))
+        fun whole() =
+            number.captureToImage().toPixelMap().let { picture ->
+                IntArray(picture.width * picture.height) {
+                    picture[it % picture.width, it / picture.width].toArgb()
+                }
+            }
+        fun isHandDown() =
+            shot().let { shot ->
+                (0 until shot.width).any { shot.rows(it.toFloat(), hand).isNotEmpty() }
+            }
+        val total = whole()
+
+        compose.mainClock.autoAdvance = false
+        for (step in listOf(12, -1, 20, -1)) {
+            compose.runOnUiThread {
+                if (step < 0) trend.state.release() else trend.state.hold(step)
+            }
+            repeat(3) {
+                compose.mainClock.advanceTimeByFrame()
+                assertEquals("frame $it of $step", step >= 0, isHandDown())
+                assertEquals("frame $it of $step", step < 0, total.contentEquals(whole()))
+            }
+        }
     }
 
     @Test

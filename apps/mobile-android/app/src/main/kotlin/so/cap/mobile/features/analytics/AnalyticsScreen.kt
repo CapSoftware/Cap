@@ -1,7 +1,12 @@
 package so.cap.mobile.features.analytics
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -114,11 +119,13 @@ fun AnalyticsScreen(
     }
 }
 
-// Text that rests at the foot of the screen fades out before the gesture bar instead of running
-// through it. The page's own padding keeps its last line clear.
+private val FootFade = 24.dp
+
+// What rests at the foot of the screen turns into the page before the gesture bar instead of
+// running through it. The page's own padding keeps its last line clear.
 @Composable
 private fun FadingFoot(
-    bottom: Dp,
+    bar: Dp,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -126,16 +133,18 @@ private fun FadingFoot(
     Box(modifier) {
         content()
         Box(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(bottom).drawBehind {
-                drawRect(
-                    Brush.verticalGradient(
-                        0f to canvas.copy(alpha = 0f),
-                        0.55f to canvas.copy(alpha = 0.72f),
-                        1f to canvas,
-                        endY = 40.dp.toPx(),
+            Modifier.align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(maxOf(FootFade, bar))
+                .drawBehind {
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to canvas.copy(alpha = 0f),
+                            0.8f to canvas,
+                            endY = FootFade.toPx(),
+                        )
                     )
-                )
-            }
+                }
         )
     }
 }
@@ -184,10 +193,11 @@ private fun AnalyticsBody(
             start = padding.calculateLeftPadding(direction) + CapTheme.compactMargin,
             end = padding.calculateRightPadding(direction) + CapTheme.compactMargin,
         )
-    val bottom = padding.calculateBottomPadding() + 16.dp
+    val bar = padding.calculateBottomPadding()
+    val bottom = bar + 16.dp
     val failure = model.state as? State.Failed
     if (failure != null || model.state == State.ProRequired) {
-        FadingFoot(bottom) {
+        FadingFoot(bar) {
             Column(
                 Modifier.fillMaxSize().verticalScroll(scroll).then(edges).padding(bottom = bottom)
             ) {
@@ -207,7 +217,7 @@ private fun AnalyticsBody(
         return
     }
     if (layout == PaneLayout.Single || layout == PaneLayout.Wide) {
-        FadingFoot(bottom) {
+        FadingFoot(bar) {
             Column(
                 Modifier.fillMaxSize().verticalScroll(scroll).then(edges).padding(bottom = bottom)
             ) {
@@ -250,7 +260,7 @@ private fun AnalyticsBody(
                 isBeside = layout == PaneLayout.Short,
             )
         }
-        FadingFoot(bottom, Modifier.weight(1f)) {
+        FadingFoot(bar, Modifier.weight(1f)) {
             Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = bottom)) {
                 Details(model, session, format, onOpenCap)
             }
@@ -321,11 +331,11 @@ private fun Lead(
     )
     Spacer(Modifier.height(if (isBeside) 8.dp else 16.dp))
     RangePicker(model)
-    val problem = model.problem
-    if (problem != null && shown != null) {
-        Stale(problem, format.age(shown.snapshot.fetchedAt, Instant.now())) {
-            model.load(force = true)
-        }
+    Stale(
+        model.problem?.takeIf { shown != null },
+        shown?.let { format.age(it.snapshot.fetchedAt, Instant.now()) }.orEmpty(),
+    ) {
+        model.load(force = true)
     }
 }
 
@@ -453,14 +463,14 @@ private fun Details(
                 WatchedCaps(
                     R.string.analytics_most_watched,
                     caps,
-                    data.counts.views,
+                    wholeOf(data.breakdowns.topCaps, data.counts.views),
                     format,
                     onOpenCap,
                     note = note,
                 )
             }
         }
-        AudienceSections(data, format, note.takeIf { model.scope != AnalyticsScope.Organization })
+        AudienceSections(data, format, note)
         val dayStart = format.dayStart(Instant.now())
         if (dayStart != null && shown.range != AnalyticsRange.DAY) {
             Text(
@@ -500,6 +510,7 @@ private fun AudienceSections(data: AnalyticsData, format: TrendFormat, note: Str
             views,
             format,
             it,
+            note,
         )
     }
     BoxWithConstraints {
@@ -518,7 +529,20 @@ private fun AudienceSections(data: AnalyticsData, format: TrendFormat, note: Str
 }
 
 @Composable
-private fun Stale(problem: CapApiError, age: String, onRetry: () -> Unit) {
+private fun Stale(problem: CapApiError?, age: String, onRetry: () -> Unit) {
+    var last by remember { mutableStateOf(problem to age) }
+    if (problem != null) last = problem to age
+    AnimatedVisibility(
+        problem != null,
+        enter = expandVertically(CapMotion.smooth()) + fadeIn(CapMotion.fade()),
+        exit = shrinkVertically(CapMotion.smooth()) + fadeOut(CapMotion.fade()),
+    ) {
+        last.first?.let { StaleRow(it, last.second, onRetry) }
+    }
+}
+
+@Composable
+private fun StaleRow(problem: CapApiError, age: String, onRetry: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

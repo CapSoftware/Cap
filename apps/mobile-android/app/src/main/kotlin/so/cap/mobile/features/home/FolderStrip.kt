@@ -25,6 +25,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,6 +84,8 @@ internal fun folderPictureKey(folderId: String, capId: String) = "folder-$folder
 internal fun FolderStrip(
     folders: List<Folder>,
     contents: (Folder) -> LibraryModel,
+    known: suspend (List<Folder>) -> List<CapSummary>,
+    isOffline: Boolean,
     onOpen: (Folder) -> Unit,
     onManage: ((Folder) -> Unit)?,
     phone: LibraryPhone?,
@@ -91,6 +94,7 @@ internal fun FolderStrip(
 ) {
     val onPhone = phone?.here?.items.orEmpty()
     val strip = rememberLazyListState()
+    val seen by produceState(emptyList<CapSummary>(), folders) { value = known(folders) }
     // The phone's pocket arrives in front of the folders. A strip at its start has to show it.
     DisposableEffect(strip, onPhone.isEmpty()) {
         if (strip.firstVisibleItemIndex == 0 && strip.firstVisibleItemScrollOffset == 0) {
@@ -111,12 +115,17 @@ internal fun FolderStrip(
         }
         items(folders, key = { it.id }) { folder ->
             val library = remember(folder.id) { contents(folder) }
-            LaunchedEffect(library, folder.videoCount) {
+            LaunchedEffect(library, folder.videoCount, isOffline) {
                 if (folder.videoCount > 0) library.prefetch(folder.videoCount)
             }
+            var missing by remember(library, isOffline) { mutableStateOf(emptySet<String>()) }
+            val caps =
+                if (library.status == LibraryModel.Status.Loaded) library.caps
+                else seen.filter { it.folderId == folder.id }
             FolderPocket(
                 folder,
-                library.caps.take(FOLDER_PEEKS),
+                caps.filter { it.id !in missing }.take(FOLDER_PEEKS),
+                onMissing = { missing = missing + it },
                 Modifier.animateItem(),
                 onOpen = { onOpen(folder) },
                 onManage = onManage?.let { manage -> { manage(folder) } },
@@ -129,6 +138,7 @@ internal fun FolderStrip(
 private fun FolderPocket(
     folder: Folder,
     inside: List<CapSummary>,
+    onMissing: (String) -> Unit,
     modifier: Modifier,
     onOpen: () -> Unit,
     onManage: (() -> Unit)?,
@@ -158,6 +168,7 @@ private fun FolderPocket(
                 modifier =
                     picture.then(if (index < FOLDER_FLIGHTS) Modifier.capShared(key) else Modifier),
                 showsLabels = false,
+                onMissing = { onMissing(cap.id) },
             )
         }
         if (onManage != null) {

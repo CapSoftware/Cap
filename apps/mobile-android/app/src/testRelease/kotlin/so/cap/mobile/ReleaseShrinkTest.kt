@@ -18,6 +18,9 @@ import so.cap.kit.CapsPage
 import so.cap.kit.PendingUpload
 import so.cap.kit.PendingUploads
 import so.cap.kit.SnapshotCache
+import so.cap.kit.StagedFile
+import so.cap.kit.UploadCreated
+import so.cap.kit.UploadTarget
 
 class ReleaseShrinkTest {
     private val fixtures = File(checkNotNull(System.getProperty("capFixtures")))
@@ -61,20 +64,25 @@ class ReleaseShrinkTest {
         val directory = Files.createTempDirectory("pending").toFile()
         val record =
             PendingUpload(
-                capId = "abc123",
-                shareUrl = "https://cap.so/s/abc123",
-                rawFileKey = "user_richie/abc123/result.mp4",
-                contentLength = 1024,
-                title = "Demo",
                 userId = "user_richie",
+                organizationId = null,
+                folderId = "folder_launch",
+                title = "Demo",
                 isImage = false,
-                sourceFile = "source.mp4",
-                temporaryBody = null,
+                pickedFrom = "content://media/picked/1",
+                file = StagedFile("source.mp4", "Demo.mp4", "video/mp4", size = 1024),
+                cap =
+                    UploadCreated(
+                        "abc123",
+                        "https://cap.so/s/abc123",
+                        "user_richie/abc123/result.mp4",
+                        UploadTarget.Put("https://r2.example.com/x", mapOf("Content-Type" to "a")),
+                    ),
                 createdAt = Instant.parse("2026-12-01T21:00:00Z"),
             )
         PendingUploads(directory).apply {
             add(record)
-            markUploaded(record.capId)
+            update(record.id) { it.copy(state = PendingUpload.State.UPLOADED) }
         }
 
         assertEquals(

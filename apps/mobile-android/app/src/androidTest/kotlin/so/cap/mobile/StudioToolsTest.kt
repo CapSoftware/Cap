@@ -121,6 +121,17 @@ class StudioToolsTest {
     }
 
     @Test
+    fun aTallTrayMakesItsRoomByItselfAndGivesItBack() = editing {
+        val resting = bounds("studio-preview")
+        compose.onNodeWithTag("studio-tool-words").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(bounds("studio-preview").height < resting.height * 0.9f)
+        compose.runOnIdle { model.closePanel() }
+        compose.waitForIdle()
+        assertEquals(resting.height, bounds("studio-preview").height, 1f)
+    }
+
+    @Test
     fun tappingAClipSwapsTheRowForItsOwnActions() = editing {
         compose.runOnIdle { model.select(TimelineSelection.Clip(0)) }
         compose.onNodeWithTag("studio-tool-background").assertDoesNotExist()

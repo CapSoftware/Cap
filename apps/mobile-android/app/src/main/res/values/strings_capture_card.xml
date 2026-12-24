@@ -15,6 +15,8 @@
     <string name="capture_card_saved_place">Saved to Pictures/Cap</string>
     <string name="capture_card_open">Open</string>
     <string name="capture_card_link_copied">Link copied</string>
+    <string name="capture_card_uploading">Uploading</string>
+    <string name="capture_card_waiting">Waiting to upload</string>
     <string name="capture_card_on_phone">Saved on this phone</string>
     <string name="capture_card_keep">Keep on screen</string>
     <string name="capture_card_dismiss">Dismiss</string>

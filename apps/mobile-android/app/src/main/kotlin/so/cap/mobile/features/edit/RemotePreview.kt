@@ -40,9 +40,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
-import so.cap.kit.FilmstripPlan
+import so.cap.kit.RemoteBytes
 import so.cap.mobile.features.cap.FailedDecoderTracker
 import so.cap.mobile.features.studio.FilmFrames
 import so.cap.mobile.features.studio.FilmSound
@@ -63,6 +62,7 @@ class RemotePreview(
     private val name: String,
     private var duration: Double,
     private val listener: PreviewListener,
+    findKept: () -> RemoteBytes.Kept? = { null },
 ) : PreviewPlayback {
     /** The picture while nothing plays, and until the player's first one is on screen. */
     var still: ImageBitmap? by mutableStateOf(null)
@@ -84,8 +84,8 @@ class RemotePreview(
     var player: ExoPlayer? by mutableStateOf(null)
         private set
 
-    /** Larger pictures around the hand, read while it rests so that a drag has them at once. */
-    private var near: FilmFrames? = null
+    /** Pictures around the hand, read while it rests so that a drag has one for every frame. */
+    private var scrub: ScrubPictures? = null
 
     private class Request(val source: Double, val moving: Boolean)
 
@@ -100,9 +100,10 @@ class RemotePreview(
     }
 
     private val files = EditFiles(context.cacheDir)
-    private val video = RemoteVideo(client, url, files.folder)
+    private val video = RemoteVideo(client, url, files.folder, findKept)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val requests = Channel<Request>(Channel.CONFLATED)
+    private val drags = Channel<Request>(Channel.CONFLATED)
     @Volatile private var latest: Request? = null
     @Volatile private var stillAt = Double.NaN
     private var timeline = EditTimeline(duration)
@@ -113,6 +114,7 @@ class RemotePreview(
 
     init {
         scope.launch { readFrames() }
+        scope.launch { standIn() }
     }
 
     private suspend fun readFrames() {
@@ -125,6 +127,7 @@ class RemotePreview(
             var quick: FrameSampler? = null
             var sharp: FrameSampler? = null
             for (request in requests) {
+                if (request.moving && scrub?.covers(request.source) == true) continue
                 val open =
                     decoder
                         ?: withContext(reading) {
@@ -166,7 +169,8 @@ class RemotePreview(
                             } ?: break
                         isSharp = sampler === sharp
                         val at = open.position / MICROS.toDouble()
-                        if ((rests && !isOnTheWay) || isCloser(at)) show(picture, at)
+                        val isWanted = rests && !isOnTheWay && request === latest
+                        if (isWanted || isCloser(at)) show(picture, at)
                     }
                     failures = 0
                     listener.previewShown()
@@ -185,6 +189,7 @@ class RemotePreview(
                         }
                         picture?.let { if (request === latest) show(it, request.source) }
                     }
+                    if (rests && request === latest) scrub?.restAt(request.source)
                 } catch (_: IllegalStateException) {
                     withContext(reading) { open.close() }
                     decoder = null
@@ -244,7 +249,7 @@ class RemotePreview(
         val height = (FILM_DP * context.resources.displayMetrics.density).roundToInt()
         val width = (height * shape.width.toFloat() / shape.height).roundToInt().coerceAtLeast(1)
         withContext(Dispatchers.IO) {
-            files.keepOnly(name, duration)
+            files.opened(name, duration)
             val metered =
                 context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered
             video.fill(if (metered == false) FILL_LIMIT else METERED_FILL_LIMIT)
@@ -258,17 +263,16 @@ class RemotePreview(
                 height,
                 scope,
             )
-        val small = shape.sampler(NEAR_EDGE)
-        near =
-            FilmFrames(
+        val large = shape.sampler(MOVING_EDGE)
+        scrub =
+            ScrubPictures(
                 video.source,
-                files.file(name, duration, EditFiles.Kind.Near),
+                files.file(name, duration, EditFiles.Kind.Scrub),
                 duration,
-                small.width,
-                small.height,
+                large.width,
+                large.height,
                 scope,
             )
-        latest?.let(::readNear)
         sound = FilmSound(video.source, files.file(name, duration, EditFiles.Kind.Sound), scope)
         prepare()
     }
@@ -276,29 +280,30 @@ class RemotePreview(
     private fun ask(source: Double, moving: Boolean) {
         val request = Request(source, moving)
         latest = request
-        if (moving) standIn(source)
-        readNear(request)
+        if (moving) {
+            scrub?.move()
+            drags.trySend(request)
+        }
         requests.trySend(request)
     }
 
-    /** Nothing is read under a moving finger: the exact picture needs the phone more. */
-    private fun readNear(request: Request) {
-        val around =
-            if (request.moving) emptyList()
-            else listOf(EditRange(maxOf(0.0, request.source - AROUND), request.source + AROUND))
-        near?.look(FilmFrames.View(around, NEAR_STEP, emptyList(), busy = false))
-    }
-
-    /** A picture that was read earlier of [source], if it is nearer than the one on show. */
-    private fun standIn(source: Double) {
-        if (still == null || playing) return
-        val last = (source * FilmstripPlan.SLOTS_PER_SECOND).toInt()
-        for (slot in last downTo maxOf(0, last - FAR)) {
-            val time = FilmstripPlan.time(slot)
-            if (!isCloser(time)) return
-            still = (near?.exact(slot) ?: film?.exact(slot))?.image ?: continue
-            stillAt = time
-            return
+    /** Under a moving finger, the nearest picture that was read earlier. */
+    private suspend fun standIn() {
+        val thread = Executors.newSingleThreadExecutor { Thread(it, "edit-stand-in") }
+        val reading = thread.asCoroutineDispatcher()
+        try {
+            for (request in drags) {
+                val pictures = scrub ?: continue
+                if (still == null || request !== latest) continue
+                val time = pictures.best(request.source, stillAt) ?: continue
+                if (!isCloser(time)) continue
+                val picture = withContext(reading) { pictures.picture(time) } ?: continue
+                if (latest?.moving != true || !isCloser(time)) continue
+                show(picture, time)
+                pictures.shown()
+            }
+        } finally {
+            thread.shutdown()
         }
     }
 
@@ -435,6 +440,7 @@ class RemotePreview(
     fun release() {
         scope.cancel()
         requests.close()
+        drags.close()
         player?.release()
         video.close()
     }
@@ -444,14 +450,10 @@ class RemotePreview(
         private const val MICROS = 1_000_000
         private const val TICK_MILLIS = 33L
         private const val FILM_DP = 56
-        private const val MOVING_EDGE = 800
+        private const val MOVING_EDGE = 640
         private const val SHARP_EDGE = 1440
-        private const val NEAR_EDGE = 480
-        private const val NEAR_STEP = FilmstripPlan.SLOTS_PER_SECOND / 2
-        private const val AROUND = 2.5
-        private const val FAR = 2 * FilmstripPlan.SLOTS_PER_SECOND
         private const val AHEAD = 0.05
-        private const val PATIENCE_MILLIS = 60L
+        private const val PATIENCE_MILLIS = 32L
         private const val MOST_FAILURES = 3
         private const val FILL_LIMIT = 96L shl 20
         private const val METERED_FILL_LIMIT = 24L shl 20

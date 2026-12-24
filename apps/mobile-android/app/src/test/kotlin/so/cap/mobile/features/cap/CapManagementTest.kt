@@ -173,10 +173,9 @@ class CapManagementTest {
         held.arrived.await()
         capScope.cancel()
         held.release.complete(Unit)
-        renaming.join()
 
+        assertNull(renaming.await())
         assertEquals(listOf("Renamed"), library.caps.map { it.title })
-        assertEquals("Title updated", toast)
     }
 
     @Test
@@ -616,14 +615,14 @@ class CapManagementTest {
             }
         }
 
-        model.management.rename("  $long  ")?.join()
+        assertNull(checkNotNull(model.management.rename("  $long  ")).await())
 
         assertEquals(
             """{"title":"${long.take(255)}"}""",
             sent("PATCH", "/api/mobile/caps/cap_a/title").single().body,
         )
         assertEquals(long.take(255), model.cap.title)
-        assertEquals("Title updated", toast)
+        assertNull(toast)
     }
 
     @Test
@@ -636,16 +635,17 @@ class CapManagementTest {
     }
 
     @Test
-    fun aRefusedRenameKeepsTheTitleAndSaysWhy() = runBlocking {
+    fun aRefusedRenameKeepsTheTitleAndTellsTheSheetWhy() = runBlocking {
         val model =
             loaded(Samples.cap("cap_a", title = "Walkthrough")) {
                 if (it.path.endsWith("/title")) json("{}", status = 500) else null
             }
 
-        model.management.rename("Roadmap")?.join()
+        val problem = checkNotNull(model.management.rename("Roadmap")).await()
 
+        assertEquals(CapApiError.Server(500), problem)
         assertEquals("Walkthrough", model.cap.title)
-        assertEquals(CapApiError.Server(500).description, toast)
+        assertNull(toast)
     }
 
     @Test
@@ -700,8 +700,10 @@ class CapManagementTest {
             sent("PATCH", "/api/mobile/caps/cap_a/password").single().body,
         )
         assertTrue(model.cap.isProtected)
-        assertEquals("Password set", toast)
+        assertNull(toast)
         assertTrue(model.management.passwordSaved)
+        model.management.forgetPasswordOutcome()
+        assertFalse(model.management.passwordSaved)
     }
 
     @Test
@@ -763,36 +765,122 @@ class CapManagementTest {
 
         assertFalse(saved)
         assertFalse(model.cap.isProtected)
-        assertEquals(CapApiError.BadRequest.description, toast)
+        assertEquals(CapApiError.BadRequest, model.management.passwordProblem)
+        assertNull(toast)
         assertFalse(model.management.passwordSaved)
     }
 
     @Test
-    fun reportingSendsTheReasonAndThanksTheViewer() = runBlocking {
+    fun tryingAPasswordAgainClearsWhatWentWrong() = runBlocking {
+        val held = HeldReply(json(isProtected(Samples.cap("cap_a"))))
+        val model = loaded {
+            when {
+                !it.path.endsWith("/password") -> null
+                "refused" in it.body.orEmpty() -> json("{}", status = 400)
+                else -> held.answer()
+            }
+        }
+        checkNotNull(model.management.setPassword("refused")).await()
+
+        val saving = checkNotNull(model.management.setPassword("letmein"))
+        held.arrived.await()
+        assertNull(model.management.passwordProblem)
+        held.release.complete(Unit)
+
+        assertTrue(saving.await())
+        assertNull(model.management.passwordProblem)
+    }
+
+    @Test
+    fun theOpenShareSheetSaysWhatWentWrongItself() = runBlocking {
+        val model =
+            loaded(isProtected(Samples.cap("cap_a"))) {
+                when {
+                    it.path.endsWith("/sharing") -> json("{}", status = 500)
+                    it.path.endsWith("/password") -> json("{}", status = 400)
+                    else -> null
+                }
+            }
+        model.management.shareOpened()
+
+        model.management.setPublic(false)?.join()
+        model.management.setPassword(null)?.join()
+
+        assertTrue(model.cap.isPublic)
+        assertTrue(model.cap.isProtected)
+        assertEquals(
+            CapManagement.ShareNotes(
+                sharing = CapApiError.Server(500),
+                password = CapApiError.BadRequest,
+            ),
+            model.management.shareNotes,
+        )
+        assertNull(toast)
+    }
+
+    @Test
+    fun aChangeThatWorksInTheOpenShareSheetNeedsNoToast() = runBlocking {
+        val model =
+            loaded(isProtected(Samples.cap("cap_a"))) {
+                when {
+                    it.path.endsWith("/sharing") -> json(Samples.cap("cap_a", isPublic = false))
+                    it.path.endsWith("/password") -> json(Samples.cap("cap_a", isPublic = false))
+                    else -> null
+                }
+            }
+        model.management.shareOpened()
+
+        model.management.setPublic(false)?.join()
+        model.management.setPassword(null)?.join()
+
+        assertFalse(model.cap.isPublic)
+        assertFalse(model.cap.isProtected)
+        assertEquals(CapManagement.ShareNotes(), model.management.shareNotes)
+        assertNull(toast)
+    }
+
+    @Test
+    fun aChangeRefusedAfterTheShareSheetClosedSaysWhyInAToast() = runBlocking {
+        val held = HeldReply(json("{}", status = 500))
+        val model = loaded { if (it.path.endsWith("/sharing")) held.answer() else null }
+        model.management.shareOpened()
+
+        val changing = checkNotNull(model.management.setPublic(false))
+        held.arrived.await()
+        model.management.shareClosed()
+        held.release.complete(Unit)
+        changing.join()
+
+        assertTrue(model.cap.isPublic)
+        assertEquals(CapApiError.Server(500).description, toast)
+    }
+
+    @Test
+    fun reportingSendsTheReason() = runBlocking {
         val model =
             loaded(Samples.cap("cap_a", owned = false)) {
                 if (it.path.endsWith("/report")) json("""{"success":true}""") else null
             }
 
-        model.management.report(ContentReportReason.COPYRIGHT).join()
+        assertNull(model.management.report(ContentReportReason.COPYRIGHT).await())
 
         assertEquals(
             """{"reason":"copyright"}""",
             sent("POST", "/api/mobile/caps/cap_a/report").single().body,
         )
-        assertEquals("Thanks. Cap Support will review this.", toast)
     }
 
     @Test
-    fun aRefusedReportSaysWhy() = runBlocking {
+    fun aRefusedReportTellsTheSheetWhy() = runBlocking {
         val model =
             loaded(Samples.cap("cap_a", owned = false)) {
                 if (it.path.endsWith("/report")) json("{}", status = 429) else null
             }
 
-        model.management.report(ContentReportReason.OTHER).join()
+        val problem = model.management.report(ContentReportReason.OTHER).await()
 
-        assertEquals(CapApiError.RateLimited.description, toast)
+        assertEquals(CapApiError.RateLimited, problem)
+        assertNull(toast)
     }
 
     @Test
@@ -813,9 +901,8 @@ class CapManagementTest {
         library.loadIfNeeded().join()
         assertEquals(listOf("cap_a"), library.caps.map { it.id })
 
-        val blocked = checkNotNull(model.management.blockOwner()).await()
+        assertNull(checkNotNull(model.management.blockOwner()).await())
 
-        assertTrue(blocked)
         assertTrue(model.management.isGone)
         assertEquals(
             """{"userId":"user_sam"}""",
@@ -826,15 +913,16 @@ class CapManagementTest {
     }
 
     @Test
-    fun aRefusedBlockKeepsThePageOpen() = runBlocking {
+    fun aRefusedBlockKeepsThePageAndTellsTheSheetWhy() = runBlocking {
         val model =
             loaded(Samples.cap("cap_a", owned = false)) {
                 if (it.path == "/api/mobile/user/blocks") json("{}", status = 500) else null
             }
 
-        val blocked = checkNotNull(model.management.blockOwner()).await()
+        val problem = checkNotNull(model.management.blockOwner()).await()
 
-        assertFalse(blocked)
-        assertEquals(CapApiError.Server(500).description, toast)
+        assertEquals(CapApiError.Server(500), problem)
+        assertFalse(model.management.isGone)
+        assertNull(toast)
     }
 }

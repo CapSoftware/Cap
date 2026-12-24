@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -66,6 +67,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.CaptureSelection
 import so.cap.mobile.app.FirstRunPreferences
+import so.cap.mobile.app.MadeKind
 import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
@@ -75,6 +77,7 @@ import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
+import so.cap.mobile.app.madeTitle
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.permissions.PermissionContextSheet
@@ -289,6 +292,7 @@ internal fun RecordScreen(
                     coordinator,
                     folder?.id,
                     scope,
+                    title = { context.madeTitle(MadeKind.Camera) },
                     defaults = defaults,
                     capVideoFrameRate = VideoEncoderCapabilities::capFrameRate,
                     initialScreen = ScreenRecordingService.current.value,
@@ -564,13 +568,13 @@ internal fun RecordScreen(
     // The recording can begin while Android's question is still fading, so what is under it must be
     // the recording's own screen by then.
     val launching = captureStarting && delaySeconds == 0
-    val recorderDark =
-        CapTheme.isDark ||
-            countingDown ||
+    val underWay =
+        countingDown ||
             launching ||
             model.isRecording ||
             model.screen is ScreenRecordingState.Recording ||
             studio is StudioRecordingState.Recording
+    val recorderDark = CapTheme.isDark || underWay
     val showDark by rememberUpdatedState(onDark)
     DisposableEffect(recorderDark) {
         showDark(recorderDark)
@@ -792,133 +796,138 @@ internal fun RecordScreen(
         }
     }
 
-    val motion = remember { StageMotion(StageForm.Dial) }
+    val live by LiveRecordings.current.collectAsState()
     val still = animationsAreOff()
-    RecorderNight(recorderDark, still, { motion.space?.seat?.center?.plus(motion.origin) }) {
-        if (confirmingDiscard) {
-            DiscardRecordingSheet(
-                stringResource(R.string.recorder_discard_message),
-                onDismiss = { confirmingDiscard = false },
-                onDiscard = { model.discard() },
-            )
-        }
-        Box(
-            Modifier.fillMaxSize().then(if (recording) Modifier.keepScreenOn() else Modifier),
-            contentAlignment = Alignment.Center,
-        ) {
-            RecorderControls(
-                model = model,
-                coordinator = coordinator,
-                session = session,
-                captureMode = running ?: captureMode,
-                folder = folder?.name,
-                onClearFolder = onClearFolder,
-                onCaptureMode = chooseMode,
-                motion = motion,
-                countdown = countdown,
-                delaySeconds = delaySeconds,
-                onDelay = {
-                    delaySeconds = it
-                    settings.setRecordingCountdownSeconds(it)
-                },
-                onCancelCountdown = cancelCountdown,
-                studio =
-                    StudioControls(
-                        state = studio,
-                        camera = studioCamera && cameraGranted,
-                        microphone =
-                            studioMicrophone &&
-                                !permissions.wasRefused(RuntimeAppPermission.Microphone),
-                        lastProject = lastProject,
-                        export = exporting,
-                        onToggleCamera = toggleStudioCamera,
-                        onToggleMicrophone = toggleStudioMicrophone,
-                        onRecord = startStudioCapture,
-                        onResume = onOpenStudio,
-                    ),
-                screenshot =
-                    ScreenshotControls(
-                        busy = importing || screenshot != ScreenshotState.Idle,
-                        last = lastScreenshot,
-                        wholePage = wholePage,
-                        onWholePage = { wholePage = it },
-                        onCapture = { screenshotConsent.launch(SharedScreen.WHOLE) },
-                        onImport = {
-                            screenshotPicker.launch(
-                                PickVisualMediaRequest(
-                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+    key(recordingsEndedAway()) {
+        val motion = remember { StageMotion(StageForm.Dial) }
+        RecorderNight(recorderDark, still, { motion.space?.seat?.center?.plus(motion.origin) }) {
+            if (confirmingDiscard) {
+                DiscardRecordingSheet(
+                    stringResource(R.string.recorder_discard_message),
+                    onDismiss = { confirmingDiscard = false },
+                    onDiscard = { model.discard() },
+                )
+            }
+            Box(
+                Modifier.fillMaxSize()
+                    .leavesNoRecordingBehind(underWay || live != null)
+                    .then(if (recording) Modifier.keepScreenOn() else Modifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                RecorderControls(
+                    model = model,
+                    coordinator = coordinator,
+                    session = session,
+                    captureMode = running ?: captureMode,
+                    folder = folder?.name,
+                    onClearFolder = onClearFolder,
+                    onCaptureMode = chooseMode,
+                    motion = motion,
+                    countdown = countdown,
+                    delaySeconds = delaySeconds,
+                    onDelay = {
+                        delaySeconds = it
+                        settings.setRecordingCountdownSeconds(it)
+                    },
+                    onCancelCountdown = cancelCountdown,
+                    studio =
+                        StudioControls(
+                            state = studio,
+                            camera = studioCamera && cameraGranted,
+                            microphone =
+                                studioMicrophone &&
+                                    !permissions.wasRefused(RuntimeAppPermission.Microphone),
+                            lastProject = lastProject,
+                            export = exporting,
+                            onToggleCamera = toggleStudioCamera,
+                            onToggleMicrophone = toggleStudioMicrophone,
+                            onRecord = startStudioCapture,
+                            onResume = onOpenStudio,
+                        ),
+                    screenshot =
+                        ScreenshotControls(
+                            busy = importing || screenshot != ScreenshotState.Idle,
+                            last = lastScreenshot,
+                            wholePage = wholePage,
+                            onWholePage = { wholePage = it },
+                            onCapture = { screenshotConsent.launch(SharedScreen.WHOLE) },
+                            onImport = {
+                                screenshotPicker.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
                                 )
-                            )
-                        },
-                        onResume = onOpenScreenshot,
-                    ),
-                overlay =
-                    OverlayControls(
-                        // Android leaves everything but the app out, the floating camera too.
-                        screenCamera = if (oneApp) null else screenCamera && cameraGranted,
-                        floats = overlayGranted,
-                        overlayOff = !overlayGranted && firstRun.hasRecorded(),
-                        onToggleScreenCamera = toggleScreenCamera,
-                        onTurnOnOverlay = { askForOverlay(null) },
-                    ),
-                onMicrophone = chooseMicrophone,
-                capture = capture,
-                firstRun = firstRun,
-                permissions = permissions,
-                askForCamera = askForCamera,
-                refreshPermissions = refreshPermissions,
-                startCameraRecording = startCameraRecording,
-                startScreenRecording = startScreenRecording,
-                onConfirmCameraDiscard = close,
-                onOpenSettings = onOpenSettings,
-                onOpenLibrary = onOpenLibrary,
-                onOpenCap = onOpenCap,
-                failedRecordings = failedRecordings,
-                onOpenFailedRecording = onOpenFailedRecording,
-                onCloseResult = onCloseResult,
-                oneApp = oneApp,
-                onOneApp = {
-                    oneApp = it
-                    capture.setOneApp(it)
-                },
-                onRecordAgain = {
-                    coordinator.dismissAfter()
-                    launches?.offer(RecordAgain)
-                },
-                current = current,
-                starting = captureStarting || importing,
-                launching = launching,
-                finder = { modifier -> Viewfinder(recorder, modifier) },
-                preview = { modifier ->
-                    LiveCameraBubble(
-                        active = {
-                            current &&
-                                !captureStarting &&
-                                studio == StudioRecordingState.Idle &&
-                                model.screen == ScreenRecordingState.Idle
-                        },
-                        modifier = modifier,
-                    )
-                },
-            )
-        }
-        val prime = permissions.prime
-        if (
-            prime?.permission == RuntimeAppPermission.Camera &&
-                !prime.permanentlyDenied &&
-                captureMode == CaptureMode.INSTANT &&
-                model.mode == RecordMode.CAMERA
-        ) {
-            PermissionContextSheet(
-                title = stringResource(R.string.permission_camera_title),
-                detail = stringResource(R.string.recorder_camera_denied_message),
-                action = stringResource(R.string.permission_camera_allow),
-                onAllow = permissions::allow,
-                onNotNow = permissions::notNow,
-                onDismiss = permissions::dismiss,
-            )
-        } else {
-            RuntimePermissionPrimeSheet(permissions)
+                            },
+                            onResume = onOpenScreenshot,
+                        ),
+                    overlay =
+                        OverlayControls(
+                            // Android leaves everything but the app out, the floating camera too.
+                            screenCamera = if (oneApp) null else screenCamera && cameraGranted,
+                            floats = overlayGranted,
+                            overlayOff = !overlayGranted && firstRun.hasRecorded(),
+                            onToggleScreenCamera = toggleScreenCamera,
+                            onTurnOnOverlay = { askForOverlay(null) },
+                        ),
+                    onMicrophone = chooseMicrophone,
+                    capture = capture,
+                    firstRun = firstRun,
+                    permissions = permissions,
+                    askForCamera = askForCamera,
+                    refreshPermissions = refreshPermissions,
+                    startCameraRecording = startCameraRecording,
+                    startScreenRecording = startScreenRecording,
+                    onConfirmCameraDiscard = close,
+                    onOpenSettings = onOpenSettings,
+                    onOpenLibrary = onOpenLibrary,
+                    onOpenCap = onOpenCap,
+                    failedRecordings = failedRecordings,
+                    onOpenFailedRecording = onOpenFailedRecording,
+                    onCloseResult = onCloseResult,
+                    oneApp = oneApp,
+                    onOneApp = {
+                        oneApp = it
+                        capture.setOneApp(it)
+                    },
+                    onRecordAgain = {
+                        coordinator.dismissAfter()
+                        launches?.offer(RecordAgain)
+                    },
+                    current = current,
+                    starting = captureStarting || importing,
+                    launching = launching,
+                    finder = { modifier -> Viewfinder(recorder, modifier) },
+                    preview = { modifier ->
+                        LiveCameraBubble(
+                            active = {
+                                current &&
+                                    !captureStarting &&
+                                    studio == StudioRecordingState.Idle &&
+                                    model.screen == ScreenRecordingState.Idle
+                            },
+                            modifier = modifier,
+                        )
+                    },
+                )
+            }
+            val prime = permissions.prime
+            if (
+                prime?.permission == RuntimeAppPermission.Camera &&
+                    !prime.permanentlyDenied &&
+                    captureMode == CaptureMode.INSTANT &&
+                    model.mode == RecordMode.CAMERA
+            ) {
+                PermissionContextSheet(
+                    title = stringResource(R.string.permission_camera_title),
+                    detail = stringResource(R.string.recorder_camera_denied_message),
+                    action = stringResource(R.string.permission_camera_allow),
+                    onAllow = permissions::allow,
+                    onNotNow = permissions::notNow,
+                    onDismiss = permissions::dismiss,
+                )
+            } else {
+                RuntimePermissionPrimeSheet(permissions)
+            }
         }
     }
 }

@@ -26,11 +26,16 @@ class RecorderWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray,
     ) =
         redrawing(context) { services ->
+            WidgetHold.take(services.workManager)
             if (capsShown(context) > 0) {
                 withTimeoutOrNull(REFRESH_LIMIT) { services.latestCaps.refresh() }
                 redraw(context, services)
             }
         }
+
+    override fun onDisabled(context: Context) {
+        WidgetHold.drop((context.applicationContext as CapApplication).services.workManager)
+    }
 
     override fun onAppWidgetOptionsChanged(
         context: Context,
