@@ -11,10 +11,9 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
@@ -58,7 +57,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -90,7 +88,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.media3.common.util.UnstableApi
@@ -305,9 +302,11 @@ private fun Editor(
                         Modifier.fillMaxWidth().padding(top = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Guidance(model, motion, onSheet, Modifier.weight(1f))
-                        Transport(model, motion, Modifier.width(320.dp))
-                        Tools(model, Modifier.weight(1f))
+                        Box(Modifier.weight(1f), Alignment.Center) {
+                            Transport(model, motion, Modifier.width(320.dp))
+                        }
+                        Tools(model, Modifier.width(320.dp))
+                        Guidance(model, motion, onSheet, Modifier.weight(1f), Alignment.Start)
                     }
                     film()
                 }
@@ -460,16 +459,22 @@ private fun Transport(model: EditorModel, motion: CutMotion, modifier: Modifier)
                     enabled = steady && !model.previewUnavailable,
                 )
             }
+            val edge = model.edge(forward)
             CapIconButton(
-                if (forward) CapIcons.ChevronRight else CapIcons.ChevronLeft,
+                if (forward) CapIcons.StepForward else CapIcons.StepBack,
                 stringResource(
-                    if (forward) R.string.remote_edit_next else R.string.remote_edit_previous
+                    when {
+                        edge == 0.0 -> R.string.remote_edit_to_start
+                        edge == end -> R.string.remote_edit_to_end
+                        forward -> R.string.remote_edit_next
+                        else -> R.string.remote_edit_previous
+                    }
                 ),
                 {
                     haptics.detent()
-                    model.edge(forward)?.let(model::seek)
+                    edge?.let(model::seek)
                 },
-                enabled = steady && model.edge(forward) != null,
+                enabled = steady && edge != null,
             )
         }
         Clock(
@@ -549,8 +554,8 @@ private fun Tools(model: EditorModel, modifier: Modifier) {
             for (tool in listOf(first, Tool.Split, last)) {
                 AnimatedContent(
                     tool,
-                    Modifier.weight(1f).clipToBounds(),
-                    transitionSpec = { roll() },
+                    Modifier.weight(1f),
+                    transitionSpec = { swap() },
                     label = "tool",
                 ) { shown ->
                     ToolButton(model, shown, look, isGone = shown != tool)
@@ -622,26 +627,26 @@ private fun Guidance(
     motion: CutMotion,
     onSheet: (EditorSheet) -> Unit,
     modifier: Modifier,
+    side: Alignment.Horizontal = Alignment.CenterHorizontally,
 ) {
-    Column(
-        modifier.padding(horizontal = CapTheme.compactMargin),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    val place = if (side == Alignment.Start) Alignment.CenterStart else Alignment.Center
+    val align = if (side == Alignment.Start) TextAlign.Start else TextAlign.Center
+    Column(modifier) {
         AnimatedContent(
             model.problem to model.nextStep,
-            Modifier.fillMaxWidth().clipToBounds(),
-            transitionSpec = { roll() },
-            contentAlignment = Alignment.Center,
+            Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin),
+            transitionSpec = { swap() },
+            contentAlignment = place,
             label = "next step",
         ) { (problem, step) ->
-            Box(Modifier.fillMaxWidth().heightIn(min = 40.dp), Alignment.Center) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 40.dp), place) {
                 if (problem != null) ProblemLine(model, problem)
                 else
                     Text(
                         stringResource(step.message),
                         style = CapType.secondary.copy(lineBreak = LineBreak.Heading),
                         color = CapTheme.colors.onCanvasSecondary,
-                        textAlign = TextAlign.Center,
+                        textAlign = align,
                     )
             }
         }
@@ -653,12 +658,12 @@ private fun Guidance(
             }
         AnimatedContent(
             choice,
-            Modifier.fillMaxWidth().heightIn(min = CapTheme.touchTarget).clipToBounds(),
-            transitionSpec = { roll() },
-            contentAlignment = Alignment.Center,
+            Modifier.fillMaxWidth().heightIn(min = CapTheme.touchTarget),
+            transitionSpec = { swap() },
+            contentAlignment = place,
             label = "outcome",
         ) { shown ->
-            Box(Modifier.fillMaxWidth(), Alignment.Center) {
+            Box(Modifier.fillMaxWidth(), place) {
                 if (shown == null) return@Box
                 CapButton(
                     { onSheet(shown) },
@@ -674,21 +679,21 @@ private fun Guidance(
     }
 }
 
-/** The new line pushes the old one out, so there is always one and never two on one place. */
-private fun AnimatedContentTransitionScope<*>.roll(): ContentTransform =
-    slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it } +
-        fadeIn(CapMotion.smooth(), HALF_SEEN) togetherWith
-        slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { -it } +
-            fadeOut(CapMotion.smooth(), HALF_SEEN) using
+/** One goes and the other comes in the same place, with hardly anything of the two at once. */
+private fun AnimatedContentTransitionScope<*>.swap(): ContentTransform =
+    fadeIn(tween(SWAP_IN, SWAP_IN / 3)) togetherWith
+        fadeOut(tween(SWAP_OUT)) using
         SizeTransform(clip = false) { _, _ -> snap() }
 
 /**
  * What saving does, in the largest form that takes one line. The length is on the clock too, so
  * where only one of the two fits it is what the comments lose. The mark is tied to the last word.
+ * The sheet behind it says all of it.
  */
 @Composable
 private fun RowScope.Summary(model: EditorModel, motion: CutMotion) {
     val lost = lost(model)
+    val fewer = lost?.let { fewer(model) }
     val whole = model.timeline.sourceDuration
     val shorter by
         remember(motion, whole) {
@@ -703,11 +708,13 @@ private fun RowScope.Summary(model: EditorModel, motion: CutMotion) {
     val measurer = rememberTextMeasurer()
     val mark = Placeholder(1.4.em, 1.2.em, PlaceholderVerticalAlign.TextCenter)
     BoxWithConstraints(Modifier.weight(1f, fill = false)) {
-        val styles = listOf(CapType.control, CapType.secondary).map { it.monospacedDigit() }
+        val styles =
+            listOf(CapType.control, CapType.secondary, CapType.label).map { it.monospacedDigit() }
         val forms =
-            listOfNotNull(both, lost?.let { { _: String -> it } }).flatMap { form ->
-                styles.map { form to it }
-            }
+            styles.take(2).map { both to it } +
+                listOfNotNull(lost, fewer).flatMap { words ->
+                    styles.map { { _: String -> words } to it }
+                }
         val (form, style) =
             forms.firstOrNull { (form, style) ->
                 val text = marked(form(final))
@@ -754,6 +761,13 @@ private fun lost(model: EditorModel): String? {
             else -> R.plurals.remote_edit_lost
         }
     return pluralStringResource(words, count, count)
+}
+
+/** The same in fewer words, for a narrow screen with large text. */
+@Composable
+private fun fewer(model: EditorModel): String {
+    val count = model.lostComments + model.lostReactions
+    return pluralStringResource(R.plurals.remote_edit_lost_short, count, count)
 }
 
 @Composable
@@ -842,8 +856,8 @@ private fun ColumnScope.Fact(@DrawableRes icon: Int, title: String, body: String
 
 private const val MARK = "info"
 
-/** What changes stays half visible until its place is taken, so the row is never empty. */
-private const val HALF_SEEN = 0.5f
+private const val SWAP_IN = 150
+private const val SWAP_OUT = 90
 
 /** Of the height, however large the text is. */
 private const val LEAST_PICTURE = 0.3f
