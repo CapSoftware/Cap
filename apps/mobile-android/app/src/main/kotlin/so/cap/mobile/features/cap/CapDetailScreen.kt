@@ -68,6 +68,7 @@ import so.cap.kit.CapSummary
 import so.cap.kit.PictureFrame
 import so.cap.kit.UploadPhase
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
@@ -198,6 +199,7 @@ private fun Viewer(
     var isWriting by remember { mutableStateOf(false) }
     KeyboardEffect(viewer, isWriting) { model.highlightedCommentId != null }
     val landed = rememberLanded()
+    if (landed) ContentMark("cap-landed")
     val rest = animateFloatAsState(if (landed) 1f else 0f, CapMotion.fade(), label = "rest")
     val afterTheFlight: @Composable (@Composable () -> Unit) -> Unit = { content ->
         if (landed) Box(Modifier.graphicsLayer { alpha = rest.value }) { content() }
