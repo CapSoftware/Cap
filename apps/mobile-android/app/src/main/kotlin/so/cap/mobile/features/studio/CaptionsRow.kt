@@ -188,12 +188,11 @@ private fun CaptionsPage(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val card = Modifier.fillMaxWidth().height(96.dp)
             item {
-                OffCard(captions, change, null, card)
+                OffCard(captions, change, null, large = true)
             }
             items(CaptionStyleChoice.entries) {
-                ChoiceCard(it, captions, state, actions, change, true, card)
+                ChoiceCard(it, captions, state, actions, change, isNamed = true, large = true)
             }
             if (status != null)
                 item(span = { GridItemSpan(maxLineSpan) }) { StatusAlone(status, said) }
@@ -216,7 +215,7 @@ private fun OffCard(
     captions: CaptionSettings,
     change: (CaptionSettings) -> Unit,
     status: CaptionsStatus?,
-    card: Modifier,
+    large: Boolean,
 ) {
     StyleCard(
         stringResource(R.string.captions_off),
@@ -224,7 +223,7 @@ private fun OffCard(
         status == null,
         "studio-captions-style-off",
         { change(captions.copy(enabled = false)) },
-        card,
+        large,
     ) {
         if (status == null)
             Icon(
@@ -251,7 +250,7 @@ private fun ChoiceCard(
     actions: CaptionsActions,
     change: (CaptionSettings) -> Unit,
     isNamed: Boolean,
-    card: Modifier,
+    large: Boolean,
 ) {
     StyleCard(
         stringResource(choice.label),
@@ -262,7 +261,7 @@ private fun ChoiceCard(
             change(captions.copy(enabled = true, style = choice.style()))
             if (state.words == null) actions.onBegin()
         },
-        card,
+        large,
     ) {
         StyleSample(choice.style(), Modifier.fillMaxSize())
     }
@@ -291,10 +290,17 @@ private fun CaptionsLine(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val card = Modifier.size(92.dp, CARD_HEIGHT)
-                item("off") { OffCard(captions, change, status, card) }
+                item("off") { OffCard(captions, change, status, large = false) }
                 items(CaptionStyleChoice.entries) {
-                    ChoiceCard(it, captions, state, actions, change, status == null, card)
+                    ChoiceCard(
+                        it,
+                        captions,
+                        state,
+                        actions,
+                        change,
+                        isNamed = status == null,
+                        large = false,
+                    )
                 }
                 if (!state.words.isNullOrEmpty())
                     item("words") {
@@ -453,7 +459,7 @@ private fun StyleCard(
     isNamed: Boolean,
     tag: String,
     onClick: () -> Unit,
-    card: Modifier,
+    large: Boolean,
     content: @Composable () -> Unit,
 ) {
     Column(
@@ -466,7 +472,8 @@ private fun StyleCard(
         verticalArrangement = Arrangement.spacedBy(CARD_GAP, Alignment.CenterVertically),
     ) {
         Box(
-            card
+            (if (large) Modifier.fillMaxWidth().height(LARGE_CARD_HEIGHT)
+                else Modifier.size(92.dp, CARD_HEIGHT))
                 .clip(CardShape)
                 .background(CapTheme.colors.panel)
                 .then(if (selected) Modifier.border(2.dp, Color.White, CardShape) else Modifier),
@@ -512,4 +519,5 @@ private fun StyleSample(style: CaptionStyle, modifier: Modifier) {
 
 private const val SAMPLE_SIZE = 1000
 private val CARD_HEIGHT = 42.dp
+private val LARGE_CARD_HEIGHT = 96.dp
 private val CARD_GAP = 4.dp
