@@ -1,10 +1,12 @@
 package so.cap.kit
 
 import kotlin.math.abs
+import kotlin.math.min
 
 /**
  * Pulls a dragged time onto the nearest target and holds it there until the finger is clearly past,
- * so one detent is felt per target and the edge never chatters between two.
+ * so one detent is felt per target and the edge never chatters between two. Targets that are close
+ * together pull less, so that zoomed out there is always a way to stop between them.
  */
 class TimelineSnap(targets: List<Double>, private val origin: Double) {
     private val targets = targets.distinct().sorted()
@@ -19,15 +21,26 @@ class TimelineSnap(targets: List<Double>, private val origin: Double) {
     fun snap(time: Double, reach: Double): Double {
         val previous = held
         landed = false
-        if (previous != null && abs(time - previous) <= reach * RELEASE) return previous
-        val nearest = targets.minByOrNull { abs(it - time) }?.takeIf { abs(it - time) <= reach }
+        if (previous != null && abs(time - previous) <= reach(previous, time, reach) * RELEASE)
+            return previous
+        val nearest =
+            targets
+                .minByOrNull { abs(it - time) }
+                ?.takeIf { abs(it - time) <= reach(it, time, reach) }
         held = nearest
         landed = nearest != null && nearest != previous && nearest != origin
         return nearest ?: time
     }
 
+    private fun reach(target: Double, time: Double, most: Double): Double {
+        val at = targets.binarySearch(target)
+        val next = targets.getOrNull(if (time < target) at - 1 else at + 1) ?: return most
+        return min(most, abs(next - target) * SHARE)
+    }
+
     private companion object {
         const val RELEASE = 1.5
+        const val SHARE = 0.2
     }
 }
 

@@ -91,6 +91,23 @@ class TimelineTest {
     }
 
     @Test
+    fun crowdedTargetsLeaveRoomBetweenThem() {
+        val snap = TimelineSnap(listOf(10.0, 12.0, 14.0), origin = 0.0)
+        assertEquals(12.0, snap.snap(11.7, reach = 3.0), EXACT)
+        assertEquals(12.0, snap.snap(12.5, reach = 3.0), EXACT)
+        assertEquals(13.0, snap.snap(13.0, reach = 3.0), EXACT)
+        assertEquals(14.0, snap.snap(16.5, reach = 3.0), EXACT)
+    }
+
+    @Test
+    fun twoTargetsAsGoodAsInOnePlaceStillPull() {
+        val snap = TimelineSnap(listOf(5.0, 5.001, 9.0), origin = 0.0)
+        assertEquals(5.0, snap.snap(4.85, reach = 0.2), EXACT)
+        assertEquals(6.0, snap.snap(6.0, reach = 0.2), EXACT)
+        assertEquals(5.001, snap.snap(5.15, reach = 0.2), EXACT)
+    }
+
+    @Test
     fun trimTargetsStayInsideTheClipsReach() {
         val targets =
             TimelineTargets.trim(
