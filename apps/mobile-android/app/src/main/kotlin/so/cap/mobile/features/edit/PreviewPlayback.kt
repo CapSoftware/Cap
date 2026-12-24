@@ -22,4 +22,7 @@ interface PreviewListener {
     fun previewShown()
 
     fun previewFailed()
+
+    /** How long the file really is, which the length it was stored with can miss. */
+    fun previewMeasured(length: Double) = Unit
 }

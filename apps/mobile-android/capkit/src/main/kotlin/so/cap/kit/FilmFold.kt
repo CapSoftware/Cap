@@ -72,6 +72,14 @@ private constructor(
         return at + hand.beyond
     }
 
+    /** Where [source] is on the film, or would be if its part is not on it. */
+    fun place(source: Double, progress: Double): Double = position(Hand(source, 0.0), progress)
+
+    /** Whether [removed] is only now on its way out, so nothing marked it before. */
+    fun isLeaving(removed: EditRange): Boolean = pieces.any {
+        it.part < 0 && it.from > 0 && it.source.start < removed.end && it.source.end > removed.start
+    }
+
     /** The fold to [next], from how this one looks at [progress] with the hand at [from]. */
     fun towards(
         next: EditTimeline,
