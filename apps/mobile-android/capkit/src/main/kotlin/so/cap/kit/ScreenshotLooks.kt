@@ -21,6 +21,7 @@ object ScreenshotLooks {
     private const val MOST_SPACE = 0.13
     private const val CORNER = 0.055
     private const val SHADOW = 46.0
+    private const val MOST_SAMPLED = 2.4
 
     fun padding(width: Double, height: Double): Double {
         val space = min(sqrt(width * height) * SPACE, min(width, height) * MOST_SPACE)
@@ -62,6 +63,25 @@ object ScreenshotLooks {
         )
     }
 
+    /** A look at the size of a thumbnail, where an even border alone would be a hair wide. */
+    fun sample(project: ScreenshotProject, background: BackgroundConfiguration): ScreenshotProject {
+        val seen = project.visible
+        val top = seen.copy(height = min(seen.height, seen.width * MOST_SAMPLED))
+        val bare = background.source == BackgroundSource.None
+        return project.copy(
+            annotations = emptyList(),
+            crop = top,
+            aspectRatio = if (bare) AspectRatio.AUTO else AspectRatio.TALL,
+            background =
+                if (bare) background
+                else
+                    background.copy(
+                        padding = min(100.0, background.padding * 2.4),
+                        rounding = min(100.0, background.rounding * 1.8),
+                    ),
+        )
+    }
+
     fun suggested(palette: List<PictureColour>): List<BackgroundSource> {
         val main = palette.firstOrNull()?.colour ?: Rgb(0xF0, 0xF0, 0xF0)
         val lively =
@@ -89,6 +109,19 @@ object ScreenshotLooks {
             )
             .distinct()
     }
+}
+
+/** Part of the way to another frame. What can't be mixed belongs to the frame it is going to. */
+fun BackgroundConfiguration.towards(
+    next: BackgroundConfiguration,
+    part: Double,
+): BackgroundConfiguration {
+    fun mix(from: Double, to: Double) = from + (to - from) * part
+    return next.copy(
+        padding = mix(padding, next.padding),
+        rounding = mix(rounding, next.rounding),
+        shadow = mix(shadow, next.shadow),
+    )
 }
 
 data class Hsl(val hue: Double, val saturation: Double, val light: Double) {

@@ -6,22 +6,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -34,17 +25,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import so.cap.kit.BackgroundConfiguration
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapIconButton
-import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -54,7 +42,6 @@ internal val LocalStatusBarPreview =
 internal fun BackgroundConfiguration.withCleanStatusBar() =
     copy(device = device.copy(cleanStatusBar = true))
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CleanStatusBarRow(
     checked: Boolean,
@@ -71,42 +58,13 @@ internal fun CleanStatusBarRow(
         modifier = modifier,
     )
     if (!preview) return
-    val window = LocalWindowInfo.current.containerSize
-    val maxHeight = with(LocalDensity.current) { window.height.toDp() * 0.45f }
-    ModalBottomSheet(
-        onDismissRequest = { preview = false },
-        dragHandle = null,
-        sheetState =
-            rememberBottomSheetState(
-                initialValue = SheetValue.Hidden,
-                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-            ),
-        containerColor = CapTheme.colors.tray,
-        contentColor = Color.White,
-    ) {
-        CapPanelScaffold(
-            title = stringResource(R.string.device_status_bar_question),
-            onDone = { preview = false },
-            doneLabel = stringResource(R.string.action_cancel),
-            modifier =
-                Modifier.fillMaxWidth()
-                    .heightIn(max = maxHeight)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-        ) {
-            Text(stringResource(R.string.device_status_bar_warning), style = CapType.bodyText)
-            Spacer(Modifier.height(16.dp))
-            EditorAction(
-                stringResource(R.string.device_status_bar_apply),
-                {
-                    preview = false
-                    onChange(true)
-                },
-                Modifier.fillMaxWidth().testTag("apply-status-bar"),
-                background = CapTheme.colors.action,
-            )
-        }
-    }
+    CapConfirm(
+        title = stringResource(R.string.device_status_bar_question),
+        body = stringResource(R.string.device_status_bar_warning),
+        act = stringResource(R.string.device_status_bar_apply),
+        onAct = { onChange(true) },
+        onDismiss = { preview = false },
+    )
 }
 
 @Composable

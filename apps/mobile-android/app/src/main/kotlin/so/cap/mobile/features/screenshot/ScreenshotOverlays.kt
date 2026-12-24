@@ -1,18 +1,14 @@
 package so.cap.mobile.features.screenshot
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
@@ -34,7 +30,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -56,6 +51,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -77,6 +74,8 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
@@ -92,16 +91,15 @@ import so.cap.kit.middle
 import so.cap.kit.round
 import so.cap.kit.start
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapIconButton
-import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 
 // A picture as dark as the stage would otherwise have no end.
 @Composable
-fun PictureEdge(viewport: ScreenshotViewport, content: Rect) {
+fun PictureEdge(viewport: ScreenshotViewport, shown: () -> Rect) {
     val colour = CapTheme.colors.hairline
     Canvas(Modifier.fillMaxSize()) {
+        val content = shown()
         val from = viewport.toStage(content.left.toDouble(), content.top.toDouble())
         val to = viewport.toStage(content.right.toDouble(), content.bottom.toDouble())
         val line = 1.dp.toPx()
@@ -168,7 +166,7 @@ private fun DrawScope.drawHandle(at: Offset, small: Boolean = false) {
 }
 
 /** The space a mark takes on the stage, turned or not. */
-private fun ScreenshotViewport.space(mark: Annotation): Rect {
+fun ScreenshotViewport.space(mark: Annotation): Rect {
     val box = mark.bounds
     val corners =
         if (mark.type.linear) listOf(mark.start, mark.middle, mark.end)
@@ -185,60 +183,6 @@ private fun ScreenshotViewport.space(mark: Annotation): Rect {
             points.maxOf { it.y },
         )
         .inflate(ink / 2)
-}
-
-@Composable
-fun MarkBubble(model: ScreenshotEditorModel, viewport: ScreenshotViewport) {
-    val mark = if (model.busy) null else model.selectedAnnotation
-    var last by remember { mutableStateOf<Annotation?>(null) }
-    if (mark != null) last = mark
-    val shown = mark != null && model.editingText == null
-    AnimatedVisibility(
-        shown,
-        Modifier.layout { measurable, constraints ->
-            val bubble = measurable.measure(Constraints())
-            layout(constraints.maxWidth, constraints.maxHeight) {
-                val held = last ?: return@layout
-                val space = viewport.space(held)
-                val gap = 16.dp.roundToPx()
-                val edge = 8.dp.roundToPx()
-                val above = space.top.roundToInt() - gap - bubble.height
-                val below = space.bottom.roundToInt() + gap
-                val y =
-                    if (above >= edge) above
-                    else if (below + bubble.height <= constraints.maxHeight - edge) below
-                    else space.center.y.roundToInt() - bubble.height / 2
-                val x = space.center.x.roundToInt() - bubble.width / 2
-                bubble.place(
-                    x.coerceIn(edge, max(edge, constraints.maxWidth - edge - bubble.width)),
-                    y.coerceIn(edge, max(edge, constraints.maxHeight - edge - bubble.height)),
-                )
-            }
-        },
-        enter = fadeIn(CapMotion.fade()) + scaleIn(CapMotion.snappy(), initialScale = 0.8f),
-        exit = fadeOut(CapMotion.fade()),
-    ) {
-        val name = last?.kind?.let { stringResource(it.label).lowercase() }.orEmpty()
-        Row(
-            Modifier.background(CapTheme.colors.tray, CircleShape).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CapIconButton(
-                CapIcons.Copy,
-                stringResource(R.string.screenshot_duplicate, name),
-                { last?.let { model.duplicate(it.id) } },
-                Modifier.testTag("screenshot-duplicate"),
-                tint = Color.White,
-            )
-            CapIconButton(
-                CapIcons.Delete,
-                stringResource(R.string.screenshot_delete_annotation, name),
-                { last?.let { model.delete(it.id) } },
-                Modifier.testTag("screenshot-delete"),
-                tint = Color.White,
-            )
-        }
-    }
 }
 
 // Appears only when the finger slows down to place something, so quick marks stay unobstructed.
@@ -439,7 +383,7 @@ fun MarkNodes(
 ) {
     val finished = model.finished
     val marks = if (hidden) emptyList() else finished.annotations
-    val kind = model.taste.kind(model.tool)
+    val kind = model.tool?.let(model.taste::kind)
     val name = kind?.let { stringResource(it.label).lowercase() }
     val actions: List<Pair<String, () -> Unit>> =
         when {
@@ -572,8 +516,9 @@ private val Trims =
 fun BoxScope.PictureRail(viewport: ScreenshotViewport) {
     val long by remember { derivedStateOf { viewport.portion in 0f..0.5f && viewport.hidden > 0f } }
     if (!long) return
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    var held by remember { mutableStateOf(false) }
+    val width by animateDpAsState(if (held) 9.dp else 5.dp, CapMotion.snappy(), label = "rail")
     fun length(): Float =
         with(density) { max(48.dp.toPx(), viewport.stage.height * viewport.portion) }
     Box(
@@ -584,22 +529,37 @@ fun BoxScope.PictureRail(viewport: ScreenshotViewport) {
                     (viewport.scrolled * (viewport.stage.height - length())).roundToInt(),
                 )
             }
-            .size(width = 28.dp, height = with(density) { length().toDp() })
+            .size(width = 36.dp, height = with(density) { length().toDp() })
             .systemGestureExclusion()
             .testTag("screenshot-rail")
-            .draggable(
-                rememberDraggableState { moved ->
-                    val room = viewport.stage.height - length()
-                    if (room > 0f)
-                        scope.launch { viewport.scrollTo(viewport.scrolled + moved / room) }
-                },
-                Orientation.Vertical,
-            )
+            // Taken from the first touch, so the tool in hand never gets to draw here.
+            .pointerInput(viewport) {
+                coroutineScope {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        held = true
+                        try {
+                            verticalDrag(down.id) {
+                                val moved = it.positionChange().y
+                                it.consume()
+                                val room = viewport.stage.height - length()
+                                if (room > 0f)
+                                    launch(start = CoroutineStart.UNDISPATCHED) {
+                                        viewport.scrollTo(viewport.scrolled + moved / room)
+                                    }
+                            }
+                        } finally {
+                            held = false
+                        }
+                    }
+                }
+            }
     ) {
         Box(
             Modifier.align(Alignment.CenterEnd)
                 .padding(end = 4.dp, top = 6.dp, bottom = 6.dp)
-                .width(5.dp)
+                .width(width)
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.35f), CircleShape)
                 .padding(1.dp)

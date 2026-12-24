@@ -72,6 +72,42 @@ class ScreenshotEditorModelTest {
     }
 
     @Test
+    fun aLongPageScrollsUntilAToolIsPickedAndAgainOnceItIsPutDown() {
+        val page = editor(ScreenshotProject("p", 400, 3000), ScreenshotTaste(Tool.HIDE))
+        assertNull(page.tool)
+
+        assertFalse(page.stroke(at(200.0, 900.0), at(200.0, 300.0)))
+        page.tap(at(200.0, 900.0), REACH)
+        assertEquals(emptyList<Annotation>(), page.project.annotations)
+
+        page.choose(Tool.ARROW)
+        assertTrue(page.stroke(at(100.0, 900.0), at(300.0, 700.0)))
+        page.choose(Tool.ARROW)
+        assertNull(page.tool)
+        assertFalse(page.stroke(at(100.0, 900.0), at(300.0, 700.0)))
+
+        page.tap(page.project.annotations.single().end, REACH)
+        assertEquals("a1", page.selected)
+        assertEquals(1, page.project.annotations.size)
+        assertEquals(
+            Tool.HIDE,
+            editor(ScreenshotProject("s", 400, 800), ScreenshotTaste(Tool.HIDE)).tool,
+        )
+    }
+
+    @Test
+    fun aBoxWithoutWidthIsNotKept() {
+        for (kind in listOf(MarkKind.BLUR, MarkKind.BOX)) {
+            model.choose(Tool.of(kind))
+            model.choose(kind)
+            model.stroke(at(200.0, 300.0), at(200.0, 600.0))
+        }
+
+        assertTrue(model.project.annotations.isEmpty())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
     fun aDragTooShortToSeeAddsNothing() {
         model.choose(MarkKind.BOX)
         model.choose(Tool.SHAPE)
@@ -177,9 +213,12 @@ class ScreenshotEditorModelTest {
         assertFalse(model.leaving)
         model.drag(at(-80.0, 150.0), REACH)
         assertTrue(model.leaving)
+        val left = model.project.annotations.single()
         model.release()
 
         assertTrue(model.project.annotations.isEmpty())
+        val gone = checkNotNull(model.departed)
+        assertEquals(left, gone.project.annotations.single { it.id == gone.id })
         assertEquals(EditName(Edit.DELETE, MarkKind.BOX), model.undo())
         assertEquals(box, only())
     }
@@ -518,6 +557,21 @@ class ScreenshotEditorModelTest {
 
         assertEquals(Tool.STEP, tastes.last().tool)
         assertEquals(Tool.STEP, editor(ScreenshotProject("n", 400, 800), tastes.last()).tool)
+    }
+
+    @Test
+    fun theEndOfALongPageComesToTheFinger() {
+        val page = editor(ScreenshotProject("p", 400, 12_000))
+        page.choose(Tool.CROP)
+
+        page.pull(BoxHandle(0, 1), at(200.0, 3000.0))
+        assertEquals(3000.0, page.project.visible.bottom, 1.0)
+        page.drag(at(200.0, 3400.0), 0.0)
+        page.release()
+
+        assertEquals(ScreenshotRect(0.0, 0.0, 400.0, 3400.0), page.project.crop)
+        assertEquals(EditName(Edit.CROP), page.undo())
+        assertNull(page.project.crop)
     }
 
     private companion object {

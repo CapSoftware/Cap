@@ -25,6 +25,7 @@ import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonStyle
+import so.cap.mobile.designsystem.CapConfirm
 
 @Composable
 fun DeleteAccountScreen(
@@ -111,17 +112,13 @@ fun DeleteAccountScreen(
         }
     }
     if (confirming && matches && account != null) {
-        SettingsSheet(
-            stringResource(R.string.delete_account_confirm_title),
-            { confirming = false },
-        ) {
-            SettingsNote(stringResource(R.string.delete_account_confirm_message, account.email))
-            SettingsSheetActions(
-                keep = stringResource(R.string.delete_account_keep),
-                act = stringResource(R.string.delete_account_confirm),
-                onAct = { model.delete(onSignOut) },
-            )
-        }
+        CapConfirm(
+            title = stringResource(R.string.delete_account_confirm_title),
+            body = stringResource(R.string.delete_account_confirm_message, account.email),
+            act = stringResource(R.string.delete_account_confirm),
+            onAct = { model.delete(onSignOut) },
+            onDismiss = { confirming = false },
+        )
     }
 }
 
