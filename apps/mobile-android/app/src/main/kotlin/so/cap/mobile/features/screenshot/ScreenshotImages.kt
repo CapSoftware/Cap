@@ -171,13 +171,18 @@ class ScreenshotImages(
             )
         }
 
-        fun open(file: File): ScreenshotImages? {
+        /** [seen] has the picture as soon as it is read, before Cap has looked through it. */
+        fun open(file: File, seen: (Bitmap) -> Unit = {}): ScreenshotImages? {
             val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, size)
             if (size.outWidth <= 0 || size.outHeight <= 0) return null
             val pixels = size.outWidth.toLong() * size.outHeight
             if (pixels <= WHOLE_PIXELS && max(size.outWidth, size.outHeight) <= WHOLE_EDGE)
-                return BitmapFactory.decodeFile(file.path)?.let(::of)
+                return BitmapFactory.decodeFile(file.path)?.let {
+                    it.setHasMipMap(true)
+                    seen(it)
+                    of(it)
+                }
             return try {
                 PngReader.open(file.inputStream().buffered())?.use(::stream)
             } catch (_: IOException) {

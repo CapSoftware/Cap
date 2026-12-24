@@ -48,7 +48,7 @@ class KeptScreenshot(
         get() = project.visibleTrack.height
 }
 
-private val ScreenshotProject.edited: Boolean
+internal val ScreenshotProject.edited: Boolean
     get() = annotations.isNotEmpty() || crop != null || background != Screenshots.DEFAULT_BACKGROUND
 
 /** Every screenshot stays until someone deletes it or signs out. */

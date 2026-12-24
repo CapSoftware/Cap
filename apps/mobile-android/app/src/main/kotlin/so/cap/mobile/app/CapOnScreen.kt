@@ -16,6 +16,10 @@ class CapWindow : Application.ActivityLifecycleCallbacks {
     var inFront = false
         private set
 
+    /** Cap can be seen, if only behind the notices someone has pulled down over it. */
+    var onScreen = false
+        private set
+
     override fun onActivityResumed(activity: Activity) {
         if (activity is MainActivity) inFront = true
     }
@@ -26,9 +30,13 @@ class CapWindow : Application.ActivityLifecycleCallbacks {
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
-    override fun onActivityStarted(activity: Activity) = Unit
+    override fun onActivityStarted(activity: Activity) {
+        if (activity is MainActivity) onScreen = true
+    }
 
-    override fun onActivityStopped(activity: Activity) = Unit
+    override fun onActivityStopped(activity: Activity) {
+        if (activity is MainActivity) onScreen = false
+    }
 
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 

@@ -189,7 +189,7 @@ private fun Header(
     BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp)) {
         val worded = maxWidth / LocalDensity.current.fontScale >= 372.dp
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 60.dp),
+            Modifier.fillMaxWidth().heightIn(min = HEADER_HEIGHT),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CapIconButton(CapIcons.Close, stringResource(R.string.screenshot_close), onClose)
@@ -368,6 +368,10 @@ private fun Dock(
         if (!aside && model.editingText == null) ToolRow(model)
     }
 }
+
+/** What is above and below the picture in a phone's hand, at the usual size of text. */
+val HEADER_HEIGHT = 60.dp
+val DOCK_HEIGHT = 112.dp
 
 private val WIDE = 640.dp
 private val WIDER = 840.dp

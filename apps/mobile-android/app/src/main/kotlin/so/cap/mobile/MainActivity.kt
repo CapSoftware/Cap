@@ -272,9 +272,12 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(OPEN_SCREENSHOT)?.let {
             services.putAwayFinished()
             ScreenshotService.reopen(it)
-            if (opensScreenshot(it) && !firstFrame.shows(it)) {
-                services.screenshotAhead.start(it)
-                if (!onScreen) firstFrame.hold(this)
+            when {
+                firstFrame.shows(it) -> services.screenshotAhead.forget()
+                opensScreenshot(it) -> {
+                    services.screenshotAhead.start(it)
+                    if (!onScreen) firstFrame.hold(this)
+                }
             }
         }
         intent.getStringExtra(OPEN_STUDIO)?.let {

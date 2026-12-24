@@ -40,9 +40,9 @@ import so.cap.kit.ScreenInsets
 import so.cap.kit.StatusBars
 import so.cap.kit.StudioTrack
 import so.cap.mobile.CapApplication
-import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.app.capOnScreen
+import so.cap.mobile.features.screenshot.ScreenshotDoorActivity
 import so.cap.mobile.services.capture.LongScreenshot
 
 sealed interface ScreenshotState {
@@ -208,9 +208,7 @@ class ScreenshotService : Service() {
             }
             if (end.mayOpen && !capOnScreen()) {
                 startActivity(
-                    Intent(this@ScreenshotService, MainActivity::class.java)
-                        .setAction(MainActivity.OPEN_SCREENSHOT)
-                        .putExtra(MainActivity.OPEN_SCREENSHOT, id)
+                    ScreenshotDoorActivity.intent(this@ScreenshotService, id)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
             }

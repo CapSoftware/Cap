@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
@@ -44,9 +45,13 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
+import androidx.core.graphics.Insets
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import androidx.core.graphics.set
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -67,14 +72,19 @@ import so.cap.kit.LookKind
 import so.cap.kit.MaskType
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
+import so.cap.kit.solid
 import so.cap.mobile.features.screenshot.MarkKind
+import so.cap.mobile.features.screenshot.STAGE_MARGIN
 import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.ScreenshotOutput
 import so.cap.mobile.features.screenshot.ScreenshotScene
+import so.cap.mobile.features.screenshot.ScreenshotSheets
 import so.cap.mobile.features.screenshot.Tool
 import so.cap.mobile.features.screenshot.renderScreenshot
+import so.cap.mobile.features.screenshot.resting
+import so.cap.mobile.features.screenshot.stageBehind
 import so.cap.mobile.features.screenshot.wordsSize
 import so.cap.mobile.features.studio.exportTextMeasurer
 
@@ -86,6 +96,7 @@ class ScreenshotEditorTest {
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
     private var shared = 0
     private var copied = 0
+    private var safe = Insets.NONE
 
     private fun showing(
         images: ScreenshotImages =
@@ -127,6 +138,14 @@ class ScreenshotEditorTest {
                         }
                     }
                 }
+            }
+            compose.waitForIdle()
+            scenario.onActivity {
+                safe =
+                    ViewCompat.getRootWindowInsets(it.window.decorView)!!.getInsets(
+                        WindowInsetsCompat.Type.systemBars() or
+                            WindowInsetsCompat.Type.displayCutout()
+                    )
             }
             test(model)
         }
@@ -486,6 +505,27 @@ class ScreenshotEditorTest {
         }
     }
 
+    @Test
+    fun aMarkInHandIsDrawnOnItsOwnUnlessSomethingMixedInLiesOverIt() {
+        val images = busy(400)
+        val project = ScreenshotProject("shot", 400, 400)
+        val scene = ScreenshotScene(project, images, null, exportTextMeasurer(app))
+        val sheets = ScreenshotSheets(images)
+        val marks = everyMark()
+        fun alone(held: String, among: List<Annotation>): Boolean {
+            sheets.show(scene.pieces(among), held, null, 1f)
+            return sheets.holds(solid = true) || sheets.holds(solid = false)
+        }
+
+        assertEquals(
+            marks.filter { it.type != AnnotationType.MASK }.map { it.id },
+            marks.filter { alone(it.id, marks) }.map { it.id },
+        )
+        assertTrue(alone("mask", marks.filter { it.type != AnnotationType.SPOTLIGHT }))
+        assertFalse(alone("gone", marks))
+        sheets.release()
+    }
+
     private fun room(side: Int) = ((side + 24 * density) / density).roundToInt()
 
     private fun busy(side: Int): ScreenshotImages {
@@ -535,6 +575,20 @@ class ScreenshotEditorTest {
                         it.marks.first().type == AnnotationType.MAGNIFIER
             }
             assertEquals(expected.map { it.id }, drawn.map { it.id })
+        }
+    }
+
+    @Test
+    fun thePictureIsWhereTheDoorHasIt() {
+        val images = ScreenshotImages.of(createBitmap(1080, 2400).apply { eraseColor(Color.WHITE) })
+        showing(images, fontScale = 1f) {
+            val picture = canvas.fetchSemanticsNode().boundsInRoot
+            val editor = compose.onNodeWithTag("screenshot-editor").fetchSemanticsNode()
+            val door = stageBehind(editor.size.toSize(), safe, density)
+            val rest = resting(Rect(0f, 0f, 1080f, 2400f), door.size, STAGE_MARGIN.value * density)
+            assertEquals(door.left + rest.x, picture.left, 1f)
+            assertEquals(door.top + rest.y, picture.top, 1f)
+            assertEquals(1080 * rest.scale, picture.width, 1f)
         }
     }
 
