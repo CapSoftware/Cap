@@ -43,6 +43,10 @@ internal class Poster(image: LoadedImage?) {
     var image by mutableStateOf(image)
         internal set
 
+    /** The server's picture is here, so this phone's own is no longer needed. */
+    var isServed = false
+        internal set
+
     var failed by mutableStateOf(false)
         internal set
 
@@ -60,9 +64,13 @@ internal fun rememberPoster(id: CapId, cap: CapSummary?, own: Bitmap?): Poster {
     val key = cap?.pictureKey ?: "cap-thumbnail:${id.rawValue}:latest"
     val address = if (cap != null) cap.thumbnailUrl else "/api/mobile/caps/${id.rawValue}/thumbnail"
     val url = SafeUrl.media(address, LocalCapEnvironment.current)
-    val poster = remember(id) { Poster(loader?.drawn(key) ?: own?.asImage()) }
+    val poster =
+        remember(id) {
+            val served = loader?.drawn(key)
+            Poster(served ?: own?.asImage()).apply { isServed = served != null }
+        }
     LaunchedEffect(poster, loader, url, key, width, own) {
-        if (own != null && poster.image == null) poster.image = own.asImage()
+        if (own != null && !poster.isServed) poster.image = own.asImage()
         if (loader == null || url == null) {
             poster.failed = cap != null && own == null
             return@LaunchedEffect
@@ -78,7 +86,10 @@ internal fun rememberPoster(id: CapId, cap: CapSummary?, own: Bitmap?): Poster {
                     .scale(Scale.FIT)
                     .build()
             )
-        if (result is SuccessResult) poster.image = result.image
+        if (result is SuccessResult) {
+            poster.isServed = true
+            poster.image = result.image
+        }
         poster.failed = poster.image == null
     }
     return poster

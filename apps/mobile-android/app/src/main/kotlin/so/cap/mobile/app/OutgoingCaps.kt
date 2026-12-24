@@ -8,7 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import java.io.File
+import java.lang.ref.WeakReference
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -47,6 +49,7 @@ class OutgoingCaps(
     online: Flow<Boolean>,
     scope: CoroutineScope,
 ) {
+    private val tiles = ConcurrentHashMap<String, WeakReference<Bitmap>>()
     private var unsent: List<UnsentRecording> by mutableStateOf(emptyList())
 
     var isOffline: Boolean by mutableStateOf(false)
@@ -71,11 +74,15 @@ class OutgoingCaps(
      */
     suspend fun picture(id: String, whole: Boolean = false): Bitmap? =
         withContext(Dispatchers.IO) {
-            val video =
-                jobOf(id)?.let(recordings::picture)
-                    ?: importOf(id)?.takeUnless { it.isImage }?.let { File(it.sourceFile) }
-            video?.let { videoFrame(it, atSeconds = 0.0, PICTURE_WIDTH, whole) } ?: art.of(id)
-        }
+                val video =
+                    jobOf(id)?.let(recordings::picture)
+                        ?: importOf(id)?.takeUnless { it.isImage }?.let { File(it.sourceFile) }
+                video?.let { videoFrame(it, atSeconds = 0.0, PICTURE_WIDTH, whole) } ?: art.of(id)
+            }
+            ?.also { if (!whole) tiles[id] = WeakReference(it) }
+
+    /** The [picture] a tile is showing right now, for the page that grows out of it. */
+    fun tile(id: String): Bitmap? = tiles[id]?.get()
 
     /** The whole of it, for as long as every part is still here. */
     suspend fun film(id: String): OutgoingFilm? =

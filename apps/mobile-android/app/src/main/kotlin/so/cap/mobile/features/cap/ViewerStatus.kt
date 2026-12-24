@@ -314,7 +314,7 @@ internal fun ProblemDetails(model: CapDetailModel, problem: Problem, onBack: () 
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = CapTheme.compactMargin, vertical = 24.dp),
+            .padding(start = MARGIN, end = MARGIN, top = FEED_TOP, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
@@ -377,7 +377,7 @@ internal fun LeavingLine(model: CapDetailModel, modifier: Modifier = Modifier) {
             else ->
                 stringResource(
                     R.string.viewer_uploading_percent,
-                    (leaving.fraction * 100).roundToInt(),
+                    (leaving.fraction * 100).toInt(),
                 )
         },
         modifier = modifier,

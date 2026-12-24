@@ -155,9 +155,10 @@ class CapDetailModel(
         get() = mediaUrl?.startsWith(ON_THIS_PHONE) == true
 
     private var ownFilmFailed = false
+    private var hasWholePicture = false
 
     /** A frame from this phone, for a Cap the server has no picture of yet. */
-    var ownPicture: Bitmap? by mutableStateOf(null)
+    var ownPicture: Bitmap? by mutableStateOf(outgoing?.tile(id.rawValue))
         private set
 
     /** This Cap on its way from this phone, until all of it has arrived. */
@@ -624,8 +625,10 @@ class CapDetailModel(
     }
 
     private suspend fun findOwnPicture() {
-        if (ownPicture != null || !isOwner || knownCap?.thumbnailUrl != null) return
-        ownPicture = outgoing?.picture(id.rawValue, whole = true)
+        if (hasWholePicture || !isOwner || knownCap?.thumbnailUrl != null) return
+        val whole = outgoing?.picture(id.rawValue, whole = true) ?: return
+        hasWholePicture = true
+        ownPicture = whole
     }
 
     private suspend fun requestPlayback(): Boolean {
