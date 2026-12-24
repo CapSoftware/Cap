@@ -167,7 +167,7 @@ class HidingTest {
     }
 
     @Test
-    fun resizingChangesTheAreaEverywhereAndKeepsItsPath() {
+    fun resizingChangesTheAreaEverywhereAndFollowsItAgain() {
         val area = area(placed(1.0, 0.4), found(3.0, 0.2)).copy(followed = EditRange(0.0, 20.0))
         val now = area.boxAt(2.0)
         val wider = area.resizing(2.0, HideBox.of(0.0, now.y - 0.02, now.right, now.bottom))
@@ -175,7 +175,39 @@ class HidingTest {
         assertEquals(0.38, wider.boxAt(1.0).y, 1e-9)
         assertEquals(0.18, wider.boxAt(3.0).y, 1e-9)
         assertEquals(0.25, wider.boxAt(3.0).bottom, 1e-9)
-        assertFalse(wider.needsFollowing)
+        assertTrue(wider.needsFollowing)
+    }
+
+    /** Followed under a header that ends at 0.3, seen whole at 1 s, half at 2 s and not at 3 s. */
+    private val underAHeader =
+        area(
+            placed(1.0, 0.4),
+            found(2.0, 0.28).copy(above = 0.3),
+            found(3.0, 0.1).copy(above = 1.0, below = 0.0),
+        )
+
+    @Test
+    fun onlyThePartThatIsNotUnderAHeaderIsCovered() {
+        assertTrue(underAHeader.coverOver(1.0, 1.0)!!.covers(underAHeader.boxAt(1.0)))
+        val half = underAHeader.coverOver(2.0, 2.0)!!
+        assertEquals(0.3, half.y, 1e-9)
+        assertEquals(underAHeader.boxAt(2.0).bottom, half.bottom, 1e-9)
+        assertNull(underAHeader.coverOver(3.0, 3.0))
+        assertTrue(underAHeader.coverOver(1.0, 3.0)!!.covers(underAHeader.boxAt(1.0)))
+    }
+
+    @Test
+    fun movingOrResizingWhatIsHalfUnderAHeaderKeepsItsWholeSize() {
+        val seen = underAHeader.coverOver(2.0, 2.0)!!
+        val whole = underAHeader.boxAt(2.0)
+        val moved = underAHeader.moving(2.0, seen.copy(y = seen.y + 0.2)).coverOver(2.0, 2.0)!!
+        assertEquals(whole.height, moved.height, 1e-9)
+        assertEquals(whole.y + 0.2, moved.y, 1e-9)
+
+        val lower = seen.grown(HideInsets(0.0, 0.0, 0.0, 0.05))
+        val resized = underAHeader.resizing(2.0, lower)
+        assertEquals(whole.height + 0.05, resized.boxAt(1.0).height, 1e-9)
+        assertTrue(resized.coverOver(2.0, 2.0)!!.covers(whole))
     }
 
     @Test

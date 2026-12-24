@@ -60,7 +60,8 @@ class HideFollowingTest {
             }
         private val pixels = (image.raster.dataBuffer as DataBufferByte).data
 
-        fun at(time: Double, scroll: Double): LumaFrame {
+        /** [glass] is how much of the page shows through the header. */
+        fun at(time: Double, scroll: Double, glass: Double = 0.0): LumaFrame {
             val offset = scroll.toInt()
             val width = WIDTH / STEP
             val height = HEIGHT / STEP
@@ -71,11 +72,12 @@ class HideFollowingTest {
                     for (dy in 0 until STEP) {
                         for (dx in 0 until STEP) {
                             val line = y * STEP + dy
+                            val page =
+                                pixels[(line + offset) * WIDTH + x * STEP + dx].toInt() and 0xFF
+                            val header = if ((x / 9) % 4 == 1 && line in 60..110) 40 else 235
                             sum +=
-                                if (line < HEADER)
-                                    if ((x / 9) % 4 == 1 && line in 60..110) 40 else 235
-                                else
-                                    pixels[(line + offset) * WIDTH + x * STEP + dx].toInt() and 0xFF
+                                if (line >= HEADER) page
+                                else (header + (page - header) * glass).toInt()
                         }
                     }
                     luma[y * width + x] = (sum / (STEP * STEP)).toByte()
@@ -128,8 +130,7 @@ class HideFollowingTest {
         assertTrue("off by $worst px", worst <= slack)
     }
 
-    private fun HiddenArea.with(followed: HideFollowed) =
-        following(EditRange(start, end), followed.path)
+    private fun HiddenArea.with(followed: HidePath) = following(EditRange(start, end), followed)
 
     @Test
     fun aBoxStaysOnItsRowThroughSlowAndFastScrolling() = runTest {
@@ -151,6 +152,68 @@ class HideFollowingTest {
 
         assertTrue(found.boxAt(3.0).bottom < 0)
         assertFollows(found, 0.0..6.0, slack = 4.0) { row(5, scroll(it).toInt().toDouble()) }
+    }
+
+    /** Row 5 goes up until it is under the header, rests there for a while and comes back. */
+    private fun underTheHeader(time: Double): Double {
+        val rest = 5 * ROW + 95.0 - 70
+        return when {
+            time < 1 -> 300.0
+            time < 2 -> 300 + (rest - 300) * (time - 1)
+            time < 3 -> rest
+            else -> rest - (rest - 300) * (time - 3)
+        }
+    }
+
+    private fun LumaFrame.noisy(): LumaFrame {
+        val random = java.util.Random((time * 1000).toLong())
+        val grains =
+            ByteArray(luma.size) {
+                ((luma[it].toInt() and 0xFF) + random.nextInt(5) - 2).coerceIn(0, 255).toByte()
+            }
+        return LumaFrame(time, width, height, grains)
+    }
+
+    @Test
+    fun aRowThatSlidesUnderAHeaderIsCoveredOnlyWhereItShows() = runTest {
+        val area = area(0.0, 4.0, row(5, 300.0))
+        val frames = recording { page.at(it, underTheHeader(it)).noisy() }
+
+        val found = area.with(HideFollowing.follow(area, frames))
+
+        assertTrue(found.lost.toString(), found.lost.isEmpty())
+        for (frame in 0..120) {
+            val time = frame / rate
+            val hidden = row(5, underTheHeader(time).toInt().toDouble())
+            val cover = found.coverOver(time, time)?.takeIf { it.visible }
+            val header = HEADER.toDouble() / HEIGHT
+            if (hidden.bottom > header) {
+                val showing =
+                    HideBox.of(hidden.x, max(header, hidden.y), hidden.right, hidden.bottom)
+                assertTrue("$time: $showing by $cover", cover!!.covers(showing, 3.0 / HEIGHT))
+                assertTrue("$time: $cover", cover.y > header - 14.0 / HEIGHT)
+            } else assertNull("$time", cover)
+        }
+    }
+
+    @Test
+    fun aRowThatStillShowsThroughAHeaderStaysCovered() = runTest {
+        val area = area(0.0, 4.0, row(5, 300.0))
+        val frames = recording { page.at(it, underTheHeader(it), glass = 0.12).noisy() }
+
+        val found = area.with(HideFollowing.follow(area, frames))
+
+        val number = { time: Double ->
+            row(5, underTheHeader(time).toInt().toDouble()).let {
+                HideBox(180.0 / WIDTH, it.y + 14.0 / HEIGHT, 290.0 / WIDTH, 26.0 / HEIGHT)
+            }
+        }
+        for (frame in 0..120) {
+            val time = frame / rate
+            val cover = found.coverOver(time, time)
+            val reported = found.lost.any { time in it.start - 0.1..it.end + 0.1 }
+            assertTrue("$time", reported || cover!!.covers(number(time), 3.0 / HEIGHT))
+        }
     }
 
     @Test
@@ -209,7 +272,7 @@ class HideFollowingTest {
         val frames = recording { if (it < 1.0) other.at(it, 0.0) else page.at(it, scroll(it)) }
         val area = area(3.0, 4.0, row(9, scroll(3.0)))
 
-        val earlier = HideFollowing.follow(area, frames).earlier
+        val earlier = HideFollowing.earlier(area, frames)
 
         assertNotNull(earlier)
         assertEquals(1.0, earlier!!.from, 0.1)
@@ -222,8 +285,71 @@ class HideFollowingTest {
         val frames = recording { if (it < 2.0) other.at(it, 0.0) else page.at(it, 300.0) }
         val area = area(2.0, 3.0, row(6, 300.0))
 
-        assertNull(HideFollowing.follow(area, frames).earlier)
+        assertNull(HideFollowing.earlier(area, frames))
     }
+
+    @Test
+    fun aPageThatFadesInIsHiddenFromItsFirstFaintFrame() = runTest {
+        val opening = { time: Double -> ((time - 1.0) / 0.3).coerceIn(0.0, 1.0) }
+        val frames = recording { page.at(it, 300.0).faded(opening(it)) }
+        val area = area(1.4, 2.0, row(6, 300.0))
+
+        val earlier = HideFollowing.earlier(area, frames)
+
+        assertNotNull(earlier)
+        assertTrue("from ${earlier!!.from}", earlier.from in 1.0..1.0 + 1.5 / rate)
+    }
+
+    @Test
+    fun aPageThatFadesAndSlidesAwayStaysHiddenUntilItIsGone() = runTest {
+        val away = { time: Double -> ((time - 1.5) / 0.3).coerceIn(0.0, 1.0) }
+        val scroll = { time: Double -> 300 + away(time) * 120 }
+        val frames = recording { page.at(it, scroll(it)).faded(1 - away(it)) }
+        val area = area(1.0, 2.5, row(6, 300.0))
+
+        val found = area.with(HideFollowing.follow(area, frames))
+
+        for (index in 30..53) {
+            val time = index / rate
+            val there = row(6, scroll(time).toInt().toDouble())
+            val cover = found.coverOver(time, time)
+            assertTrue("at $time", cover != null && cover.covers(there, 2.0 / HEIGHT))
+        }
+    }
+
+    @Test
+    fun aPageThatIsSweptAwayInAFewFramesTakesTheCoverWithIt() = runTest {
+        val width = WIDTH / STEP
+        for (speed in listOf(24, 40, 70, 100)) {
+            val by = { time: Double -> (speed * ((time - 1) * rate)).toInt().coerceIn(0, width) }
+            val frames = recording {
+                page.at(it, 300.0).swept(by(it), 0..HEIGHT, other.at(it, 700.0))
+            }
+            val area = area(0.5, 2.0, row(6, 300.0))
+
+            val found = area.with(HideFollowing.follow(area, frames))
+
+            for (index in 15..45) {
+                val time = index / rate
+                val there = row(6, 300.0).let { it.copy(x = it.x - by(time).toDouble() / width) }
+                if (there.right <= 0) continue
+                val seen = HideBox.of(max(0.0, there.x), there.y, there.right, there.bottom)
+                val cover = checkNotNull(found.coverOver(time, time))
+                assertTrue("$speed: $seen at $time under $cover", cover.covers(seen, 0.008))
+            }
+        }
+    }
+
+    /** What is left of the picture on a plain page while it opens or closes. */
+    private fun LumaFrame.faded(amount: Double) =
+        LumaFrame(
+            time,
+            width,
+            height,
+            ByteArray(luma.size) {
+                (235 + ((luma[it].toInt() and 0xFF) - 235) * amount).toInt().toByte()
+            },
+        )
 
     @Test
     fun startingBeforeTheBoxWasDrawnFollowsBackwards() = runTest {
@@ -330,7 +456,7 @@ class HideFollowingTest {
     @Test
     fun aStillRecordingNeedsOnlyAFewKeys() = runTest {
         val area = area(0.0, 6.0, row(6, 300.0))
-        val path = HideFollowing.follow(area, recording { page.at(it, 300.0) }).path
+        val path = HideFollowing.follow(area, recording { page.at(it, 300.0) })
 
         assertTrue("${path.keys.size} keys", path.keys.size <= 3)
     }

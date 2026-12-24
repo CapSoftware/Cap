@@ -369,6 +369,7 @@ class StudioRecordingService : Service() {
                     bitrate + (cameraFormat?.bitrate ?: 0),
                 ),
                 scope,
+                oneApp = intent.getBooleanExtra(EXTRA_ONE_APP, false),
                 onNoSpace = { stop(ScreenRecordingStop.NO_SPACE) },
             )
         try {
@@ -869,6 +870,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_FPS = "fps"
         private const val EXTRA_COUNTDOWN = "countdown"
         private const val EXTRA_COUNTDOWN_SEEN = "countdown-seen"
+        private const val EXTRA_ONE_APP = "one-app"
         private const val NOTIFICATION_ID = 5
         private const val PROBLEM_NOTIFICATION_ID = 6
         private const val CUT_SHORT_NOTIFICATION_ID = 11
@@ -889,6 +891,7 @@ class StudioRecordingService : Service() {
             framesPerSecond: Int,
             countdownSeconds: Int,
             countdownSeen: Boolean = true,
+            oneApp: Boolean = false,
         ) {
             if (countdownSeconds > 0) countdownRequested.set(true)
             context.startForegroundService(
@@ -904,6 +907,7 @@ class StudioRecordingService : Service() {
                     .putExtra(EXTRA_FPS, framesPerSecond)
                     .putExtra(EXTRA_COUNTDOWN, countdownSeconds)
                     .putExtra(EXTRA_COUNTDOWN_SEEN, countdownSeen)
+                    .putExtra(EXTRA_ONE_APP, oneApp)
             )
         }
 
