@@ -396,8 +396,12 @@ internal fun LibraryContent(
                 (it.capId == null || it.capId !in shownIds)
         }
 
-        val nameless = unsent.filter {
-            it.capId == null && it.folderId == library.key.folderId && isPersonal && !searching
+        // The server may have made its Cap already, without this list having heard of it.
+        val unlisted = unsent.filter {
+            (it.capId == null || it.capId !in shownIds) &&
+                it.folderId == library.key.folderId &&
+                isPersonal &&
+                !searching
         }
         val waitingForNetwork = stringResource(R.string.library_waiting_for_network)
         val resources = LocalResources.current
@@ -618,12 +622,15 @@ internal fun LibraryContent(
                             )
                         }
                     }
-                    nameless.asReversed().forEach { cap ->
+                    unlisted.asReversed().forEach { cap ->
                         wide("unsent:${cap.id}") {
                             UnsentTile(
                                 cap,
-                                ownFrames[cap.id],
-                                onOpen = { onOpenUnsent(cap.id) },
+                                ownFrames[cap.capId ?: cap.id],
+                                onOpen = {
+                                    val made = cap.capId?.let(CapId::parse)
+                                    if (made != null) onOpenCap(made) else onOpenUnsent(cap.id)
+                                },
                                 Modifier.animateItem().padding(top = 8.dp, bottom = 12.dp),
                             )
                         }
@@ -632,7 +639,7 @@ internal fun LibraryContent(
                         library.isEmpty &&
                             !library.hasMore &&
                             leavingHere.isEmpty() &&
-                            nameless.isEmpty()
+                            unlisted.isEmpty()
                     ) {
                         wide("empty") {
                             LibraryEmptyState(
