@@ -461,8 +461,8 @@ private fun Modifier.wholeLines(
     val more =
         if (last.index < info.totalItemsCount - 1) 1f
         else {
-            val end = last.offset + last.size + info.afterContentPadding
-            ((end - info.viewportEndOffset) / (line * CLEAR)).coerceIn(0f, 1f)
+            val end = last.offset + last.size - state.view.style.spacing - info.viewportStartOffset
+            (1 - (foot - end) / (line * LAST_CLEAR)).coerceIn(0f, 1f)
         }
     fun shown(top: Float) =
         minOf(1 + (top / line - CLEAR_TOP) / SOFT, atFoot(foot - top - line, line, more))
@@ -913,6 +913,7 @@ private const val FAINT_LINE = 0.38f
 // last one that fits.
 private const val SOFT = 0.12f
 private const val CLEAR = 0.85f
+private const val LAST_CLEAR = 0.25f
 private const val SOFT_CLEAR = 0.3f
 private const val CLEAR_TOP = 0.02f
 private val DARK_ON_FOUND = Color(0xFF081A3D)
