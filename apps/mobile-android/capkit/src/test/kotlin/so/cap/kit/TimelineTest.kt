@@ -91,6 +91,23 @@ class TimelineTest {
     }
 
     @Test
+    fun crowdedTargetsLeaveRoomBetweenThem() {
+        val snap = TimelineSnap(listOf(10.0, 12.0, 14.0), origin = 0.0)
+        assertEquals(12.0, snap.snap(11.7, reach = 3.0), EXACT)
+        assertEquals(12.0, snap.snap(12.5, reach = 3.0), EXACT)
+        assertEquals(13.0, snap.snap(13.0, reach = 3.0), EXACT)
+        assertEquals(14.0, snap.snap(16.5, reach = 3.0), EXACT)
+    }
+
+    @Test
+    fun twoTargetsAsGoodAsInOnePlaceStillPull() {
+        val snap = TimelineSnap(listOf(5.0, 5.001, 9.0), origin = 0.0)
+        assertEquals(5.0, snap.snap(4.85, reach = 0.2), EXACT)
+        assertEquals(6.0, snap.snap(6.0, reach = 0.2), EXACT)
+        assertEquals(5.001, snap.snap(5.15, reach = 0.2), EXACT)
+    }
+
+    @Test
     fun trimTargetsStayInsideTheClipsReach() {
         val targets =
             TimelineTargets.trim(
@@ -220,11 +237,61 @@ class TimelineTest {
         have += screen
         assertTrue(next().all { FilmstripPlan.time(it) in 90.0..120.0 })
         have += next()
-        val rest = next()
-        assertTrue(rest.isNotEmpty())
-        have += rest
+        for (level in listOf(128, 64, 32)) {
+            val rest = next()
+            assertTrue(rest.isNotEmpty() && rest.all { it % level == 0 })
+            have += rest
+        }
         assertTrue(next().isEmpty())
         assertTrue(FilmstripPlan.missing(0.0, visible, 32, clips, 9, has = { false }).isEmpty())
+    }
+
+    @Test
+    fun theFilmComesFromKeyFramesAndOnlyTheScreenGetsExactPictures() {
+        assertEquals(64, FilmstripPlan.keyStep(2.0))
+        assertEquals(64, FilmstripPlan.keyStep(2.1))
+        assertEquals(32, FilmstripPlan.keyStep(1.0))
+        assertEquals(1, FilmstripPlan.keyStep(0.0))
+        val visible = listOf(EditRange(100.0, 110.0))
+        fun film(exact: Boolean): List<Int> {
+            val have = LinkedHashSet<Int>()
+            while (true) {
+                val next =
+                    FilmstripPlan.missing(
+                        300.0,
+                        visible,
+                        32,
+                        listOf(EditRange(0.0, 300.0)),
+                        limit = 6,
+                        keys = 2.0,
+                        exact = exact,
+                        has = { it in have },
+                    )
+                if (next.isEmpty()) return have.toList()
+                have += next
+            }
+        }
+        val moving = film(exact = false)
+        assertEquals((0..150).map { it * 64 }.toSet(), moving.toSet())
+        val rested = film(exact = true)
+        assertEquals((101..109 step 2).map { it * 32 }.toSet(), rested.toSet() - moving.toSet())
+        val far = moving.indexOfFirst { it > 280 * 32 }
+        assertTrue("$far", far < 24)
+        assertEquals(64, FilmstripPlan.level(listOf(0, 64, 192), 32))
+        assertEquals(32, FilmstripPlan.level(listOf(0, 64, 96), 32))
+        assertEquals(FilmstripPlan.COARSEST, FilmstripPlan.level(listOf(0), 32))
+    }
+
+    @Test
+    fun lanesThatDoNotFitTurnSlimBeforeTheyGo() {
+        fun lanes(room: Double) = LaneRoom.heights(listOf(26.0, 22.0, 20.0), room, 6.0, 4.0, 4.0)
+        assertEquals(listOf(26.0, 22.0, 20.0), lanes(86.0))
+        assertEquals(listOf(26.0, 22.0, 4.0), lanes(85.0))
+        assertEquals(listOf(26.0, 4.0, 4.0), lanes(48.0))
+        assertEquals(listOf(4.0, 4.0, 4.0), lanes(26.0))
+        assertEquals(listOf(4.0, 4.0), lanes(17.0))
+        assertTrue(lanes(-3.0).isEmpty())
+        assertTrue(LaneRoom.heights(emptyList(), 40.0, 6.0, 4.0, 4.0).isEmpty())
     }
 
     @Test
@@ -390,6 +457,14 @@ class TimelineTest {
             moved.played(3.0, 6.0),
         )
         assertEquals(emptyList<EditRange>(), moved.played(4.0, 5.0))
+    }
+
+    @Test
+    fun aTrackIsOnlyShownWhenItIsNotThereAllTheTime() {
+        val whole = EditTimeline(10.0)
+        assertEquals(emptyList<EditRange>(), whole.playedInPart(0.1, 9.9))
+        assertEquals(listOf(EditRange(0.0, 4.0)), whole.playedInPart(0.0, 4.0))
+        assertEquals(listOf(EditRange(6.0, 10.0)), whole.playedInPart(6.0, Double.MAX_VALUE))
     }
 
     @Test

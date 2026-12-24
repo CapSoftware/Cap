@@ -25,6 +25,8 @@ data class PendingUpload(
     val sourceFile: String,
     val temporaryBody: String?,
     val linkCopied: Boolean = false,
+    /** What was uploaded, if it is a screenshot whose marks can still be changed on this phone. */
+    val screenshot: ScreenshotProject? = null,
     val state: State = State.UPLOADING,
     val createdAt: Instant = Instant.now(),
 ) {

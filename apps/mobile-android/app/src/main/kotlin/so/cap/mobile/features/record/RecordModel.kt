@@ -360,6 +360,10 @@ class RecordModel(
             becomeReady()
             return
         }
+        recordings.finish(jobId, duration, if (limitReached) RecordingCut.TIME_LIMIT else cut)
+        RecordingUploads.markActive(jobId, false)
+        this.jobId = null
+        coordinator.cameraRecordingStopped(jobId)
         val failure = result.exceptionOrNull() as? SegmentWriterException
         if (failure?.reason == SegmentWriterException.Reason.UNFINISHED) {
             session.toasts.show(
@@ -368,11 +372,6 @@ class RecordModel(
                 Toast.Style.Error,
             )
         }
-        val reached = if (limitReached) RecordingCut.TIME_LIMIT else cut
-        recordings.finish(jobId, duration, reached)
-        RecordingUploads.markActive(jobId, false)
-        this.jobId = null
-        coordinator.cameraRecordingStopped(jobId)
         becomeReady()
     }
 
@@ -433,6 +432,8 @@ class RecordModel(
     }
 
     fun screenChanged(state: ScreenRecordingState) {
+        // It may have been started outside Cap while the camera was the source here.
+        if (state != ScreenRecordingState.Idle) choose(RecordMode.SCREEN)
         screen = state
     }
 

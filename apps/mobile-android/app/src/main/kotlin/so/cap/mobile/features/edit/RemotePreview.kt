@@ -148,32 +148,38 @@ class RemotePreview(
                 val time = (request.source * MICROS).roundToLong().coerceAtLeast(0)
                 try {
                     val rests = !request.moving
-                    val sampler = if (rests) checkNotNull(sharp) else checkNotNull(quick)
                     var isSharp = false
                     while (request === latest) {
                         val since = SystemClock.uptimeMillis()
                         var isOnTheWay = false
+                        // The first picture is a small one, because it is there sooner.
+                        val sampler = checkNotNull(if (rests && still != null) sharp else quick)
                         val picture =
                             withContext(reading) {
                                 open.follow(time, sampler) { passed ->
                                     isOnTheWay =
-                                        SystemClock.uptimeMillis() - since >= PATIENCE_MILLIS &&
+                                        (request.moving || still == null) &&
+                                            SystemClock.uptimeMillis() - since >= PATIENCE_MILLIS &&
                                             isCloser(passed / MICROS.toDouble())
                                     isOnTheWay
                                 }
                             } ?: break
-                        isSharp = rests
+                        isSharp = sampler === sharp
                         val at = open.position / MICROS.toDouble()
                         if ((rests && !isOnTheWay) || isCloser(at)) show(picture, at)
                     }
                     failures = 0
                     listener.previewShown()
-                    if (film == null) startFilm(shape)
+                    if (film == null && (still != null || playing)) startFilm(shape)
                     if (rests && !isSharp && request === latest) {
                         var picture: Bitmap? = null
                         withContext(reading) {
-                            open.read(longArrayOf(time), 0, sampler, { request === latest }) { _, it
-                                ->
+                            open.read(
+                                longArrayOf(time),
+                                0,
+                                checkNotNull(sharp),
+                                { request === latest },
+                            ) { _, it ->
                                 picture = it
                             }
                         }
