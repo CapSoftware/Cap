@@ -249,7 +249,7 @@ export function canSkipMissingSegments(
 
 // Loom can list segments after the end of a recording that it never wrote.
 // Returns the index of the first segment that starts at or after the length
-// Loom reports, so those can be dropped instead of counted as lost media.
+// Loom reports, so a 404 there can be dropped instead of counted as lost media.
 export function firstSegmentPastEnd(
 	segmentDurations: number[],
 	expectedDurationSeconds: number | undefined,
@@ -351,6 +351,7 @@ export async function prefetchMaterializedHls(
 		bytes: 0,
 	};
 	const missing = new Set<(typeof downloads)[number]>();
+	const neverWritten = new Set<(typeof downloads)[number]>();
 	const playlistBytes = new Map<string, number>();
 	const results = await Promise.allSettled(
 		downloads.map((download) =>
@@ -374,11 +375,15 @@ export async function prefetchMaterializedHls(
 								throw error;
 							missing.add(download);
 							progress.completedSegments++;
-							if (download.pastEnd) return;
+							if (download.pastEnd && error.status === 404) {
+								neverWritten.add(download);
+								return;
+							}
 							const lost = [...missing]
 								.filter(
 									(entry) =>
-										entry.playlist === download.playlist && !entry.pastEnd,
+										entry.playlist === download.playlist &&
+										!neverWritten.has(entry),
 								)
 								.map((entry) => entry.duration);
 							if (!canSkipMissingSegments(lost, download.playlist.durations)) {
@@ -424,9 +429,10 @@ export async function prefetchMaterializedHls(
 			(download) =>
 				download.playlist === playlist && !download.resource.attribute,
 		);
+		if (!segments.some((segment) => neverWritten.has(segment))) continue;
 		for (let index = segments.length - 1; index >= 0; index--) {
 			const segment = segments[index];
-			if (!segment || !segment.pastEnd || !missing.has(segment)) break;
+			if (!segment || !neverWritten.has(segment)) break;
 			trimmed.add(segment);
 		}
 		const kept = segments.filter((segment) => !trimmed.has(segment));
