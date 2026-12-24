@@ -200,7 +200,7 @@ impl H264EncoderBuilder {
         self
     }
 
-    /// Lets NVENC and AMF encode frames from this pool without a copy through
+    /// Lets NVENC encode frames from this pool without a copy through
     /// system memory. The encoder still takes software frames, and falls back
     /// to them alone if it cannot open on the pool.
     #[cfg(target_os = "windows")]
@@ -213,7 +213,7 @@ impl H264EncoderBuilder {
     fn caller_surfaces(&self, codec: &str, output_size: (u32, u32)) -> Option<HwUpload> {
         #[cfg(target_os = "windows")]
         if let Some(frames) = &self.d3d11_frames
-            && matches!(codec, "h264_nvenc" | "h264_amf")
+            && codec == "h264_nvenc"
             && frames.size() == output_size
         {
             return Some(HwUpload::on_d3d11(frames.clone()));
@@ -350,8 +350,7 @@ impl H264EncoderBuilder {
                     codec,
                     &encoder_options,
                     &input_config,
-                    output_width,
-                    output_height,
+                    (output_width, output_height),
                     self.bpp,
                     self.crf,
                     &hw_upload,
@@ -818,8 +817,7 @@ impl H264EncoderBuilder {
                     codec,
                     &encoder_options,
                     &input_config,
-                    output_width,
-                    output_height,
+                    (output_width, output_height),
                     self.bpp,
                     self.crf,
                     &HwUpload::default(),
@@ -2219,13 +2217,11 @@ fn without_crashed_encoders<'a>(
 /// input pixel format, frame rate, bitrate inputs, and the full option set)
 /// so the cost is one-time per process, and `CAP_DISABLE_ENCODER_SELF_TEST=1`
 /// bypasses the check as an escape hatch.
-#[allow(clippy::too_many_arguments)]
 fn cached_hardware_self_test(
     codec: Codec,
     encoder_options: &Dictionary<'static>,
     input_config: &VideoInfo,
-    output_width: u32,
-    output_height: u32,
+    (output_width, output_height): (u32, u32),
     bpp: f32,
     crf: Option<u8>,
     hw_upload: &HwUpload,
@@ -2255,8 +2251,8 @@ fn cached_hardware_self_test(
     // The verdict depends on everything that shapes the encoder session:
     // options (which differ between recording and export), frame rate (the
     // keyframe interval), the input pixel format (it selects the negotiated
-    // encode format), the surfaces, and the bitrate inputs — not just name
-    // and size.
+    // encode format), the GPU of the caller's surfaces, and the bitrate
+    // inputs — not just name and size.
     let mut key = format!(
         "{}|{}x{}|{:?}|{}/{}|{}|{:?}|{:?}",
         codec.name(),
@@ -2267,7 +2263,7 @@ fn cached_hardware_self_test(
         input_config.frame_rate.denominator(),
         bpp,
         crf,
-        hw_upload.surface_format(),
+        hw_upload.adapter(),
     );
     for (k, v) in encoder_options.iter() {
         let _ = write!(key, "|{k}={v}");
@@ -2300,8 +2296,7 @@ fn cached_hardware_self_test(
             codec,
             clone_options(encoder_options),
             input_config,
-            output_width,
-            output_height,
+            (output_width, output_height),
             bpp,
             crf,
             hw_upload.share(),
@@ -2365,13 +2360,11 @@ fn clone_options(options: &Dictionary<'static>) -> Dictionary<'static> {
     copy
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn hardware_encoder_self_test(
     codec: Codec,
     encoder_options: Dictionary<'static>,
     input_config: &VideoInfo,
-    output_width: u32,
-    output_height: u32,
+    (output_width, output_height): (u32, u32),
     bpp: f32,
     crf: Option<u8>,
     hw_upload: HwUpload,
@@ -2606,8 +2599,7 @@ mod self_test_tests {
             codec,
             options,
             &config,
-            160,
-            120,
+            (160, 120),
             0.3,
             None,
             HwUpload::default(),
@@ -2738,8 +2730,7 @@ mod self_test_tests {
                     codec,
                     &options,
                     &config,
-                    width,
-                    height,
+                    (width, height),
                     0.3,
                     None,
                     &HwUpload::default(),
@@ -2867,8 +2858,7 @@ mod self_test_tests {
             codec,
             &options,
             &config,
-            160,
-            120,
+            (160, 120),
             0.3,
             None,
             &HwUpload::default(),
@@ -2923,8 +2913,7 @@ mod self_test_tests {
             codec,
             &options,
             &config,
-            640,
-            360,
+            (640, 360),
             0.3,
             None,
             &HwUpload::default(),

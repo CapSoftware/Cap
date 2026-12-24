@@ -19,6 +19,7 @@ cap-enc-mediafoundation = { path = "../enc-mediafoundation" }
 cap-frame-converter = { path = "../frame-converter" }
 windows = { workspace = true, features = [
 	"Win32_Graphics_Direct3D11",
+	"Win32_Graphics_Dxgi",
 	"Win32_Storage_FileSystem",
 	"Win32_System_Diagnostics_Debug",
 ] }

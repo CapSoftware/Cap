@@ -1,5 +1,5 @@
-//! A pool of NV12 textures on the caller's D3D11 device that `h264_nvenc` and
-//! `h264_amf` encode directly, without a copy through system memory.
+//! A pool of NV12 textures on the caller's D3D11 device that `h264_nvenc`
+//! encodes directly, without a copy through system memory.
 //!
 //! FFmpeg owns the textures: it creates one when none is free, reuses it once
 //! the encoder and every frame have let go of it, and frees them all after the
@@ -9,9 +9,15 @@ use std::{ffi::c_void, sync::Arc};
 
 use ffmpeg::{ffi, frame};
 use windows::{
-    Win32::Graphics::Direct3D11::{
-        D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Device, ID3D11Multithread,
-        ID3D11Texture2D,
+    Win32::{
+        Foundation::LUID,
+        Graphics::{
+            Direct3D11::{
+                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Device,
+                ID3D11Multithread, ID3D11Texture2D,
+            },
+            Dxgi::IDXGIDevice,
+        },
     },
     core::Interface,
 };
@@ -47,11 +53,17 @@ pub struct D3D11HwFrames {
     frames: Arc<BufferRef>,
     width: u32,
     height: u32,
+    adapter: LUID,
 }
 
 impl D3D11HwFrames {
     pub fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self, ffmpeg::Error> {
         let multithread: ID3D11Multithread = device.cast().map_err(|_| ffmpeg::Error::External)?;
+        let adapter = device
+            .cast::<IDXGIDevice>()
+            .and_then(|device| unsafe { device.GetAdapter()?.GetDesc() })
+            .map_err(|_| ffmpeg::Error::External)?
+            .AdapterLuid;
         unsafe {
             let _ = multithread.SetMultithreadProtected(true);
 
@@ -83,12 +95,18 @@ impl D3D11HwFrames {
                 frames: Arc::new(frames),
                 width,
                 height,
+                adapter,
             })
         }
     }
 
     pub(crate) fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// Identifies the GPU the textures are on until Windows restarts.
+    pub(crate) fn adapter(&self) -> (i32, u32) {
+        (self.adapter.HighPart, self.adapter.LowPart)
     }
 
     /// A frame on a free texture, whose contents are whatever it last held.

@@ -83,6 +83,15 @@ impl HwUpload {
         None
     }
 
+    /// The GPU the caller's surfaces are on, if these are the caller's.
+    pub(crate) fn adapter(&self) -> Option<(i32, u32)> {
+        #[cfg(target_os = "windows")]
+        if let Some(d3d11) = &self.d3d11 {
+            return Some(d3d11.adapter());
+        }
+        None
+    }
+
     /// # Safety
     /// `encoder` must be an unopened codec context.
     pub(crate) unsafe fn attach(&self, encoder: *mut ffmpeg::ffi::AVCodecContext) {
