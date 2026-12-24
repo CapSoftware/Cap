@@ -187,6 +187,9 @@ class StudioExportModel(
         upload = job
     }
 
+    /** Where the finished video still has to go. Asking takes the errand, so it runs once. */
+    fun takeDestination(): ExportDestination? = destination.also { destination = null }
+
     /** The finished video already went where it was asked to. */
     fun delivered(delivery: StudioDelivery) {
         destination = null
@@ -222,8 +225,12 @@ class StudioExportModel(
     suspend fun save(toSave: List<File>): Saved? {
         if (saving) return null
         saving = true
-        val missing = withContext(Dispatchers.IO) { toSave.filterNot(saveFile) }
-        saving = false
+        val missing =
+            try {
+                withContext(Dispatchers.IO) { toSave.filterNot(saveFile) }
+            } finally {
+                saving = false
+            }
         unsaved = missing
         val total = maxOf(files.size, toSave.size)
         return Saved(total - missing.size, total).also { saved = it }

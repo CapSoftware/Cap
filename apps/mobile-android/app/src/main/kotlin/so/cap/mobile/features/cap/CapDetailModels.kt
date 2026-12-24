@@ -23,6 +23,7 @@ import so.cap.kit.CapApi
 import so.cap.kit.CapEditState
 import so.cap.kit.CapId
 import so.cap.kit.CapSummary
+import so.cap.kit.CommentKind
 import so.cap.kit.PlaybackKind
 import so.cap.kit.ResumePoint
 import so.cap.kit.SafeUrl
@@ -210,7 +211,9 @@ class CapDetailModels(
                 source = page?.mediaUrl?.takeIf { page.mediaKind == PlaybackKind.MP4 },
                 start = viewer?.player?.currentTime ?: 0.0,
                 draft = session.editSaves.takeUnsaved(id, state.duration),
-                moments = { page?.detail?.comments.orEmpty().mapNotNull { it.timestamp } },
+                length = viewer?.player?.mediaDuration,
+                comments = { page.times(CommentKind.TEXT) },
+                reactions = { page.times(CommentKind.EMOJI) },
                 onAccepted = { request, before -> session.editSaves.accepted(id, request, before) },
             )
         val entry = EditorEntry(model, scope)
@@ -222,7 +225,7 @@ class CapDetailModels(
                     entry.preview = null
                     model.preview = null
                     if (url == null) return@collect
-                    val duration = model.state.duration
+                    val duration = model.timeline.sourceDuration
                     val preview =
                         RemotePreview(application, media, url, id.rawValue, duration, model)
                     entry.preview = preview
@@ -231,6 +234,9 @@ class CapDetailModels(
         }
         return model
     }
+
+    private fun CapDetailModel?.times(kind: CommentKind): List<Double> =
+        this?.detail?.comments.orEmpty().filter { it.type == kind }.mapNotNull { it.timestamp }
 
     fun editorPreview(id: CapId): RemotePreview? = editors[id.rawValue]?.preview
 

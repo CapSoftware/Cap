@@ -50,14 +50,16 @@ class EditSavesTest {
 
     @After fun stopTheServer() = server.close()
 
-    private suspend fun settled(request: EditSaves.Request = EditSaves.Request.Cut(cut)) =
-        saves.settled(id, request, before = 61.0)
+    private suspend fun settled(
+        request: EditSaves.Request = EditSaves.Request.Cut(cut),
+        before: Double = 61.0,
+    ) = saves.settled(id, request, before)
 
     @Test
     fun theLibraryShowsASaveFromTheMomentItIsAccepted() = runBlocking {
         saves.accepted(id, EditSaves.Request.Cut(cut), before = 61.0)
         assertTrue(library.isProcessing)
-        assertEquals("Saving your edit", library.upload?.statusText)
+        assertEquals("Applying your edit", library.upload?.statusText)
 
         upload = Samples.processing(40)
         assertFalse(settled())
@@ -100,6 +102,16 @@ class EditSavesTest {
         assertEquals(Toast.Style.Error, toasts.current.value?.style)
         assertEquals(cut, saves.takeUnsaved(id, 61.0))
         assertNull(saves.takeUnsaved(id, 61.0))
+    }
+
+    @Test
+    fun cutsComeBackWhenTheFileIsShorterThanItsStoredLength() = runBlocking {
+        saves.accepted(id, EditSaves.Request.Cut(cut), before = 312.0)
+        edit = """{"status":"available","duration":312,"hasEdits":false}"""
+
+        assertTrue(settled(before = 312.0))
+
+        assertEquals(cut, saves.takeUnsaved(id, 312.0))
     }
 
     @Test

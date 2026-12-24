@@ -36,8 +36,10 @@ import so.cap.kit.UploadEngine
 import so.cap.mobile.R
 import so.cap.mobile.features.cap.PlaybackService
 import so.cap.mobile.features.cap.WatchedCache
+import so.cap.mobile.features.edit.EditFiles
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.screenshot.ScreenshotAhead
 import so.cap.mobile.features.studio.StudioExports
 import so.cap.mobile.services.RecorderWidgetProvider
 import so.cap.mobile.services.RecordingUploadWorker
@@ -52,6 +54,7 @@ import so.cap.mobile.services.UploadWorker
 import so.cap.mobile.services.WidgetPreview
 import so.cap.mobile.services.capture.CaptureCards
 import so.cap.mobile.services.capture.CaptureNotices
+import so.cap.mobile.services.saveRecordingInMovies
 
 class AppVersion(val name: String, val build: Long)
 
@@ -99,6 +102,8 @@ class AppServices(
 
     val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))
 
+    val editFiles = EditFiles(context.cacheDir)
+
     val uploads = UploadEngine(environment, http)
 
     val pendingUploads = PendingUploads(context.noBackupFilesDir.resolve("uploads"))
@@ -125,6 +130,8 @@ class AppServices(
             context.cacheDir.resolve("exports/screenshots"),
         )
 
+    val screenshotAhead = ScreenshotAhead(context, screenshotProjects)
+
     val captureCards by lazy {
         CaptureCards(context, screenshotProjects, captureNotices, settings.appearance)
     }
@@ -139,6 +146,17 @@ class AppServices(
             engine = uploads,
             currentUserId = { vault.credentials?.userId },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+    }
+
+    val outgoing: OutgoingCaps by lazy {
+        OutgoingCaps(
+            recordings = recordingUploads,
+            imports = pendingUploads,
+            jobs = { uploadCenter.jobs },
+            art = notifications.art,
+            online = context.online(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
         )
     }
 
@@ -171,12 +189,18 @@ class AppServices(
                 stopScreenRecording = { jobId, message ->
                     ScreenRecordingService.uploadFailed(context, jobId, message)
                 },
+                saveVideo = { title, tracks ->
+                    withContext(Dispatchers.IO) {
+                        saveRecordingInMovies(context, title, tracks) != null
+                    }
+                },
             )
             .also {
                 RecordingNotices(
                         notifications,
                         capturing = ScreenRecordingService::isCapturing,
                         onScreen = context::capOnScreen,
+                        resources = context.resources,
                     )
                     .follow(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), it)
             }
@@ -208,6 +232,7 @@ class AppServices(
                     kept = setOf(context.cacheDir.resolve("snapshots")),
                 ),
             projects = studioProjects,
+            screenshots = screenshotProjects,
             unsentCount = {
                 pendingUploads.records.count { it.state == PendingUpload.State.UPLOADING } +
                     recordingUploads.jobs.count { it.phase != RecordingJob.Phase.COMPLETED }

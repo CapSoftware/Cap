@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -22,7 +23,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -40,6 +40,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
 import so.cap.kit.FilmstripPlan
 import so.cap.mobile.features.cap.FailedDecoderTracker
@@ -51,8 +52,8 @@ import so.cap.mobile.features.studio.FrameSampler
 /**
  * The picture of a video that is still on the server. A resting or scrubbed picture is a frame read
  * straight out of the downloaded bytes; the player only runs while the video plays. Under a moving
- * finger the nearest frame the film already has comes first, then the start of the group of frames
- * the finger is in, then the exact one.
+ * finger the frames passed on the way to the exact one are shown too, so the picture keeps moving
+ * even where a phone needs a while to reach it.
  */
 @OptIn(UnstableApi::class)
 class RemotePreview(
@@ -60,7 +61,7 @@ class RemotePreview(
     client: OkHttpClient,
     url: String,
     private val name: String,
-    private val duration: Double,
+    private var duration: Double,
     private val listener: PreviewListener,
 ) : PreviewPlayback {
     /** The picture while nothing plays, and until the player's first one is on screen. */
@@ -83,9 +84,12 @@ class RemotePreview(
     var player: ExoPlayer? by mutableStateOf(null)
         private set
 
+    /** Larger pictures around the hand, read while it rests so that a drag has them at once. */
+    private var near: FilmFrames? = null
+
     private class Request(val source: Double, val moving: Boolean)
 
-    private class Shape(val width: Int, val height: Int) {
+    private class Shape(val width: Int, val height: Int, val length: Double?) {
         fun sampler(longEdge: Int): FrameSampler {
             val scale = (longEdge.toFloat() / maxOf(width, height)).coerceAtMost(1f)
             return FrameSampler(
@@ -95,11 +99,12 @@ class RemotePreview(
         }
     }
 
-    private val video = RemoteVideo(client, url, context.cacheDir.resolve(DIRECTORY))
+    private val files = EditFiles(context.cacheDir)
+    private val video = RemoteVideo(client, url, files.folder)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val requests = Channel<Request>(Channel.CONFLATED)
-    private var latest: Request? = null
-    private var stillAt = Double.NaN
+    @Volatile private var latest: Request? = null
+    @Volatile private var stillAt = Double.NaN
     private var timeline = EditTimeline(duration)
     private var output = 0.0
     private var loaded: EditTimeline? = null
@@ -114,15 +119,17 @@ class RemotePreview(
         val thread = Executors.newSingleThreadExecutor { Thread(it, "edit-picture") }
         val reading = thread.asCoroutineDispatcher()
         var decoder: FrameDecoder? = null
+        var failures = 0
         try {
             var shape: Shape? = null
             var quick: FrameSampler? = null
             var sharp: FrameSampler? = null
-            var group = Long.MIN_VALUE
             for (request in requests) {
                 val open =
                     decoder
-                        ?: withContext(reading) { FrameDecoder.open(video.source, spare = false) }
+                        ?: withContext(reading) {
+                                FrameDecoder.open(video.source, spare = failures > 0)
+                            }
                             .also { decoder = it }
                 if (open == null) {
                     listener.previewFailed()
@@ -133,27 +140,39 @@ class RemotePreview(
                     aspect = shape.width.toFloat() / shape.height
                     quick = shape.sampler(MOVING_EDGE)
                     sharp = shape.sampler(SHARP_EDGE)
+                    shape.length?.let {
+                        duration = it
+                        listener.previewMeasured(it)
+                    }
                 }
                 val time = (request.source * MICROS).roundToLong().coerceAtLeast(0)
-                val small = checkNotNull(quick)
                 try {
-                    val next = withContext(reading) { open.group(time) }
-                    if (next != group) {
-                        group = next
-                        withContext(reading) { open.follow(next, small) }
-                            ?.let { show(it, next / MICROS.toDouble()) }
+                    val rests = !request.moving
+                    val sampler = if (rests) checkNotNull(sharp) else checkNotNull(quick)
+                    var isSharp = false
+                    while (request === latest) {
+                        val since = SystemClock.uptimeMillis()
+                        var isOnTheWay = false
+                        val picture =
+                            withContext(reading) {
+                                open.follow(time, sampler) { passed ->
+                                    isOnTheWay =
+                                        SystemClock.uptimeMillis() - since >= PATIENCE_MILLIS &&
+                                            isCloser(passed / MICROS.toDouble())
+                                    isOnTheWay
+                                }
+                            } ?: break
+                        isSharp = rests
+                        val at = open.position / MICROS.toDouble()
+                        if ((rests && !isOnTheWay) || isCloser(at)) show(picture, at)
                     }
-                    if (request === latest || !request.moving) {
-                        withContext(reading) { open.follow(time, small) }
-                            ?.let { show(it, request.source) }
-                    }
+                    failures = 0
                     listener.previewShown()
                     if (film == null) startFilm(shape)
-                    val large = checkNotNull(sharp)
-                    if (!request.moving && request === latest && large.width > small.width) {
+                    if (rests && !isSharp && request === latest) {
                         var picture: Bitmap? = null
                         withContext(reading) {
-                            open.read(longArrayOf(time), 0, large, { request === latest }) { _, it
+                            open.read(longArrayOf(time), 0, sampler, { request === latest }) { _, it
                                 ->
                                 picture = it
                             }
@@ -163,6 +182,13 @@ class RemotePreview(
                 } catch (_: IllegalStateException) {
                     withContext(reading) { open.close() }
                     decoder = null
+                    failures++
+                    if (failures == MOST_FAILURES) {
+                        failures = 0
+                        listener.previewFailed()
+                    } else if (request === latest) {
+                        requests.trySend(request)
+                    }
                 } catch (_: IOException) {
                     listener.previewFailed()
                 }
@@ -177,8 +203,13 @@ class RemotePreview(
         val extractor = MediaExtractor()
         return try {
             video.source(extractor)
-            (0 until extractor.trackCount)
-                .map(extractor::getTrackFormat)
+            val tracks = (0 until extractor.trackCount).map(extractor::getTrackFormat)
+            val length =
+                tracks
+                    .filter { it.containsKey(MediaFormat.KEY_DURATION) }
+                    .maxOfOrNull { it.getLong(MediaFormat.KEY_DURATION) / MICROS.toDouble() }
+                    ?.takeIf { it > 0 }
+            tracks
                 .firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
                 ?.let { format ->
                     val width = format.getInteger(MediaFormat.KEY_WIDTH)
@@ -186,7 +217,7 @@ class RemotePreview(
                     val turned =
                         format.containsKey(MediaFormat.KEY_ROTATION) &&
                             format.getInteger(MediaFormat.KEY_ROTATION) % 180 != 0
-                    if (turned) Shape(height, width) else Shape(width, height)
+                    if (turned) Shape(height, width, length) else Shape(width, height, length)
                 }
         } catch (_: IOException) {
             null
@@ -206,12 +237,8 @@ class RemotePreview(
     private suspend fun startFilm(shape: Shape) {
         val height = (FILM_DP * context.resources.displayMetrics.density).roundToInt()
         val width = (height * shape.width.toFloat() / shape.height).roundToInt().coerceAtLeast(1)
-        val folder = context.cacheDir.resolve(DIRECTORY)
-        val kept = "$name-${(duration * 1000).roundToLong()}"
         withContext(Dispatchers.IO) {
-            folder
-                .listFiles { file -> file.name.startsWith("$name-") && !file.name.startsWith(kept) }
-                ?.forEach(File::delete)
+            files.keepOnly(name, duration)
             val metered =
                 context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered
             video.fill(if (metered == false) FILL_LIMIT else METERED_FILL_LIMIT)
@@ -219,33 +246,62 @@ class RemotePreview(
         film =
             FilmFrames(
                 video.source,
-                folder.resolve("$kept.film"),
+                files.file(name, duration, EditFiles.Kind.Film),
                 duration,
                 width,
                 height,
                 scope,
             )
-        sound = FilmSound(video.source, folder.resolve("$kept.sound"), scope)
+        val small = shape.sampler(NEAR_EDGE)
+        near =
+            FilmFrames(
+                video.source,
+                files.file(name, duration, EditFiles.Kind.Near),
+                duration,
+                small.width,
+                small.height,
+                scope,
+            )
+        latest?.let(::readNear)
+        sound = FilmSound(video.source, files.file(name, duration, EditFiles.Kind.Sound), scope)
         prepare()
     }
 
     private fun ask(source: Double, moving: Boolean) {
         val request = Request(source, moving)
         latest = request
-        if (moving && abs(source - stillAt) > STALE) {
-            film?.before(source)?.let {
-                still = it.image
-                stillAt = source
-            }
-        }
+        if (moving) standIn(source)
+        readNear(request)
         requests.trySend(request)
     }
 
-    /** The last picture of the film at or just before [time], so it never shows what is to come. */
-    private fun FilmFrames.before(time: Double): FilmFrames.Frame? {
-        val last = (time * FilmstripPlan.SLOTS_PER_SECOND).toInt()
-        val first = maxOf(0, last - (REACH * FilmstripPlan.SLOTS_PER_SECOND).toInt())
-        return (last downTo first).firstNotNullOfOrNull(::exact)
+    /** Nothing is read under a moving finger: the exact picture needs the phone more. */
+    private fun readNear(request: Request) {
+        val around =
+            if (request.moving) emptyList()
+            else listOf(EditRange(maxOf(0.0, request.source - AROUND), request.source + AROUND))
+        near?.look(FilmFrames.View(around, NEAR_STEP, emptyList(), busy = false))
+    }
+
+    /** A picture that was read earlier of [source], if it is nearer than the one on show. */
+    private fun standIn(source: Double) {
+        if (still == null || playing) return
+        val last = (source * FilmstripPlan.SLOTS_PER_SECOND).toInt()
+        for (slot in last downTo maxOf(0, last - FAR)) {
+            val time = FilmstripPlan.time(slot)
+            if (!isCloser(time)) return
+            still = (near?.exact(slot) ?: film?.exact(slot))?.image ?: continue
+            stillAt = time
+            return
+        }
+    }
+
+    /** False for a picture past the hand, unless the hand is on its way back from further on. */
+    private fun isCloser(time: Double): Boolean {
+        val wanted = latest?.source ?: return true
+        if (stillAt.isNaN()) return true
+        return abs(time - wanted) < abs(stillAt - wanted) &&
+            (time <= wanted + AHEAD || time < stillAt)
     }
 
     override fun show(timeline: EditTimeline, output: Double) {
@@ -378,15 +434,19 @@ class RemotePreview(
     }
 
     companion object {
-        const val DIRECTORY = "edit"
         private const val VIDEO = "cap:video"
         private const val MICROS = 1_000_000
         private const val TICK_MILLIS = 33L
         private const val FILM_DP = 56
         private const val MOVING_EDGE = 800
         private const val SHARP_EDGE = 1440
-        private const val STALE = 0.4
-        private const val REACH = 2.0
+        private const val NEAR_EDGE = 480
+        private const val NEAR_STEP = FilmstripPlan.SLOTS_PER_SECOND / 2
+        private const val AROUND = 2.5
+        private const val FAR = 2 * FilmstripPlan.SLOTS_PER_SECOND
+        private const val AHEAD = 0.05
+        private const val PATIENCE_MILLIS = 60L
+        private const val MOST_FAILURES = 3
         private const val FILL_LIMIT = 96L shl 20
         private const val METERED_FILL_LIMIT = 24L shl 20
 

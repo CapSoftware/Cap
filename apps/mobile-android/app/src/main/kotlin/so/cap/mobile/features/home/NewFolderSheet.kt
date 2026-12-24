@@ -109,6 +109,12 @@ fun NewFolderSheet(draft: FolderDraft, onSave: () -> Unit, onCancel: () -> Unit)
                 }
             }
         }
+        Text(
+            stringResource(R.string.library_folder_hint),
+            Modifier.padding(top = 20.dp),
+            color = CapTheme.colors.onCanvasSecondary,
+            style = CapType.secondary,
+        )
         CapButton(
             text = stringResource(R.string.library_create_folder),
             onClick = onSave,

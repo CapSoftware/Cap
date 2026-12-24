@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -169,7 +171,7 @@ class CapMenuTest {
 
     private val passwordFooter =
         "Viewers will need this password to watch. " +
-            "You and your organization can still open it in Cap."
+            "You and your organisation can still open it in Cap."
 
     private val CapDetailModel.cap
         get() = checkNotNull(detail).cap
@@ -180,15 +182,15 @@ class CapMenuTest {
 
         choose("Anyone with the link")
         awaitToast("Anyone with the link can view")
-        choose("Only people in your organization")
-        awaitToast("Only your organization's emails can view")
+        choose("Your organisation")
+        awaitToast("Only your organisation's emails can view")
         choose("Only you and your team")
         awaitToast("Only you and your team can view")
-        choose("Only people in your organization")
-        awaitToast("Only your organization's emails can view")
+        choose("Your organisation")
+        awaitToast("Only your organisation's emails can view")
 
         assertTrue(model.cap.isPublic)
-        compose.onNode(hasContentDescription("Public")).assertIsDisplayed()
+        compose.onNode(hasText("Organisation")).assertIsDisplayed()
     }
 
     @Test
@@ -199,7 +201,7 @@ class CapMenuTest {
         openShareSheet()
 
         choose("Anyone with the link")
-        compose.onNode(hasText("Only people in your organization")).assertDoesNotExist()
+        compose.onNode(hasText("Your organisation")).assertDoesNotExist()
         awaitToast("Anyone with the link can view")
         assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_monaco/sharing"))
     }
@@ -213,9 +215,9 @@ class CapMenuTest {
 
         choose("Only you and your team")
         awaitToast("Only you and your team can view")
-        choose("Only people in your organization")
+        choose("Your organisation")
         compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
-        awaitToast("Only your organization's emails can view")
+        awaitToast("Only your organisation's emails can view")
         assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_link/sharing"))
         assertTrue(model.cap.isPublic)
         assertTrue(model.cap.linkRestricted == true)
@@ -242,7 +244,7 @@ class CapMenuTest {
 
         compose.waitUntil(10_000) {
             compose
-                .onAllNodes(hasText("Only people in your organization") and hasClickAction())
+                .onAllNodes(hasText("Your organisation") and hasClickAction())
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
@@ -339,14 +341,16 @@ class CapMenuTest {
 
         compose.onNode(hasText(title) and hasClickAction()).performClick()
         loaded(Route.Cap(id))
-        chooseInMenu("Delete this Cap")
-        compose.onNode(hasText("Delete this Cap?")).assertIsDisplayed()
-        compose.onNode(hasText("Delete Cap")).performClick()
+        chooseInMenu("Delete")
         awaitToast("Cap deleted")
 
         compose.onNode(hasText("Share")).assertDoesNotExist()
         compose.onNode(hasText(title) and hasClickAction()).assertDoesNotExist()
-        assertEquals(1, relay.requests.count { it == "DELETE /api/mobile/caps/$id" })
+        val deletion = "DELETE /api/mobile/caps/$id"
+        assertFalse(deletion in relay.requests)
+        checkNotNull(scenario).moveToState(Lifecycle.State.CREATED)
+        checkNotNull(scenario).moveToState(Lifecycle.State.RESUMED)
+        await { deletion in relay.requests }
     }
 
     @Test
@@ -372,8 +376,8 @@ class CapMenuTest {
 
         openShareSheet()
 
-        compose.onNode(hasText("Who can watch")).assertDoesNotExist()
-        compose.onNode(hasText("Download to this phone") and hasClickAction()).assertIsDisplayed()
+        compose.onNode(hasText("Who can open it")).assertDoesNotExist()
+        compose.onNode(hasText("Save to phone") and hasClickAction()).assertIsDisplayed()
     }
 
     @Test
@@ -392,7 +396,7 @@ class CapMenuTest {
                 .orEmpty()
         saved().forEach { resolver.delete(ContentUris.withAppendedId(videos, it), null, null) }
 
-        choose("Download to this phone")
+        choose("Save to phone")
         awaitToast("Saved to your device")
 
         val added = saved()
@@ -406,7 +410,7 @@ class CapMenuTest {
 
         openMenu()
         compose.onNode(hasText("Rename")).assertDoesNotExist()
-        compose.onNode(hasText("Delete this Cap")).assertDoesNotExist()
+        compose.onNode(hasText("Delete")).assertDoesNotExist()
         compose.onNode(labelled("Report Cap") and hasClickAction()).performClick()
         compose.onNode(hasText("Why are you reporting this Cap?")).assertIsDisplayed()
         compose.onNode(hasText("Copyright infringement") and hasClickAction()).performClick()

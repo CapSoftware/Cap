@@ -17,6 +17,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.roundToLong
 import kotlin.math.sign
 
 object CapFormat {
@@ -32,6 +33,25 @@ object CapFormat {
         val secs = total % 60
         return if (hours > 0) String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, secs)
         else String.format(Locale.ROOT, "%d:%02d", minutes, secs)
+    }
+
+    /**
+     * How much time something takes up, which never reads like a time of day: "10.2 s" or "4 s".
+     */
+    fun length(seconds: Double): String {
+        val tenths = (max(0.0, seconds) * 10).roundToLong()
+        if (tenths < 600) {
+            val part = if (tenths % 10 == 0L) "" else ".${tenths % 10}"
+            return "${tenths / 10}$part s"
+        }
+        val total = max(0.0, seconds).roundToLong()
+        val parts = listOf(total / 3600 to "h", total % 3600 / 60 to "min", total % 60 to "s")
+        val first = parts.indexOfFirst { it.first > 0 }
+        return parts
+            .drop(first)
+            .take(2)
+            .filter { it.first > 0 }
+            .joinToString(" ") { "${it.first} ${it.second}" }
     }
 
     /** A timestamp with tenths, for a time that is being dragged. */
@@ -166,16 +186,22 @@ object CapFormat {
         val past = value < 0
         val name =
             when (unit) {
-                ChronoUnit.YEARS -> "yr."
-                ChronoUnit.MONTHS -> "mo."
-                ChronoUnit.WEEKS -> "wk."
+                ChronoUnit.YEARS -> "yr"
+                ChronoUnit.MONTHS -> "mo"
+                ChronoUnit.WEEKS -> "wk"
                 ChronoUnit.DAYS -> "days"
-                ChronoUnit.HOURS -> "hr."
-                else -> "min."
+                ChronoUnit.HOURS -> "hr"
+                else -> "min"
             }
         if (count == 1L && unit == ChronoUnit.DAYS) return if (past) "yesterday" else "tomorrow"
         if (count == 1L && unit != ChronoUnit.HOURS && unit != ChronoUnit.MINUTES) {
-            return if (past) "last $name" else "next $name"
+            val whole =
+                when (unit) {
+                    ChronoUnit.YEARS -> "year"
+                    ChronoUnit.MONTHS -> "month"
+                    else -> "week"
+                }
+            return if (past) "last $whole" else "next $whole"
         }
         return if (past) "$count $name ago" else "in $count $name"
     }

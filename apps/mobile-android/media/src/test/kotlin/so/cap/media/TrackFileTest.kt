@@ -170,6 +170,48 @@ class TrackFileTest {
         }
     }
 
+    // Both tracks of an Instant recording are written as track 1, each in files of its own.
+    @Test
+    fun theUploadedPiecesJoinIntoOneFileWithSoundAndPictureApart() {
+        fun pieces(format: Fmp4Track, name: String, write: (Fmp4Writer) -> Unit): List<File> {
+            val files = ArrayList<File>()
+            val writer =
+                Fmp4Writer(format, 2L * format.timescale) { fragment ->
+                    files += folder.newFile("$name-${fragment.index}")
+                    files.last().outputStream().use(fragment::writeTo)
+                    fragment.recycle()
+                }
+            files += folder.newFile("$name-init")
+            files.last().writeBytes(writer.initialization())
+            write(writer)
+            return files
+        }
+        val pictures =
+            pieces(video, "video") { writer ->
+                repeat(5 * 30) { writer.append(picture(it), it * 3_000L, it % 60 == 0) }
+                writer.finish(5 * 90_000L)
+            }
+        val sounds =
+            pieces(audio, "audio") { writer ->
+                repeat(5 * 48 - 60) { writer.append(sound(it), it * 1_024L, true) }
+                writer.finish((5 * 48 - 60) * 1_024L)
+            }
+        assertTrue("one track has more pieces than the other", pictures.size > sounds.size)
+        val file = folder.newFile("joined.mp4")
+        val finished =
+            RandomAccessFile(file, "rw").use {
+                TrackFile.join(listOf(pictures, sounds), it.channel, it.channel)
+            }
+        assertEquals(5.0, finished.videoSeconds, 1e-9)
+        assertEquals(180 * 1_024 / 48_000.0, checkNotNull(finished.audioSeconds), 1e-9)
+        val shown = checkNotNull(samples(file, "vide"))
+        assertEquals(150, shown.size)
+        shown.forEachIndexed { frame, sample -> assertArrayEquals(picture(frame), sample.data) }
+        val heard = checkNotNull(samples(file, "soun"))
+        assertEquals(180, heard.size)
+        heard.forEachIndexed { packet, sample -> assertArrayEquals(sound(packet), sample.data) }
+    }
+
     @Test
     fun aRecordingWithoutSoundHasOneTrack() {
         val file = record(seconds = 3, sound = false)

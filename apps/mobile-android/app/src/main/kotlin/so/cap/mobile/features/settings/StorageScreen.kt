@@ -12,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -23,6 +24,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import java.io.File
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlinx.coroutines.launch
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
@@ -32,8 +37,10 @@ import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StorageUse
 import so.cap.mobile.app.StoredProject
+import so.cap.mobile.app.StoredScreenshot
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
@@ -62,7 +69,7 @@ fun StorageScreen(
     var clearing by remember { mutableStateOf(false) }
     val cleared = stringResource(R.string.storage_cleared)
     val freed = stringResource(R.string.storage_project_deleted)
-    val failed = stringResource(R.string.storage_project_failed)
+    val failed = stringResource(R.string.storage_delete_failed)
     val size = rememberFileSize()
     StorageContent(
         use = use,
@@ -82,17 +89,40 @@ fun StorageScreen(
         },
         onOpenProject = onOpenProject,
         onOpenScreenshot = onOpenScreenshot,
-        onDeleteProject = { project ->
+        onDelete = { kept ->
             scope.launch {
-                val gone = storage.deleteProject(project.id)
+                val gone =
+                    when (kept) {
+                        is Kept.Project -> storage.deleteProject(kept.id)
+                        is Kept.Screenshot -> storage.deleteScreenshot(kept.id)
+                    }
                 storage.measure()
-                if (gone) toasts.show(freed.format(size(project.bytes)))
+                if (gone) toasts.show(freed.format(size(kept.bytes)))
                 else toasts.show(failed, style = Toast.Style.Error)
             }
         },
         onOpenCaptions = onOpenCaptions,
         onBack = onBack,
     )
+}
+
+/** Something a person made that is still on this phone, so only they can delete it. */
+internal sealed interface Kept {
+    val id: String
+    val bytes: Long
+    val picture: File
+
+    class Project(val stored: StoredProject) : Kept {
+        override val id = stored.id
+        override val bytes = stored.bytes
+        override val picture = stored.screen
+    }
+
+    class Screenshot(val stored: StoredScreenshot) : Kept {
+        override val id = stored.id
+        override val bytes = stored.bytes
+        override val picture = stored.picture
+    }
 }
 
 @Composable
@@ -102,11 +132,11 @@ internal fun StorageContent(
     onClear: () -> Unit,
     onOpenProject: (String) -> Unit,
     onOpenScreenshot: (String) -> Unit,
-    onDeleteProject: (StoredProject) -> Unit,
+    onDelete: (Kept) -> Unit,
     onOpenCaptions: () -> Unit,
     onBack: (() -> Unit)?,
 ) {
-    var deleting by remember { mutableStateOf<StoredProject?>(null) }
+    var deleting by remember { mutableStateOf<Kept?>(null) }
     SettingsPage(stringResource(R.string.storage_title), onBack) {
         if (use == null) return@SettingsPage
         ContentMark("settings-storage")
@@ -137,7 +167,6 @@ internal fun StorageContent(
                 SettingsRow(
                     stringResource(R.string.storage_screenshots),
                     value = fileSize(use.screenshotBytes),
-                    onClick = use.lastScreenshotId?.let { { onOpenScreenshot(it) } },
                 )
             SettingsRow(
                 stringResource(R.string.storage_temporary),
@@ -150,89 +179,136 @@ internal fun StorageContent(
             )
         }
         Projects(use, onOpenProject) { deleting = it }
+        Screenshots(use, onOpenScreenshot) { deleting = it }
     }
-    deleting?.let { project ->
-        SettingsSheet(
-            stringResource(R.string.storage_project_delete_title),
-            { deleting = null },
-        ) {
-            SettingsNote(
-                stringResource(R.string.storage_project_delete_detail, projectTitle(project))
-            )
-            SettingsSheetActions(
-                keep = stringResource(R.string.storage_project_keep),
-                act = stringResource(R.string.storage_project_delete),
-                onAct = { onDeleteProject(project) },
-            )
-        }
+    deleting?.let { kept ->
+        CapConfirm(
+            title =
+                stringResource(
+                    when (kept) {
+                        is Kept.Project -> R.string.storage_project_delete_title
+                        is Kept.Screenshot -> R.string.storage_screenshot_delete_title
+                    }
+                ),
+            body =
+                when (kept) {
+                    is Kept.Project ->
+                        stringResource(R.string.storage_project_delete_detail, title(kept))
+                    is Kept.Screenshot ->
+                        stringResource(
+                            if (kept.stored.uploaded) R.string.storage_screenshot_delete_uploaded
+                            else R.string.storage_screenshot_delete_detail
+                        )
+                },
+            act =
+                stringResource(
+                    when (kept) {
+                        is Kept.Project -> R.string.storage_project_delete
+                        is Kept.Screenshot -> R.string.storage_screenshot_delete
+                    }
+                ),
+            onAct = { onDelete(kept) },
+            onDismiss = { deleting = null },
+        )
     }
 }
 
 @Composable
-private fun projectTitle(project: StoredProject): String =
-    project.title.ifBlank { stringResource(R.string.storage_project_untitled) }
+private fun title(kept: Kept): String =
+    when (kept) {
+        is Kept.Project ->
+            kept.stored.title.ifBlank { stringResource(R.string.storage_project_untitled) }
+        is Kept.Screenshot ->
+            takenAtFormat.withZone(ZoneId.systemDefault()).format(kept.stored.takenAt)
+    }
 
 @Composable
-private fun Projects(
-    use: StorageUse,
-    onOpen: (String) -> Unit,
-    onDelete: (StoredProject) -> Unit,
-) {
+private fun Projects(use: StorageUse, onOpen: (String) -> Unit, onDelete: (Kept) -> Unit) {
     if (use.projects.isEmpty() && use.unfinishedBytes <= UNFINISHED_NOISE) return
-    var all by rememberSaveable { mutableStateOf(false) }
-    val shown = if (all) use.projects else use.projects.take(FIRST_PROJECTS)
     SettingsGroup(
         title = stringResource(R.string.storage_studio),
         note = stringResource(R.string.storage_projects_note),
     ) {
-        shown.forEach { project ->
-            key(project.id) {
-                SettingsActionsRow(
-                    title = projectTitle(project),
-                    detail =
-                        stringResource(
-                            R.string.storage_project_detail,
-                            fileSize(project.bytes),
-                            CapFormat.duration(project.seconds).orEmpty(),
-                        ),
-                    leading = { ProjectPicture(project) },
-                    leadingWidth = ProjectPictureSize,
-                ) { close ->
-                    CapMenuItem(
-                        stringResource(R.string.storage_project_open),
-                        {
-                            close()
-                            onOpen(project.id)
-                        },
-                    )
-                    CapMenuItem(
-                        stringResource(R.string.storage_project_delete),
-                        {
-                            close()
-                            onDelete(project)
-                        },
-                    )
-                }
-            }
+        KeptRows(use.projects.map { Kept.Project(it) }, onOpen, onDelete) {
+            if (use.unfinishedBytes > UNFINISHED_NOISE)
+                SettingsRow(
+                    stringResource(R.string.storage_unfinished),
+                    value = fileSize(use.unfinishedBytes),
+                )
         }
-        if (use.unfinishedBytes > UNFINISHED_NOISE)
-            SettingsRow(
-                stringResource(R.string.storage_unfinished),
-                value = fileSize(use.unfinishedBytes),
-            )
-        if (shown.size < use.projects.size)
-            SettingsAction(stringResource(R.string.storage_show_all, use.projects.size)) {
-                all = true
-            }
     }
 }
 
 @Composable
-private fun ProjectPicture(project: StoredProject) {
-    val picture by rememberPhonePicture(project.screen, THUMBNAIL_PIXELS)
+private fun Screenshots(use: StorageUse, onOpen: (String) -> Unit, onDelete: (Kept) -> Unit) {
+    if (use.screenshots.isEmpty()) return
+    SettingsGroup(
+        title = stringResource(R.string.storage_screenshots),
+        note = stringResource(R.string.storage_screenshots_note),
+    ) {
+        KeptRows(use.screenshots.map { Kept.Screenshot(it) }, onOpen, onDelete)
+    }
+}
+
+@Composable
+private fun KeptRows(
+    kept: List<Kept>,
+    onOpen: (String) -> Unit,
+    onDelete: (Kept) -> Unit,
+    others: @Composable () -> Unit = {},
+) {
+    var count by rememberSaveable { mutableIntStateOf(FIRST_KEPT) }
+    val shown = if (kept.size <= count + 1) kept else kept.take(count)
+    shown.forEach { item ->
+        key(item.id) {
+            SettingsActionsRow(
+                title = title(item),
+                detail =
+                    when (item) {
+                        is Kept.Project ->
+                            stringResource(
+                                R.string.storage_project_detail,
+                                fileSize(item.bytes),
+                                CapFormat.duration(item.stored.seconds).orEmpty(),
+                            )
+                        is Kept.Screenshot -> fileSize(item.bytes)
+                    },
+                leading = { KeptPicture(item.picture) },
+                leadingWidth = KeptPictureSize,
+            ) { close ->
+                CapMenuItem(
+                    stringResource(R.string.storage_open),
+                    {
+                        close()
+                        onOpen(item.id)
+                    },
+                )
+                CapMenuItem(
+                    stringResource(
+                        when (item) {
+                            is Kept.Project -> R.string.storage_project_delete
+                            is Kept.Screenshot -> R.string.storage_screenshot_delete
+                        }
+                    ),
+                    {
+                        close()
+                        onDelete(item)
+                    },
+                )
+            }
+        }
+    }
+    others()
+    if (shown.size < kept.size)
+        SettingsAction(stringResource(R.string.storage_show_more)) { count += MORE_KEPT }
+}
+
+@Composable
+private fun KeptPicture(file: File) {
+    val picture by rememberPhonePicture(file, THUMBNAIL_PIXELS)
     val shape = RoundedCornerShape(10.dp)
-    Box(Modifier.size(ProjectPictureSize).clip(shape).background(CapTheme.colors.quietFill)) {
-        Crossfade(picture, animationSpec = CapMotion.fade(), label = "project-picture") {
+    Box(Modifier.size(KeptPictureSize).clip(shape).background(CapTheme.colors.quietFill)) {
+        Crossfade(picture, animationSpec = CapMotion.fade(), label = "kept-picture") {
             if (it != null)
                 Image(
                     it,
@@ -244,7 +320,10 @@ private fun ProjectPicture(project: StoredProject) {
     }
 }
 
-private val ProjectPictureSize = 48.dp
-private const val THUMBNAIL_PIXELS = 320
-private const val FIRST_PROJECTS = 5
+private val KeptPictureSize = 48.dp
+private val takenAtFormat =
+    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+private const val THUMBNAIL_PIXELS = 160
+private const val FIRST_KEPT = 5
+private const val MORE_KEPT = 20
 private const val UNFINISHED_NOISE = 4_096L

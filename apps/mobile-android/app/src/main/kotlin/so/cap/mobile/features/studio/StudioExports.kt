@@ -137,6 +137,9 @@ class StudioExports(
     private var delivering: Job? = null
     private var watched: String? = null
 
+    /** The only video the last export left in Movies. */
+    private var inMovies: Uri? = null
+
     val state: StateFlow<StudioExportState?> = current.asStateFlow()
 
     /**
@@ -243,11 +246,12 @@ class StudioExports(
             val title = request.project.title
             when {
                 result is StudioBatchResult.Failed ->
-                    notifications.exportFailed(context.getString(result.message))
-                delivery is StudioDelivery.Phone -> notifications.exported(title, saved = true)
+                    notifications.exportFailed(id, context.getString(result.message))
+                delivery is StudioDelivery.Phone ->
+                    notifications.exported(id, title, inMovies, onPhone = true)
                 // The upload has a notification of its own.
                 delivery is StudioDelivery.Link -> null
-                else -> notifications.exported(title, saved = false)
+                else -> notifications.exported(id, title, saved = null, onPhone = false)
             }?.let { notifications.post(tag(id), it) }
         }
     }
@@ -272,9 +276,9 @@ class StudioExports(
                     }
                     ?.let(StudioDelivery::Link)
             ExportDestination.PHONE ->
-                StudioDelivery.Phone.takeIf {
-                    withContext(Dispatchers.IO) { made.all { file -> saveToMovies(context, file) } }
-                }
+                withContext(Dispatchers.IO) { made.map { saveToMovies(context, it) } }
+                    .also { inMovies = it.singleOrNull() }
+                    .let { saved -> StudioDelivery.Phone.takeIf { null !in saved } }
             null -> null
         }
 
@@ -304,7 +308,7 @@ class StudioExports(
             forget(id)
             notifications.post(
                 tag(id),
-                notifications.exportFailed(context.getString(R.string.export_failed)),
+                notifications.exportFailed(id, context.getString(R.string.export_failed)),
             )
             return false
         }

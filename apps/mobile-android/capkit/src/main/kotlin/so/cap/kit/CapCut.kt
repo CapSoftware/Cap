@@ -33,6 +33,15 @@ fun EditTimeline.bringingBack(removed: EditRange): EditTimeline {
     return EditTimeline(sourceDuration, clips.filter { it != before && it != after } + joined)
 }
 
+/**
+ * The same cuts on a video that is really [length] long. What ran to the end still does, and what
+ * lies past the end is gone.
+ */
+fun EditTimeline.fitting(length: Double): EditTimeline {
+    val ranges = clips.map { if (it.end >= sourceDuration - SEAM) it.copy(end = length) else it }
+    return EditTimeline(length, ranges).takeIf { it.clips.isNotEmpty() } ?: EditTimeline(length)
+}
+
 /** False for splits alone, which play exactly like the video that is already there. */
 val EditTimeline.changesVideo: Boolean
     get() = !playsSame(EditTimeline(sourceDuration))

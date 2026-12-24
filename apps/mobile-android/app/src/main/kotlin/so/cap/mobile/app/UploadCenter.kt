@@ -35,6 +35,7 @@ import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.kit.CredentialSnapshot
 import so.cap.kit.PendingUpload
+import so.cap.kit.UploadCreated
 import so.cap.kit.UploadPhase as ServerPhase
 import so.cap.kit.UploadRequest
 import so.cap.mobile.R
@@ -69,6 +70,9 @@ class UploadJob(val fileName: String) {
     var phase: UploadPhase by mutableStateOf(UploadPhase.Preparing)
     var capId: String? by mutableStateOf(null)
     var shareUrl: String? by mutableStateOf(null)
+
+    /** What it looks like, while it waits for a network and has no Cap yet. */
+    var picture: Bitmap? by mutableStateOf(null)
 
     val isActive: Boolean
         get() =
@@ -247,9 +251,8 @@ class UploadCenter(private val services: AppServices, context: Context) {
     val visibleJob: UploadJob?
         get() = jobs.lastOrNull { it.isActive } ?: jobs.lastOrNull()
 
-    // A frame of the file on this device, for the time before the server has made a thumbnail.
-    suspend fun picture(capId: String): Bitmap? =
-        withContext(Dispatchers.IO) { notifications.art.of(capId) }
+    val outgoing: OutgoingCaps
+        get() = services.outgoing
 
     fun attach(session: SessionModel) {
         own(session.credentials.userId)
@@ -376,7 +379,9 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 throw UploadPreparationException(UploadPreparationException.EMPTY)
             }
             val created =
-                services.api.createUpload(
+                createUpload(
+                    job,
+                    upload,
                     UploadRequest(
                         organizationId = owner.organizationId,
                         folderId = folderId,
@@ -387,7 +392,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                         width = upload.width,
                         height = upload.height,
                         fps = upload.fps,
-                    )
+                    ),
                 )
             if (CapId.parse(created.id) == null) throw CapApiException(CapApiError.InvalidResponse)
             val record =
@@ -446,6 +451,34 @@ class UploadCenter(private val services: AppServices, context: Context) {
         } finally {
             if (!handedOff) prepared?.file?.delete()
             if (job.phase !is UploadPhase.Failed) notifications.cancel(job.id)
+        }
+    }
+
+    // Without a network it waits for one. With a network that leads nowhere it says so.
+    private suspend fun createUpload(
+        job: UploadJob,
+        upload: PreparedUpload,
+        request: UploadRequest,
+    ): UploadCreated {
+        while (true) {
+            try {
+                return services.api.createUpload(request)
+            } catch (error: CapApiException) {
+                if (error.error != CapApiError.Offline) throw error
+                if (applicationContext.online().first()) throw error
+            }
+            if (job.picture == null) {
+                job.picture =
+                    withContext(Dispatchers.IO) {
+                        if (upload.isImage) {
+                            notifications.art.saveImage(job.id, upload.file)
+                            notifications.art.of(job.id)
+                        } else {
+                            videoFrame(upload.file, atSeconds = 0.0, OutgoingCaps.PICTURE_WIDTH)
+                        }
+                    }
+            }
+            applicationContext.online().first { it }
         }
     }
 

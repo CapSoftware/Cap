@@ -3,7 +3,6 @@ package so.cap.mobile.features.analytics
 import java.time.Duration
 import java.time.Instant
 import kotlin.math.abs
-import kotlin.math.ceil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -96,6 +95,37 @@ class TrendShapeTest {
     }
 
     @Test
+    fun whereOnlyOneRangeHasDaysThoseAreWhatYouSee() {
+        val shape = TrendShape()
+        shape.retarget(month)
+        shape.advance(1f)
+        shape.retarget(week)
+        shape.advance(0.5f)
+
+        val before = shape.position(month.times[19])
+        assertEquals(month.heights[19], shape.heightAt(before), 0.02f)
+        assertTrue("on screen at $before", before in 0f..0.4f)
+    }
+
+    @Test
+    fun hoursAndDaysTradePlacesWithoutSqueezingOneIntoTheOther() {
+        val hours =
+            awaitedScene(AnalyticsRange.DAY, AnalyticsMetric.VIEWS, today + Duration.ofHours(12))
+        val shape = TrendShape()
+        shape.retarget(week)
+        shape.advance(1f)
+        shape.retarget(hours)
+        shape.advance(0.5f)
+
+        assertFalse(shape.travels)
+        assertEquals(hours.start, shape.start, 1.0)
+        week.times.forEachIndexed { index, time ->
+            assertEquals(week.positions[index], shape.oldPosition(time), 1e-3f)
+            assertEquals(week.heights[index] / 2, shape.heightAt(week.positions[index]), 0.02f)
+        }
+    }
+
+    @Test
     fun aChangePartwayThroughStartsFromWhatIsOnScreen() {
         val shape = TrendShape()
         shape.retarget(week)
@@ -162,23 +192,6 @@ class TrendShapeTest {
         assertTrue(awaited.heights.all { it == 0f })
         assertEquals(25, awaitedScene(AnalyticsRange.DAY, AnalyticsMetric.VIEWS, now).times.size)
         assertEquals(31, awaitedScene(AnalyticsRange.MONTH, AnalyticsMetric.VIEWS, now).times.size)
-    }
-
-    @Test
-    fun tabsCloseUpThenShrinkALittleBeforeTheyScroll() {
-        fun fit(total: Int) =
-            TabFit.of(count = 4, room = 370, gap = 24, tightGap = 14) { size ->
-                ceil(total * size).toInt()
-            }
-
-        assertEquals(24, fit(290).gap)
-        assertEquals(1f, fit(320).size, 0f)
-        assertTrue(fit(320).gap in 14..23)
-        val large = fit(361)
-        assertTrue(large.size in 0.86f..0.95f && !large.scrolls)
-        assertTrue(361 * large.size + 3 * large.gap <= 370)
-        assertTrue(fit(480).scrolls)
-        assertEquals(1f, fit(480).size, 0f)
     }
 
     @Test

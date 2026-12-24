@@ -15,20 +15,34 @@ import so.cap.kit.AnalyticsSnapshot
 import so.cap.kit.Trend
 import so.cap.kit.TrendAxis
 import so.cap.kit.TrendCurve
+import so.cap.kit.TrendWindow
+
+// The longer range a range is compared with.
+internal val AnalyticsRange.wider: AnalyticsRange?
+    get() =
+        when (this) {
+            AnalyticsRange.DAY,
+            AnalyticsRange.WEEK -> AnalyticsRange.MONTH
+            AnalyticsRange.MONTH -> AnalyticsRange.LIFETIME
+            AnalyticsRange.LIFETIME -> null
+        }
 
 internal class TrendScene(
     val range: AnalyticsRange,
     val metric: AnalyticsMetric,
     snapshot: AnalyticsSnapshot,
+    wider: AnalyticsSnapshot? = null,
     val isAwaited: Boolean = false,
 ) {
-    val total: Int? = if (isAwaited) null else metric.total(snapshot.data.counts)
+    val wider: Trend? = range.wider?.let { next -> wider?.let { Trend.of(it, next, metric) } }
     val trend =
-        Trend.of(snapshot, range, metric).let {
+        Trend.of(snapshot, range, metric).completedBy(this.wider).let {
             val hidesLostViews =
                 range == AnalyticsRange.LIFETIME && metric == AnalyticsMetric.VIEWS && !isAwaited
             if (hidesLostViews) it.fromFirstKept(snapshot.fetchedAt) else it
         }
+    val window = TrendWindow.of(trend, range, metric.total(snapshot.data.counts))
+    val total: Int? = if (isAwaited) null else window.total
     val axis = TrendAxis.of(trend.largest)
     val times = DoubleArray(trend.points.size) { trend.points[it].at.toEpochMilli().toDouble() }
     val heights = FloatArray(trend.points.size) { trend.points[it].value.toFloat() / axis.top }
@@ -79,9 +93,10 @@ internal fun awaitedScene(
     return TrendScene(range, metric, AnalyticsSnapshot(data, now), isAwaited = true)
 }
 
-// One line at all times. While it changes, every moment on screen moves from where the old
-// line had it to where the new one does, and the window of time slides between the two ranges.
-// Beyond the end of either line its last height stands in, so the two always meet.
+// One line at all times. Between ranges of days, every moment on screen moves from where the old
+// line had it to where the new one does while the window of time slides, and where only one of the
+// two has days, those are what you see. An hour and a day don't count the same thing, so between
+// those the line changes shape where it stands.
 internal class TrendShape {
     val heights = FloatArray(SAMPLES)
     var start = 0.0
@@ -90,24 +105,41 @@ internal class TrendShape {
     var end = 1.0
         private set
 
+    var sureFrom = 0f
+        private set
+
+    var sureTo = 1f
+        private set
+
+    var travels = true
+        private set
+
     private val old = FloatArray(SAMPLES)
     private var oldStart = 0.0
     private var oldEnd = 1.0
     private var oldFirst = 0f
     private var oldLast = 1f
+    private var oldSureFrom = 0f
+    private var oldSureTo = 1f
     private var scene: TrendScene? = null
 
     fun retarget(next: TrendScene) {
-        if (scene == null) {
+        val last = scene
+        if (last == null) {
             start = next.start
             end = next.end
             heights.fill(0f)
+            sureFrom = position(next.began)
+            sureTo = position(next.finished)
         }
+        travels = last == null || last.range.usesHourlyBuckets == next.range.usesHourlyBuckets
         heights.copyInto(old)
         oldStart = start
         oldEnd = end
         oldFirst = old.indexOfFirst { !it.isNaN() }.coerceAtLeast(0) / (SAMPLES - 1f)
         oldLast = old.indexOfLast { !it.isNaN() }.coerceAtLeast(0) / (SAMPLES - 1f)
+        oldSureFrom = sureFrom
+        oldSureTo = sureTo
         scene = next
     }
 
@@ -116,23 +148,54 @@ internal class TrendShape {
         val p = progress.coerceIn(0f, 1f)
         val oldSpan = oldEnd - oldStart
         val newSpan = scene.end - scene.start
-        val span = oldSpan.pow(1.0 - p) * newSpan.pow(p.toDouble()) / zoom
-        end = oldEnd + (scene.end - oldEnd) * p
+        val span =
+            if (travels) oldSpan.pow(1.0 - p) * newSpan.pow(p.toDouble()) / zoom else newSpan / zoom
+        end = if (travels) oldEnd + (scene.end - oldEnd) * p else scene.end
         start = end - span
         for (index in 0 until SAMPLES) {
             val time = start + span * index / (SAMPLES - 1)
             heights[index] =
-                if (p >= 1f) scene.curve.at(settled(time, scene)).toFloat()
-                else {
-                    val next = scene.curve.at(time.coerceIn(scene.start, scene.end)).toFloat()
-                    val before = oldAt(time)
-                    when {
-                        before.isNaN() -> next
-                        next.isNaN() -> before
-                        else -> before + (next - before) * p
-                    }
+                when {
+                    p >= 1f -> scene.curve.at(settled(time, scene)).toFloat()
+                    travels -> travelling(time, span, scene, p)
+                    else -> mix(old[index], nearest(time, scene), p)
                 }
         }
+        sureFrom = sure(oldSureFrom, scene.began, p)
+        sureTo = sure(oldSureTo, scene.finished, p)
+    }
+
+    private fun travelling(time: Double, span: Double, scene: TrendScene, p: Float): Float {
+        val place = (time - oldStart) / (oldEnd - oldStart)
+        var before = sample(old, place.toFloat().coerceIn(oldFirst, oldLast))
+        var next = nearest(time, scene)
+        val pastOld = maxOf(oldFirst - place, place - oldLast) * (oldEnd - oldStart) / span
+        val pastNew = maxOf(scene.start - time, time - scene.end) / span
+        if (pastOld > 0 && pastNew <= 0) before = mix(before, next, eased(pastOld))
+        else if (pastNew > 0 && pastOld <= 0) next = mix(next, before, eased(pastNew))
+        return mix(before, next, p)
+    }
+
+    private fun nearest(time: Double, scene: TrendScene): Float =
+        scene.curve.at(time.coerceIn(scene.start, scene.end)).toFloat()
+
+    private fun mix(from: Float, to: Float, part: Float): Float =
+        when {
+            from.isNaN() -> to
+            to.isNaN() -> from
+            else -> from + (to - from) * part
+        }
+
+    // How far the hand-over between the two lines has come, this far past the end of one.
+    private fun eased(past: Double): Float {
+        val t = (past / SOFT_EDGE).coerceIn(0.0, 1.0).toFloat()
+        return t * t * (3 - 2 * t)
+    }
+
+    private fun sure(from: Float, to: Double, p: Float): Float {
+        if (!travels) return from + (position(to) - from) * p
+        val time = oldStart + (oldEnd - oldStart) * from
+        return position(time + (to - time) * p)
     }
 
     private fun settled(time: Double, scene: TrendScene): Double =
@@ -144,13 +207,11 @@ internal class TrendShape {
 
     fun position(time: Double): Float = ((time - start) / (end - start)).toFloat()
 
-    fun heightAt(position: Float): Float = sample(heights, position)
+    // Where the range being left has this moment.
+    fun oldPosition(time: Double): Float =
+        if (travels) position(time) else ((time - oldStart) / (oldEnd - oldStart)).toFloat()
 
-    private fun oldAt(time: Double): Float =
-        sample(
-            old,
-            ((time - oldStart) / (oldEnd - oldStart)).toFloat().coerceIn(oldFirst, oldLast),
-        )
+    fun heightAt(position: Float): Float = sample(heights, position)
 
     private fun sample(values: FloatArray, position: Float): Float {
         if (position < -EDGE || position > 1f + EDGE) return Float.NaN
@@ -161,6 +222,7 @@ internal class TrendShape {
 
     companion object {
         const val SAMPLES = 361
+        private const val SOFT_EDGE = 0.12
         private const val EDGE = 1e-4f
         private const val ROUNDING_MILLIS = 1.0
     }

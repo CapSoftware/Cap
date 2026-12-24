@@ -82,11 +82,18 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var editHold: Hold? = null
 
+    /** Sends this file instead of every video the fixture has. */
+    @Volatile var clip: ByteArray? = null
+
     @Volatile var refusesMedia = false
 
     @Volatile var createsRecordings = false
 
     @Volatile var refusesCompletion = false
+
+    @Volatile var createdCap = "cap_rec"
+
+    @Volatile var deletedCap: String? = null
 
     @Volatile var refusesRecordings = false
 
@@ -212,15 +219,22 @@ class FixtureRelay(private val fixture: String) : Closeable {
         if (refusesMedia && target.startsWith("/media/")) {
             return Reply(500, "text/plain", ByteArray(0))
         }
+        val film = clip
+        if (film != null && target.startsWith("/media/") && target.endsWith(".mp4")) {
+            return Reply(200, "video/mp4", film)
+        }
         if (method == "POST" && target == "/api/mobile/recordings") {
             recordingHold?.await()
             if (refusesRecordings) return Reply(404, "application/json", "{}".toByteArray())
             if (createsRecordings) {
-                val created = """{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}"""
+                val created = """{"id":"$createdCap","shareUrl":"https://cap.so/s/$createdCap"}"""
                 return Reply(200, "application/json", created.toByteArray())
             }
         }
         if (createsRecordings && target.startsWith("/api/mobile/recordings/")) {
+            if (deletedCap?.let { "/$it/" in target } == true) {
+                return Reply(404, "application/json", "{}".toByteArray())
+            }
             if (target.endsWith("/segments/targets")) {
                 val subpaths = JSONObject(String(body)).getJSONArray("subpaths")
                 val uploads = JSONObject()
