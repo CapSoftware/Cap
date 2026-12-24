@@ -1,16 +1,15 @@
 package so.cap.mobile.services.capture
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,6 +33,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
@@ -75,10 +75,10 @@ internal fun ScrollControl(
     onCancel: () -> Unit,
 ) {
     val colors = CapTheme.colors
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(20.dp)
     val title = stringResource(R.string.long_screenshot_title)
     val says = state.says
-    Column(
+    Row(
         Modifier.padding(CONTROL_MARGIN)
             .fillMaxWidth()
             .shadow(10.dp, shape)
@@ -87,59 +87,74 @@ internal fun ScrollControl(
                 if (CapTheme.isDark) Modifier.border(1.dp, colors.onCanvas.copy(0.12f), shape)
                 else Modifier
             )
-            .padding(start = 16.dp, end = 12.dp, bottom = 12.dp)
-            .semantics { paneTitle = title }
+            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+            .semantics { paneTitle = title },
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                words(says),
-                Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                color = colors.onCanvas,
-                style = CapType.control.monospacedDigit(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            CapIconButton(
-                CapIcons.Close,
-                stringResource(R.string.long_screenshot_cancel),
-                onCancel,
-                enabled = says != ScrollSays.Joining,
-                tint = colors.onCanvasSecondary,
-            )
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val room = maxWidth - WORDS * LocalDensity.current.fontScale
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Strip(state.strip, room)
+                Text(
+                    words(says),
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = colors.onCanvas,
+                    style = CapType.control.monospacedDigit(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Strip(state.strip, Modifier.weight(1f).height(STRIP_HEIGHT))
-            CapButton(
-                stringResource(R.string.long_screenshot_done),
-                onDone,
-                Modifier.onGloballyPositioned { state.done = it.boundsInRoot() },
-                size = CapButtonSize.Medium,
-                enabled = says !is ScrollSays.StartsIn,
-                loading = says == ScrollSays.Joining,
-            )
-        }
+        CapIconButton(
+            CapIcons.Close,
+            stringResource(R.string.long_screenshot_cancel),
+            onCancel,
+            enabled = says != ScrollSays.Joining,
+            tint = colors.onCanvasSecondary,
+        )
+        CapButton(
+            stringResource(R.string.long_screenshot_done),
+            onDone,
+            Modifier.onGloballyPositioned { state.done = it.boundsInRoot() },
+            size = CapButtonSize.Medium,
+            enabled = says !is ScrollSays.StartsIn,
+            loading = says == ScrollSays.Joining,
+        )
     }
 }
 
+/**
+ * As wide as the page so far, up to [room], but never less than one screen of it. The newest screen
+ * slides in as it fills up, so there is always something to see.
+ */
 @Composable
-private fun Strip(strip: PageStrip, modifier: Modifier) {
-    BoxWithConstraints(modifier.clip(RoundedCornerShape(5.dp)).clearAndSetSemantics {}) {
-        val density = LocalDensity.current
-        val width = with(density) { maxWidth.toPx() }
-        val tile = with(density) { maxHeight.toPx() * strip.width / strip.tileRows }
-        val gap = with(density) { TILE_GAP.toPx() }
-        val length = strip.screens * (tile + gap) - gap
-        val shift by
-            animateFloatAsState(
-                (length - width).coerceAtLeast(0f),
-                CapMotion.smooth(),
-                label = "strip",
-            )
-        PageStripView(strip, { shift }, Modifier.fillMaxSize())
-    }
+private fun Strip(strip: PageStrip, room: Dp) {
+    val tile = STRIP_HEIGHT * strip.width / strip.tileRows
+    val length = (tile + TILE_GAP) * strip.screens - TILE_GAP
+    val empty = tile * (1f - strip.newest)
+    val width by
+        animateDpAsState(
+            length.coerceIn(0.dp, room.coerceAtLeast(tile)),
+            CapMotion.smooth(),
+            label = "strip",
+        )
+    val shift by
+        animateDpAsState(
+            (length - empty - room.coerceAtLeast(tile)).coerceAtLeast(0.dp),
+            CapMotion.smooth(),
+            label = "strip",
+        )
+    if (strip.screens == 0) return
+    val density = LocalDensity.current
+    PageStripView(
+        strip,
+        { with(density) { shift.toPx() } },
+        Modifier.width(width)
+            .height(STRIP_HEIGHT)
+            .clip(RoundedCornerShape(TILE_RADIUS))
+            .clearAndSetSemantics {},
+    )
+    Spacer(Modifier.width(12.dp))
 }
 
 @Composable
@@ -159,4 +174,7 @@ internal fun controlColour() =
     if (CapTheme.isDark) CapTheme.colors.panel else CapTheme.colors.canvas
 
 internal val CONTROL_MARGIN = 12.dp
-internal val STRIP_HEIGHT = 60.dp
+internal val STRIP_HEIGHT = 40.dp
+
+/** What the longest of the words take on one line. */
+private val WORDS = 172.dp

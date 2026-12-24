@@ -35,6 +35,16 @@ internal class CardFrame(context: Context, private val hand: CardHand) : FrameLa
     private var taken = false
     private var dragging = false
 
+    /**
+     * Android first offers a window that fits itself to what is in it the width of a dialog. It
+     * offers more only if told that this is too narrow, and a card with a wide picture needs more.
+     */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (measuredWidth >= MeasureSpec.getSize(widthMeasureSpec))
+            setMeasuredDimension(measuredWidth or MEASURED_STATE_TOO_SMALL, measuredHeight)
+    }
+
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean = follow(event)
 
     @SuppressLint("ClickableViewAccessibility")

@@ -29,7 +29,22 @@ data class ScreenInsets(
     val statusBar: Int,
     val cutouts: List<InsetRect> = emptyList(),
     val statusBarMayBeAbsent: Boolean = false,
-)
+) {
+    /** Of only the columns from [left] until [right]. */
+    fun between(left: Int, right: Int): ScreenInsets =
+        copy(
+            width = right - left,
+            cutouts =
+                cutouts
+                    .filter { it.left < right && it.right > left }
+                    .map {
+                        it.copy(
+                            left = maxOf(it.left, left) - left,
+                            right = minOf(it.right, right) - left,
+                        )
+                    },
+        )
+}
 
 @Serializable
 data class InsetSpan(val start: Double, val insets: ScreenInsets, val barColor: Rgb? = null)

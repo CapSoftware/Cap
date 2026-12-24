@@ -105,6 +105,14 @@ fun ScreenshotStage(
     val behind by remember(bare) { derivedStateOf { frame.leaving?.let(::scene) } }
     val sheets = remember(images) { ScreenshotSheets(images) }
     DisposableEffect(sheets) { onDispose { sheets.release() } }
+    var settled by remember { mutableStateOf(true) }
+    LaunchedEffect(model) {
+        snapshotFlow { model.held }
+            .collectLatest {
+                if (it == null) delay(SETTLE_MILLIS)
+                settled = it == null
+            }
+    }
 
     model.onFeel = { feel ->
         when (feel) {
@@ -172,6 +180,8 @@ fun ScreenshotStage(
                 sheets.show(
                     now.pieces(shown.annotations).filter { it.id != model.editingText },
                     model.held,
+                    model.selected,
+                    model.held != null || !settled,
                     faint,
                     presence.value,
                 )
@@ -521,5 +531,6 @@ private const val FAST = 700f
 private const val HURRIED = 260f
 private const val CALM = 60f
 private const val RESTING_MILLIS = 130L
+private const val SETTLE_MILLIS = 300L
 
 private const val LEAVING_ALPHA = 0.5f

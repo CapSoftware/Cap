@@ -142,16 +142,6 @@ fun StudioEditorScreen(
     val leave = if (export.isOpen && !exporting) export::dismiss else onClose
     BackHandler(onBack = back)
     val statusBarPreview = remember { mutableStateOf(false) }
-    val tray =
-        when {
-            export.isOpen ->
-                when {
-                    export.stage != StudioExportModel.Stage.CHOOSING -> StudioTraySize.COVER
-                    sizesFitHeader() -> StudioTraySize.TALL
-                    else -> StudioTraySize.TEXT
-                }
-            else -> model.tool?.tray ?: StudioTraySize.ROW
-        }
     CapMediaTheme {
         CompositionLocalProvider(LocalStatusBarPreview provides statusBarPreview) {
             BoxWithConstraints(
@@ -163,6 +153,18 @@ fun StudioEditorScreen(
                 val window =
                     with(LocalDensity.current) {
                         LocalWindowInfo.current.containerSize.height.toDp()
+                    }
+                val sizesFit = headerSizes(StudioPlan.tools(maxWidth, maxHeight, full)) != null
+                val tray =
+                    when {
+                        export.isOpen ->
+                            when {
+                                export.stage != StudioExportModel.Stage.CHOOSING ->
+                                    StudioTraySize.COVER
+                                sizesFit -> StudioTraySize.TALL
+                                else -> StudioTraySize.TEXT
+                            }
+                        else -> model.tool?.tray ?: StudioTraySize.ROW
                     }
                 val plan =
                     StudioPlan(
@@ -268,28 +270,39 @@ private fun Header(
     onExport: () -> Unit,
     modifier: Modifier,
 ) {
-    Row(
-        modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val sheet = export.isOpen && export.stage != StudioExportModel.Stage.EXPORTING
-        CapIconButton(
-            if (sheet) CapIcons.Back else CapIcons.Close,
-            stringResource(if (sheet) R.string.studio_back_to_editing else R.string.studio_close),
-            onClose,
-        )
-        AnimatedContent(
-            export.stage.takeIf { export.isOpen },
-            Modifier.weight(1f),
-            transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
-            contentAlignment = Alignment.CenterEnd,
-            label = "studio header",
-        ) { stage ->
-            when (stage) {
-                null -> EditActions(model, onExport)
-                StudioExportModel.Stage.CHOOSING ->
-                    ExportQualityChoice(export, Modifier.padding(start = 4.dp, end = 4.dp))
-                else -> Unit
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val guessed = headerSizes(maxWidth)
+        Row(
+            Modifier.fillMaxSize().padding(start = 4.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val sheet = export.isOpen && export.stage != StudioExportModel.Stage.EXPORTING
+            CapIconButton(
+                if (sheet) CapIcons.Back else CapIcons.Close,
+                stringResource(
+                    if (sheet) R.string.studio_back_to_editing else R.string.studio_close
+                ),
+                onClose,
+            )
+            AnimatedContent(
+                export.stage.takeIf { export.isOpen },
+                Modifier.weight(1f),
+                transitionSpec = {
+                    fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade())
+                },
+                contentAlignment = Alignment.CenterEnd,
+                label = "studio header",
+            ) { stage ->
+                when (stage) {
+                    null -> EditActions(model, onExport)
+                    StudioExportModel.Stage.CHOOSING ->
+                        ExportQualityChoice(
+                            export,
+                            guessed,
+                            Modifier.padding(start = 4.dp, end = 4.dp),
+                        )
+                    else -> Unit
+                }
             }
         }
     }
