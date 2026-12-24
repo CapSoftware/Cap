@@ -1,11 +1,11 @@
 package so.cap.mobile.features.auth
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -17,6 +17,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -28,6 +29,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButtonSize
+import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapPressIndication
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -59,13 +62,22 @@ internal fun GoogleButton(
             else -> GoogleFill.Neutral
         }
     val shape = RoundedCornerShape(size.radius)
-    val mark = Modifier.size(capIconSize(20.dp))
+    val markSize = capIconSize(20.dp)
+    val mark = Modifier.size(markSize)
+    val focus = CapTheme.colors.focus
+    val press = remember(focus) { CapPressIndication(focus, pressedAlpha = 1f) }
     CompositionLocalProvider(LocalContentColor provides look.label) {
         Row(
             modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = size.height)
-                .clickable(enabled && busy == null, role = Role.Button, onClick = onClick)
+                .clickable(
+                    interactionSource = null,
+                    indication = press,
+                    enabled = enabled && busy == null,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
                 .background(look.fill, shape)
                 .then(look.stroke?.let { Modifier.border(1.dp, it, shape) } ?: Modifier)
                 .padding(horizontal = size.inset, vertical = 10.dp)
@@ -73,15 +85,17 @@ internal fun GoogleButton(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(mark, Alignment.Center) {
-                if (busy == null) Image(painterResource(R.drawable.ic_google), null, mark)
-                else CapSpinner()
+            Crossfade(busy != null, mark, CapMotion.fade(), label = "google mark") { spins ->
+                if (spins) CapSpinner(size = markSize)
+                else Image(painterResource(R.drawable.ic_google), null, mark)
             }
             Text(
                 stringResource(busy ?: R.string.sign_in_google),
                 Modifier.weight(1f),
                 style = CapType.control,
                 textAlign = TextAlign.Center,
+                autoSize = if (size == CapButtonSize.Medium) CapType.control.toFit() else null,
+                maxLines = if (size == CapButtonSize.Medium) 1 else Int.MAX_VALUE,
             )
             Spacer(mark)
         }

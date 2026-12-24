@@ -401,11 +401,19 @@ class UploadCenter(private val services: AppServices, context: Context) {
         isVideo: Boolean,
         owner: UploadOwner,
         folderId: String?,
-        copyShareLink: Boolean,
+        copiedTogether: Boolean,
     ): UploadJob {
         own(owner.userId)
         val kind = if (isVideo) LiveKind.Video else LiveKind.Image
-        return start(owner, uri, title, folderId, kind, copyShareLink)
+        return start(
+            owner,
+            uri,
+            title,
+            folderId,
+            kind,
+            copyShareLink = true,
+            copiedTogether = copiedTogether,
+        )
     }
 
     private fun start(
@@ -416,6 +424,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         kind: LiveKind,
         copyShareLink: Boolean,
         screenshot: ScreenshotProject? = null,
+        copiedTogether: Boolean = false,
     ): UploadJob {
         val record =
             PendingUpload(
@@ -426,6 +435,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 isImage = kind == LiveKind.Image,
                 pickedFrom = uri.toString(),
                 linkCopied = copyShareLink,
+                copiedTogether = copiedTogether,
                 screenshot = screenshot,
             )
         val job = record.job()

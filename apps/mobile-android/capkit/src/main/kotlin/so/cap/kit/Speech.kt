@@ -160,8 +160,14 @@ object TranscriptionEstimate {
     fun refine(previous: Double?, measured: Double): Double =
         previous?.let { (it + measured) / 2 } ?: measured
 
+    private const val ENOUGH = 45.0
+
+    /**
+     * Null until enough was heard. The first pieces are short and wait for the sound to be read, so
+     * they cost several times more per second than the rest.
+     */
     fun rate(wallSeconds: Double, audioSeconds: Double): Double? =
-        if (audioSeconds > 0) wallSeconds / audioSeconds else null
+        if (audioSeconds >= ENOUGH) wallSeconds / audioSeconds else null
 
     fun remaining(rate: Double?, audioSeconds: Double, elapsedSeconds: Double): Double? =
         rate?.let {

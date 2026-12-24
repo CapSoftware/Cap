@@ -42,6 +42,8 @@ data class PendingUpload(
     val capMadeAt: Instant? = null,
     val temporaryBody: String? = null,
     val linkCopied: Boolean = false,
+    /** It was shared with others, and the share sheet copies all their links as one. */
+    val copiedTogether: Boolean = false,
     /** What was uploaded, if it is a screenshot whose marks can still be changed on this phone. */
     val screenshot: ScreenshotProject? = null,
     /** Why it stopped. It waits here until someone tries again or gives it up. */

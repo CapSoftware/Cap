@@ -661,7 +661,7 @@ class CaptureCards(
             val action = text.reachedAction
             if (state.reaching && action != null) {
                 state.reaching = false
-                back()
+                dragged = Offset.Zero
                 return action.run()
             }
             state.reaching = false

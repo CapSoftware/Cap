@@ -23,7 +23,6 @@ import so.cap.kit.DrawnPictures
 import so.cap.kit.ExportFrame
 import so.cap.kit.ExportPart
 import so.cap.kit.StudioProject
-import so.cap.media.H264
 import so.cap.mobile.R
 
 sealed interface StudioExportResult {
@@ -197,34 +196,20 @@ internal class ExportRun(
     /** Runs [pictures] with the sound beside it, and keeps the file only when both are whole. */
     private fun write(pictures: (Mp4Output) -> Unit) {
         val out = file.open()
-        val failure = AtomicReference<Exception>()
-        val pictureThread = Thread.currentThread()
-        val sound =
-            thread(start = false, name = "export-sound") {
-                try {
-                    writeSound(context, work.recording, project.timeline, out)
-                } catch (error: Exception) {
-                    failure.set(error)
-                    pictureThread.interrupt()
-                }
-            }
-        threads.updateAndGet { it + sound }
-        sound.start()
         try {
-            pictures(out)
-            out.endPictures(work.durationUs)
-            sound.join()
-            failure.get()?.let { throw it }
+            beside(
+                name = "export-sound",
+                onStart = { sound -> threads.updateAndGet { it + sound } },
+                other = { writeSound(context, work.recording, project.timeline, out) },
+            ) {
+                pictures(out)
+                out.endPictures(work.durationUs)
+            }
             out.close()
             file.finish(key)
         } catch (error: Exception) {
-            Thread.interrupted()
             out.abandon()
-            sound.interrupt()
-            sound.join()
-            throw failure.get()?.takeIf { !cancelled } ?: error
-        } finally {
-            threads.updateAndGet { it - sound }
+            throw error
         }
     }
 
@@ -251,11 +236,10 @@ internal class ExportRun(
             return true
         }
         ExportCanvas().use { canvas ->
-            val format = recorderFormat(canvas) ?: return false
+            val (format, reading) = continued(canvas) ?: return false
             out.startPictures(screen.format)
-            val matching = Matching(parameters(screen.format), out)
-            Drawing(canvas, shots, format, Software()).use { drawing ->
-                copy(parts, out) { drawing.draw(it, matching) }
+            Drawing(canvas, shots, format, reading, null, Software()).use { drawing ->
+                copy(parts, out) { drawing.draw(it, Continued(screen.format, out)) }
             }
         }
         return true
@@ -290,45 +274,33 @@ internal class ExportRun(
         }
     }
 
-    /** The settings that give the recording's own parameters on this phone, if any still do. */
-    private fun recorderFormat(canvas: ExportCanvas): PictureFormat? =
-        recordedFormats(screen).firstOrNull { format ->
+    /**
+     * The settings that give the recording's own parameters on this phone, if any still do, and how
+     * to read it for them.
+     */
+    private fun continued(canvas: ExportCanvas): Pair<PictureFormat, Reading>? {
+        val trial = ColourTrial(context, canvas, softwareOnly = false)
+        for (format in recordedFormats(screen)) {
             try {
-                PictureEncoder(format, false, Matching(parameters(screen.format), null)).use {
-                    encoder ->
-                    canvas.attach(encoder.input, screen.width, screen.height)
-                    canvas.begin()
-                    canvas.show(0)
-                    encoder.finish()
-                    canvas.detach()
-                }
-                true
+                return trial.besideCopied(screen, format)?.let { format to it }
             } catch (error: EncoderFailed) {
                 if (cancelled) throw error
                 Log.i(
                     TAG,
                     "Can't continue the recording at ${format.rate}: ${error.cause?.message}",
                 )
-                false
             }
         }
+        return null
+    }
 
-    /** Hands pictures on to [out] if they can be decoded with what the recording says. */
-    private class Matching(private val recorded: List<ByteArray>, private val out: Mp4Output?) :
+    /** Pictures that belong to a track which is already there. */
+    private class Continued(private val recorded: MediaFormat, private val out: Mp4Output) :
         EncodedPictures {
-        override fun started(format: MediaFormat) {
-            val made = parameters(format)
-            check(
-                made.size == recorded.size &&
-                    made.indices.all { made[it].contentEquals(recorded[it]) }
-            ) {
-                "The encoder's parameters differ from the recording's"
-            }
-        }
+        override fun started(format: MediaFormat) = checkContinues(recorded, format)
 
-        override fun encoded(data: ByteBuffer, info: MediaCodec.BufferInfo) {
-            out?.picture(data, info.presentationTimeUs, info.isSync)
-        }
+        override fun encoded(data: ByteBuffer, info: MediaCodec.BufferInfo) =
+            out.picture(data, info.presentationTimeUs, info.isSync)
     }
 
     private fun draw(software: Software, out: Mp4Output) {
@@ -341,7 +313,12 @@ internal class ExportRun(
             }
         steps = work.shots.size * DRAWING
         ExportCanvas().use { canvas ->
-            Drawing(canvas, work.shots, work.format, software).use { it.draw(work.shots, sink) }
+            val trial = ColourTrial(context, canvas, software.decoder)
+            val reading = trial.allDrawn(screen, colorStandard)
+            val face = work.camera?.let { trial.allDrawn(it, colorStandard) }
+            Drawing(canvas, work.shots, work.format, reading, face, software).use {
+                it.draw(work.shots, sink)
+            }
         }
     }
 
@@ -350,13 +327,13 @@ internal class ExportRun(
         private val canvas: ExportCanvas,
         shots: List<ExportFrame>,
         private val format: PictureFormat,
+        reading: Reading,
+        faceReading: Reading?,
         private val software: Software,
     ) : Closeable {
         private val camera = work.camera
         private val needs = work.needs(shots, format)
         private var drawn = 0
-        private val screenTexture = canvas.externalTexture()
-        private val cameraTexture = canvas.externalTexture()
         private val scene =
             ExportScene(
                 context,
@@ -373,7 +350,8 @@ internal class ExportRun(
                 context,
                 screen,
                 shots.map { it.screen },
-                screenTexture,
+                canvas,
+                reading.conversion,
                 software.decoder,
             )
         private val cameraDecoder =
@@ -381,7 +359,10 @@ internal class ExportRun(
                 val faces = shots.mapNotNull { it.camera }
                 camera
                     ?.takeIf { faces.isNotEmpty() }
-                    ?.let { PictureDecoder(context, it, faces, cameraTexture, software.decoder) }
+                    ?.let {
+                        val conversion = checkNotNull(faceReading).conversion
+                        PictureDecoder(context, it, faces, canvas, conversion, software.decoder)
+                    }
             } catch (error: DecoderFailed) {
                 screenDecoder.close()
                 throw error
@@ -394,13 +375,8 @@ internal class ExportRun(
                     checkRunning()
                     encoder.check()
                     encoder.aim(needs.bitrate(drawn++))
-                    screenDecoder.show(shot.screen)
-                    val face =
-                        shot.camera?.let { sample ->
-                            cameraDecoder?.show(sample)
-                            cameraDecoder?.picture(cameraTexture, checkNotNull(camera))
-                        }
-                    scene.draw(shot, screenDecoder.picture(screenTexture, screen), face)
+                    val face = shot.camera?.let { cameraDecoder?.picture(it) }
+                    scene.draw(shot, screenDecoder.picture(shot.screen), face)
                     canvas.show(shot.outputUs)
                     did(DRAWING)
                 }
@@ -423,11 +399,3 @@ internal class ExportRun(
         const val DRAWING = 50
     }
 }
-
-private fun PictureDecoder.picture(texture: Int, track: VideoTrack) =
-    Picture(texture, track.width, track.height, external = true, matrix = fromTop(matrix))
-
-private fun parameters(format: MediaFormat): List<ByteArray> =
-    listOf("csd-0", "csd-1").flatMap { key ->
-        format.getByteBuffer(key)?.let { H264.units(it.duplicate().apply { rewind() }) }.orEmpty()
-    }
