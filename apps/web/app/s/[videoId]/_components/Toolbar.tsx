@@ -4,15 +4,17 @@ import { Button } from "@cap/ui";
 // ids carry no constraints, so plain casts replace `.make()` losslessly.
 import type { Comment } from "@cap/web-domain";
 import { MessageCircle } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
+import * as motion from "motion/react-m";
 import dynamic from "next/dynamic";
 import { startTransition, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 import { newComment } from "@/actions/videos/new-comment";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { toast } from "sonner";
 import type { CommentType } from "../Share";
 import type { VideoData } from "../types";
 import { AuthOverlay } from "./AuthOverlayLazy";
+import { entering } from "./MotionFeatures";
 import { RecordActionButtons } from "./media-comment/record-actions";
 import type { RecordIntentKind } from "./timeline/TimelineComposer";
 import { handleEmojiReaction, REACTIONS } from "./toolbar-reactions";
@@ -261,7 +263,7 @@ export const Toolbar = ({
 						<motion.div
 							layout
 							key="comment-box"
-							initial={{ scale: 0.9 }}
+							initial={entering({ scale: 0.9 })}
 							animate={{ scale: 1 }}
 							className="flex flex-wrap gap-2 justify-between items-center w-full sm:flex-nowrap"
 						>
@@ -330,7 +332,7 @@ export const Toolbar = ({
 						<motion.div
 							layout
 							key="toolbar"
-							initial={{ scale: 0.9 }}
+							initial={entering({ scale: 0.9 })}
 							animate={{ scale: 1 }}
 							exit={{ scale: 0.9 }}
 							transition={{ duration: 0.2, ease: "easeInOut" }}

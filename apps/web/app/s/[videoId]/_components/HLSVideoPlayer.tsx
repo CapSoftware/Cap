@@ -8,20 +8,26 @@ import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import Hls, { type Fragment } from "hls.js";
 import { AlertTriangleIcon } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
+import * as motion from "motion/react-m";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { toast } from "sonner";
 import { retryVideoProcessing } from "@/actions/video/retry-processing";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "sonner";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
-import { CallToActionOverlay } from "./call-to-action/CallToActionOverlay";
 import { bindCaptionTrackCueText } from "./caption-tracks";
 import { scheduleReadyRefresh } from "./deferred-ready-refresh";
 import { EarlyUploadOverlay } from "./EarlyUploadOverlay";
 import { useEarlyPlayback } from "./early-playback";
+import {
+	entering,
+	PLAY_BUTTON_ENTRANCE,
+	PLAY_BUTTON_TIMING,
+	useEntrance,
+} from "./MotionFeatures";
 import {
 	capturePlayback,
 	createSourceRefreshBudget,
@@ -70,6 +76,14 @@ import {
 const UploadProgressTracker = dynamic(() => import("./UploadProgressTracker"), {
 	ssr: false,
 });
+// Only for videos that have a call to action.
+const CallToActionOverlay = dynamic(
+	() =>
+		import("./call-to-action/CallToActionOverlay").then(
+			(m) => m.CallToActionOverlay,
+		),
+	{ ssr: false },
+);
 
 const { circumference } = getProgressCircleConfig();
 
@@ -683,6 +697,19 @@ export function HLSVideoPlayer({
 		(early.held !== null || early.atEdge);
 	const hasActiveProgress =
 		isUploading || isProcessing || isGeneratingThumbnail;
+	const playButtonShown =
+		showPlayButton &&
+		videoLoaded &&
+		!hasPlayedOnce &&
+		!hasActiveProgress &&
+		!isBackgroundPreview;
+	const playButtonRef = useRef<HTMLDivElement>(null);
+	const playButtonInitial = useEntrance(
+		playButtonRef,
+		playButtonShown,
+		PLAY_BUTTON_ENTRANCE,
+		PLAY_BUTTON_TIMING,
+	);
 	const canRetryUploadProcessing =
 		!sourceIsIncomplete &&
 		sourceFailure === null &&
@@ -842,14 +869,14 @@ export function HLSVideoPlayer({
 				{!videoLoaded && hasActiveProgress && (
 					<>
 						<motion.div
-							initial={{ opacity: 0 }}
+							initial={entering({ opacity: 0 })}
 							animate={{ opacity: 1 }}
 							exit={{ opacity: 0 }}
 							transition={{ duration: 0.2 }}
 							className="absolute inset-0 z-10 transition-all duration-300 bg-black/60 rounded-xl"
 						/>
 						<motion.div
-							initial={{ opacity: 0, y: 10 }}
+							initial={entering({ opacity: 0, y: 10 })}
 							animate={{ opacity: 1, y: 0 }}
 							exit={{ opacity: 0, y: 10 }}
 							transition={{ duration: 0.2 }}
@@ -896,27 +923,24 @@ export function HLSVideoPlayer({
 						</motion.div>
 					</>
 				)}
-				{showPlayButton &&
-					videoLoaded &&
-					!hasPlayedOnce &&
-					!hasActiveProgress &&
-					!isBackgroundPreview && (
-						<motion.div
-							whileHover={{ scale: 1.1 }}
-							whileTap={{ scale: 0.9 }}
-							initial={{ opacity: 0, y: 10 }}
-							animate={{ opacity: 1, y: 0 }}
-							exit={{ opacity: 0, y: 10 }}
-							transition={{ duration: 0.2 }}
-							onClick={() => videoRef.current?.play()}
-							className="player-brand-play flex absolute inset-0 z-10 justify-center items-center m-auto bg-blue-500 rounded-full transition-colors transform cursor-pointer hover:bg-blue-600 size-12 xs:size-20 md:size-32"
-						>
-							<FontAwesomeIcon
-								icon={faPlay}
-								className="text-white size-4 xs:size-8 md:size-12"
-							/>
-						</motion.div>
-					)}
+				{playButtonShown && (
+					<motion.div
+						ref={playButtonRef}
+						whileHover={{ scale: 1.1 }}
+						whileTap={{ scale: 0.9 }}
+						initial={playButtonInitial}
+						animate={{ opacity: 1, y: 0 }}
+						exit={{ opacity: 0, y: 10 }}
+						transition={{ duration: 0.2 }}
+						onClick={() => videoRef.current?.play()}
+						className="player-brand-play flex absolute inset-0 z-10 justify-center items-center m-auto bg-blue-500 rounded-full transition-colors transform cursor-pointer hover:bg-blue-600 size-12 xs:size-20 md:size-32"
+					>
+						<FontAwesomeIcon
+							icon={faPlay}
+							className="text-white size-4 xs:size-8 md:size-12"
+						/>
+					</motion.div>
+				)}
 			</AnimatePresence>
 			{posterUrl && !isLiveSegments && !isBackgroundPreview ? (
 				<VideoPoster
