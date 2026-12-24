@@ -90,6 +90,30 @@ pub fn open_prepared_audio_in_editor<Keep: Send + 'static>(
 }
 
 pub fn open_blank_in_editor(cx: &mut App) {
+    create_blank_in_editor(cx, 0);
+}
+
+#[cfg(target_os = "linux")]
+const BLANK_EDITOR_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+#[cfg(target_os = "linux")]
+const BLANK_EDITOR_RETRIES: u32 = 600;
+
+fn create_blank_in_editor(cx: &mut App, attempt: u32) {
+    #[cfg(target_os = "linux")]
+    if app_windows::editor_must_wait_for_capture(cx) {
+        if attempt < BLANK_EDITOR_RETRIES {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(BLANK_EDITOR_RETRY).await;
+                cx.update(|cx| create_blank_in_editor(cx, attempt + 1));
+            })
+            .detach();
+        } else {
+            tracing::warn!("could not open a blank editor: capture did not settle");
+        }
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = attempt;
     let pretty_name = tr::import::blank_name().to_string();
     let created = cx.background_executor().spawn(async move {
         let recordings_dir = crate::recording::recordings_dir();

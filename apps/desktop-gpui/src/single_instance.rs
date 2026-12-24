@@ -792,8 +792,7 @@ fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::UrlA
     if !(raw.starts_with("cap-desktop://") || raw.starts_with("cap://")) {
         return Err(invalid());
     }
-    let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
-    crate::deeplink::parse_url(&url).map_err(|_| invalid())
+    crate::deeplink::parse_raw_url(raw).map_err(|_| invalid())
 }
 
 /// A sign-in link the browser opens, which a relaunch hands to the running
@@ -984,6 +983,14 @@ fn pending_activation_token() -> &'static std::sync::Mutex<Option<String>> {
 }
 
 #[cfg(target_os = "linux")]
+fn take_pending_activation_token() -> Option<String> {
+    pending_activation_token()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+#[cfg(target_os = "linux")]
 fn linux_peer(stream: &std::os::unix::net::UnixStream) -> std::io::Result<libc::ucred> {
     use std::os::fd::AsRawFd;
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
@@ -1051,11 +1058,6 @@ fn receive_linux_reopen(
             sign_in(link);
         }
     }
-    if let Some(token) = token {
-        *pending_activation_token()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token);
-    }
     match requests.try_send(actions) {
         Ok(()) => {}
         Err(flume::TrySendError::Full(actions)) if actions.is_empty() => {}
@@ -1067,6 +1069,11 @@ fn receive_linux_reopen(
         Err(flume::TrySendError::Disconnected(_)) => {
             return Err(std::io::Error::other("The activation handler has closed"));
         }
+    }
+    if let Some(token) = token {
+        *pending_activation_token()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token);
     }
     stream.write_all(&[1])
 }
@@ -1259,21 +1266,23 @@ fn raise_shown_window_with_token(token: String, cx: &mut gpui::App) {
         Some(onboarding) => onboarding.into(),
         None => windows.main.into(),
     };
-    cx.spawn(async move |cx| {
-        for delay in [0, 150, 400, 1000] {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(delay))
-                .await;
-            let token = token.clone();
-            if let Err(error) =
-                target.update(cx, |_, window, _| window.activate_window_with_token(token))
-            {
-                tracing::warn!(%error, "the reopened window was gone before it could be raised");
-                return;
-            }
+    crate::app_windows::raise_window_with_token(target, token, cx);
+}
+
+#[cfg(target_os = "linux")]
+fn take_linux_reopen_token_for_actions(
+    actions: &LinuxReopenActions,
+    cx: &mut gpui::App,
+) -> Option<String> {
+    let token = take_pending_activation_token();
+    if !actions.is_empty() {
+        if let Some(token) = token {
+            tracing::info!("reserving the relaunch's activation token for the action's window");
+            crate::app_windows::hold_activation_token(token, cx);
         }
-    })
-    .detach();
+        return None;
+    }
+    token
 }
 
 #[cfg(target_os = "linux")]
@@ -1282,6 +1291,7 @@ pub fn init_linux_reopen(cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
         while let Ok(actions) = requests.recv_async().await {
             cx.update(|cx| {
+                let token = take_linux_reopen_token_for_actions(&actions, cx);
                 if !actions.is_empty() {
                     for action in actions {
                         crate::deeplink::submit_url_action(action);
@@ -1290,10 +1300,6 @@ pub fn init_linux_reopen(cx: &mut gpui::App) {
                 }
                 let session = crate::session::RecordingSession::global(cx);
                 let current = session.read(cx);
-                let token = pending_activation_token()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
                 if linux_reopen_allowed(current.phase, current.mode(), current.instant_cleanup_safe()) {
                     crate::app_windows::show_main_window(cx);
                     if let Some(token) = token {
@@ -3053,6 +3059,22 @@ mod linux_reopen_tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[gpui::test]
+    async fn forwarded_actions_take_the_relaunch_token(cx: &mut gpui::TestAppContext) {
+        *pending_activation_token()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some("launcher-token".into());
+        let actions = vec![UrlAction::Command(crate::url_commands::Command::NewEditor)];
+        assert_eq!(
+            cx.update(|cx| take_linux_reopen_token_for_actions(&actions, cx)),
+            None
+        );
+        assert!(pending_activation_token()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none());
+    }
+
     #[test]
     fn only_a_hang_up_resends_the_request_without_its_token() {
         use std::io::{Read, Write};
@@ -3100,7 +3122,13 @@ mod linux_reopen_tests {
         assert_eq!(plain, linux_reopen_payload(owner));
 
         let mut bare = Vec::new();
-        write_linux_reopen_request(&mut bare, owner, &[], Some("gnome-shell/Cap/1234-5-host_TIME7")).unwrap();
+        write_linux_reopen_request(
+            &mut bare,
+            owner,
+            &[],
+            Some("gnome-shell/Cap/1234-5-host_TIME7"),
+        )
+        .unwrap();
         assert_eq!(&bare[..8], b"CAPACTV1");
         assert_eq!(
             read_linux_reopen_request(&mut bare.as_slice(), owner).unwrap(),
@@ -3471,6 +3499,18 @@ mod linux_reopen_tests {
                 DeepLinkAction::StopRecording.into()
             );
             assert!(!linux_reopen_action_payload([raw]).unwrap().is_empty());
+            assert_eq!(
+                parse_linux_reopen_action(&format!("{scheme}://editor/new")).unwrap(),
+                UrlAction::Command(crate::url_commands::Command::NewEditor)
+            );
+            for raw in [
+                format!("{scheme}://editor/new/"),
+                format!("{scheme}://editor/other/../new"),
+                format!("{scheme}://editor/%2e%2e/editor/new"),
+            ] {
+                assert!(parse_linux_reopen_action(&raw).is_err(), "{raw}");
+                assert!(linux_reopen_action_payload([raw]).unwrap().is_empty());
+            }
         }
         for raw in [
             "cap://auth?private-secret",

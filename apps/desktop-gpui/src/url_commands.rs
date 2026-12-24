@@ -293,15 +293,17 @@ pub fn parse_settings(url: &Url) -> Result<Command, Invalid> {
 }
 
 pub fn parse_editor(url: &Url) -> Result<Command, Invalid> {
-    let name = name(url)?;
-    if url.query().is_some() {
+    if url.path() != "/new"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.as_str().len() > MAX_URL_BYTES
+    {
         return Err(Invalid);
     }
-    if name == "new" {
-        Ok(Command::NewEditor)
-    } else {
-        Err(Invalid)
-    }
+    Ok(Command::NewEditor)
 }
 
 impl Command {
@@ -828,10 +830,15 @@ mod tests {
             "cap-desktop://settings/general/more",
             "cap-desktop://editor",
             "cap-desktop://editor/",
+            "cap-desktop://editor/new/",
+            "cap-desktop://editor/new//",
             "cap-desktop://editor/new?x=1",
+            "cap-desktop://editor/new?",
             "cap-desktop://editor/blank",
             "cap-desktop://editor/new/more",
             "cap-desktop://editor/new#x",
+            "cap-desktop://editor/%6eew",
+            "cap-desktop://editor/new%2f",
         ] {
             assert_eq!(parse(raw), Err(Invalid), "{raw}");
         }

@@ -726,7 +726,7 @@ Type=Application
 	assert.match(opens, /^Exec=\/usr\/bin\/Cap %U$/m);
 	assert.match(
 		opens,
-		/^MimeType=image\/png;image\/jpeg;image\/webp;image\/tiff;$/m,
+		/^MimeType=x-scheme-handler\/cap-desktop;x-scheme-handler\/cap;image\/png;image\/jpeg;image\/webp;image\/tiff;$/m,
 	);
 	assert.equal(withImageOpen(opens), opens);
 	const withLinks = withImageOpen(
@@ -734,7 +734,7 @@ Type=Application
 	);
 	assert.match(
 		withLinks,
-		/^MimeType=application\/x-cap-project;x-scheme-handler\/cap-desktop;image\/png;image\/jpeg;image\/webp;image\/tiff;$/m,
+		/^MimeType=application\/x-cap-project;x-scheme-handler\/cap-desktop;x-scheme-handler\/cap;image\/png;image\/jpeg;image\/webp;image\/tiff;$/m,
 	);
 	assert.equal(withLinks.match(/^MimeType=/gm).length, 1);
 	assert.match(

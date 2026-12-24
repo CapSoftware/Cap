@@ -291,23 +291,24 @@ export const IMAGE_MIME_TYPES = [
 	"image/tiff",
 ];
 
-// `%U` also hands cap-desktop:// links to Cap, which the entry's Exec
-// dropped before.
+// `%U` also hands cap-desktop:// and cap:// links to Cap, which the entry's
+// Exec dropped before.
 export function withImageOpen(entry) {
 	let updated = entry.replace(/^Exec=.*$/m, (line) =>
 		/\s%[fFuU](?=\s|$)/.test(line) ? line : `${line} %U`,
 	);
+	const schemeTypes = ["x-scheme-handler/cap-desktop", "x-scheme-handler/cap"];
 	const listed = updated.match(/^MimeType=(.*)$/m);
 	if (listed) {
 		const types = listed[1].split(";").filter(Boolean);
-		for (const type of IMAGE_MIME_TYPES) {
+		for (const type of [...schemeTypes, ...IMAGE_MIME_TYPES]) {
 			if (!types.includes(type)) types.push(type);
 		}
 		updated = updated.replace(/^MimeType=.*$/m, `MimeType=${types.join(";")};`);
 	} else {
 		updated = updated.replace(
 			/^\[Desktop Entry\]\n/m,
-			`[Desktop Entry]\nMimeType=${IMAGE_MIME_TYPES.join(";")};\n`,
+			`[Desktop Entry]\nMimeType=${[...schemeTypes, ...IMAGE_MIME_TYPES].join(";")};\n`,
 		);
 	}
 	return updated;

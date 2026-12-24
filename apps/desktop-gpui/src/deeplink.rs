@@ -291,6 +291,29 @@ impl From<DeepLinkAction> for UrlAction {
 /// callback's `auth`) is [`ActionParseFromUrlError::NotAction`]. A bare
 /// screenshot name keeps its own exact parser; a name with parameters, or a
 /// newer one, is a [`crate::url_commands::Command`].
+fn exact_editor_raw_path(raw: &str) -> bool {
+    let Some((_, after_scheme)) = raw.split_once("://") else {
+        return false;
+    };
+    let before_fragment = after_scheme
+        .split_once('#')
+        .map_or(after_scheme, |(before, _)| before);
+    let before_query = before_fragment
+        .split_once('?')
+        .map_or(before_fragment, |(before, _)| before);
+    before_query
+        .find('/')
+        .is_some_and(|index| &before_query[index..] == "/new")
+}
+
+pub(crate) fn parse_raw_url(raw: &str) -> Result<UrlAction, ActionParseFromUrlError> {
+    let url = Url::parse(raw).map_err(|_| ActionParseFromUrlError::Invalid)?;
+    if url.domain() == Some("editor") && !exact_editor_raw_path(raw) {
+        return Err(ActionParseFromUrlError::Invalid);
+    }
+    parse_url(&url)
+}
+
 pub fn parse_url(url: &Url) -> Result<UrlAction, ActionParseFromUrlError> {
     match url.domain() {
         Some("screenshot") => ScreenshotUrlAction::from_url(url)
@@ -359,10 +382,6 @@ impl QueuedAction {
     }
 
     fn dispatch(self, cx: &mut App) {
-        #[cfg(target_os = "linux")]
-        if crate::screenshot::CAPTURE_VISIBILITY.try_read().is_err() {
-            return;
-        }
         tracing::info!("executing Cap action");
         if let Err(error) = self.execute(cx) {
             tracing::error!(%error, "failed to handle deep link action");
@@ -581,7 +600,7 @@ fn submit_action_url(raw: &str) {
         }
         return;
     }
-    match parse_url(&url) {
+    match parse_raw_url(raw) {
         Ok(action) => submit_url_action(action),
         Err(ActionParseFromUrlError::ParseFailed(message)) => {
             tracing::error!(
@@ -600,6 +619,22 @@ fn submit_action_url(raw: &str) {
         }
         // Likely login action, not handled here -- the auth slot got it.
         Err(ActionParseFromUrlError::NotAction) => {}
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn wait_for_capture_visibility(cx: &mut gpui::AsyncApp) {
+    if !cx.update(|cx| crate::screenshot::CAPTURE_VISIBILITY.try_read().is_err()) {
+        return;
+    }
+    tracing::info!("a private dialog is open; waiting to run the Cap action");
+    loop {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+        if !cx.update(|cx| crate::screenshot::CAPTURE_VISIBILITY.try_read().is_err()) {
+            break;
+        }
     }
 }
 
@@ -636,6 +671,8 @@ pub fn init(cx: &mut App) {
                     tracing::error!("failed to queue a Cap URL command");
                 }
             } else {
+                #[cfg(target_os = "linux")]
+                wait_for_capture_visibility(cx).await;
                 cx.update(|cx| action.dispatch(cx));
             }
         }
@@ -730,6 +767,8 @@ pub fn init(cx: &mut App) {
                 }
                 continue;
             }
+            #[cfg(target_os = "linux")]
+            wait_for_capture_visibility(cx).await;
             cx.update(|cx| action.dispatch(cx));
         }
     })
@@ -1358,6 +1397,7 @@ mod tests {
             "cap-desktop://screenshot/area?x=1",
             "cap-desktop://settings/nowhere",
             "cap-desktop://editor",
+            "cap-desktop://editor/new/",
             "cap-desktop://editor/new?x=1",
         ] {
             let url = Url::parse(raw).unwrap();
@@ -1367,6 +1407,72 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn editor_route_checks_the_raw_path_before_normalization() {
+        for raw in [
+            "cap-desktop://editor/new/",
+            "cap-desktop://editor/new//",
+            "cap-desktop://editor/new/more",
+            "cap-desktop://editor//new",
+            "cap-desktop://editor/./new",
+            "cap-desktop://editor/other/../new",
+            "cap-desktop://editor/new/../new",
+            "cap-desktop://editor/%2e%2e/editor/new",
+            "cap-desktop://editor/new%2f",
+            "cap-desktop://editor/%6eew",
+            "cap-desktop://editor/new?",
+            "cap-desktop://editor/new?x=1",
+            "cap-desktop://editor/new#x",
+            "cap-desktop://user@editor/new",
+            "cap-desktop://editor:9/new",
+            "cap-desktop://editor",
+            "cap-desktop://editor/",
+            "cap-desktop://editor/blank",
+            "cap://editor/new/",
+            "cap://editor/other/../new",
+        ] {
+            assert_eq!(
+                parse_raw_url(raw),
+                Err(ActionParseFromUrlError::Invalid),
+                "{raw}"
+            );
+        }
+        for raw in ["cap-desktop://editor/new", "cap://editor/new"] {
+            assert_eq!(
+                parse_raw_url(raw),
+                Ok(UrlAction::Command(crate::url_commands::Command::NewEditor)),
+                "{raw}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    async fn a_private_dialog_holds_queued_actions_until_it_closes(cx: &mut gpui::TestAppContext) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let privacy = crate::screenshot::CAPTURE_VISIBILITY.try_write().unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                wait_for_capture_visibility(cx).await;
+                flag.store(true, Ordering::Release);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert!(!done.load(Ordering::Acquire));
+        drop(privacy);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(done.load(Ordering::Acquire));
     }
 
     #[test]
