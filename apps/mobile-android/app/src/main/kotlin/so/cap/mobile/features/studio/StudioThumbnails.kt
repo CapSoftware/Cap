@@ -10,6 +10,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -37,24 +40,25 @@ class StudioThumbnails(private val screen: File, scope: CoroutineScope) {
         }
     }
 
-    suspend fun at(source: Double): ImageBitmap? {
+    /** The keyframe near [source] straight away, then the frame itself. */
+    fun at(source: Double): Flow<ImageBitmap> = flow {
         val micros = (source * 1_000_000).roundToLong()
-        frames.get(micros)?.let {
-            return it
+        val known = frames.get(micros)
+        if (known != null) {
+            emit(known)
+            return@flow
         }
-        return withContext(Dispatchers.IO) {
-            reading.withLock { open()?.read(micros) }?.also { frames.put(micros, it) }
+        read(micros, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { emit(it) }
+        read(micros, MediaMetadataRetriever.OPTION_CLOSEST)?.let {
+            frames.put(micros, it)
+            emit(it)
         }
     }
+        .flowOn(Dispatchers.IO)
 
-    private fun MediaMetadataRetriever.read(micros: Long): ImageBitmap? =
-        getScaledFrameAtTime(
-                micros,
-                MediaMetadataRetriever.OPTION_CLOSEST,
-                LONG_EDGE,
-                LONG_EDGE,
-            )
-            ?.asImageBitmap()
+    private suspend fun read(micros: Long, option: Int): ImageBitmap? = reading.withLock {
+        open()?.getScaledFrameAtTime(micros, option, LONG_EDGE, LONG_EDGE)?.asImageBitmap()
+    }
 
     private fun open(): MediaMetadataRetriever? {
         if (broken) return null

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="words_pause">%1$.1f s</string>
+    <string name="words_hint">Drag across words to cut them</string>
     <string name="words_search">Search the words</string>
     <string name="words_search_previous">Previous match</string>
     <string name="words_search_next">Next match</string>

@@ -36,6 +36,7 @@ import so.cap.kit.UploadEngine
 import so.cap.mobile.R
 import so.cap.mobile.features.cap.PlaybackService
 import so.cap.mobile.features.cap.WatchedCache
+import so.cap.mobile.features.edit.EditFiles
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.studio.StudioExports
@@ -50,6 +51,8 @@ import so.cap.mobile.services.StudioRecordingState
 import so.cap.mobile.services.TranscriptionWorker
 import so.cap.mobile.services.UploadWorker
 import so.cap.mobile.services.WidgetPreview
+import so.cap.mobile.services.capture.CaptureCards
+import so.cap.mobile.services.capture.CaptureNotices
 
 class AppVersion(val name: String, val build: Long)
 
@@ -97,6 +100,8 @@ class AppServices(
 
     val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))
 
+    val editFiles = EditFiles(context.cacheDir)
+
     val uploads = UploadEngine(environment, http)
 
     val pendingUploads = PendingUploads(context.noBackupFilesDir.resolve("uploads"))
@@ -122,6 +127,12 @@ class AppServices(
             context.noBackupFilesDir.resolve("screenshots"),
             context.cacheDir.resolve("exports/screenshots"),
         )
+
+    val captureCards by lazy {
+        CaptureCards(context, screenshotProjects, captureNotices, settings.appearance)
+    }
+
+    val captureNotices by lazy { CaptureNotices(context, notifications, screenshotProjects) }
 
     val recordingUploads: RecordingUploads by lazy {
         val origin = environment.baseUrl.toHttpUrl()
@@ -281,12 +292,14 @@ class AppServices(
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
         withTimeoutOrNull(DISCARD_TIMEOUT) { StudioRecordingService.discard(context) }
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenshotService.discard(context) }
+        captureCards.dismiss()
         cache.removeAll()
         playback.forgetPositions()
         withContext(Dispatchers.Main) { studioExports.cancel() }
         workManager.cancelAllWorkByTag(StudioExportWorker.TAG)
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
         workManager.cancelAllWorkByTag(TranscriptionWorker.TAG).await()
+        workManager.pruneWork().await()
         withContext(Dispatchers.IO) {
             try {
                 pendingUploads.removeAll()
@@ -298,6 +311,12 @@ class AppServices(
             images.memoryCache?.clear()
             imageCache.clear()
             WatchedCache.clear(context)
+            SignOutFiles(
+                    cache = context.cacheDir,
+                    kept = context.noBackupFilesDir,
+                    open = setOf(imageCache.directory.toFile(), WatchedCache.directory(context)),
+                )
+                .clear()
         }
         latestCaps.forget()
         widgetPreview.remove()

@@ -33,7 +33,9 @@ class EditorModelTest {
 
     private fun model(
         duration: Double = 60.0,
-        moments: List<Double> = emptyList(),
+        comments: List<Double> = emptyList(),
+        reactions: List<Double> = emptyList(),
+        length: Double? = null,
         now: String = AVAILABLE,
         handler: (RecordedRequest) -> Reply = { json(MP4) },
     ): EditorModel {
@@ -50,7 +52,9 @@ class EditorModelTest {
             state,
             api,
             clock.scope,
-            moments = { moments },
+            length = length,
+            comments = { comments },
+            reactions = { reactions },
             onAccepted = { request, before -> accepted += request to before },
         )
     }
@@ -63,15 +67,10 @@ class EditorModelTest {
     private fun posts() = checkNotNull(server).requests.filter { it.method == "POST" }
 
     @Test
-    fun theEditorStaysOpenWhileASaveOrRestoreIsSending() = runBlocking {
+    fun theEditorStaysOpenWhileASaveIsSending() = runBlocking {
         val saving = HeldReply(json("""{"success":true}"""))
-        val restoring = HeldReply(json("""{"success":true}"""))
         val model = model { request ->
-            when (request.path) {
-                "/api/mobile/caps/cap_a/edit" -> saving.answer()
-                "/api/mobile/caps/cap_a/edit/restore" -> restoring.answer()
-                else -> json(MP4)
-            }
+            if (request.method == "POST") saving.answer() else json(MP4)
         }
         assertEquals(EditorModel.Leaving.Now, model.leaving())
         model.cutTheStart()
@@ -83,6 +82,15 @@ class EditorModelTest {
         saving.release.complete(Unit)
         save.join()
         assertEquals(EditorOutcome.Saved, model.takeOutcome())
+        assertTrue(model.isSaving)
+    }
+
+    @Test
+    fun theEditorStaysOpenWhileARestoreIsSending() = runBlocking {
+        val restoring = HeldReply(json("""{"success":true}"""))
+        val model = model { request ->
+            if (request.method == "POST") restoring.answer() else json(MP4)
+        }
 
         val restore = checkNotNull(model.restoreOriginal())
         restoring.arrived.await()
@@ -90,6 +98,7 @@ class EditorModelTest {
         restoring.release.complete(Unit)
         restore.join()
         assertEquals(EditorOutcome.Restored, model.takeOutcome())
+        assertEquals("/api/mobile/caps/cap_a/edit/restore", posts().single().path)
     }
 
     @Test
@@ -254,12 +263,117 @@ class EditorModelTest {
 
     @Test
     fun commentsOnRemovedPartsAreCounted() {
-        val model = model(moments = listOf(2.0, 5.0, 30.0))
-        assertEquals(0, model.lostMoments)
+        val model = model(comments = listOf(2.0, 5.0, 30.0), reactions = listOf(19.0, 21.0))
+        assertEquals(0, model.lostComments)
+        assertEquals(0, model.lostReactions)
 
         model.cutTheStart()
 
-        assertEquals(2, model.lostMoments)
+        assertEquals(2, model.lostComments)
+        assertEquals(1, model.lostReactions)
+    }
+
+    @Test
+    fun theTotalIsTheLengthOfTheFileMinusTheCuts() = runBlocking {
+        val model =
+            model(
+                duration = 312.0,
+                now = """{"status":"available","duration":312,"hasEdits":false}""",
+            ) {
+                json("""{"success":true}""")
+            }
+
+        model.previewMeasured(70.0)
+        assertEquals(70.0, model.displayedTimeline.outputDuration, 0.0)
+        assertFalse(model.canUndo)
+        assertFalse(model.hasChanges)
+        model.seek(5.0)
+        model.split()
+        model.seek(10.0)
+        model.split()
+        model.removeSelected()
+
+        assertEquals(70.0 - 5.0, model.displayedTimeline.outputDuration, 1e-9)
+        checkNotNull(model.save()).join()
+        assertNull(model.problem)
+        assertEquals(
+            CapJson.json.parseToJsonElement(
+                """{"sourceDuration":70.0,"keepRanges":[{"start":0.0,"end":5.0},{"start":10.0,"end":70.0}]}"""
+            ),
+            CapJson.json.parseToJsonElement(posts().single().body),
+        )
+        assertEquals(312.0, accepted.single().second, 0.0)
+    }
+
+    @Test
+    fun theLengthTheViewerPlayedIsThereFromTheStart() {
+        val model = model(duration = 312.0, length = 70.0)
+
+        assertEquals(70.0, model.displayedTimeline.outputDuration, 0.0)
+        model.previewMeasured(70.004)
+        assertEquals(70.0, model.displayedTimeline.outputDuration, 0.0)
+    }
+
+    @Test
+    fun cutsMadeBeforeTheFileIsMeasuredStay() {
+        val model = model(duration = 312.0)
+        model.cutTheStart()
+        model.seek(200.0)
+
+        model.previewMeasured(70.0)
+
+        assertEquals(listOf(EditRange(20.0, 70.0)), model.timeline.clips)
+        assertEquals(50.0, model.outputTime, 0.0)
+        model.undo()
+        assertEquals(listOf(EditRange(0.0, 70.0)), model.timeline.clips)
+    }
+
+    @Test
+    fun aPartStaysPickedOutWhenTheFileIsMeasuredIfItIsStillThere() {
+        val model = model(duration = 312.0)
+        model.seek(5.0)
+        model.split()
+        model.seek(100.0)
+        model.split()
+
+        model.select(0)
+        model.previewMeasured(80.0)
+        assertEquals(EditorModel.Selection.Part(0), model.selection)
+        assertTrue(model.canRemove)
+
+        val far = model(duration = 312.0)
+        far.seek(5.0)
+        far.split()
+        far.seek(100.0)
+        far.split()
+        far.select(2)
+        far.previewMeasured(80.0)
+        assertNull(far.selection)
+    }
+
+    @Test
+    fun thereIsAlwaysANextStepThatCanBeTaken() {
+        val model = model()
+        assertEquals(EditorModel.NextStep.Drag, model.nextStep)
+        model.seek(10.0)
+        assertEquals(EditorModel.NextStep.Cut, model.nextStep)
+        model.startHere()
+        assertEquals(0.0, model.outputTime, 0.0)
+        assertEquals(EditorModel.NextStep.DragOrSave, model.nextStep)
+        model.seek(20.0)
+        assertEquals(EditorModel.NextStep.CutOrSave, model.nextStep)
+        model.split()
+        assertEquals(EditorModel.NextStep.Pick, model.nextStep)
+        model.select(0)
+        assertEquals(EditorModel.NextStep.Remove, model.nextStep)
+        model.removeSelected()
+        assertFalse(model.canSplit)
+        assertEquals(EditorModel.NextStep.DragOrSave, model.nextStep)
+        model.select(model.seams.first())
+        assertEquals(EditorModel.NextStep.PutBack, model.nextStep)
+        model.select(null as Int?)
+        model.beginTrim(0, TrimEdge.END, 30.0)
+        assertEquals(EditorModel.NextStep.LetGo, model.nextStep)
     }
 
     @Test
@@ -340,7 +454,7 @@ class EditorModelTest {
             ),
             CapJson.json.parseToJsonElement(body.body),
         )
-        assertFalse(model.isSaving)
+        assertTrue(model.isSaving)
         assertEquals(listOf(EditSaves.Request.Cut(model.timeline) to 60.0), accepted)
     }
 
@@ -366,6 +480,7 @@ class EditorModelTest {
         assertEquals(EditorModel.Problem.Busy, model.problem)
         assertNull(model.outcome)
         assertTrue(posts().isEmpty())
+        assertFalse(model.isSaving)
         assertTrue(model.hasChanges)
     }
 

@@ -1,6 +1,5 @@
 package so.cap.mobile
 
-import android.app.NotificationManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,6 +41,7 @@ import androidx.lifecycle.withResumed
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -82,6 +82,7 @@ import so.cap.mobile.features.analytics.AnalyticsScreen
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapDetailScreen
 import so.cap.mobile.features.cap.ViewerGeometry
+import so.cap.mobile.features.edit.EditorMotion
 import so.cap.mobile.features.edit.EditorOutcome
 import so.cap.mobile.features.edit.EditorPoster
 import so.cap.mobile.features.edit.EditorScreen
@@ -177,7 +178,6 @@ fun MainShell(
     val backStack = rememberNavBackStack(Route.Main)
     val top = backStack.lastOrNull()
     val editing = top.isEditor()
-    val notices = LocalContext.current.getSystemService(NotificationManager::class.java)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val studioRecording by StudioRecordingService.current.collectAsState()
     LaunchedEffect(studioRecording, editing) {
@@ -189,7 +189,6 @@ fun MainShell(
             return@LaunchedEffect
         }
         StudioRecordingService.opened(saved.projectId)
-        notices.cancel(StudioRecordingService.SAVED_NOTIFICATION_ID)
         if (backStack.lastOrNull() != destination) backStack.add(destination)
     }
     val screenshot by ScreenshotService.current.collectAsState()
@@ -363,6 +362,7 @@ fun MainShell(
             SettingsLinks(
                 openCap = { backStack.add(Route.Cap(it)) },
                 openProject = { backStack.add(Route.Studio(it)) },
+                openScreenshot = { backStack.add(Route.Screenshot(it)) },
                 signOut = { signOut() },
             )
         }
@@ -501,7 +501,7 @@ fun MainShell(
                             onClose = { backStack.remove(route) },
                         )
                     }
-                    entry<Route.Edit>(metadata = CapNavMotion.rise) { route ->
+                    entry<Route.Edit>(metadata = EditorMotion.page) { route ->
                         CapPageEdge(CapTheme.colors.viewer)
                         WhileShown(route, shown)
                         val id = checkNotNull(CapId.parse(route.id))
@@ -515,28 +515,15 @@ fun MainShell(
                             model = capModels.editor(id, route.title, state),
                             preview = capModels.editorPreview(id),
                             poster = { capModels.editorCap(id)?.let { EditorPoster(it) } },
+                            page = LocalNavAnimatedContentScope.current,
                             onFinished = { outcome ->
                                 backStack.remove(route)
                                 val cap =
                                     backStack.filterIsInstance<Route.Cap>().lastOrNull {
                                         it.id == route.id
                                     }
-                                when (outcome) {
-                                    EditorOutcome.Cancelled -> {}
-                                    EditorOutcome.Saved -> {
-                                        session.toasts.show(
-                                            "Saving your edit. You can leave, it carries on.",
-                                            CapIcons.Cut,
-                                        )
-                                        cap?.let(capModels::newVersion)
-                                    }
-                                    EditorOutcome.Restored -> {
-                                        session.toasts.show(
-                                            "Restoring the original. You can leave, it carries on.",
-                                            CapIcons.History,
-                                        )
-                                        cap?.let(capModels::newVersion)
-                                    }
+                                if (outcome != EditorOutcome.Cancelled) {
+                                    cap?.let(capModels::newVersion)
                                 }
                             },
                         )

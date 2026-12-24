@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -12,6 +13,10 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import so.cap.mobile.R
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapIcons
@@ -22,7 +27,7 @@ internal fun File.shared(context: Context): Uri =
 private val File.imageType: String
     get() = ImageFormat.entries.first { it.file == name }.type
 
-internal fun copyImage(context: Context, file: File, toasts: ToastCenter) {
+internal fun copyImage(context: Context, file: File) =
     context
         .getSystemService(ClipboardManager::class.java)
         .setPrimaryClip(
@@ -32,23 +37,27 @@ internal fun copyImage(context: Context, file: File, toasts: ToastCenter) {
                 file.shared(context),
             )
         )
+
+internal fun copyImage(context: Context, file: File, toasts: ToastCenter) {
+    copyImage(context, file)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU)
         toasts.show(context.getString(R.string.screenshot_copied), CapIcons.Copy)
 }
 
-internal fun shareImage(context: Context, file: File) {
+internal fun shareImage(context: Context, file: File) =
+    context.startActivity(shareSheet(context, file))
+
+internal fun shareSheet(context: Context, file: File): Intent {
     val uri = file.shared(context)
-    context.startActivity(
-        Intent.createChooser(
-                Intent(Intent.ACTION_SEND)
-                    .setType(file.imageType)
-                    .putExtra(Intent.EXTRA_STREAM, uri)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    .apply { clipData = ClipData.newRawUri(null, uri) },
-                null,
-            )
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    )
+    return Intent.createChooser(
+            Intent(Intent.ACTION_SEND)
+                .setType(file.imageType)
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .apply { clipData = ClipData.newRawUri(null, uri) },
+            null,
+        )
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 }
 
 internal fun saveImage(context: Context, file: File): Boolean {
@@ -81,3 +90,12 @@ internal fun saveImage(context: Context, file: File): Boolean {
         false
     }
 }
+
+/** What a screenshot is called once it leaves the phone, in the way recordings are. */
+internal fun Resources.takenTitle(takenAt: Instant): String =
+    getString(
+        R.string.screenshot_taken_title,
+        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+            .withZone(ZoneId.systemDefault())
+            .format(takenAt),
+    )

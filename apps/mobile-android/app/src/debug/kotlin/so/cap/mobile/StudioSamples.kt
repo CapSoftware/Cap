@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.asFlow
 import so.cap.kit.AspectRatio
 import so.cap.kit.CaptionSettings
 import so.cap.kit.CaptionStyle
@@ -129,6 +130,8 @@ fun StudioEditorSample(
     prepareExport: (StudioExportModel) -> Unit = {},
     prepare: (StudioEditorModel) -> Unit = {},
 ) {
+    // The editor is navy in either theme, and the app draws its bar icons to match.
+    SystemBarIcons(darkStatusBar = true, darkNavigationBar = true)
     val scope = rememberCoroutineScope()
     val style = sampleDevice(device)
     val model =
@@ -160,7 +163,7 @@ fun StudioEditorSample(
                 camera = { SampleCamera(it.recordedBy(camera)) },
                 captions = captions,
                 stills = stills,
-                frameAt = remember(stills) { { stills.screen } },
+                frameAt = remember(stills) { { listOfNotNull(stills.screen).asFlow() } },
             ),
         slots =
             StudioSlots(
@@ -487,7 +490,6 @@ fun CaptionSettingsSample(status: SpeechModelStatus) {
         status = status,
         mobileData = false,
         size = SpeechCatalogue.BASE_EN.bytes,
-        lighter = false,
         onDownload = {},
         onCancel = {},
         onDelete = {},

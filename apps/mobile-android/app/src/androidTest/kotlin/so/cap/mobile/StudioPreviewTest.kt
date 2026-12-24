@@ -135,7 +135,7 @@ class StudioPreviewTest {
             camera = solidVideo(app, "camera", 360, 360, listOf(Color.GREEN to 4_000L)),
             insets = listOf(InsetSpan(0.0, measured, Rgb(0, 0, 255))),
         )
-        val apply = compose.onNode(hasTestTag("apply-status-bar"))
+        val apply = compose.onNode(hasTestTag("confirm-act"))
         apply.assertDoesNotExist()
         compose.onNode(hasTestTag("studio-tool-background")).performClick()
         compose.onNode(hasTestTag("studio-background-frame")).performClick()

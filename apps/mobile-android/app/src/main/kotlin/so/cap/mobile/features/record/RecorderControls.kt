@@ -54,6 +54,7 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
+import so.cap.mobile.services.overlay.LeaveRoomForOverlay
 
 internal class OverlayControls(
     val screenCamera: Boolean,
@@ -75,8 +76,12 @@ internal class StudioControls(
 
 internal class ScreenshotControls(
     val busy: Boolean,
+    val last: LastScreenshot?,
+    val wholePage: Boolean,
+    val onWholePage: (Boolean) -> Unit,
     val onCapture: () -> Unit,
     val onImport: () -> Unit,
+    val onResume: (String) -> Unit,
 )
 
 private val LIMIT_WARNING = 30.seconds
@@ -296,11 +301,20 @@ internal fun RecorderControls(
                 )
             shots ->
                 RecorderAction(
-                    stringResource(R.string.screenshot_capture),
-                    ActionGlyph.Icon(CapIcons.Screenshot),
+                    stringResource(
+                        if (screenshot.wholePage) R.string.long_screenshot_capture
+                        else R.string.screenshot_capture
+                    ),
+                    ActionGlyph.Icon(
+                        if (screenshot.wholePage) CapIcons.LongScreenshot else CapIcons.Screenshot
+                    ),
                     ActionTone.Go,
                     enabled = !screenshot.busy,
-                    description = stringResource(R.string.recorder_take_screenshot),
+                    description =
+                        stringResource(
+                            if (screenshot.wholePage) R.string.long_screenshot_capture
+                            else R.string.recorder_take_screenshot
+                        ),
                     onClick = screenshot.onCapture,
                 )
             else ->
@@ -366,7 +380,12 @@ internal fun RecorderControls(
         when {
             result != null -> result.choices
             saving -> RecorderChoices("saving", emptyList())
-            shots -> screenshotChoices(screenshot.onImport)
+            shots ->
+                screenshotChoices(
+                    screenshot.wholePage,
+                    screenshot.onWholePage,
+                    screenshot.onImport,
+                )
             !idle && !live -> RecorderChoices("starting", emptyList())
             else ->
                 recordingChoices(
@@ -433,7 +452,8 @@ internal fun RecorderControls(
             add(
                 RecorderHint(
                     "storage",
-                    pluralStringResource(R.plurals.recorder_storage_low, minutes, minutes),
+                    if (minutes == 0) stringResource(R.string.recorder_storage_full)
+                    else pluralStringResource(R.plurals.recorder_storage_low, minutes, minutes),
                     CapIcons.Warning,
                     tag = "recorder-storage",
                     urgent = true,
@@ -470,6 +490,21 @@ internal fun RecorderControls(
                         tag = "studio-resume",
                     ) {
                         studio.onResume(id)
+                    }
+                )
+            }
+        }
+        if (shots) {
+            screenshot.last?.let { last ->
+                add(
+                    RecorderHint(
+                        "resume-screenshot",
+                        stringResource(R.string.screenshot_resume),
+                        CapIcons.Pen,
+                        tag = "screenshot-resume",
+                        picture = last.picture,
+                    ) {
+                        screenshot.onResume(last.id)
                     }
                 )
             }
@@ -525,6 +560,11 @@ internal fun RecorderControls(
             motion.space?.seat?.translate(motion.origin),
         )
     }
+    LeaveRoomForOverlay(
+        motion.space?.clear?.translate(motion.origin)?.takeIf {
+            current && (live || endsAt != null) && !cameraMode
+        }
+    )
     val latest = rememberLatestCap(session)
     val account = session.bootstrap?.user?.displayName.orEmpty()
     RecorderHome(
@@ -546,6 +586,7 @@ internal fun RecorderControls(
                 videoOnly = live && cameraMode && microphoneOn == null,
                 trouble = recordingTrouble(recording.takeIf { live }),
                 preparing = cameraMode && phase == RecordPhase.Preparing,
+                wholePage = screenshot.wholePage,
                 first = rememberFirstRecording(firstRun, visualPhase, clock),
             ),
         primary = primary,
@@ -619,6 +660,7 @@ internal fun dialWords(
     videoOnly: Boolean,
     preparing: Boolean,
     trouble: String? = null,
+    wholePage: Boolean = false,
     first: FirstRecording? = null,
 ): DialWords {
     val resources = LocalResources.current
@@ -627,7 +669,7 @@ internal fun dialWords(
         when {
             phase == RecorderVisualPhase.Countdown -> stringResource(R.string.recorder_starts_in)
             phase != RecorderVisualPhase.Idle -> null
-            shots -> stringResource(R.string.recorder_captures_in)
+            shots && !wholePage -> stringResource(R.string.recorder_captures_in)
             straightAway -> stringResource(R.string.recorder_starts_now)
             else -> stringResource(R.string.recorder_starts_in)
         }
@@ -654,6 +696,7 @@ internal fun dialWords(
             RecorderVisualPhase.Idle ->
                 when {
                     preparing -> stringResource(R.string.record_starting_camera)
+                    shots && wholePage -> stringResource(R.string.long_screenshot_caption)
                     shots ->
                         resources.displayMetrics.let {
                             stringResource(

@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +25,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
@@ -47,57 +49,68 @@ fun CapTabs(
     Box(modifier.fillMaxWidth()) {
         CapHairline(Modifier.align(Alignment.BottomCenter))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                modifier =
-                    Modifier.weight(1f)
-                        .horizontalScroll(rememberScrollState())
-                        .drawBehind {
-                            val at = position.value.coerceIn(0f, options.lastIndex.toFloat())
-                            val from = spans[floor(at).toInt()] ?: return@drawBehind
-                            val to = spans[floor(at).toInt() + 1] ?: from
-                            val part = at - floor(at)
-                            val left = from.first + (to.first - from.first) * part
-                            val width = from.second + (to.second - from.second) * part
-                            val stroke = 2.dp.toPx()
-                            drawRoundRect(
-                                colors.onCanvas,
-                                Offset(left, size.height - stroke),
-                                Size(width, stroke),
-                                CornerRadius(stroke / 2),
+            BoxWithConstraints(Modifier.weight(1f)) {
+                val room = constraints.maxWidth
+                val fit = rememberTabFit(options, room, minWidth = CapTheme.touchTarget)
+                val style = CapType.control.sized(fit.size)
+                val scroll = rememberScrollState()
+                ShowChosenTab(fit, selectedIndex, room, scroll) {
+                    spans[selectedIndex]?.let { (left, width) -> left + width / 2f }
+                }
+                Row(
+                    modifier =
+                        Modifier.then(if (fit.scrolls) Modifier.fadingSides(scroll) else Modifier)
+                            .horizontalScroll(scroll)
+                            .drawBehind {
+                                val at = position.value.coerceIn(0f, options.lastIndex.toFloat())
+                                val from = spans[floor(at).toInt()] ?: return@drawBehind
+                                val to = spans[floor(at).toInt() + 1] ?: from
+                                val part = at - floor(at)
+                                val left = from.first + (to.first - from.first) * part
+                                val width = from.second + (to.second - from.second) * part
+                                val stroke = 2.dp.toPx()
+                                drawRoundRect(
+                                    colors.onCanvas,
+                                    Offset(left, size.height - stroke),
+                                    Size(width, stroke),
+                                    CornerRadius(stroke / 2),
+                                )
+                            }
+                            .selectableGroup(),
+                    horizontalArrangement =
+                        Arrangement.spacedBy(with(LocalDensity.current) { fit.gap.toDp() }),
+                ) {
+                    options.forEachIndexed { index, label ->
+                        Box(
+                            modifier =
+                                Modifier.onPlaced {
+                                        spans[index] =
+                                            it.positionInParent().x to it.size.width.toFloat()
+                                    }
+                                    .defaultMinSize(
+                                        minWidth = CapTheme.touchTarget,
+                                        minHeight = CapTheme.touchTarget,
+                                    )
+                                    .selectable(
+                                        selected = index == selectedIndex,
+                                        role = Role.Tab,
+                                        onClick = {
+                                            if (index != selectedIndex) haptics.detent()
+                                            onSelect(index)
+                                        },
+                                    ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = label,
+                                style = style,
+                                maxLines = 1,
+                                color = {
+                                    val near = 1f - abs(position.value - index).coerceIn(0f, 1f)
+                                    lerp(colors.onCanvasSecondary, colors.onCanvas, near)
+                                },
                             )
                         }
-                        .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-            ) {
-                options.forEachIndexed { index, label ->
-                    Box(
-                        modifier =
-                            Modifier.onPlaced {
-                                    spans[index] =
-                                        it.positionInParent().x to it.size.width.toFloat()
-                                }
-                                .defaultMinSize(
-                                    minWidth = CapTheme.touchTarget,
-                                    minHeight = CapTheme.touchTarget,
-                                )
-                                .selectable(
-                                    selected = index == selectedIndex,
-                                    role = Role.Tab,
-                                    onClick = {
-                                        if (index != selectedIndex) haptics.detent()
-                                        onSelect(index)
-                                    },
-                                ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        BasicText(
-                            text = label,
-                            style = CapType.control,
-                            color = {
-                                val near = 1f - abs(position.value - index).coerceIn(0f, 1f)
-                                lerp(colors.onCanvasSecondary, colors.onCanvas, near)
-                            },
-                        )
                     }
                 }
             }

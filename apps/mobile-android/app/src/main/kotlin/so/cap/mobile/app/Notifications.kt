@@ -522,7 +522,7 @@ class Notifications(
 
         // Android bundles ungrouped notices. Pause and Stop would fold away under old uploads, and
         // a tap would open the bundle instead of stopping the recording.
-        private const val LIVE = "live"
+        internal const val LIVE = "live"
 
         const val UPLOADS = "uploads"
         const val RECORDING = "recording"

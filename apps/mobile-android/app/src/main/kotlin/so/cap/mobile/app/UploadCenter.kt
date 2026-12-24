@@ -62,6 +62,9 @@ enum class UploadSource {
 class UploadOwner(val userId: String, val organizationId: String?)
 
 class UploadJob(val fileName: String) {
+    /** Its own screen is open and says how it goes, so a toast would only repeat it. */
+    var isWatched = false
+
     val id = UUID.randomUUID().toString()
     var phase: UploadPhase by mutableStateOf(UploadPhase.Preparing)
     var capId: String? by mutableStateOf(null)
@@ -281,24 +284,26 @@ class UploadCenter(private val services: AppServices, context: Context) {
         source: UploadSource,
         folderId: String?,
         copyShareLink: Boolean = false,
+        title: String? = null,
     ): UploadJob? {
         val session = session ?: return null
         val name =
-            try {
-                readPicked {
-                    when (source) {
-                        UploadSource.Photos ->
-                            if (pickedType(resolver, uri).startsWith("image/")) {
-                                "Photo"
-                            } else {
-                                "Video from Photos"
-                            }
-                        UploadSource.Files -> displayName(resolver, uri) ?: "Video"
+            title
+                ?: try {
+                    readPicked {
+                        when (source) {
+                            UploadSource.Photos ->
+                                if (pickedType(resolver, uri).startsWith("image/")) {
+                                    "Photo"
+                                } else {
+                                    "Video from Photos"
+                                }
+                            UploadSource.Files -> displayName(resolver, uri) ?: "Video"
+                        }
                     }
+                } catch (_: UploadPreparationException) {
+                    "Video"
                 }
-            } catch (_: UploadPreparationException) {
-                "Video"
-            }
         val job = UploadJob(name)
         val kind =
             try {
@@ -309,9 +314,9 @@ class UploadCenter(private val services: AppServices, context: Context) {
             } catch (_: UploadPreparationException) {
                 LiveKind.Video
             }
-        val title = name.takeIf { source == UploadSource.Photos }
         val owner = UploadOwner(session.credentials.userId, session.organizationId)
-        start(job, owner, uri, title, folderId, kind, copyShareLink)
+        val called = title ?: name.takeIf { source == UploadSource.Photos }
+        start(job, owner, uri, called, folderId, kind, copyShareLink)
         return job
     }
 
@@ -572,6 +577,8 @@ class UploadCenter(private val services: AppServices, context: Context) {
     private fun done(job: UploadJob, capId: String) {
         job.phase = UploadPhase.Done(job.shareUrl.orEmpty(), capId)
         val session = session ?: return
+        session.refreshLibraries()
+        if (job.isWatched) return
         val toasts = session.toasts
         toasts.show(
             applicationContext.getString(R.string.upload_done),
@@ -581,7 +588,6 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     copyLink(applicationContext, job.shareUrl.orEmpty(), toasts)
                 },
         )
-        session.refreshLibraries()
     }
 
     private companion object {

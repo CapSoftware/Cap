@@ -29,10 +29,15 @@ internal data class StageSpace(
     val top: Float,
     val area: Rect,
     val info: Float,
+    val beside: Rect?,
+    val pictureTop: Float,
 ) {
     private val seatSize = min(min(area.width, area.height), 392f * density)
 
     val seat: Rect = Rect(area.center, seatSize / 2f)
+
+    /** What a recording leaves empty: beside the dial on a wide screen, above it on a tall one. */
+    val clear: Rect = beside ?: Rect(0f, 0f, area.left + area.right, seat.top)
 
     private val ring: Rect
         get() {
@@ -47,7 +52,7 @@ internal data class StageSpace(
     }
 
     private fun picture(aspect: Float): Rect {
-        val room = Rect(area.left, area.top, area.right, info - 20f * density)
+        val room = Rect(area.left, pictureTop, area.right, info - 20f * density)
         return room.fit(aspect, room.width, min(room.height, 440f * density))
     }
 

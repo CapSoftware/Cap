@@ -22,9 +22,8 @@
     <string name="settings_android_unavailable">This phone doesn\'t have that settings page.</string>
     <string name="settings_no_mail">No email app on this phone. Write to %1$s.</string>
     <string name="settings_signing_out">Signing out</string>
-    <string name="settings_stay">Stay signed in</string>
-    <string name="settings_sign_out_detail">Your library stays in your account. You can sign back in at any time.</string>
-    <string name="settings_sign_out_loss">%1$s will be deleted from this phone. They can\'t be recovered.</string>
+    <string name="settings_sign_out_detail">Your Caps stay in your account.</string>
+    <string name="settings_sign_out_loss">%1$s will be deleted from this phone for good.</string>
     <string name="settings_sign_out_both">%1$s and %2$s</string>
     <plurals name="settings_projects">
         <item quantity="one">%1$d Studio project</item>
@@ -70,13 +69,12 @@
     <string name="recording_camera_medium">Medium</string>
     <string name="recording_camera_large">Large</string>
     <string name="recording_microphone">Microphone</string>
-    <string name="recording_size_studio">Up to %1$s in Studio, which keeps more detail. A still screen takes far less.</string>
+    <string name="recording_size_studio">Studio keeps more detail, so it takes more. A still screen takes far less.</string>
     <string name="recording_quiet_blocked">Android hasn\'t allowed this for Cap yet</string>
     <string name="recording_camera_drag">You can also drag the camera in the picture above.</string>
     <string name="recording_preview_description">Preview of your recording</string>
     <string name="show_taps">Show taps</string>
     <string name="show_taps_detail">A dot under your finger, set in Android\'s developer options</string>
-    <string name="show_taps_locked">To unlock it in Android, tap Build number seven times</string>
     <string name="recording_screen_off">When the screen turns off, the recording stops and is saved.</string>
     <string name="recording_goes_instant">Instant</string>
     <string name="recording_goes_instant_value">Your Cap library</string>
@@ -145,14 +143,9 @@
     <string name="notifications_anonymous_views">Views by anyone else</string>
     <string name="notifications_reactions">Reactions</string>
 
-    <string name="captions_lead">Studio captions are made on this phone. Your sound isn\'t uploaded to make them.</string>
+    <string name="captions_lead">English captions for Studio, made on this phone. Your sound isn\'t uploaded to make them.</string>
     <string name="captions_group_model">Speech model</string>
-    <string name="captions_language">Language</string>
-    <string name="captions_language_value">English</string>
-    <string name="captions_accuracy">Accuracy</string>
-    <string name="captions_accuracy_base">Standard</string>
     <string name="captions_size">Size</string>
-    <string name="captions_accuracy_tiny">Lighter, to suit this phone</string>
     <string name="captions_download_size">Download %1$s</string>
     <string name="captions_group_download">Downloading</string>
     <string name="captions_summary_absent">Not downloaded</string>
@@ -165,7 +158,7 @@
     <string name="storage_unsent">Waiting to upload</string>
     <string name="storage_unsent_note">Kept until they\'re sent</string>
     <string name="storage_speech">Speech model</string>
-    <string name="storage_screenshots">Last screenshot</string>
+    <string name="storage_screenshots">Screenshots</string>
     <string name="storage_temporary">Temporary files</string>
     <string name="storage_temporary_note">Thumbnails and finished exports. Cap makes them again when it needs them.</string>
     <string name="storage_clear">Clear</string>
@@ -176,8 +169,7 @@
     <string name="storage_project_open">Open</string>
     <string name="storage_project_delete">Delete project</string>
     <string name="storage_project_delete_title">Delete this project?</string>
-    <string name="storage_project_delete_detail">%1$s and its edits are only on this phone. This can\'t be undone. Caps you\'ve shared from it stay in your library.</string>
-    <string name="storage_project_keep">Keep it</string>
+    <string name="storage_project_delete_detail">%1$s and its edits are only on this phone, so they can\'t be brought back.</string>
     <string name="storage_project_deleted">%1$s freed</string>
     <string name="storage_project_failed">Couldn\'t delete that project. Try again.</string>
     <string name="storage_show_all">Show all %1$d</string>
@@ -223,9 +215,8 @@
     <string name="delete_account_placeholder">Type %1$s to continue</string>
     <string name="delete_account_request">Continue</string>
     <string name="delete_account_confirm_title">Delete your Cap account?</string>
-    <string name="delete_account_confirm_message">This asks Cap to permanently delete %1$s. You\'ll be signed out on this phone.</string>
+    <string name="delete_account_confirm_message">Cap will permanently delete %1$s, and you\'ll be signed out on this phone.</string>
     <string name="delete_account_confirm">Request deletion</string>
-    <string name="delete_account_keep">Keep account</string>
     <string name="delete_account_requesting">Requesting account deletion</string>
     <plurals name="plan_minutes">
         <item quantity="one">%1$d minute</item>

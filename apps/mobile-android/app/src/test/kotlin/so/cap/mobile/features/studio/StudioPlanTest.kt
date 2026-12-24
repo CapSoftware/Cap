@@ -22,7 +22,7 @@ class StudioPlanTest {
     fun thePictureKeepsHalfTheScreenWhateverIsOpen() {
         for ((width, height) in
             listOf(360.dp to 616.dp, 412.dp to 851.dp, 480.dp to 1000.dp)) for (tray in
-            StudioTraySize.entries) for (font in listOf(1f, 1.5f, 2f)) {
+            StudioTraySize.entries - StudioTraySize.READ) for (font in listOf(1f, 1.5f, 2f)) {
             val picture = plan(width, height, tray, font).picture
             assertTrue("$width x $height $tray $font: $picture", picture >= height / 2)
         }
@@ -38,6 +38,33 @@ class StudioPlanTest {
         assertTrue(rest.picture - 8.dp >= (412.dp - 32.dp) * 9 / 16)
         val tall = StudioPlan(412.dp, 851.dp, 851.dp, StudioTraySize.TEXT, 1f, false, 9f / 19)
         assertEquals(plan(412.dp, 851.dp, StudioTraySize.TALL).bottom, tall.bottom)
+    }
+
+    @Test
+    fun wordsComeBeforeThePictureWhichStaysInSight() {
+        for ((width, height) in listOf(360.dp to 592.dp, 412.dp to 851.dp)) {
+            val plan = plan(width, height, StudioTraySize.READ)
+            // Title, four lines of text and one row of actions.
+            assertTrue("$height ${plan.bottom}", plan.bottom >= 48.dp + 36.dp * 4 + 72.dp)
+            assertTrue("$height ${plan.picture}", plan.picture >= height * 0.3f)
+        }
+        val wide = StudioPlan(412.dp, 851.dp, 851.dp, StudioTraySize.READ, 1f, false, 16f / 9)
+        assertTrue(wide.picture - 8.dp >= (412.dp - 32.dp) * 9 / 16 - 0.1.dp)
+        val typing = plan(360.dp, 340.dp, StudioTraySize.READ)
+        assertEquals(0.dp, typing.header)
+        assertTrue(typing.bottom >= 64.dp + 36.dp * 3)
+    }
+
+    @Test
+    fun theTimelineBesideThePictureStepsAsideForTheWords() {
+        val phone = plan(851.dp, 388.dp)
+        val covered = plan(851.dp, 388.dp, StudioTraySize.COVER)
+        assertTrue(phone.timeline > covered.timeline)
+        assertTrue(phone.header + phone.timeline + phone.row <= 388.dp)
+        assertEquals(phone.picture, covered.picture)
+        assertEquals(0.dp, plan(851.dp, 388.dp, StudioTraySize.READ).timeline)
+        val tablet = plan(1280.dp, 752.dp)
+        assertEquals(tablet.timeline, plan(1280.dp, 752.dp, StudioTraySize.READ).timeline)
     }
 
     @Test
@@ -60,7 +87,7 @@ class StudioPlanTest {
         assertTrue(phone.picture >= 388.dp / 2)
         val tablet = plan(1280.dp, 752.dp)
         assertTrue(tablet.beside && !tablet.filmBesidePicture)
-        assertTrue(tablet.timeline > phone.timeline && tablet.picture >= 752.dp / 2)
+        assertTrue(tablet.picture >= 752.dp / 2)
         assertFalse(plan(600.dp, 900.dp).beside)
     }
 

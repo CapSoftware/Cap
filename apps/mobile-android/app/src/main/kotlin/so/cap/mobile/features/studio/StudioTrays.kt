@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.min
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlinx.coroutines.flow.Flow
 import so.cap.kit.AspectRatio
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
@@ -448,8 +449,10 @@ internal fun MiniatureStrip(
             return@BoxWithConstraints
         }
         val rows = if (wide > 1.2f && maxHeight / LocalDensity.current.fontScale >= 184.dp) 2 else 1
-        val room = maxHeight / rows - if (rows > 1) 36.dp else 40.dp
-        val picture = min(room.coerceIn(56.dp, 160.dp), max(56.dp, MiniatureWidth / wide))
+        val name = with(LocalDensity.current) { CapType.caption.lineHeight.toDp() } + 2.dp
+        val room = maxHeight / rows - name - MiniatureRing * 2
+        val air = min(12.dp, (room - 40.dp).coerceAtLeast(0.dp))
+        val picture = min((room - air).coerceIn(40.dp, 160.dp), max(56.dp, MiniatureWidth / wide))
         LazyHorizontalGrid(
             GridCells.Fixed(rows),
             Modifier.fillMaxSize().selectableGroup(),
@@ -521,7 +524,7 @@ private fun Miniatures(projects: List<StudioProject>, stills: StudioStills, heig
 internal fun ZoomTray(
     model: StudioEditorModel,
     onSuggest: () -> Unit,
-    frameAt: (suspend (Double) -> ImageBitmap?)?,
+    frameAt: ((Double) -> Flow<ImageBitmap>)?,
     modifier: Modifier = Modifier,
 ) {
     val project = model.project
@@ -623,7 +626,7 @@ internal fun TrayStatus(
 private fun ZoomCard(
     model: StudioEditorModel,
     zoom: ZoomSegment,
-    frameAt: (suspend (Double) -> ImageBitmap?)?,
+    frameAt: ((Double) -> Flow<ImageBitmap>)?,
     onClick: () -> Unit,
 ) {
     val time = CapFormat.timestamp(zoom.start)
@@ -632,7 +635,9 @@ private fun ZoomCard(
     val label = stringResource(R.string.zoom_spoken, time, factor, place)
     val source = model.timeline.sourceTime(zoom.start + zoom.duration / 2)
     val image by
-        produceState<ImageBitmap?>(null, source, frameAt) { value = frameAt?.invoke(source) }
+        produceState<ImageBitmap?>(null, source, frameAt) {
+            frameAt?.invoke(source)?.collect { value = it }
+        }
     Row(
         Modifier.fillMaxHeight()
             .clip(RoundedCornerShape(12.dp))

@@ -58,6 +58,7 @@ import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.StudioProjects
+import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.features.record.RecordingVideoFormats
 
 sealed interface StudioRecordingState {
@@ -253,6 +254,7 @@ class StudioRecordingService : Service() {
         if (countdown.counts) {
             status.recordingAt = recordingAt
             state.value = StudioRecordingState.Counting(recordingAt)
+            if (intent.getBooleanExtra(EXTRA_OVERLAY, false)) overlay = overlay(status)
         }
         preparing = scope.launch {
             var prepared: Prepared? = null
@@ -372,7 +374,6 @@ class StudioRecordingService : Service() {
                     projection,
                     size,
                     format.fps,
-                    repeatsStillFrames = true,
                     writer,
                 ) {
                     main.post { stop(ScreenRecordingStop.FAILED) }
@@ -449,18 +450,8 @@ class StudioRecordingService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         if (intent.getBooleanExtra(EXTRA_OVERLAY, false)) {
-            overlay =
-                RecordingOverlay(
-                        this,
-                        services.capture,
-                        scope,
-                        status,
-                        mutedLevel = { prepared.audio?.microphone?.mutedLevel ?: 0f },
-                        onPauseToggle = ::togglePause,
-                        onStop = { stop(ScreenRecordingStop.OVERLAY) },
-                        onMicrophoneToggle = ::toggleMicrophone,
-                    )
-                    .takeIf { it.show(withCamera = false) }
+            overlay = overlay ?: overlay(status)
+            overlay?.begin(withCamera = false)
         }
         scope.launch {
             val unlimited =
@@ -571,6 +562,19 @@ class StudioRecordingService : Service() {
         overlay?.update()
     }
 
+    private fun overlay(live: LiveRecording): RecordingOverlay? =
+        RecordingOverlay(
+                this,
+                services.capture,
+                scope,
+                live,
+                mutedLevel = { recording?.audio?.microphone?.mutedLevel ?: 0f },
+                onPauseToggle = ::togglePause,
+                onStop = { stop(ScreenRecordingStop.OVERLAY) },
+                onMicrophoneToggle = ::toggleMicrophone,
+            )
+            .takeIf(RecordingOverlay::show)
+
     private fun dismissOverlay() {
         overlay?.dismiss()
         overlay = null
@@ -675,16 +679,24 @@ class StudioRecordingService : Service() {
                 state.value = StudioRecordingState.Saved(outcome.project.id)
                 val unfinished = screen.isFailure || camera?.isFailure == true
                 val kept = outcome.project.recording.duration.toInt()
-                services.notifications.post(
-                    SAVED_NOTIFICATION_ID,
-                    if (unfinished) {
+                // With Cap on screen its editor opens by itself, so only a loss is worth saying.
+                if (unfinished) {
+                    services.notifications.post(
+                        SAVED_NOTIFICATION_ID,
                         services.notifications.studioSaved(
                             outcome.project.id,
                             getString(R.string.studio_recording_kept, kept),
-                        )
-                    } else {
-                        services.notifications.studioSaved(outcome.project.id)
-                    },
+                        ),
+                    )
+                } else if (!capOnScreen()) {
+                    services.notifications.post(
+                        SAVED_NOTIFICATION_ID,
+                        services.notifications.studioSaved(outcome.project.id),
+                    )
+                }
+                services.captureCards.recording(
+                    projects.screen(outcome.project.id),
+                    outcome.project.recording.duration,
                 )
             }
             StudioAssembled.Unfinished -> {
@@ -766,6 +778,7 @@ class StudioRecordingService : Service() {
     }
 
     private fun end() {
+        dismissOverlay()
         preparing?.cancel()
         preparing = null
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotations)
@@ -799,7 +812,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_FPS = "fps"
         private const val EXTRA_COUNTDOWN = "countdown"
         private const val NOTIFICATION_ID = 5
-        const val SAVED_NOTIFICATION_ID = 6
+        private const val SAVED_NOTIFICATION_ID = 6
         private const val MICROS = 1_000_000.0
 
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)

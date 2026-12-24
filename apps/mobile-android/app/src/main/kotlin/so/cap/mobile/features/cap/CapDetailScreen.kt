@@ -24,10 +24,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -67,6 +65,7 @@ import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapNotice
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -128,15 +127,10 @@ fun CapDetailScreen(
         Viewer(model, player, session, bar, onBack)
     }
     if (model.showsEditingProRequired) {
-        AlertDialog(
-            onDismissRequest = { model.showsEditingProRequired = false },
-            title = { Text(stringResource(R.string.editor_pro_title)) },
-            text = { Text(stringResource(R.string.editor_pro_message)) },
-            confirmButton = {
-                TextButton(onClick = { model.showsEditingProRequired = false }) {
-                    Text(stringResource(R.string.action_ok))
-                }
-            },
+        CapNotice(
+            title = stringResource(R.string.editor_pro_title),
+            body = stringResource(R.string.editor_pro_message),
+            onDismiss = { model.showsEditingProRequired = false },
         )
     }
 }
@@ -188,6 +182,7 @@ private fun Viewer(
             aspect = { aspect.value },
             inPane = inPane,
             hasTimeline = playable?.let { (it.duration ?: 0.0) > 0 } ?: model.expectsVideo,
+            room = rememberConversationRoom(model.knownCap?.title),
             bar = { Box(Modifier.placedWhile { !viewer.isFull }) { bar(viewer) } },
             stage = {
                 CapMediaTheme {

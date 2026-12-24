@@ -30,10 +30,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogWindowProvider
 import so.cap.mobile.R
 
-/**
- * One question with one answer. [destructive] is for an answer that cannot be undone: it takes the
- * ink button, because red belongs to time.
- */
+/** A question answered by filling something in. [CapConfirm] asks before what can't be undone. */
 @Composable
 fun CapAlert(
     title: String,
@@ -41,14 +38,10 @@ fun CapAlert(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    body: String? = null,
-    cancel: String? = stringResource(R.string.action_cancel),
-    destructive: Boolean = false,
     confirmEnabled: Boolean = true,
-    working: Boolean = false,
-    content: (@Composable ColumnScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    Dialog(onDismissRequest = { if (!working) onDismiss() }) {
+    Dialog(onDismissRequest = onDismiss) {
         val view = LocalView.current
         val dim = CapTheme.colors.scrim.alpha
         SideEffect { (view.parent as? DialogWindowProvider)?.window?.setDimAmount(dim) }
@@ -85,36 +78,20 @@ fun CapAlert(
                         color = colors.onCanvas,
                         style = CapType.heading,
                     )
-                    if (body != null) {
-                        Text(
-                            text = body,
-                            modifier = Modifier.padding(top = 8.dp),
-                            color = colors.onCanvasSecondary,
-                            style = CapType.bodyText,
-                        )
-                    }
-                    if (content != null) {
-                        Box(Modifier.padding(top = 16.dp)) { Column(content = content) }
-                    }
+                    Box(Modifier.padding(top = 16.dp)) { Column(content = content) }
                 }
                 Answers(Modifier.padding(top = 20.dp)) {
-                    if (cancel != null) {
-                        CapButton(
-                            text = cancel,
-                            onClick = onDismiss,
-                            style = CapButtonStyle.Quiet,
-                            size = CapButtonSize.Medium,
-                            enabled = !working,
-                        )
-                    }
+                    CapButton(
+                        text = stringResource(R.string.action_cancel),
+                        onClick = onDismiss,
+                        style = CapButtonStyle.Quiet,
+                        size = CapButtonSize.Medium,
+                    )
                     CapButton(
                         text = confirm,
                         onClick = onConfirm,
-                        style =
-                            if (destructive) CapButtonStyle.Destructive else CapButtonStyle.Primary,
                         size = CapButtonSize.Medium,
                         enabled = confirmEnabled,
-                        loading = working,
                     )
                 }
             }
