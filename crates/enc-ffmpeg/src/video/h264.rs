@@ -1405,6 +1405,9 @@ impl H264Encoder {
         self.converter = opened.converter;
         self.converted_frame_pool = opened.converted_frame_pool;
         self.output_format = opened.output_format;
+        self.input_format = opened.input_format;
+        self.input_width = opened.input_width;
+        self.input_height = opened.input_height;
         self.hw_upload = opened.hw_upload;
         #[cfg(test)]
         {
@@ -1467,6 +1470,9 @@ impl H264Encoder {
         self.converter = opened.converter;
         self.converted_frame_pool = opened.converted_frame_pool;
         self.output_format = opened.output_format;
+        self.input_format = opened.input_format;
+        self.input_width = opened.input_width;
+        self.input_height = opened.input_height;
         #[cfg(test)]
         {
             self.injected_failure = None;
