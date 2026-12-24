@@ -101,7 +101,8 @@ class PausedFrames(
                         screenStill = screenImage
                     val cameraImage =
                         withContext(Dispatchers.IO) {
-                            if (sharpCamera == null) sharpCamera = camera?.let { SharpFrames.open(it) }
+                            if (sharpCamera == null)
+                                sharpCamera = camera?.let { SharpFrames.open(it) }
                             cameraTime?.let { sharpCamera?.at(it, longEdge)?.uploaded() }
                         }
                     if (screenImage == null) surfaceIsReady = true
