@@ -177,10 +177,28 @@ private class CutFilm(
         return starts.indexOfLast { it <= time }.takeIf { it >= 0 }
     }
 
-    fun seamAt(x: Double): CutSeam? =
-        model.seams
-            .minByOrNull { abs(axis.position(it.output) - x) }
-            ?.takeIf { abs(axis.position(it.output) - x) <= px(CapTheme.touchTarget) / 2 }
+    /** The cuts as their chips were last drawn, from left to right. */
+    var chips: List<Chip> = emptyList()
+
+    class Chip(val seam: CutSeam, val left: Float, val right: Float)
+
+    fun seamAt(x: Double): CutSeam? {
+        val reach = px(CapTheme.touchTarget) / 2
+        return chips
+            .map { it to abs((it.left + it.right) / 2 - x) }
+            .filter { (chip, away) -> away <= maxOf(reach, (chip.right - chip.left) / 2) }
+            .minByOrNull { (_, away) -> away }
+            ?.first
+            ?.seam
+    }
+
+    /** How far a chip [wide] pixels wide starts from its cut: under the film, never beside it. */
+    fun chipOffset(seam: CutSeam, wide: Float): Float =
+        when {
+            seam.removed.start <= 0.0 -> 0f
+            seam.removed.end >= model.timeline.sourceDuration -> -wide
+            else -> -wide / 2
+        }
 
     fun edgeAt(x: Double): TrimEdge? {
         val part = model.activePart ?: return null
@@ -413,21 +431,29 @@ private fun DrawScope.drawRuler(
 ) {
     val axis = cut.axis
     val end = cut.motion.length
-    val ruler = TimelineRuler(axis.scale, 64.dp.toPx().toDouble())
+    val widest = measurer.measure(clockLabel(end, 1.0), style).size.width
+    val apart = maxOf(64.dp.toPx(), widest + 16.dp.toPx())
+    val ruler = TimelineRuler(axis.scale, apart.toDouble())
     val last = minOf(end, axis.time(size.width.toDouble()))
     val small = ruler.step / ruler.marks
+    val clear = (widest / 2 + 6.dp.toPx()) / (small * axis.scale)
     var index = ruler.first(axis.time(0.0)) * ruler.marks
     while (index * small <= last) {
         val x = axis.position(index * small).toFloat()
         if (index % ruler.marks == 0) {
             val text = measurer.measure(clockLabel(index * small, ruler.step), style)
+            val left = x - text.size.width / 2f
             drawText(
                 text,
                 colors.onCanvasSecondary,
-                Offset(x - text.size.width / 2f, 2.dp.toPx()),
-                alpha = 1f - nearHand(x, text.size.width / 2f + 12.dp.toPx()),
+                Offset(left, 2.dp.toPx()),
+                alpha =
+                    minOf(
+                        1f - nearHand(x, text.size.width / 2f + 12.dp.toPx()),
+                        whole(left, left + text.size.width),
+                    ),
             )
-        } else {
+        } else if (minOf(index % ruler.marks, ruler.marks - index % ruler.marks) >= clear) {
             drawCircle(
                 colors.onCanvasSecondary.copy(alpha = 0.55f),
                 1.dp.toPx(),
@@ -437,6 +463,10 @@ private fun DrawScope.drawRuler(
         index++
     }
 }
+
+/** A number is gone by the time the edge of the screen would cut into it. */
+private fun DrawScope.whole(left: Float, right: Float): Float =
+    (minOf(left, size.width - right) / 8.dp.toPx()).coerceIn(0f, 1f)
 
 /** The head of the hand passes over the numbers, so they step aside for it. */
 private fun DrawScope.nearHand(x: Float, reach: Float): Float =
@@ -648,6 +678,7 @@ private fun DrawScope.drawChips(
     val top = (cut.ruler + LaneHeight + ChipGap).toPx()
     val height = cut.chip.toPx()
     var free = Float.NEGATIVE_INFINITY
+    val drawn = ArrayList<CutFilm.Chip>()
     for (seam in (model.seams + going).sortedBy { it.removed.start }) {
         val alpha =
             when {
@@ -663,11 +694,12 @@ private fun DrawScope.drawChips(
             measurer.measure(CapFormat.length(seam.removed.duration), style)
         val width = text.size.width + 34.dp.toPx()
         if (centre + width < 0 || centre - width > size.width) continue
-        val fits = besideEdge(centre, width) > free
+        val fits = besideEdge(centre, width, cut.chipOffset(seam, width)) > free
         val wide = if (fits) width else height
-        val left = besideEdge(centre, wide)
+        val left = besideEdge(centre, wide, cut.chipOffset(seam, wide))
         if (!fits && !chosen && left < free) continue
         free = left + wide + 4.dp.toPx()
+        if (seam !in going) drawn += CutFilm.Chip(seam, left, left + wide)
         drawRoundRect(
             if (chosen) Color.White else colors.thumb,
             Offset(left, top),
@@ -690,16 +722,16 @@ private fun DrawScope.drawChips(
             )
         }
     }
+    cut.chips = drawn
 }
 
 /**
- * Where a chip around [centre] starts. It is whole while its cut is on screen, and leaves with it.
+ * Where a chip for the cut at [centre] starts, [offset] from it. It is whole while its cut is on
+ * screen, and leaves with it.
  */
-private fun DrawScope.besideEdge(centre: Float, wide: Float): Float {
-    val edge = 8.dp.toPx()
+private fun DrawScope.besideEdge(centre: Float, wide: Float, offset: Float): Float {
     val inside = centre.coerceIn(0f, size.width)
-    val last = maxOf(edge, size.width - wide - edge)
-    return (inside - wide / 2).coerceIn(edge, last) + centre - inside
+    return (inside + offset).coerceIn(0f, maxOf(0f, size.width - wide)) + centre - inside
 }
 
 /** What a screen reader finds on the film: the parts, their ends and what was removed. */
@@ -780,9 +812,10 @@ private fun Marks(cut: CutFilm) {
                     R.string.remote_edit_removed_label,
                     CapFormat.length(seam.removed.duration),
                 )
+            val target = cut.px(CapTheme.touchTarget)
             Box(
                 Modifier.absoluteOffset(
-                        dp(at) - CapTheme.touchTarget / 2,
+                        dp(at + cut.chipOffset(seam, target)),
                         cut.height - CapTheme.touchTarget,
                     )
                     .size(CapTheme.touchTarget)

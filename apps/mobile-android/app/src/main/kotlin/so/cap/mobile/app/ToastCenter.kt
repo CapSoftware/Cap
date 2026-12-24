@@ -33,18 +33,25 @@ data class Toast(
 class ToastCenter(private val scope: CoroutineScope) {
     private val state = MutableStateFlow<Toast?>(null)
     private var dismissJob: Job? = null
+    private var staying: Toast? = null
 
     val current: StateFlow<Toast?> = state.asStateFlow()
 
+    /** One that [stays] is there until it is answered, also after a shorter one has passed. */
     fun show(
         message: String,
         @DrawableRes icon: Int = CapIcons.CheckCircle,
         style: Toast.Style = Toast.Style.Success,
         action: Toast.Action? = null,
-    ) {
+        stays: Boolean = false,
+    ): UUID {
         val toast = Toast(UUID.randomUUID(), message, icon, style, action)
         state.value = toast
         dismissJob?.cancel()
+        if (stays) {
+            staying = toast
+            return toast.id
+        }
         dismissJob = scope.launch {
             delay(
                 when {
@@ -55,6 +62,7 @@ class ToastCenter(private val scope: CoroutineScope) {
             )
             dismiss(toast.id)
         }
+        return toast.id
     }
 
     fun show(error: CapApiError) {
@@ -63,7 +71,8 @@ class ToastCenter(private val scope: CoroutineScope) {
     }
 
     fun dismiss(id: UUID) {
-        state.update { if (it?.id == id) null else it }
+        if (staying?.id == id) staying = null
+        state.update { if (it?.id == id) staying else it }
     }
 
     companion object {

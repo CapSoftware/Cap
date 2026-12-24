@@ -100,7 +100,11 @@ class EditSavesTest {
 
         assertEquals(EditSaves.SAVE_FAILED, toasts.current.value?.message)
         assertEquals(Toast.Style.Error, toasts.current.value?.style)
+        assertTrue(saves.isUnsaved(id))
+        toasts.current.value?.action?.run()
+        assertEquals(id, saves.again.receive())
         assertEquals(cut, saves.takeUnsaved(id, 61.0))
+        assertNull("the message is answered", toasts.current.value)
         assertNull(saves.takeUnsaved(id, 61.0))
     }
 
