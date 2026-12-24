@@ -16,6 +16,7 @@ import type {
 
 type VideoRow = typeof videos.$inferSelect;
 type OrgId = VideoRow["orgId"];
+type VideoName = Pick<VideoRow, "name" | "isNote">;
 type VideoId = VideoRow["id"];
 type SpaceVideoRow = typeof spaceVideos.$inferSelect;
 type SpaceOrOrgId = SpaceVideoRow["spaceId"];
@@ -188,7 +189,7 @@ export const getOrgAnalyticsData = async (
 		let capName: string | undefined;
 		if (capId) {
 			const capNames = await loadVideoNames([capId]);
-			capName = capNames.get(capId);
+			capName = capNames.get(capId)?.name;
 		}
 		return {
 			counts: {
@@ -308,7 +309,7 @@ export const getOrgAnalyticsData = async (
 	let capName: string | undefined;
 	if (capId) {
 		const capNames = await loadVideoNames([capId]);
-		capName = capNames.get(capId);
+		capName = capNames.get(capId)?.name;
 	}
 
 	return {
@@ -348,12 +349,15 @@ export const getOrgAnalyticsData = async (
 				(row) => row.name,
 				normalizeDeviceName,
 			),
-			topCaps: tinybirdData.topCapsRaw.map((row: TopCapRow) => ({
-				id: row.videoId,
-				name: videoNames.get(row.videoId) ?? row.videoId,
-				views: row.views,
-				percentage: totalViews > 0 ? row.views / totalViews : 0,
-			})),
+			// The whole team reads this list, and a note's link opens the note.
+			topCaps: tinybirdData.topCapsRaw
+				.filter((row: TopCapRow) => !videoNames.get(row.videoId)?.isNote)
+				.map((row: TopCapRow) => ({
+					id: row.videoId,
+					name: videoNames.get(row.videoId)?.name ?? row.videoId,
+					views: row.views,
+					percentage: totalViews > 0 ? row.views / totalViews : 0,
+				})),
 		},
 		capName,
 	};
@@ -481,13 +485,15 @@ const formatBreakdown = <T extends { name: string; views: number }>(
 	}));
 
 const loadVideoNames = async (videoIds: ReadonlyArray<string>, scope?: SQL) => {
-	if (videoIds.length === 0) return new Map<string, string>();
+	if (videoIds.length === 0) return new Map<string, VideoName>();
 	const typedVideoIds = videoIds.map((id) => id as VideoId);
 	const records = await db()
-		.select({ id: videos.id, name: videos.name })
+		.select({ id: videos.id, name: videos.name, isNote: videos.isNote })
 		.from(videos)
 		.where(and(inArray(videos.id, typedVideoIds), scope));
-	return new Map(records.map((record) => [record.id, record.name]));
+	return new Map<string, VideoName>(
+		records.map((record) => [record.id, record]),
+	);
 };
 
 const queryVideoSeries = async (

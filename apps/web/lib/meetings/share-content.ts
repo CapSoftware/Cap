@@ -1,5 +1,6 @@
 export const NOTE_TITLE_COLUMN_CHARS = 255;
 export const NOTE_EXCERPT_CHARS = 360;
+const EXCERPT_SOURCE_CHARS = 4_000;
 const UNTITLED_NOTE = "Untitled note";
 
 export const transferredNoteDocumentId = (videoId: string) =>
@@ -24,6 +25,7 @@ function withoutTags(value: string): string {
 
 export function noteExcerpt(markdown: string): string {
 	const text = markdown
+		.slice(0, EXCERPT_SOURCE_CHARS)
 		.replace(/```[\s\S]*?```/g, " ")
 		.split("\n")
 		.map((line) => line.trim())

@@ -5,7 +5,6 @@ import {
 	capKindCountsFromTotals,
 	capKindOf,
 	groupCapsByKind,
-	visibleNoteExcerpt,
 } from "@/lib/cap-kind";
 import { toggleSelection } from "@/lib/cap-selection";
 
@@ -64,26 +63,4 @@ describe("cap kinds", () => {
 			notes: 0,
 		});
 	});
-});
-
-describe("note excerpt on a card", () => {
-	const note = { ownerId: "owner", noteExcerpt: "Ship on Monday" };
-
-	it("shows an open note to anyone who can list it", () => {
-		expect(visibleNoteExcerpt(note, "member", false)).toBe("Ship on Monday");
-	});
-
-	it.each([
-		[{ ...note, hasPassword: true }, false],
-		[note, true],
-	])(
-		"hides a password-protected note from other people %#",
-		(cap, inherited) => {
-			expect(visibleNoteExcerpt(cap, "member", inherited)).toBeNull();
-			expect(visibleNoteExcerpt(cap, null, inherited)).toBeNull();
-			expect(visibleNoteExcerpt(cap, "owner", inherited)).toBe(
-				"Ship on Monday",
-			);
-		},
-	);
 });

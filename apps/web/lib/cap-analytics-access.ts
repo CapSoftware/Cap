@@ -55,7 +55,10 @@ export const canViewCapAnalytics = async (
 		.where(
 			and(
 				eq(videos.id, Video.VideoId.make(capId)),
-				or(eq(videos.ownerId, userId), videoBelongsToOrganization(orgId)),
+				or(
+					eq(videos.ownerId, userId),
+					and(eq(videos.isNote, false), videoBelongsToOrganization(orgId)),
+				),
 			),
 		)
 		.limit(1);

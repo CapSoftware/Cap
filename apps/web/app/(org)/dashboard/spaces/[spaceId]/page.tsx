@@ -33,8 +33,9 @@ import { and, desc, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { capKindCountsFromTotals, visibleNoteExcerpt } from "@/lib/cap-kind";
+import { capKindCountsFromTotals } from "@/lib/cap-kind";
 import { resolveDashboardPageSize } from "@/lib/dashboard-page-size";
+import { readableNoteExcerpts } from "@/lib/note-excerpts";
 import { parsePageParam } from "@/lib/page-param";
 import { seedThumbnailUrls } from "@/lib/seeded-thumbnails";
 import { runPromise } from "@/lib/server";
@@ -494,6 +495,7 @@ export default async function SharedCapsPage(props: {
 			spaceVideoData.map((video) => Video.VideoId.make(video.id)),
 			{ userId: user.id, organizationId: space.organizationId },
 		);
+		const excerptOf = await readableNoteExcerpts(spaceVideoData, user.id);
 		const processedVideoData = spaceVideoData.map((video) => {
 			const { effectiveDate: _effectiveDate, ...videoWithoutEffectiveDate } =
 				video;
@@ -508,11 +510,7 @@ export default async function SharedCapsPage(props: {
 			return {
 				...videoWithoutEffectiveDate,
 				id: Video.VideoId.make(video.id),
-				noteExcerpt: visibleNoteExcerpt(
-					video,
-					user.id,
-					rules.hasInheritedPassword,
-				),
+				noteExcerpt: excerptOf(video),
 				hasInheritedPassword: rules.hasInheritedPassword,
 				inheritedPasswordSources: rules.inheritedPasswordSources,
 				inheritedSpaceSettings: rules.inheritedSettings,
@@ -666,6 +664,7 @@ export default async function SharedCapsPage(props: {
 			orgVideoData.map((video) => Video.VideoId.make(video.id)),
 			{ userId: user.id, organizationId: organization.id },
 		);
+		const excerptOf = await readableNoteExcerpts(orgVideoData, user.id);
 		const processedVideoData = orgVideoData.map((video) => {
 			const { effectiveDate: _effectiveDate, ...videoWithoutEffectiveDate } =
 				video;
@@ -680,11 +679,7 @@ export default async function SharedCapsPage(props: {
 			return {
 				...videoWithoutEffectiveDate,
 				id: Video.VideoId.make(video.id),
-				noteExcerpt: visibleNoteExcerpt(
-					video,
-					user.id,
-					rules.hasInheritedPassword,
-				),
+				noteExcerpt: excerptOf(video),
 				hasInheritedPassword: rules.hasInheritedPassword,
 				inheritedPasswordSources: rules.inheritedPasswordSources,
 				inheritedSpaceSettings: rules.inheritedSettings,

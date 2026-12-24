@@ -271,11 +271,28 @@ describe.runIf(Boolean(databaseUrl))("shared notes in MySQL", () => {
 		const { user } = await createUser();
 		const input = note();
 		const { id: videoId } = await saved(user, input);
+		await database()
+			.insert(Db.comments)
+			.values(
+				(["text", "emoji"] as const).map((type) => ({
+					id: id() as never,
+					type,
+					content: type,
+					authorId: user.id,
+					videoId,
+				})),
+			);
 
 		expect(await share.deleteSharedNote(user, input.documentId)).toBe(true);
 
 		expect(await capRow(videoId)).toBeUndefined();
 		expect(await noteRow(videoId)).toBeUndefined();
+		expect(
+			await database()
+				.select({ id: Db.comments.id })
+				.from(Db.comments)
+				.where(eq(Db.comments.videoId, videoId)),
+		).toEqual([]);
 		expect(fixture.storageListed).toContain(`${user.id}/${videoId}/`);
 		expect(await share.deleteSharedNote(user, input.documentId)).toBe(false);
 		expect(await saved(user, input)).toMatchObject({ created: true });
@@ -287,7 +304,7 @@ describe.runIf(Boolean(databaseUrl))("shared notes in MySQL", () => {
 		const { id: videoId } = await saved(owner.user, input);
 
 		expect(await share.deleteSharedNote(other.user, input.documentId)).toBe(
-			false,
+			"conflict",
 		);
 
 		expect(await noteRow(videoId)).toBeDefined();
@@ -304,7 +321,7 @@ describe.runIf(Boolean(databaseUrl))("shared notes in MySQL", () => {
 
 		expect(await share.upsertSharedNote(owner.user, input)).toBe("conflict");
 		expect(await share.deleteSharedNote(owner.user, input.documentId)).toBe(
-			false,
+			"conflict",
 		);
 		expect(await noteRow(videoId)).toMatchObject({
 			summaryMarkdown: input.summaryMarkdown,

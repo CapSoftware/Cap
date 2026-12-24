@@ -157,14 +157,14 @@ describe("reorderIdsWithinGroups", () => {
 		]);
 	});
 
-	it("moves to the start of its own kind and leaves the others in place", () => {
-		expect(reorderIdsWithinGroups(mixed, ["n2"], { type: "start" })).toEqual([
-			"v1",
-			"n2",
-			"v2",
+	it("moves to the start of the whole space, so a cap leaves a later page", () => {
+		expect(reorderIdsWithinGroups(mixed, ["i1"], { type: "start" })).toEqual([
 			"i1",
-			"v3",
+			"v1",
 			"n1",
+			"v2",
+			"v3",
+			"n2",
 		]);
 	});
 

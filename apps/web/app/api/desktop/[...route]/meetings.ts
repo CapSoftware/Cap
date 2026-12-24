@@ -222,6 +222,16 @@ function admit(
 	return null;
 }
 
+const noteSharingOn = (user: { email: string }) => {
+	const env = serverEnv();
+	return (
+		env.CAP_NOTE_SHARING ||
+		(env.CAP_NOTE_SHARING_TESTERS ?? "")
+			.split(",")
+			.some((email) => email.trim().toLowerCase() === user.email.toLowerCase())
+	);
+};
+
 app.get("/capabilities", async (c) => {
 	const user = c.get("user");
 	const config = await getMeetingsAiConfig();
@@ -237,7 +247,7 @@ app.get("/capabilities", async (c) => {
 				isEntitled(user, "transcription") &&
 				isConfigured("transcription", config),
 			notes,
-			noteSharing: serverEnv().CAP_NOTE_SHARING,
+			noteSharing: noteSharingOn(user),
 			...(notesTrialRemaining === undefined ? {} : { notesTrialRemaining }),
 			limits: {
 				maxClipSeconds: MEETING_CLIP_MAX_SECONDS,
@@ -1022,6 +1032,11 @@ app.post("/share", async (c) => {
 	const user = c.get("user");
 	const log = requestLogger(user.id, "share");
 
+	if (!noteSharingOn(user)) {
+		log({ outcome: "not_available", status: 404 });
+		return errorResponse(404, { error: "not_available" });
+	}
+
 	if (!isJsonContentType(c.req.header("content-type"))) {
 		log({ outcome: "invalid_request", status: 400 });
 		return invalidRequest("content-type: must be application/json");
@@ -1112,7 +1127,7 @@ app.delete("/share/:documentId", async (c) => {
 		return rateLimited(budget.retryAfterSeconds);
 	}
 
-	let deleted: boolean;
+	let deleted: Awaited<ReturnType<typeof deleteSharedNote>>;
 	try {
 		deleted = await deleteSharedNote(user, documentId.data);
 	} catch (error) {
@@ -1122,6 +1137,11 @@ app.delete("/share/:documentId", async (c) => {
 			error: providerErrorSummary(error),
 		});
 		return errorResponse(500, { error: "share_failed" });
+	}
+
+	if (deleted === "conflict") {
+		log({ outcome: "conflict", status: 409 });
+		return errorResponse(409, { error: "conflict" });
 	}
 
 	log({ outcome: deleted ? "deleted" : "not_shared", status: 200 });

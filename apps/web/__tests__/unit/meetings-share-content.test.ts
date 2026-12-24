@@ -57,6 +57,12 @@ describe("note excerpt", () => {
 		expect(noteExcerpt("# Title\n\n## Section")).toBe("");
 	});
 
+	it.each(["<", "["])("reads only the start of a long run of %s", (mark) => {
+		const long = `Ship on Monday ${mark.repeat(100_000)}`;
+
+		expect(noteExcerpt(long)).toBe(noteExcerpt(long.slice(0, 4_000)));
+	});
+
 	it("stops at the card length without splitting a character", () => {
 		const excerpt = noteExcerpt("🙂".repeat(500));
 

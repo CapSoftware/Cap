@@ -212,6 +212,38 @@ describe("content transfer workflow", () => {
 		);
 	});
 
+	it.each([false, true])(
+		"moves a note, which has no media, but not a recording without media (id taken: %s)",
+		async (taken) => {
+			objects.clear();
+			const results = [...selectResults];
+			await expect(
+				transferOneVideo("operation", payload, item, progress),
+			).rejects.toThrow("No media objects were found for Recording");
+
+			const [row] = results[0] as Array<Record<string, unknown>>;
+			selectResults.splice(
+				0,
+				selectResults.length,
+				[{ ...row, isNote: true }],
+				...results.slice(1),
+				[{ documentId: "doc-1" }],
+				taken ? [{ videoId: "other" }] : [],
+			);
+			await transferOneVideo("operation", payload, item, progress);
+
+			expect(
+				writes.find((write) => write.table === Db.videos)?.set?.ownerId,
+			).toBe(targetUserId);
+			expect(
+				writes.find((write) => write.table === Db.videoNotes)?.set,
+			).toMatchObject({
+				ownerId: targetUserId,
+				documentId: taken ? `transferred-${videoId}` : "doc-1",
+			});
+		},
+	);
+
 	it("retries instead of moving keys when the recording's media changes during the copy", async () => {
 		const { type, outputKey, thumbnailKey, previewKey } = recordingSource;
 		const [copied] = selectResults[0] as Array<Record<string, unknown>>;

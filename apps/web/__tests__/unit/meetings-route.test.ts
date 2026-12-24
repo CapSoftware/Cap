@@ -13,7 +13,7 @@ type TestUser = {
 
 const mocks = vi.hoisted(() => ({
 	user: null as TestUser | null,
-	env: {} as Record<string, string | undefined>,
+	env: {} as Record<string, string | boolean | undefined>,
 	aiConfigured: true,
 	upload: vi.fn(),
 	submit: vi.fn(),
@@ -1749,6 +1749,35 @@ describe("note share links", () => {
 			expect.objectContaining({ id: user.id }),
 			"doc_weekly-sync",
 		);
+	});
+
+	it("does not call a note stopped while another account shares it", async () => {
+		signIn();
+		mocks.shareDelete.mockResolvedValue("conflict");
+
+		const response = await call("/share/doc_weekly-sync", { method: "DELETE" });
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "conflict" });
+	});
+
+	it("shares only for testers while the switch is off, and always stops", async () => {
+		const { email } = signIn();
+		mocks.shareUpsert.mockResolvedValue(saved);
+		mocks.shareDelete.mockResolvedValue(true);
+		mocks.env.CAP_NOTE_SHARING = false;
+
+		const closed = await postJson("/share", note);
+		expect(closed.status).toBe(404);
+		expect(mocks.shareUpsert).not.toHaveBeenCalled();
+		const stopped = await call("/share/doc_weekly-sync", { method: "DELETE" });
+		expect(stopped.status).toBe(200);
+
+		mocks.env.CAP_NOTE_SHARING_TESTERS = `someone@example.com, ${email.toUpperCase()}`;
+		expect((await postJson("/share", note)).status).toBe(200);
+		expect(
+			await (await call("/capabilities", { method: "GET" })).json(),
+		).toMatchObject({ noteSharing: true });
 	});
 
 	it("answers a document that is not shared without an error", async () => {

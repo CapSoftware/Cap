@@ -194,7 +194,7 @@ export async function upsertSharedNote(
 export async function deleteSharedNote(
 	user: ShareUser,
 	documentId: string,
-): Promise<boolean> {
+): Promise<boolean | "conflict"> {
 	const [row] = await db()
 		.select({ videoId: videoNotes.videoId, capOwnerId: videos.ownerId })
 		.from(videoNotes)
@@ -206,12 +206,22 @@ export async function deleteSharedNote(
 			),
 		)
 		.limit(1);
-	if (!row) return false;
+	if (!row) {
+		// The app forgets the link when it hears the note is gone, so it has to
+		// know when the same document is still shared by someone else, such as
+		// the account it was shared from before.
+		const [elsewhere] = await db()
+			.select({ videoId: videoNotes.videoId })
+			.from(videoNotes)
+			.where(eq(videoNotes.documentId, documentId))
+			.limit(1);
+		return elsewhere ? "conflict" : false;
+	}
 	if (!row.capOwnerId) {
 		await db().delete(videoNotes).where(eq(videoNotes.videoId, row.videoId));
 		return true;
 	}
-	if (row.capOwnerId !== user.id) return false;
+	if (row.capOwnerId !== user.id) return "conflict";
 
 	return Effect.gen(function* () {
 		const service = yield* Videos;

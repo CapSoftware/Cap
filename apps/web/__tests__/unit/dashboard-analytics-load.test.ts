@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 	fallback: false,
 	failTinybird: false,
 	failDatabase: false,
+	notes: [] as string[],
 	pending: null as Array<() => void> | null,
 }));
 vi.mock("server-only", () => ({}));
@@ -79,7 +80,11 @@ function installQueries() {
 							(id): id is string =>
 								typeof id === "string" && id.startsWith("cap-"),
 						)
-						.map((id) => [id, `Recording ${id}`]),
+						.map((id) => [
+							id,
+							`Recording ${id}`,
+							mocks.notes.includes(id) ? 1 : 0,
+						]),
 				};
 			}
 			if (statement.includes("COUNT(*)")) {
@@ -228,6 +233,7 @@ beforeEach(() => {
 	mocks.fallback = false;
 	mocks.failTinybird = false;
 	mocks.failDatabase = false;
+	mocks.notes = [];
 	mocks.pending = null;
 	installQueries();
 });
@@ -273,6 +279,16 @@ describe("dashboard analytics loader", () => {
 		for (const [statement] of mocks.tinybirdQuery.mock.calls) {
 			expect(statement).toContain("AND pathname IN ('/s/cap-3')");
 		}
+	});
+	it("leaves notes out of the list the whole team reads", async () => {
+		mocks.notes = ["cap-0", "cap-4"];
+		const { breakdowns } = await getOrgAnalyticsData("org-1", "7d");
+		expect(breakdowns.topCaps).toEqual(
+			expected().breakdowns.topCaps.filter(
+				(cap) => !mocks.notes.includes(cap.id),
+			),
+		);
+		expect(JSON.stringify(breakdowns)).not.toContain("cap-0");
 	});
 	it("does not query analytics for an empty space", async () => {
 		mocks.emptySpace = true;

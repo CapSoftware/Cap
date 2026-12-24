@@ -22,7 +22,7 @@ import { CurrentUser, Folder } from "@cap/web-domain";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { sql } from "drizzle-orm/sql";
 import { Effect } from "effect";
-import { visibleNoteExcerpt } from "./cap-kind";
+import { readableNoteExcerpts } from "./note-excerpts";
 
 export const getFolderById = Effect.fn(function* (folderId: string) {
 	if (!folderId) throw new Error("Folder ID is required");
@@ -331,6 +331,9 @@ export const getVideosByFolderId = Effect.fn(function* (
 	);
 
 	// Process the video data to match the expected format
+	const excerptOf = yield* Effect.promise(() =>
+		readableNoteExcerpts(videoData, viewer.id),
+	);
 	const processedVideoData = yield* Effect.all(
 		videoData.map(
 			Effect.fn(function* (video) {
@@ -387,11 +390,7 @@ export const getVideosByFolderId = Effect.fn(function* (
 					duration: video.duration ?? undefined,
 					isScreenshot: video.isScreenshot,
 					isNote: video.isNote,
-					noteExcerpt: visibleNoteExcerpt(
-						video,
-						viewer.id,
-						rules.hasInheritedPassword,
-					),
+					noteExcerpt: excerptOf(video),
 					hasPassword: video.hasPassword,
 					hasInheritedPassword: rules.hasInheritedPassword,
 					inheritedPasswordSources: rules.inheritedPasswordSources,

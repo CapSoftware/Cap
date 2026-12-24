@@ -489,10 +489,12 @@ async function copyAndVerifyObjects({
 	payload,
 	item,
 	allowDestinationSuperset,
+	allowEmptySource,
 }: {
 	payload: ContentTransferPayload;
 	item: ContentTransferVideoPlan;
 	allowDestinationSuperset: boolean;
+	allowEmptySource: boolean;
 }) {
 	const listed = await listObjectsForOwner({
 		videoId: item.videoId,
@@ -509,7 +511,10 @@ async function copyAndVerifyObjects({
 		storageIntegrationId: item.storageIntegrationId,
 	});
 	if (listed.objects.length === 0) {
-		if (allowDestinationSuperset && destination.objects.length > 0) {
+		if (
+			allowEmptySource ||
+			(allowDestinationSuperset && destination.objects.length > 0)
+		) {
 			return {
 				...listed,
 				copiedObjects: 0,
@@ -566,6 +571,42 @@ async function copyAndVerifyObjects({
 	return { ...listed, copiedObjects, destinationPrefix: destination.prefix };
 }
 
+// The document id stays, so the app of the person who shared the note still
+// learns that it is shared. It only changes if the new owner already shares a
+// note with the same id.
+async function moveNoteToOwner(
+	tx: Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0],
+	videoId: Video.VideoId,
+	ownerId: User.UserId,
+) {
+	const [note] = await tx
+		.select({ documentId: Db.videoNotes.documentId })
+		.from(Db.videoNotes)
+		.where(eq(Db.videoNotes.videoId, videoId))
+		.limit(1);
+	if (!note) return;
+	const [taken] = await tx
+		.select({ videoId: Db.videoNotes.videoId })
+		.from(Db.videoNotes)
+		.where(
+			and(
+				eq(Db.videoNotes.ownerId, ownerId),
+				eq(Db.videoNotes.documentId, note.documentId),
+			),
+		)
+		.limit(1);
+	await tx
+		.update(Db.videoNotes)
+		.set({
+			ownerId,
+			documentId:
+				taken && taken.videoId !== videoId
+					? transferredNoteDocumentId(videoId)
+					: note.documentId,
+		})
+		.where(eq(Db.videoNotes.videoId, videoId));
+}
+
 async function getCurrentVideo(item: ContentTransferVideoPlan) {
 	const [video] = await db()
 		.select({
@@ -581,6 +622,7 @@ async function getCurrentVideo(item: ContentTransferVideoPlan) {
 			storageIntegrationOrganizationId: Db.storageIntegrations.organizationId,
 			uploadPhase: Db.videoUploads.phase,
 			source: Db.videos.source,
+			isNote: Db.videos.isNote,
 		})
 		.from(Db.videos)
 		.leftJoin(Db.s3Buckets, eq(Db.videos.bucket, Db.s3Buckets.id))
@@ -648,6 +690,7 @@ export async function transferOneVideo(
 					payload,
 					item,
 					allowDestinationSuperset: !ownerChanged,
+					allowEmptySource: current.isNote,
 				})
 			: null;
 
@@ -807,13 +850,7 @@ export async function transferOneVideo(
 			.where(eq(Db.videos.id, videoId));
 
 		if (item.sourceOwnerId !== payload.targetUserId) {
-			await tx
-				.update(Db.videoNotes)
-				.set({
-					ownerId: targetUserId,
-					documentId: transferredNoteDocumentId(videoId),
-				})
-				.where(eq(Db.videoNotes.videoId, videoId));
+			if (current.isNote) await moveNoteToOwner(tx, videoId, targetUserId);
 			await tx
 				.update(Db.videoUploads)
 				.set({

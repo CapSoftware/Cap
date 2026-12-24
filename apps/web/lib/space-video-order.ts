@@ -73,6 +73,12 @@ export function reorderIdsWithinGroups(
 	movedIds: readonly string[],
 	placement: ReorderPlacement,
 ): string[] {
+	if (placement.type === "start")
+		return reorderIds(
+			ordered.map((row) => row.id),
+			movedIds,
+			placement,
+		);
 	const groupOf = new Map(ordered.map((row) => [row.id, row.group]));
 	const targetGroup =
 		placement.type === "before" || placement.type === "after"

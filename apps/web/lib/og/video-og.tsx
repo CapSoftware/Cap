@@ -46,6 +46,12 @@ const VIDEO_OG_HEADERS = {
 	"X-Robots-Tag": "noindex",
 };
 
+// A note's image carries its title, so it must not outlive the link for long.
+const NOTE_OG_HEADERS = {
+	...VIDEO_OG_HEADERS,
+	"Cache-Control": "public, max-age=60, s-maxage=60",
+};
+
 export const formatDuration = (seconds: number) => {
 	const total = Math.max(0, Math.round(seconds));
 	const mins = Math.floor(total / 60);
@@ -475,7 +481,7 @@ export async function renderVideoOg(variant: VideoOgVariant) {
 		width: OG_WIDTH,
 		height: OG_HEIGHT,
 		fonts,
-		headers: VIDEO_OG_HEADERS,
+		headers: variant.kind === "note" ? NOTE_OG_HEADERS : VIDEO_OG_HEADERS,
 	});
 }
 
