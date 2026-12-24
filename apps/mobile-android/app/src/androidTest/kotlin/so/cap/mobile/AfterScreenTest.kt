@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -253,6 +254,7 @@ class AfterScreenTest {
     @Test
     fun openingTheCapNeverShowsHomeInBetween() {
         finishUpload("Quarterly walkthrough")
+        compose.onNode(hasTestTag("afterOpenCap")).assertIsEnabled()
         compose.mainClock.autoAdvance = false
         compose.onNode(hasTestTag("afterOpenCap")).performClick()
         repeat(FLIGHT_FRAMES) {
@@ -275,6 +277,7 @@ class AfterScreenTest {
                 folderId = null,
                 hasAudio = false,
                 capId = "demo",
+                shareUrl = "https://cap.so/s/demo",
                 segments =
                     listOf(0.0, 2.0).mapIndexed { index, duration ->
                         RecordedSegment(

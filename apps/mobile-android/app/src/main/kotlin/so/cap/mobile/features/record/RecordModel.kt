@@ -356,6 +356,10 @@ class RecordModel(
             becomeReady()
             return
         }
+        recordings.finish(jobId, duration)
+        RecordingUploads.markActive(jobId, false)
+        this.jobId = null
+        coordinator.cameraRecordingStopped(jobId)
         val failure = result.exceptionOrNull() as? SegmentWriterException
         if (failure?.reason == SegmentWriterException.Reason.UNFINISHED) {
             session.toasts.show(
@@ -364,10 +368,6 @@ class RecordModel(
                 Toast.Style.Error,
             )
         }
-        recordings.finish(jobId, duration)
-        RecordingUploads.markActive(jobId, false)
-        this.jobId = null
-        coordinator.cameraRecordingStopped(jobId)
         becomeReady()
     }
 

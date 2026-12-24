@@ -120,8 +120,8 @@ class RecordingCoordinator(
             RecentRecording(
                 jobId,
                 if (completion != null) RecentStatus.Ready else RecentStatus.Uploading(0.0),
-                link?.first,
-                link?.second,
+                link?.first ?: job?.capId,
+                link?.second ?: job?.shareUrl,
                 durationSeconds = job?.durationSeconds ?: completion?.durationSeconds,
                 screen = screen,
                 createdAt = job?.createdAt,
