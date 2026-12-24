@@ -68,10 +68,10 @@ jobs:
         run: python3 scripts/ci/merge_queue.py scope --workflow .github/workflows/sync-tests.yml --base "$BASE" --head "$HEAD" >> "$GITHUB_OUTPUT"
 
   # Each runner's steps are split into parts that run side by side, so every
-  # step keeps its environment. One job per runner took about 25 minutes, most
-  # of it these steps one after another: the timestamp tests (5 to 12 min), the
-  # synthetic device matrix (3.5 min on every runner) and the Linux playback
-  # harness (7 to 10 min).
+  # step keeps its environment. Windows compiles and runs these tests slowest,
+  # so it gets the most parts: there the cap-recording and cap-rendering unit
+  # tests run in two halves each. Both halves use one name filter, as a filter
+  # in one and as --skip in the other, so a new test always lands in one.
   #
   # macOS runs on Blacksmith: hosted macOS runs at most five jobs at once for
   # the organisation, and two hosted parts queued 6.5 and 25 minutes (run
@@ -86,24 +86,27 @@ jobs:
       matrix:
         include:
           - runner: blacksmith-6vcpu-macos-15
-            parts: timestamp
-            rendering: true
+            parts: timestamp,recording,rendering
           - runner: blacksmith-6vcpu-macos-15
-            parts: units,matrix
+            parts: units,scenarios,harnesses,matrix
           - runner: macos-latest
             parts: encoders
           - runner: windows-2022
-            parts: timestamp
+            parts: timestamp,matrix
+          - runner: windows-2022
+            parts: recording-recovery,scenarios
+          - runner: windows-2022
+            parts: recording-rest,harnesses
           - runner: windows-2022
             parts: units
           - runner: windows-2022
-            parts: matrix
-            rendering: true
+            parts: rendering-transitions
+          - runner: windows-2022
+            parts: rendering-rest
           - runner: ubuntu-24.04
-            parts: timestamp,units
-            rendering: true
+            parts: timestamp,recording,matrix
           - runner: ubuntu-24.04
-            parts: matrix
+            parts: units,scenarios,harnesses,rendering
           - runner: ubuntu-24.04
             parts: playback
     runs-on: ${{ matrix.runner }}
@@ -146,12 +149,19 @@ jobs:
         shell: pwsh
         run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\\target\\ffmpeg\\bin"
 
+      # From here on a step that fails does not stop the checks after it, which
+      # test something else. The unit checks need no driver.
+      - name: Ready to build
+        id: tools
+        shell: bash
+        run: echo "toolchain and libraries are in place"
+
       - name: RNNoise lifecycle regression tests
-        if: contains(format(',{0},', matrix.parts), ',units,')
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && contains(format(',{0},', matrix.parts), ',units,') }}
         run: cargo test --locked -p cap-rnnoise --lib
 
       - name: Recording metadata and harness regression tests
-        if: contains(format(',{0},', matrix.parts), ',units,')
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && contains(format(',{0},', matrix.parts), ',units,') }}
         shell: bash
         run: |
           cargo test --locked -p cap-project --lib
@@ -159,12 +169,13 @@ jobs:
           python -B scripts/test-capbench.py
 
       - name: Compile recording process supervisor (Windows)
-        if: runner.os == 'Windows' && contains(format(',{0},', matrix.parts), ',units,')
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && runner.os == 'Windows' && contains(format(',{0},', matrix.parts), ',units,') }}
         shell: pwsh
         run: Add-Type -Path scripts/recording-reliability-owned-process.cs
 
       - name: Install software Vulkan driver (Linux)
-        if: runner.os == 'Linux'
+        id: vulkan
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && runner.os == 'Linux' }}
         run: |
           APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh mesa-vulkan-drivers libvulkan1
 
@@ -179,7 +190,8 @@ jobs:
       # interactive consent prompt, which hangs headless runners. The step
       # timeout turns any such hang into a fast failure.
       - name: Install virtual audio device (Windows)
-        if: runner.os == 'Windows'
+        id: audio
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && runner.os == 'Windows' }}
         timeout-minutes: 10
         shell: pwsh
         run: |
@@ -198,13 +210,15 @@ jobs:
           if ($LASTEXITCODE -gt 1) { throw "devcon install failed with exit code $LASTEXITCODE" }
           Start-Service -Name Audiosrv -ErrorAction SilentlyContinue
 
-      - name: Timestamp pipeline unit + property tests
-        if: contains(format(',{0},', matrix.parts), ',timestamp,')
+      - name: Ready to test
+        id: ready
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && steps.vulkan.outcome != 'failure' && steps.audio.outcome != 'failure' }}
         shell: bash
-        # Lets the Windows input recorder tests in cap-recording send real
-        # input into the runner's session (they send none without it).
-        env:
-          CAP_REQUIRE_INPUT_INJECTION: "1"
+        run: echo "drivers are in place"
+
+      - name: Timestamp pipeline unit + property tests
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(format(',{0},', matrix.parts), ',timestamp,') }}
+        shell: bash
         # On macOS cap-enc-ffmpeg runs in the encoders part, one test at a
         # time: in parallel its VideoToolbox sessions fail with -12903.
         run: |
@@ -214,10 +228,25 @@ jobs:
             cargo test --locked -p cap-timestamp -p cap-enc-ffmpeg -p ffmpeg-hw-device
           fi
           cargo test --locked -p cap-camera-effects --lib
-          cargo test --locked -p cap-recording --lib -- --test-threads=1
+
+      - name: Recording unit tests
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.parts, 'recording') }}
+        shell: bash
+        # Lets the Windows input recorder tests in cap-recording send real
+        # input into the runner's session (they send none without it).
+        env:
+          CAP_REQUIRE_INPUT_INJECTION: "1"
+          PARTS: ${{ matrix.parts }}
+        run: |
+          case ",$PARTS," in
+            *,recording-recovery,*) half=(recovery::) ;;
+            *,recording-rest,*) half=(--skip recovery::) ;;
+            *) half=() ;;
+          esac
+          cargo test --locked -p cap-recording --lib -- --test-threads=1 "${half[@]}"
 
       - name: Editor audio playback and export regressions
-        if: contains(format(',{0},', matrix.parts), ',units,')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(format(',{0},', matrix.parts), ',units,') }}
         shell: bash
         run: |
           cargo test --locked -p cap-audio --lib
@@ -226,7 +255,7 @@ jobs:
           cargo test --locked -p cap-editor --lib
 
       - name: Render farm engine
-        if: contains(format(',{0},', matrix.parts), ',units,')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(format(',{0},', matrix.parts), ',scenarios,') }}
         shell: bash
         run: cargo test --locked -p cap-render-farm
 
@@ -234,7 +263,7 @@ jobs:
       # scenarios: pause/resume excision, stall-recovery bursts with
       # same-microsecond timestamps, segment assembly and A/V alignment.
       - name: Instant mode scenario harness
-        if: contains(format(',{0},', matrix.parts), ',units,')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(format(',{0},', matrix.parts), ',scenarios,') }}
         shell: bash
         run: |
           cargo test --locked -p cap-recording --test instant_mode_scenarios
@@ -245,7 +274,7 @@ jobs:
       # once rotted into breaking every non-macOS test build via ungated
       # macOS-only imports.
       - name: Compile recording test harnesses
-        if: contains(format(',{0},', matrix.parts), ',units,')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(format(',{0},', matrix.parts), ',harnesses,') }}
         shell: bash
         run: |
           cargo check --locked -p cap-recording --tests
@@ -254,7 +283,7 @@ jobs:
       # pts handling; its fps-matrix duration tests guard against re-timing
       # sources that deliver at a different rate than configured.
       - name: VideoToolbox FFmpeg encoder tests (macOS)
-        if: runner.os == 'macOS' && contains(format(',{0},', matrix.parts), ',encoders,')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'macOS' && contains(format(',{0},', matrix.parts), ',encoders,') }}
         shell: bash
         # One test at a time: tests opening VideoToolbox sessions in
         # parallel exhaust the runner's sessions (-12903). The variable turns
@@ -265,7 +294,7 @@ jobs:
         run: cargo test --locked -p cap-enc-ffmpeg -- --test-threads=1
 
       - name: AVFoundation encoder tests (macOS)
-        if: runner.os == 'macOS' && contains(format(',{0},', matrix.parts), ',encoders,')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'macOS' && contains(format(',{0},', matrix.parts), ',encoders,') }}
         shell: bash
         run: |
           cargo test --locked -p cap-enc-avfoundation
@@ -274,7 +303,7 @@ jobs:
       # a missing endpoint (driver install regression) into a hard failure
       # instead of a silent skip.
       - name: WASAPI loopback endpoint tests (Windows)
-        if: runner.os == 'Windows' && contains(format(',{0},', matrix.parts), ',units,')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' && contains(format(',{0},', matrix.parts), ',harnesses,') }}
         shell: bash
         env:
           CAP_REQUIRE_AUDIO_ENDPOINT: "1"
@@ -282,7 +311,7 @@ jobs:
           cargo test --locked -p cap-recording --test windows_loopback -- --nocapture
 
       - name: Synthetic device matrix
-        if: contains(format(',{0},', matrix.parts), ',matrix,')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(format(',{0},', matrix.parts), ',matrix,') }}
         id: matrix
         continue-on-error: true
         shell: bash
@@ -308,24 +337,32 @@ jobs:
       # exercised here; the macOS AVAssetReader path is covered by running
       # `cap selftest playback` locally on real hardware.
       - name: Editor playback sync harness
-        if: runner.os == 'Linux' && contains(format(',{0},', matrix.parts), ',playback,')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' && contains(format(',{0},', matrix.parts), ',playback,') }}
         shell: bash
         run: |
           cargo run --locked -p cap -- --log-level info selftest playback --duration 30 --json
 
       - name: Rendering regressions
-        if: matrix.rendering
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.parts, 'rendering') }}
         shell: bash
+        env:
+          PARTS: ${{ matrix.parts }}
         run: |
           # --nocapture so a WARP-adapter notch skip prints instead of
           # looking identical to a pass in the CI log. The decoder model
           # fuzzing runs in Engine verify (scripts/verify/suites.json); its
           # 2 s decode deadline is not meant for a loaded hosted runner.
-          cargo test --locked -p cap-rendering -- --nocapture --skip zoom_spring::tests::precompute_cost_is_bounded_for_long_projects --skip decoder::model::
+          skip=(--skip zoom_spring::tests::precompute_cost_is_bounded_for_long_projects --skip decoder::model::)
+          if [[ ",$PARTS," == *,rendering-transitions,* ]]; then
+            cargo test --locked -p cap-rendering -- --nocapture "${skip[@]}" transition_render_tests::
+            exit
+          fi
+          [[ ",$PARTS," != *,rendering-rest,* ]] || skip+=(--skip transition_render_tests::)
+          cargo test --locked -p cap-rendering -- --nocapture "${skip[@]}"
           cargo test --locked -p cap-rendering --lib zoom_spring::tests::precompute_cost_is_bounded_for_long_projects -- --exact --nocapture --test-threads=1
 
       - name: Report findings
-        if: always() && contains(format(',{0},', matrix.parts), ',matrix,')
+        if: always() && steps.matrix.outcome != 'skipped' && contains(format(',{0},', matrix.parts), ',matrix,')
         shell: bash
         run: |
           REPORT="${{ github.workspace }}/sync-matrix-${{ matrix.runner }}.json"
@@ -364,7 +401,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Fail on matrix failures
-        if: steps.matrix.outcome == 'failure'
+        if: ${{ !cancelled() && steps.matrix.outcome == 'failure' }}
         shell: bash
         run: |
           echo "Synthetic sync matrix reported failures; see the job summary." >&2
