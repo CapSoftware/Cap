@@ -88,11 +88,11 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         val guesses = listOfNotNull(0.0, page, speed).map { it.roundToInt() }.distinct()
         val columns = listOf(0, sideways.roundToInt()).distinct().map { x.roundToInt() + it }
         val near = { patch: Patch ->
-            guesses
-                .flatMap { row ->
-                    columns.map { best(frame, patch, it, y.roundToInt() + row, REACH_X, REACH_Y) }
-                }
-                .minByOrNull { it.error }
+            val places = guesses.flatMap { row -> columns.map { it to y.roundToInt() + row } }
+            downhill(frame, patch, places)
+                ?: places
+                    .map { (column, row) -> best(frame, patch, column, row, REACH_X, REACH_Y) }
+                    .minByOrNull { it.error }
         }
         val same = if (page == null) FOUND else SAME
         val match = near(scaled)
@@ -131,7 +131,14 @@ class HideTracker(first: LumaFrame, box: HideBox) {
             val patch = scaled(next)
             val left = (middleX - size.width * frameWidth * next / 2).roundToInt()
             val top = (middleY - size.height * frameHeight * next / 2).roundToInt()
-            val match = best(frame, patch, left, top, PINCH_X, PINCH_Y)
+            var rough = error(frame, patch, left, top, QUICK)
+            for (row in top - PINCH_Y..top + PINCH_Y step 2) {
+                for (column in left - PINCH_X..left + PINCH_X step 2) {
+                    val match = error(frame, patch, column, row, QUICK)
+                    if (match.error < rough.error) rough = match
+                }
+            }
+            val match = best(frame, patch, rough.dx, rough.dy, 1, 1)
             if (match.seen < MIN_SEEN || match.error >= (found?.error ?: Double.MAX_VALUE)) return
             found = match
             fitting = patch
@@ -219,6 +226,26 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         val curve = before - 2 * centre + after
         if (curve <= 1e-6 || before == Double.MAX_VALUE || after == Double.MAX_VALUE) return 0.0
         return ((before - after) / (2 * curve)).coerceIn(-0.5, 0.5)
+    }
+
+    /** The quick way to the best place, which almost every frame can take. Null when unsure. */
+    private fun downhill(frame: LumaFrame, patch: Patch, places: List<Pair<Int, Int>>): Match? {
+        var found = places.map { (x, y) -> error(frame, patch, x, y, COARSE) }.minBy { it.error }
+        for (step in 0..REACH_Y) {
+            val from = found
+            for (row in -1..1) {
+                for (column in -1..1) {
+                    if (row == 0 && column == 0) continue
+                    val match = error(frame, patch, from.dx + column, from.dy + row, COARSE)
+                    if (match.error < found.error) found = match
+                }
+            }
+            if (found === from)
+                return error(frame, patch, from.dx, from.dy, FINE).takeIf {
+                    it.seen == 1.0 && it.error <= SHARP
+                }
+        }
+        return null
     }
 
     private fun best(frame: LumaFrame, patch: Patch, x: Int, y: Int, dx: Int, dy: Int): Match {
@@ -328,6 +355,7 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         const val MIN_CONTRAST = 2.0
         const val REACH_X = 4
         const val REACH_Y = 4
+        const val QUICK = 250
         const val COARSE = 700
         const val FINE = 6000
         const val MAX_DIFFERENCE = 96
@@ -359,6 +387,7 @@ class HideTracker(first: LumaFrame, box: HideBox) {
  */
 class PageScroll(first: LumaFrame) {
     private val height = first.height
+    private val edges = IntArray(BUCKETS) { ((it + 1) * first.width + BUCKETS - 1) / BUCKETS }
     private var previous = signature(first)
     private var anchor = previous
     private var shift = 0.0
@@ -468,11 +497,13 @@ class PageScroll(first: LumaFrame) {
 
     private fun signature(frame: LumaFrame): IntArray {
         val rows = IntArray(height * BUCKETS)
-        for (row in 0 until height) {
-            for (column in 0 until frame.width) {
-                rows[row * BUCKETS + column * BUCKETS / frame.width] +=
-                    frame.luma[row * frame.width + column].toInt() and 0xFF
-            }
+        val luma = frame.luma
+        var at = 0
+        for (index in rows.indices) {
+            val end = index / BUCKETS * frame.width + edges[index % BUCKETS]
+            var sum = 0
+            while (at < end) sum += luma[at++].toInt() and 0xFF
+            rows[index] = sum
         }
         val share = max(1, frame.width / BUCKETS)
         for (index in rows.indices) rows[index] = rows[index] * SCALE / share
