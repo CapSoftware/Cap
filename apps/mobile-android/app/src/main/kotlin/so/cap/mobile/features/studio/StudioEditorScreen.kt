@@ -153,14 +153,14 @@ fun StudioEditorScreen(
                     with(LocalDensity.current) {
                         LocalWindowInfo.current.containerSize.height.toDp()
                     }
+                val sizesFit = headerSizes(StudioPlan.tools(maxWidth, maxHeight, full)) != null
                 val tray =
                     when {
                         export.isOpen ->
                             when {
                                 export.stage != StudioExportModel.Stage.CHOOSING ->
                                     StudioTraySize.COVER
-                                headerSizes(StudioPlan.tools(maxWidth, maxHeight, full)) != null ->
-                                    StudioTraySize.TALL
+                                sizesFit -> StudioTraySize.TALL
                                 else -> StudioTraySize.TEXT
                             }
                         else -> model.tool?.tray ?: StudioTraySize.ROW
