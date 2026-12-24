@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +19,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
+import so.cap.kit.CapApiError
 import so.cap.kit.SnapshotCache
 import so.cap.mobile.app.ApiServer
 import so.cap.mobile.app.ApiServer.Companion.json
@@ -334,7 +336,45 @@ class OrganizationSettingsModelTest {
         model.load()
 
         assertEquals("Cap", model.settings?.name)
+        assertEquals(CapApiError.Server(500), model.loadError)
+
+        reachable = true
+        model.load()
         assertNull(model.loadError)
+    }
+
+    @Test
+    fun undoGivesBackBothFieldsAndSaysNothing() = runBlocking {
+        stored = mapOf("org_cap" to organization("org_cap", "Cap", domain = "cap.so"))
+        val changed = organization("org_cap", "Cap Studio", domain = "cap.so, cap.com")
+        val undone = HeldReply(json(stored.getValue("org_cap")))
+        val session = session { request ->
+            when {
+                request.method != "PATCH" -> null
+                "Cap Studio" in request.body -> json(changed)
+                else -> undone.answer()
+            }
+        }
+        val model = session.organizationModel()
+        model.name.setTextAndPlaceCursorAtEnd("Cap Studio")
+        model.domain.setTextAndPlaceCursorAtEnd("cap.so, cap.com")
+        checkNotNull(model.save("Saved", undo = "Undo")).join()
+        val toast = checkNotNull(session.toasts.current.value)
+        assertEquals("Saved", toast.message)
+        assertEquals("Cap Studio", model.settings?.name)
+
+        session.toasts.dismiss(toast.id)
+        checkNotNull(toast.action).run()
+        undone.arrived.await()
+        undone.release.complete(Unit)
+        session.organizationWrites.withLock {}
+
+        assertEquals(2, saves().size)
+        assertEquals("Cap", model.settings?.name)
+        assertEquals("cap.so", model.settings?.allowedEmailDomain)
+        assertEquals("Cap", model.name.text.toString())
+        assertEquals("cap.so", model.domain.text.toString())
+        assertNull(session.toasts.current.value)
     }
 
     @Test

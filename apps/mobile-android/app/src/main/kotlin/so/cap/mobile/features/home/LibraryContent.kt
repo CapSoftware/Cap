@@ -2,6 +2,8 @@ package so.cap.mobile.features.home
 
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +59,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -99,8 +102,12 @@ import so.cap.mobile.app.LibraryLayout
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.Toast
 import so.cap.mobile.app.UploadCenter
+import so.cap.mobile.app.UploadJob
 import so.cap.mobile.app.UploadPhase
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -208,6 +215,7 @@ internal fun LibraryContent(
     val browseMorph = remember { LibraryMorph(browseState).apply { layout = preferences.layout } }
     val searchMorph = remember { LibraryMorph(searchState).apply { layout = LibraryLayout.LIST } }
     val morph = if (searching) searchMorph else browseMorph
+    val screen = rememberGraphicsLayer()
     // Before the new matches are laid out: the list would otherwise hold on to the Cap at its top.
     val results = remember { SearchResults(query) }
     SideEffect {
@@ -236,8 +244,15 @@ internal fun LibraryContent(
     }
 
     val userId = session.credentials.userId
+    val stopped = stringResource(R.string.library_upload_stopped)
+    val undoLabel = stringResource(R.string.library_undo)
     val delete: (List<CapSummary>) -> Unit = { caps ->
-        if (deleteCaps(context, session, caps)) {
+        val ids = caps.mapTo(mutableSetOf()) { it.id }
+        val sending = uploads.jobs.filter { it.isActive && it.capId in ids }
+        val message = stopped.takeIf { caps.size == 1 && sending.isNotEmpty() }
+        val undo = { sending.forEach { uploads.resume(it.id) } }
+        if (deleteCaps(context, session, caps, message, undo)) {
+            sending.forEach(uploads::stop)
             opened
                 ?.selected
                 ?.takeIf { id -> caps.any { it.id == id && it.isOwned(userId) } }
@@ -254,8 +269,13 @@ internal fun LibraryContent(
             CapAction.Rename -> renaming = cap
             CapAction.MakePrivate -> session.setPublic(cap, isPublic = false)
             CapAction.MakePublic -> session.setPublic(cap, isPublic = true)
-            CapAction.Delete -> delete(listOf(cap))
+            CapAction.Delete,
+            CapAction.StopUpload -> delete(listOf(cap))
         }
+    }
+    val stop: (UploadJob) -> Unit = { job ->
+        val undo = Toast.Action(undoLabel) { uploads.resume(job.id) }.takeIf { uploads.stop(job) }
+        session.toasts.show(stopped, CapIcons.Upload, Toast.Style.Info, undo)
     }
     val keyboard = LocalSoftwareKeyboardController.current
     val open: (CapSummary) -> Unit = { cap ->
@@ -293,7 +313,7 @@ internal fun LibraryContent(
     val changeLayout: (LibraryLayout) -> Unit = { next ->
         if (next != browseMorph.layout) {
             preferences.show(next)
-            scope.launch { browseMorph.fly { browseMorph.layout = next } }
+            scope.launch { browseMorph.fly(screen) { browseMorph.layout = next } }
         }
     }
 
@@ -428,14 +448,11 @@ internal fun LibraryContent(
         val state: (LibraryEntry) -> CapItemState = { entry ->
             val cap = entry.cap
             val leaving = outgoing.of(cap.id)
+            val job = jobs.firstOrNull { it.capId == cap.id && it.isActive }
             CapItemState(
                 owned = cap.isOwned(userId),
-                progress =
-                    CapProgress.of(
-                        cap,
-                        jobs.firstOrNull { it.capId == cap.id && it.isActive },
-                        leaving,
-                    ),
+                progress = CapProgress.of(cap, job, leaving),
+                isUploading = job != null,
                 isChoosing = selection.isActive,
                 isChosen = cap.id in selection.ids,
                 isOpen = opened?.selected == cap.id,
@@ -510,7 +527,8 @@ internal fun LibraryContent(
                         Modifier.fillMaxSize()
                             .testTag("library")
                             .onGloballyPositioned { touch.origin = it.positionInRoot() }
-                            .pointerInput(touch) { detectLibraryTouch(touch) },
+                            .pointerInput(touch) { detectLibraryTouch(touch) }
+                            .drawsMorph(morph, screen),
                     state = grid,
                     contentPadding =
                         PaddingValues(
@@ -633,6 +651,7 @@ internal fun LibraryContent(
                                 ownFrame = ownFrames[job.capId ?: job.id],
                                 isOffline = outgoing.isOffline,
                                 onRetry = { uploads.retry(job.id) },
+                                onStop = { stop(job) },
                                 onChooseFile =
                                     if (showsAdd) ({ onAdd(AddAction.UploadFiles) }) else null,
                                 onGiveUp = { uploads.giveUp(job) },
@@ -728,19 +747,10 @@ internal fun LibraryContent(
             }
         }
 
-        val canvas = CapTheme.colors.canvas
         Box(
             Modifier.align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .drawBehind {
-                    drawRect(
-                        Brush.verticalGradient(
-                            0f to canvas.copy(alpha = 0f),
-                            0.4f to canvas.copy(alpha = 0.86f),
-                            0.7f to canvas,
-                        )
-                    )
-                }
+                .dockGround(isSolid = searching, isNarrow = maxWidth > DOCK_WIDTH + 96.dp)
                 .windowInsetsPadding(
                     dockEdge.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 )
@@ -779,6 +789,7 @@ internal fun LibraryContent(
         CapPeek(
             peek = peek,
             owned = { it.isOwned(userId) },
+            isUploading = { cap -> jobs.any { it.capId == cap.id && it.isActive } },
             pixels = { if (it.isWide) pixels.wide else pixels.tile },
             onOpen = {
                 if (opened != null) peek.close()
@@ -808,6 +819,32 @@ internal fun LibraryContent(
             title = cap.title,
             onSave = { session.rename(cap, it)?.await() },
             onDismiss = { renaming = null },
+        )
+    }
+}
+
+// The list ends softly behind the dock. While a keyboard is open the ground under the field is
+// solid, so no strip of the list shows between the two. A dock with room beside it lets the list
+// run on past its sides.
+@Composable
+private fun Modifier.dockGround(isSolid: Boolean, isNarrow: Boolean): Modifier {
+    val canvas = CapTheme.colors.canvas
+    val solidAt by animateDpAsState(if (isSolid) 40.dp else 78.dp, CapMotion.snappy())
+    val ground by
+        animateFloatAsState(
+            if (isNarrow && !isSolid) 0f else 1f,
+            CapMotion.fade(),
+            label = "ground",
+        )
+    return drawBehind {
+        drawRect(
+            Brush.verticalGradient(
+                0f to canvas.copy(alpha = 0f),
+                0.56f to canvas.copy(alpha = 0.86f),
+                1f to canvas,
+                endY = solidAt.toPx(),
+            ),
+            alpha = ground,
         )
     }
 }

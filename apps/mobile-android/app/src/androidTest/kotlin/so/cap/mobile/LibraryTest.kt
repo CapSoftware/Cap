@@ -19,7 +19,6 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isNotEnabled
@@ -197,10 +196,9 @@ class LibraryTest {
     private fun sent(part: String) = relay.requests.any { part in it }
 
     private fun isPublic(title: String) =
-        compose
-            .onAllNodes(card(title) and hasStateDescription("Public"))
-            .fetchSemanticsNodes()
-            .isNotEmpty()
+        compose.onAllNodes(card(title) and access("Public")).fetchSemanticsNodes().isNotEmpty()
+
+    private fun access(word: String) = hasText("$word · ", substring = true)
 
     private fun visibility(isPublic: Boolean) = if (isPublic) "Public" else "Private"
 
@@ -505,11 +503,11 @@ class LibraryTest {
         pressAndHold(title)
         compose.onNode(hasText(if (before) "Make private" else "Make public")).performClick()
         await { refusal.arrived }
-        compose.onNode(card(title) and hasStateDescription(visibility(!before))).assertIsDisplayed()
+        compose.onNode(card(title) and access(visibility(!before))).assertIsDisplayed()
 
         refusal.release()
         awaitToast(refused)
-        compose.onNode(card(title) and hasStateDescription(visibility(before))).assertIsDisplayed()
+        compose.onNode(card(title) and access(visibility(before))).assertIsDisplayed()
     }
 
     @Test
@@ -526,12 +524,12 @@ class LibraryTest {
         pressAndHold(title)
         compose.onNode(hasText(if (before) "Make private" else "Make public")).performClick()
         awaitToast(toasts.getValue(!before))
-        compose.onNode(card(title) and hasStateDescription(visibility(!before))).assertIsDisplayed()
+        compose.onNode(card(title) and access(visibility(!before))).assertIsDisplayed()
 
         pressAndHold(title)
         compose.onNode(hasText(if (before) "Make public" else "Make private")).performClick()
         awaitToast(toasts.getValue(before))
-        compose.onNode(card(title) and hasStateDescription(visibility(before))).assertIsDisplayed()
+        compose.onNode(card(title) and access(visibility(before))).assertIsDisplayed()
     }
 
     @Test

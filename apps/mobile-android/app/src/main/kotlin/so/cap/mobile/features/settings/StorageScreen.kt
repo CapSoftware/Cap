@@ -21,25 +21,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import java.io.File
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import kotlinx.coroutines.launch
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.app.ContentMark
+import so.cap.mobile.app.MadeKind
 import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StorageUse
+import so.cap.mobile.app.StoredPicture
 import so.cap.mobile.app.StoredProject
 import so.cap.mobile.app.StoredScreenshot
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.app.madeTitle
 import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
@@ -110,12 +110,12 @@ fun StorageScreen(
 internal sealed interface Kept {
     val id: String
     val bytes: Long
-    val picture: File
+    val picture: StoredPicture
 
     class Project(val stored: StoredProject) : Kept {
         override val id = stored.id
         override val bytes = stored.bytes
-        override val picture = stored.screen
+        override val picture = stored.picture
     }
 
     class Screenshot(val stored: StoredScreenshot) : Kept {
@@ -220,7 +220,7 @@ private fun title(kept: Kept): String =
         is Kept.Project ->
             kept.stored.title.ifBlank { stringResource(R.string.storage_project_untitled) }
         is Kept.Screenshot ->
-            takenAtFormat.withZone(ZoneId.systemDefault()).format(kept.stored.takenAt)
+            LocalContext.current.madeTitle(MadeKind.Screenshot, kept.stored.takenAt)
     }
 
 @Composable
@@ -305,8 +305,8 @@ private fun KeptRows(
 }
 
 @Composable
-private fun KeptPicture(file: File) {
-    val picture by rememberPhonePicture(file, THUMBNAIL_PIXELS)
+private fun KeptPicture(stored: StoredPicture) {
+    val picture by rememberPhonePicture(stored, THUMBNAIL_PIXELS)
     val shape = RoundedCornerShape(10.dp)
     Box(Modifier.size(KeptPictureSize).clip(shape).background(CapTheme.colors.quietFill)) {
         Crossfade(picture, animationSpec = CapMotion.fade(), label = "kept-picture") {
@@ -322,8 +322,6 @@ private fun KeptPicture(file: File) {
 }
 
 private val KeptPictureSize = 48.dp
-private val takenAtFormat =
-    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
 private const val THUMBNAIL_PIXELS = 160
 private const val FIRST_KEPT = 5
 private const val MORE_KEPT = 20

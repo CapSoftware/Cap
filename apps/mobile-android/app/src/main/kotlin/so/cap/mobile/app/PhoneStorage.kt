@@ -8,20 +8,28 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
+/** What a [file] shows, read [atSeconds] into it if it is a recording. */
+data class StoredPicture(
+    val file: File,
+    val width: Int,
+    val height: Int,
+    val atSeconds: Double = 0.0,
+)
+
 data class StoredProject(
     val id: String,
     val title: String,
     val createdAt: Long,
     val seconds: Double,
     val bytes: Long,
-    val screen: File,
+    val picture: StoredPicture,
 )
 
 data class StoredScreenshot(
     val id: String,
     val takenAt: Instant,
     val bytes: Long,
-    val picture: File,
+    val picture: StoredPicture,
     val uploaded: Boolean,
 )
 
@@ -38,14 +46,14 @@ data class StorageUse(
     val freeBytes: Long,
 ) {
     /** The newest thing captured on this phone, a recording or a screenshot. */
-    val lastPicture: File?
+    val lastPicture: StoredPicture?
         get() {
             val recording = projects.maxByOrNull { it.createdAt }
             val screenshot = screenshots.firstOrNull()
             return when {
                 recording == null -> screenshot?.picture
                 screenshot == null || screenshot.takenAt.toEpochMilli() < recording.createdAt ->
-                    recording.screen
+                    recording.picture
                 else -> screenshot.picture
             }
         }
@@ -73,7 +81,6 @@ class PhoneStorage(
         val speech: File,
         val images: File,
         val cache: File,
-        val kept: Set<File>,
     )
 
     private val measured = MutableStateFlow<StorageUse?>(null)
@@ -92,7 +99,12 @@ class PhoneStorage(
                             it.createdAt,
                             it.recording.duration,
                             projects.directory(it.id).size(),
-                            projects.screen(it.id),
+                            StoredPicture(
+                                projects.screen(it.id),
+                                it.recording.screen.width,
+                                it.recording.screen.height,
+                                it.recording.cover,
+                            ),
                         )
                     }
                     .sortedByDescending { it.bytes }
@@ -105,7 +117,7 @@ class PhoneStorage(
                                 it.id,
                                 it.takenAt,
                                 folders.screenshots.resolve(it.id).size(),
-                                it.picture,
+                                StoredPicture(it.picture, it.width, it.height),
                                 it.uploaded,
                             )
                         },
@@ -144,7 +156,7 @@ class PhoneStorage(
         val oldest = now() - IN_USE_MILLIS
         return folders.cache
             .walkTopDown()
-            .onEnter { it != folders.images && it !in folders.kept }
+            .onEnter { it != folders.images }
             .filter { it.isFile && it.lastModified() < oldest }
             .toList()
     }

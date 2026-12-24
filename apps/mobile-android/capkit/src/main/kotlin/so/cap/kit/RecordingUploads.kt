@@ -80,6 +80,7 @@ class RecordingUploads(
     private val keptFiles = mutableMapOf<String, MutableList<String>>()
     private val speeds = mutableMapOf<String, TransferSpeed>()
     private val waiting = mutableSetOf<String>()
+    private val sentAs = mutableMapOf<String, String>()
     private val shared =
         MutableSharedFlow<RecordingUploadEvent>(extraBufferCapacity = Int.MAX_VALUE)
 
@@ -395,6 +396,12 @@ class RecordingUploads(
         get() = synchronized(lock) { saved.values.sortedBy { it.createdAt } }
 
     fun job(id: String): RecordingJob? = synchronized(lock) { saved[id] }
+
+    /** The recording that [capId] was made from, also once all of it has been sent. */
+    fun recordingOf(capId: String): String? =
+        synchronized(lock) {
+            saved.values.firstOrNull { it.capId == capId }?.id ?: sentAs[capId]
+        }
 
     fun transfer(jobId: String): Flow<RecordingTransfer> =
         transferRevision
@@ -720,6 +727,7 @@ class RecordingUploads(
                         keptFiles.remove(jobId)
                         speeds.remove(jobId)
                         waiting.remove(jobId)
+                        sentAs[capId.rawValue] = jobId
                         saved.remove(jobId) to transfers.remove(jobId)
                     }
                 transfer?.cancel()
