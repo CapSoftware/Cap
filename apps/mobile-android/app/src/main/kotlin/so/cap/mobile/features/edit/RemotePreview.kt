@@ -169,7 +169,8 @@ class RemotePreview(
                             } ?: break
                         isSharp = sampler === sharp
                         val at = open.position / MICROS.toDouble()
-                        if ((rests && !isOnTheWay) || isCloser(at)) show(picture, at)
+                        val isWanted = rests && !isOnTheWay && request === latest
+                        if (isWanted || isCloser(at)) show(picture, at)
                     }
                     failures = 0
                     listener.previewShown()
