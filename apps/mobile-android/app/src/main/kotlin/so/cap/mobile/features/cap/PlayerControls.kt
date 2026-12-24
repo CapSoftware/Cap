@@ -157,6 +157,7 @@ internal fun PlayerOverlay(
     aspect: Float,
     hasCaptions: Boolean,
     presence: () -> Float,
+    shade: () -> Float,
     onReply: (() -> Unit)?,
 ) {
     val full = viewer.isFull
@@ -179,7 +180,7 @@ internal fun PlayerOverlay(
     val shows by remember { derivedStateOf { alpha > 0.01f } }
     val open = { (1f - viewer.shrunk * 4f).coerceIn(0f, 1f) }
     // The shade rides along to full screen and back. Without it the picture would flash bright.
-    if (shows) Box(Modifier.fillMaxSize().shade(viewer, aspect) { alpha * open() })
+    if (shows) Box(Modifier.fillMaxSize().shade(viewer, aspect) { alpha * open() * shade() })
     Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = open() * presence() }) {
         if (shows) {
             Box(

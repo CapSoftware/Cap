@@ -180,7 +180,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             try {
                 CapId.parse(cap.id)?.let { services.api.deleteCap(it) }
             } catch (_: CapApiException) {
-                CapDeletionWorker.enqueue(services.workManager, cap.id, record.userId)
+                services.deletions.add(listOf(cap.id), record.userId)
             }
             notifications.cancel(cap.id)
         }
@@ -211,7 +211,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
                 it.copy(cap = cap, capMadeAt = Instant.now())
             }
         if (made == null) {
-            CapDeletionWorker.enqueue(services.workManager, cap.id, record.userId)
+            services.deletions.add(listOf(cap.id), record.userId)
             throw CancellationException("Given up while its Cap was being made")
         }
         withContext(Dispatchers.IO) {

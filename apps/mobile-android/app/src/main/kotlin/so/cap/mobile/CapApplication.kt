@@ -10,6 +10,7 @@ import so.cap.kit.CapEnvironment
 import so.cap.mobile.app.AppServices
 import so.cap.mobile.app.CapWindow
 import so.cap.mobile.app.CapturePreferences
+import so.cap.mobile.app.Connectivity
 import so.cap.mobile.app.PlaybackPreferences
 import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.SpeechModels
@@ -34,6 +35,7 @@ open class CapApplication : Application(), Configuration.Provider {
         SettingsPreferences(filesDir.resolve("datastore/settings.preferences_pb"))
     }
     val quietRecording by lazy { QuietRecording(this, settings) }
+    val connectivity by lazy { Connectivity(this) }
     val nowPlaying = NowPlaying()
     val window = CapWindow()
     open val overlayFoldMillis: Long? = 3_000L
@@ -49,7 +51,13 @@ open class CapApplication : Application(), Configuration.Provider {
         )
     }
 
-    override val workManagerConfiguration = Configuration.Builder().build()
+    // Work that waits for a network can use up every listener Android 10 gives Cap, so Cap has to
+    // have its own before WorkManager starts.
+    override val workManagerConfiguration: Configuration
+        get() {
+            connectivity
+            return Configuration.Builder().build()
+        }
 
     // The activity needs the saved session, settings and mode before it can draw anything. Reading
     // them starts here, alongside the platform's own work to launch it.
@@ -61,7 +69,10 @@ open class CapApplication : Application(), Configuration.Provider {
             capture
             quietRecording.follow(CoroutineScope(SupervisorJob() + Dispatchers.Default))
         }
-        thread(name = "services") { services.prepare() }
+        thread(name = "services") {
+            connectivity
+            services.prepare()
+        }
         thread(name = "type") { prepareType(this) }
     }
 

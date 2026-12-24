@@ -46,7 +46,6 @@ import so.cap.kit.UploadPhase as ServerPhase
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.home.copyLink
-import so.cap.mobile.services.CapDeletionWorker
 import so.cap.mobile.services.UploadWorker
 import so.cap.mobile.services.kind
 
@@ -336,9 +335,9 @@ class UploadCenter(private val services: AppServices, context: Context) {
             try {
                 uploads.remove(record.id)
             } catch (_: IOException) {}
+            last.cap?.let { services.deletions.add(listOf(it.id), record.userId).await() }
         }
         last.cap?.let { cap ->
-            CapDeletionWorker.enqueue(workManager, cap.id, record.userId).await()
             notifications.cancel(cap.id)
         }
         notifications.cancel(record.id)

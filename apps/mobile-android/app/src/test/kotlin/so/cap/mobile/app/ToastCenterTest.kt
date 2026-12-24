@@ -108,6 +108,23 @@ class ToastCenterTest {
     }
 
     @Test
+    fun oneThatStaysComesBackAfterAShorterOneAndGoesWhenItIsDismissed() = runTest {
+        val center = ToastCenter(backgroundScope)
+        val staying = center.show("Your edit didn't save", stays = true)
+        advanceTimeBy(60_000.milliseconds)
+        assertEquals("Your edit didn't save", center.current.value?.message)
+
+        center.show("Link copied")
+        assertEquals("Link copied", center.current.value?.message)
+        advanceTimeBy(2400.milliseconds)
+        runCurrent()
+        assertEquals("Your edit didn't save", center.current.value?.message)
+
+        center.dismiss(staying)
+        assertNull(center.current.value)
+    }
+
+    @Test
     fun dismissClearsTheCurrentToast() = runTest {
         val center = ToastCenter(backgroundScope)
         center.show("Link copied")

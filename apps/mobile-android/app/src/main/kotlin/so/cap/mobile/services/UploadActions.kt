@@ -173,9 +173,7 @@ class UploadActionReceiver : BroadcastReceiver() {
                 val recording = services.recordingUploads.jobs.firstOrNull { it.capId == capId }
                 if (recording != null) {
                     services.recordingUploads.discard(recording.id)
-                    CapDeletionWorker.enqueue(services.workManager, capId, recording.userId)
-                        .result
-                        .get()
+                    services.deletions.add(listOf(capId), recording.userId).result.get()
                 } else if (record != null) {
                     services.uploadCenter.giveUp(record)
                 }

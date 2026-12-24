@@ -8,6 +8,8 @@
     <string name="remote_edit_bring_back">Put back</string>
     <string name="remote_edit_previous">Previous cut</string>
     <string name="remote_edit_next">Next cut</string>
+    <string name="remote_edit_to_start">Go to the start</string>
+    <string name="remote_edit_to_end">Go to the end</string>
     <string name="remote_edit_title_short">Edit</string>
     <string name="remote_edit_step_drag">Drag the film to choose where to cut.</string>
     <string name="remote_edit_step_cut">Cut here, or split to take out the middle.</string>
@@ -39,6 +41,10 @@
     <plurals name="remote_edit_lost">
         <item quantity="one">%d comment or reaction loses its time</item>
         <item quantity="other">%d comments and reactions lose their time</item>
+    </plurals>
+    <plurals name="remote_edit_lost_short">
+        <item quantity="one">%d loses its time</item>
+        <item quantity="other">%d lose their time</item>
     </plurals>
     <string name="remote_edit_fact_words">The transcript follows</string>
     <string name="remote_edit_fact_words_body">It\'s cut to match. The summary and chapters are written again.</string>

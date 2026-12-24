@@ -118,7 +118,8 @@ class EditorModel(
     val displayedTimeline: EditTimeline
         get() = trimPreview ?: timeline
 
-    var outputTime by mutableDoubleStateOf(start.coerceIn(0.0, timeline.outputDuration))
+    var outputTime by
+        mutableDoubleStateOf(timeline.outputTime(start).coerceIn(0.0, timeline.outputDuration))
         private set
 
     /** Where the hand was in the version before this one. */
