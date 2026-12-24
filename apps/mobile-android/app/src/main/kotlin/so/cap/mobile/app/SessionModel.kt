@@ -378,10 +378,12 @@ class SessionModel(
         }
     }
 
+    /** Says the outcome in a toast, unless [isShown] says the place that asked shows it itself. */
     fun setPublic(
         cap: CapSummary,
         isPublic: Boolean,
         linkAccess: LinkAccess? = null,
+        isShown: () -> Boolean = { false },
     ): Deferred<SharingResult>? {
         val id = CapId.parse(cap.id) ?: return null
         val token = edits.beginVisibility(cap, isPublic)
@@ -417,6 +419,7 @@ class SessionModel(
                         library.saveSnapshot()
                     }
                     val restricted = updated.isPublic && updated.linkRestricted == true
+                    if (isShown()) return@withLock SharingResult.Saved(updated)
                     if (linkAccess != null) {
                         if (restricted) {
                             toasts.show(
@@ -471,8 +474,8 @@ class SessionModel(
                         }
                         library.saveSnapshot()
                     }
-                    toasts.show(failure.error)
-                    SharingResult.Refused(shown, shownAccess, shownRestricted)
+                    if (!isShown()) toasts.show(failure.error)
+                    SharingResult.Refused(failure.error, shown, shownAccess, shownRestricted)
                 }
             }
         }
@@ -486,17 +489,19 @@ class SessionModel(
         libraries.values.forEach { library -> library.update(id, change) }
     }
 
-    fun rename(cap: CapSummary, title: String): Job? {
+    /** Gives back what went wrong, for the sheet that asked. */
+    fun rename(cap: CapSummary, title: String): Deferred<CapApiError?>? {
         val id = CapId.parse(cap.id) ?: return null
         val name = title.trim().take(MAX_TITLE)
         if (name.isEmpty() || name == cap.title) return null
         capChanged(cap.id) { it.copy(title = name) }
-        return scope.launch {
+        return scope.async {
             try {
                 api.updateTitle(id, name)
+                null
             } catch (failure: CapApiException) {
                 capChanged(cap.id) { if (it.title == name) it.copy(title = cap.title) else it }
-                toasts.show(failure.error)
+                failure.error
             }
         }
     }
@@ -550,6 +555,7 @@ sealed interface SharingResult {
     data class Saved(val cap: CapSummary) : SharingResult
 
     data class Refused(
+        val error: CapApiError,
         val isPublic: Boolean,
         val linkAccess: LinkAccess?,
         val linkRestricted: Boolean?,
