@@ -19,6 +19,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.isSelectable
@@ -234,6 +235,8 @@ class SettingsTest {
 
         compose.onNode(hasText("Plan") and hasText("Couldn't check")).scrollToAndClick()
         compose.onNode(hasText("Recording length")).assertDoesNotExist()
+        // Starting, opening Settings and opening Plan each read it once by themselves.
+        await { relay.planAnswers.get() >= 3 }
         relay.planStatus = null
         relay.planBody = plan(upgraded = false)
         row("Retry").scrollToAndClick()
@@ -604,9 +607,17 @@ class SettingsTest {
         compose.onNode(hasText(taken)).assertDoesNotExist()
         Espresso.pressBack()
 
+        Espresso.pressBack()
+        row("Sign out").scrollToAndClick()
+        val loss = compose.onNode(hasText("1 screenshot will be deleted from this phone for good."))
+        compose.waitUntil(10_000) { loss.isDisplayed() }
+        compose.onNode(hasText("Cancel")).performClick()
+        row("Storage").scrollToAndClick()
+
         compose.onNode(hasText(taken)).scrollToAndClick()
         compose.onNode(hasText("Delete screenshot")).performClick()
-        compose.onNode(hasText("Delete this screenshot?")).assertIsDisplayed()
+        val question = compose.onNode(hasText("Delete this screenshot?"))
+        compose.waitUntil(10_000) { question.isDisplayed() }
         compose.onNode(hasText("Delete screenshot")).performClick()
         await { projects.load(id) == null }
         compose.onNode(hasText(taken)).assertDoesNotExist()

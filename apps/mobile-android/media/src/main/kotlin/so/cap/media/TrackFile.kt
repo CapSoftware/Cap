@@ -1,9 +1,13 @@
 package so.cap.media
 
+import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.util.TreeMap
 
 class FinishedTracks(val videoSeconds: Double, val audioSeconds: Double?)
 
@@ -31,26 +35,49 @@ object TrackFile {
 
     fun hasVideo(file: File): Boolean =
         file.length() >= DATA_AT &&
-            RandomAccessFile(file, "r").use { input ->
-                scan(input).tracks.any { it.video && it.count > 0 }
+            FileInputStream(file).use { input ->
+                scan(input.channel).tracks.any { it.video && it.count > 0 }
             }
 
-    fun finish(file: File): FinishedTracks {
-        RandomAccessFile(file, "rw").use { io ->
-            val scanned = scan(io)
-            val tracks = scanned.tracks.filter { it.count > 0 }
-            val video = tracks.firstOrNull { it.video } ?: throw IOException("No video in $file")
-            io.setLength(scanned.end)
-            io.seek(scanned.end)
-            io.write(index(tracks, wide = scanned.end > UInt.MAX_VALUE.toLong()))
-            io.fd.sync()
-            io.seek(MDAT_SIZE_AT)
-            io.writeLong(scanned.end - MDAT_AT)
-            return FinishedTracks(
-                video.seconds,
-                tracks.firstOrNull { !it.video }?.seconds,
-            )
+    fun finish(file: File): FinishedTracks =
+        RandomAccessFile(file, "rw").use { finish(scan(it.channel), it.channel) }
+
+    // The pieces of an Instant recording all call themselves track 1, sound and picture alike, so
+    // which file a piece came from says what it is.
+    fun join(tracks: List<List<File>>, input: FileChannel, output: FileChannel): FinishedTracks {
+        output.write(ByteBuffer.wrap(opening()))
+        val ids = TreeMap<Long, Int>()
+        for (piece in 0 until (tracks.maxOfOrNull { it.size } ?: 0)) {
+            for ((track, pieces) in tracks.withIndex()) {
+                ids[output.position()] = track + 1
+                pieces.getOrNull(piece)?.appendTo(output)
+            }
         }
+        return finish(scan(input) { at, _ -> ids.floorEntry(at)!!.value }, output)
+    }
+
+    private fun File.appendTo(output: FileChannel) =
+        FileInputStream(this).channel.use { input ->
+            var at = 0L
+            val size = input.size()
+            while (at < size) at += input.transferTo(at, size - at, output)
+        }
+
+    private fun finish(scanned: Scan, output: FileChannel): FinishedTracks {
+        val tracks = scanned.tracks.filter { it.count > 0 }
+        val video = tracks.firstOrNull { it.video } ?: throw IOException("There is no video")
+        output.truncate(scanned.end)
+        val index = index(tracks, wide = scanned.end > UInt.MAX_VALUE.toLong())
+        output.put(ByteBuffer.wrap(index), scanned.end)
+        output.force(true)
+        val size = ByteBuffer.allocate(8).putLong(0, scanned.end - MDAT_AT)
+        output.put(size, MDAT_SIZE_AT)
+        return FinishedTracks(video.seconds, tracks.firstOrNull { !it.video }?.seconds)
+    }
+
+    private fun FileChannel.put(bytes: ByteBuffer, from: Long) {
+        var at = from
+        while (bytes.hasRemaining()) at += write(bytes, at)
     }
 
     private class Scan(val tracks: List<Track>, val end: Long)
@@ -92,37 +119,36 @@ object TrackFile {
         }
     }
 
-    private fun scan(input: RandomAccessFile): Scan {
-        val length = input.length()
+    private fun scan(input: FileChannel, id: (Long, Int) -> Int = { _, own -> own }): Scan {
+        val length = input.size()
         if (length < DATA_AT) throw IOException("The recording has no header")
-        input.seek(MDAT_AT)
-        if (input.readInt() != 1 || input.readInt() != MDAT) {
-            throw IOException("Not a recording")
-        }
-        val closed = input.readLong()
+        val opening = input.bytes(MDAT_AT, 16)
+        if (opening.int != 1 || opening.int != MDAT) throw IOException("Not a recording")
+        val closed = opening.long
         val limit = if (closed == OPEN) length else minOf(length, MDAT_AT + closed)
         val tracks = ArrayList<Track>()
         var at = DATA_AT
         while (at + 8 <= limit) {
-            input.seek(at)
-            val size = input.readInt().toLong()
-            val type = input.readInt()
+            val box = input.bytes(at, 8)
+            val size = box.int.toLong()
+            val type = box.int
             if (size < 8 || at + size > limit) break
             when (type) {
                 FTYP -> at += size
                 MOOV -> {
-                    val moov = input.body(size)
+                    val moov = input.body(at, size)
                     if (moov.box("mvex") == null) break
-                    tracks += track(moov)
+                    tracks += track(moov) { id(at, it) }
                     at += size
                 }
                 MOOF -> {
-                    val moof = input.body(size)
+                    val moof = input.body(at, size)
                     if (at + size + 8 > limit) break
-                    val payload = input.readInt().toLong()
-                    if (input.readInt() != MDAT) throw IOException("A fragment has no samples")
+                    val samples = input.bytes(at + size, 8)
+                    val payload = samples.int.toLong()
+                    if (samples.int != MDAT) throw IOException("A fragment has no samples")
                     if (at + size + payload > limit) break
-                    fragment(moof, tracks, at)
+                    fragment(moof, tracks, at) { id(at, it) }
                     at += size + payload
                 }
                 else -> throw IOException("Unexpected data in the recording")
@@ -131,9 +157,17 @@ object TrackFile {
         return Scan(tracks, at)
     }
 
-    private fun RandomAccessFile.body(size: Long): ByteBuffer {
+    private fun FileChannel.body(at: Long, size: Long): ByteBuffer {
         if (size > LARGEST_HEADER) throw IOException("A box is too large")
-        return ByteBuffer.wrap(ByteArray(size.toInt() - 8).also(::readFully))
+        return bytes(at + 8, size.toInt() - 8)
+    }
+
+    private fun FileChannel.bytes(from: Long, count: Int): ByteBuffer {
+        val bytes = ByteBuffer.allocate(count)
+        while (bytes.hasRemaining()) {
+            if (read(bytes, from + bytes.position()) < 0) throw EOFException()
+        }
+        return bytes.apply { flip() }
     }
 
     private fun ByteBuffer.box(type: String): ByteBuffer? {
@@ -155,12 +189,12 @@ object TrackFile {
             buffer.box(type) ?: throw IOException("The recording has no $type")
         }
 
-    private fun track(moov: ByteBuffer): Track {
+    private fun track(moov: ByteBuffer, id: (Int) -> Int): Track {
         val trak = moov.path("trak")
         val description = trak.path("mdia", "minf", "stbl", "stsd")
         val header = trak.path("tkhd")
         return Track(
-            id = header.getInt(12),
+            id = id(header.getInt(12)),
             video = trak.path("mdia", "hdlr").getInt(8) == VIDE,
             timescale = trak.path("mdia", "mdhd").getInt(12),
             header = header,
@@ -168,12 +202,12 @@ object TrackFile {
         )
     }
 
-    private fun fragment(moof: ByteBuffer, tracks: List<Track>, at: Long) {
+    private fun fragment(moof: ByteBuffer, tracks: List<Track>, at: Long, id: (Int) -> Int) {
         val traf = moof.path("traf")
         val header = traf.path("tfhd")
         val headerFlags = header.int
-        val id = header.int
-        val track = tracks.firstOrNull { it.id == id } ?: throw IOException("Unknown track")
+        val owner = id(header.int)
+        val track = tracks.firstOrNull { it.id == owner } ?: throw IOException("Unknown track")
         val sharedDuration = if (headerFlags and 0x8 != 0) header.int else 0
         val sharedFlags = header.int
         val run = traf.path("trun")
