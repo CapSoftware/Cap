@@ -41,7 +41,7 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { Suspense, use, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/lazy-toast";
 import {
 	hideShareableLinkCapLogo,
 	selectShareableLinkBrandingOrganization,

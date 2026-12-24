@@ -16,7 +16,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/lazy-toast";
 import { deleteComment } from "@/actions/videos/delete-comment";
 import { newComment } from "@/actions/videos/new-comment";
 import { useCurrentUser } from "@/app/Layout/AuthContext";

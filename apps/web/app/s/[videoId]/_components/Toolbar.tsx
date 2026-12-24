@@ -7,7 +7,7 @@ import { MessageCircle } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import dynamic from "next/dynamic";
 import { startTransition, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/lazy-toast";
 import { newComment } from "@/actions/videos/new-comment";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { CommentType } from "../Share";

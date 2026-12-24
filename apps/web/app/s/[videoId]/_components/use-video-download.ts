@@ -2,7 +2,7 @@
 
 import type { Video } from "@cap/web-domain";
 import { useCallback, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/lazy-toast";
 import {
 	getVideoDownloadInfo,
 	type VideoDownloadVariant,
