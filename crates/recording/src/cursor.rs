@@ -1714,13 +1714,8 @@ mod x11_cursor_tests {
 
 #[cfg(windows)]
 fn get_cursor_data() -> Option<CursorData> {
-    use windows::Win32::Foundation::{HWND, POINT};
-    use windows::Win32::Graphics::Gdi::{
-        BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-        DeleteDC, DeleteObject, GetDC, GetObjectA, ReleaseDC, SelectObject,
-    };
+    use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::{CURSORINFO, CURSORINFO_FLAGS, GetCursorInfo};
-    use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, GetIconInfo, ICONINFO};
 
     unsafe {
         // Get cursor info
@@ -1756,9 +1751,66 @@ fn get_cursor_data() -> Option<CursorData> {
             return Some(cached);
         }
 
+        let data = cursor_data(cursor_info.hCursor)?;
+        LAST_CURSOR.set(Some((handle, data.clone())));
+        Some(data)
+    }
+}
+
+/// `DrawIconEx` writes no alpha for a cursor without an alpha channel, like many
+/// of the browsers' own. What looks the same drawn on black and on white is
+/// opaque. Pixels that invert the screen turn black with a white edge, so they
+/// show on any page.
+#[cfg(windows)]
+fn add_missing_cursor_alpha(on_black: &mut [u8], on_white: &[u8], width: usize) {
+    let mut inverting = Vec::new();
+    for (index, (pixel, white)) in on_black
+        .chunks_exact_mut(4)
+        .zip(on_white.chunks_exact(4))
+        .enumerate()
+    {
+        if (0..3).all(|channel| white[channel] < pixel[channel]) {
+            pixel.copy_from_slice(&[0, 0, 0, 255]);
+            inverting.push(index);
+            continue;
+        }
+        let transparent = (0..3).fold(255, |least, channel| {
+            white[channel].saturating_sub(pixel[channel]).min(least)
+        });
+        let alpha = 255 - transparent;
+        for channel in &mut pixel[..3] {
+            *channel = (*channel).min(alpha);
+        }
+        pixel[3] = alpha;
+    }
+
+    let height = on_black.len() / 4 / width;
+    for index in inverting {
+        let (x, y) = (index % width, index / width);
+        for y in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+            for x in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                let edge = &mut on_black[(y * width + x) * 4..][..4];
+                if edge[3] == 0 {
+                    edge.fill(255);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn cursor_data(cursor: windows::Win32::UI::WindowsAndMessaging::HCURSOR) -> Option<CursorData> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GdiFlush, GetDC, GetObjectA, ReleaseDC, SelectObject,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, GetIconInfo, ICONINFO};
+
+    unsafe {
         // Get icon info
         let mut icon_info = ICONINFO::default();
-        if GetIconInfo(cursor_info.hCursor.into(), &mut icon_info).is_err() {
+        if GetIconInfo(cursor.into(), &mut icon_info).is_err() {
             return None;
         }
 
@@ -1849,19 +1901,22 @@ fn get_cursor_data() -> Option<CursorData> {
         let old_bitmap = SelectObject(mem_dc, dib.into());
 
         // Draw the cursor onto our bitmap with transparency
-        if DrawIconEx(
-            mem_dc,
-            0,
-            0,
-            cursor_info.hCursor.into(),
-            0, // Use actual size
-            0, // Use actual size
-            0,
-            None,
-            DI_NORMAL,
-        )
-        .is_err()
-        {
+        let draw = || {
+            DrawIconEx(
+                mem_dc,
+                0,
+                0,
+                cursor.into(),
+                0, // Use actual size
+                0, // Use actual size
+                0,
+                None,
+                DI_NORMAL,
+            )
+            .is_ok()
+                && GdiFlush().as_bool()
+        };
+        if !draw() {
             // Clean up
             SelectObject(mem_dc, old_bitmap);
             let _ = DeleteObject(dib.into());
@@ -1880,6 +1935,14 @@ fn get_cursor_data() -> Option<CursorData> {
         let size = (width * height * 4) as usize;
         let mut image_data = vec![0u8; size];
         std::ptr::copy_nonoverlapping(bits, image_data.as_mut_ptr() as *mut _, size);
+
+        if image_data.chunks_exact(4).all(|pixel| pixel[3] == 0) {
+            std::ptr::write_bytes(bits as *mut u8, 255, size);
+            if draw() {
+                let on_white = std::slice::from_raw_parts(bits as *const u8, size);
+                add_missing_cursor_alpha(&mut image_data, on_white, width as usize);
+            }
+        }
 
         // Calculate hotspot
         let mut hotspot_x = if !icon_info.fIcon.as_bool() {
@@ -2029,13 +2092,55 @@ fn get_cursor_data() -> Option<CursorData> {
             )
             .ok()?;
 
-        let data = CursorData {
+        Some(CursorData {
             image: png_data,
             hotspot: XY::new(hotspot_x, hotspot_y),
-            shape: CursorShape::try_from(&cursor_info.hCursor).ok(),
-        };
-        LAST_CURSOR.set(Some((handle, data.clone())));
-        Some(data)
+            shape: CursorShape::try_from(&cursor).ok(),
+        })
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_cursor_image_tests {
+    use super::cursor_data;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateCursor, DestroyCursor, HCURSOR, IDC_ARROW, LoadCursorW,
+    };
+
+    fn recorded(cursor: HCURSOR) -> image::RgbaImage {
+        let data = cursor_data(cursor).expect("cursor data");
+        image::load_from_memory(&data.image).unwrap().into_rgba8()
+    }
+
+    #[test]
+    fn a_cursor_without_an_alpha_channel_is_recorded() {
+        // Eight columns each of black, white, transparent and inverting pixels.
+        let and = [0x00u8, 0x00, 0xFF, 0xFF].repeat(32);
+        let xor = [0x00u8, 0xFF].repeat(64);
+        let cursor =
+            unsafe { CreateCursor(None, 0, 0, 32, 32, and.as_ptr().cast(), xor.as_ptr().cast()) }
+                .expect("create cursor");
+        let image = recorded(cursor);
+        unsafe { DestroyCursor(cursor) }.expect("destroy cursor");
+
+        const BLACK: [u8; 4] = [0, 0, 0, 255];
+        const WHITE: [u8; 4] = [255; 4];
+        assert_eq!(image.dimensions(), (32, 32));
+        for (x, y, pixel) in image.enumerate_pixels() {
+            let expected = match x {
+                0..8 | 24.. => BLACK,
+                // The last transparent column is the edge of the inverting ones.
+                8..16 | 23 => WHITE,
+                _ => [0; 4],
+            };
+            assert_eq!(pixel.0, expected, "{x},{y}");
+        }
+    }
+
+    #[test]
+    fn the_arrow_is_recorded() {
+        let arrow = unsafe { LoadCursorW(None, IDC_ARROW) }.expect("arrow");
+        assert!(recorded(arrow).pixels().any(|pixel| pixel[3] == 255));
     }
 }
 
