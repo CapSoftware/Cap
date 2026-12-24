@@ -35,7 +35,10 @@ import {
 import { DashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import { useStripeContext } from "@/app/Layout/StripeContext";
 import { PRICING } from "@/data/pricing";
-import { CHECKOUT_RATE_LIMITED_MESSAGE } from "@/lib/checkout/messages";
+import {
+	CHECKOUT_FAILED_MESSAGE,
+	CHECKOUT_RATE_LIMITED_MESSAGE,
+} from "@/lib/checkout/messages";
 import type { CheckoutSource } from "@/lib/checkout/plans";
 import { Fit, Layout, useRive } from "@/lib/rive";
 
@@ -244,8 +247,8 @@ const UpgradeModalImpl = ({
 						isOnBoarding: onboarding,
 						...(source ? { source } : {}),
 					}),
-				});
-				const data = await response.json();
+				}).catch(() => null);
+				const data = (await response?.json().catch(() => null)) ?? {};
 
 				if (data.auth === false) {
 					localStorage.setItem("pendingPriceId", planId);
@@ -258,10 +261,12 @@ const UpgradeModalImpl = ({
 				if (data.subscription === true) {
 					toast.success("You are already on the Cap Pro plan");
 					onOpenChange(false);
-				}
-
-				if (response.status === 429) {
-					toast.error(CHECKOUT_RATE_LIMITED_MESSAGE);
+				} else if (!data.url) {
+					toast.error(
+						response?.status === 429
+							? CHECKOUT_RATE_LIMITED_MESSAGE
+							: CHECKOUT_FAILED_MESSAGE,
+					);
 					return;
 				}
 
