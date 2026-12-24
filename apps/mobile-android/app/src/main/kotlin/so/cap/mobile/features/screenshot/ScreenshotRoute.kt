@@ -5,6 +5,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,9 +23,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -31,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
@@ -45,6 +49,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
 import so.cap.mobile.R
 import so.cap.mobile.app.MediaProbe
@@ -56,6 +61,7 @@ import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMediaTheme
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.studio.exportTextMeasurer
@@ -65,11 +71,7 @@ private sealed interface Opening {
 
     data object Missing : Opening
 
-    class Ready(
-        val project: ScreenshotProject,
-        val images: ScreenshotImages,
-        val taste: ScreenshotTaste,
-    ) : Opening
+    class Ready(val model: ScreenshotEditorModel, val images: ScreenshotImages) : Opening
 }
 
 @Composable
@@ -80,28 +82,68 @@ fun ScreenshotRoute(
     toasts: ToastCenter,
     onClose: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val preferences = remember(context) { ScreenshotPreferences(context) }
-    val opening by
-        produceState<Opening>(Opening.Reading, id) {
-            value =
+    val app = LocalContext.current.applicationContext
+    // Kept while a Cap or a recording covers the page, so the edit is still there on the way back.
+    var opening by retain { mutableStateOf<Opening>(Opening.Reading) }
+    LaunchedEffect(id) {
+        val project = withContext(Dispatchers.IO) { projects.load(id) }
+        if (project == null) opening = Opening.Missing
+        else if (opening !is Opening.Ready) {
+            opening =
                 withContext(Dispatchers.IO) {
-                    val project = projects.load(id) ?: return@withContext Opening.Missing
                     val images =
                         ScreenshotImages.open(projects.source(id))
                             ?: return@withContext Opening.Missing
                     project.annotations.firstNotNullOfOrNull { it.maskType }?.let(images::cover)
-                    Opening.Ready(project, images, preferences.taste)
+                    Opening.Ready(screenshotModel(app, project, images, projects, toasts), images)
                 }
         }
-    when (val found = opening) {
-        Opening.Reading ->
-            CapMediaTheme { Box(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) }
-        Opening.Missing -> MissingScreenshot(onClose)
-        is Opening.Ready ->
-            ScreenshotSession(found, preferences, projects, uploads, toasts, onClose)
+    }
+    CapMediaTheme {
+        Box(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) {
+            val found = opening
+            AnimatedVisibility(
+                found != Opening.Reading,
+                enter = fadeIn(CapMotion.smooth()),
+                exit = ExitTransition.None,
+            ) {
+                if (found is Opening.Ready)
+                    ScreenshotSession(
+                        found.model,
+                        found.images,
+                        projects,
+                        uploads,
+                        toasts,
+                        onClose,
+                    )
+                else MissingScreenshot(onClose)
+            }
+        }
     }
 }
+
+private fun screenshotModel(
+    app: Context,
+    project: ScreenshotProject,
+    images: ScreenshotImages,
+    projects: ScreenshotProjects,
+    toasts: ToastCenter,
+): ScreenshotEditorModel {
+    val preferences = ScreenshotPreferences(app)
+    val text = exportTextMeasurer(app)
+    return ScreenshotEditorModel(
+        project,
+        images.map,
+        preferences.taste,
+        onChange = {
+            projects.saveLater(it) { toasts.failed(app.getString(R.string.studio_save_failed)) }
+        },
+        onTaste = { preferences.taste = it },
+        measureText = { mark, edited -> wordsSize(text, mark, edited) },
+    )
+}
+
+private fun ToastCenter.failed(message: String) = show(message, CapIcons.Warning, Toast.Style.Error)
 
 @Composable
 private fun MissingScreenshot(onClose: () -> Unit) = CapMediaTheme {
@@ -148,6 +190,19 @@ private class ScreenshotFiles(
         if (visible.width * visible.height <= PREPARED_PIXELS) make(project, format)
     }
 
+    private var covered: ScreenshotProject? = null
+
+    /** Leaves a small picture of it as it is now, for the places that offer to carry on. */
+    fun cover(project: ScreenshotProject) {
+        if (project == covered) return
+        covered = project
+        scope.launch {
+            try {
+                projects.saveCover(project.id, screenshotCover(context, project, images))
+            } catch (_: IOException) {}
+        }
+    }
+
     fun forget() {
         val old = made ?: return
         made = null
@@ -182,8 +237,8 @@ private class ScreenshotFiles(
 
 @Composable
 private fun ScreenshotSession(
-    opened: Opening.Ready,
-    preferences: ScreenshotPreferences,
+    model: ScreenshotEditorModel,
+    images: ScreenshotImages,
     projects: ScreenshotProjects,
     uploads: UploadCenter,
     toasts: ToastCenter,
@@ -192,22 +247,9 @@ private fun ScreenshotSession(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    fun failed(message: Int) =
-        toasts.show(resources.getString(message), CapIcons.Warning, Toast.Style.Error)
-    val model = remember {
-        val text = exportTextMeasurer(context)
-        ScreenshotEditorModel(
-            opened.project,
-            opened.images.map,
-            opened.taste,
-            onChange = { projects.saveLater(it) { failed(R.string.studio_save_failed) } },
-            onTaste = { preferences.taste = it },
-            measureText = { mark, project -> wordsSize(text, mark, project) },
-        )
-    }
-    val files = remember {
-        ScreenshotFiles(context, projects, opened.images)
-    }
+    fun failed(message: Int) = toasts.failed(resources.getString(message))
+    val files = remember { ScreenshotFiles(context, projects, images) }
+    LifecycleStartEffect(files) { onStopOrDispose { files.cover(model.finished) } }
     DisposableEffect(files) { onDispose { files.forget() } }
     LaunchedEffect(files) {
         snapshotFlow {
@@ -219,6 +261,19 @@ private fun ScreenshotSession(
                 delay(REST_MILLIS)
                 files.prepare(rested.first, rested.second)
             }
+    }
+    // Read ahead, so the first look at the frames has nothing to wait for.
+    LaunchedEffect(images) {
+        val project = model.project
+        withContext(Dispatchers.Default) {
+            images.small
+            ScreenshotLooks.all(
+                    project.visibleTrack,
+                    images.map.palette,
+                    project.background.device,
+                )
+                .forEach { project.copy(background = it.background).wallpaper(context) }
+        }
     }
     var waiting by remember { mutableStateOf(false) }
     fun send(use: suspend (File) -> Unit) {
@@ -243,7 +298,7 @@ private fun ScreenshotSession(
     }
     ScreenshotEditorScreen(
         model,
-        opened.images,
+        images,
         onClose = {
             model.finishText()
             onClose()
@@ -261,12 +316,19 @@ private fun ScreenshotSession(
                 },
                 onUpload = {
                     send {
+                        val sent = model.finished
                         uploads.enqueue(
                             it.shared(context),
                             UploadSource.Files,
                             null,
                             copyShareLink = true,
+                            title = resources.takenTitle(projects.takenAt(model.project.id)),
                         )
+                        withContext(Dispatchers.IO) {
+                            try {
+                                projects.markUploaded(sent)
+                            } catch (_: IOException) {}
+                        }
                         toasts.show(
                             resources.getString(R.string.screenshot_uploading),
                             CapIcons.Upload,
@@ -274,7 +336,7 @@ private fun ScreenshotSession(
                     }
                 },
                 fitsJpeg = {
-                    ScreenshotExport(context, model.project, opened.images, null).fitsJpeg
+                    ScreenshotExport(context, model.project, images, null).fitsJpeg
                 },
                 busy = waiting,
             ),
@@ -317,5 +379,5 @@ fun importScreenshot(
 }
 
 private const val PATIENCE_MILLIS = 250L
-private const val REST_MILLIS = 400L
+private const val REST_MILLIS = 80L
 private const val PREPARED_PIXELS = 12_000_000.0

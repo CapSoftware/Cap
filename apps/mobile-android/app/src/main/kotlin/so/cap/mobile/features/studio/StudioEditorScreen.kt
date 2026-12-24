@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -57,6 +59,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import so.cap.kit.StudioFrame
@@ -118,7 +121,7 @@ fun StudioEditorScreen(
     onExport: () -> Unit,
     onRetrySave: (() -> Unit)? = null,
 ) {
-    var full by remember(model) { mutableStateOf(false) }
+    var full by rememberSaveable(model) { mutableStateOf(false) }
     val exporting = export.isOpen && export.stage == StudioExportModel.Stage.EXPORTING
     val back: () -> Unit = {
         when {
@@ -221,7 +224,8 @@ fun StudioEditorScreen(
                         Column(Modifier.width(plan.pane).fillMaxHeight()) {
                             Header(model, export, back, onExport, Modifier.height(plan.header))
                             if (plan.filmBesidePicture) SideFilm(plan.timeline, slots.timeline)
-                            bench(Modifier.fillMaxWidth().weight(1f))
+                            val settled = if (plan.filmBesidePicture) plan.underFilm else 0.dp
+                            bench(Modifier.fillMaxWidth().weight(1f).atLeast(settled))
                         }
                     }
                 }
@@ -230,15 +234,22 @@ fun StudioEditorScreen(
     }
 }
 
-/** The timeline beside the picture, which folds away for the words. */
+/** Takes [height] before there is room for it, so what is inside moves up without being resized. */
+private fun Modifier.atLeast(height: Dp) = layout { measurable, constraints ->
+    val tall = maxOf(constraints.maxHeight, height.roundToPx())
+    val placeable = measurable.measure(constraints.copy(minHeight = tall, maxHeight = tall))
+    layout(placeable.width, constraints.maxHeight) { placeable.place(0, 0) }
+}
+
+/**
+ * The timeline beside the picture, which gives its lanes to a tray and folds away for the words.
+ */
 @Composable
 private fun SideFilm(height: Dp, timeline: @Composable (Modifier) -> Unit) {
     val shown by animateDpAsState(height, CapMotion.smooth(), label = "studio side film")
-    var full by remember { mutableStateOf(height) }
-    if (height > 0.dp) full = height
     if (shown > 0.dp)
         Box(Modifier.fillMaxWidth().height(shown).clipToBounds()) {
-            timeline(Modifier.fillMaxWidth().requiredHeight(full))
+            timeline(Modifier.fillMaxWidth().requiredHeight(max(shown, StudioPlan.FILM_ALONE)))
         }
 }
 
@@ -270,8 +281,7 @@ private fun Header(
             when (stage) {
                 null -> EditActions(model, onExport)
                 StudioExportModel.Stage.CHOOSING ->
-                    if (sizesFitHeader())
-                        ExportQualityChoice(export, Modifier.padding(start = 4.dp, end = 4.dp))
+                    ExportQualityChoice(export, Modifier.padding(start = 4.dp, end = 4.dp))
                 else -> Unit
             }
         }

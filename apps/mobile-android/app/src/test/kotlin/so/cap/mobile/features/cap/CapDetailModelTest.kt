@@ -47,6 +47,7 @@ import so.cap.mobile.app.Samples
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.features.cap.CapDetailModel.Content
 import so.cap.mobile.features.cap.CapDetailModel.Transcript
+import so.cap.mobile.features.edit.EditSaves
 
 class CapDetailModelTest {
     @get:Rule val folder = TemporaryFolder()
@@ -247,6 +248,19 @@ class CapDetailModelTest {
         assertEquals("Ready", model.detail?.cap?.title)
         assertNull(model.poll)
         assertEquals(3, requests("GET", "/api/mobile/caps/cap_a"))
+    }
+
+    @Test
+    fun anAnswerThatHasNotHeardOfOurEditYetDoesNotSayItIsDone() = runBlocking {
+        val model = model { json(detail(Samples.cap("cap_a"))) }
+        model.load().join()
+        assertFalse(checkNotNull(model.detail).cap.isProcessing)
+
+        session.editSaves.accepted(model.id, EditSaves.Request.Restore, before = 60.0)
+        model.prepareForNewVersion().join()
+
+        assertTrue(checkNotNull(model.detail).cap.isProcessing)
+        assertNull(model.mediaUrl)
     }
 
     @Test

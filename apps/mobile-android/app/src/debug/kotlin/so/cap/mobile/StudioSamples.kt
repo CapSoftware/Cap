@@ -482,7 +482,9 @@ fun StudioWordsUnreadSample(modelStatus: SpeechModelStatus = SpeechModelStatus.A
 
 @Composable
 fun StudioWordsSilentSample() =
-    StudioWordsSample(analysis = SpeechAnalysis(silences = emptyList(), heardUntil = 0.0))
+    StudioWordsSample(
+        analysis = SpeechAnalysis(silences = listOf(EditRange(0.0, 42.0)), heardUntil = 0.0)
+    )
 
 @Composable
 fun CaptionSettingsSample(status: SpeechModelStatus) {
@@ -490,7 +492,6 @@ fun CaptionSettingsSample(status: SpeechModelStatus) {
         status = status,
         mobileData = false,
         size = SpeechCatalogue.BASE_EN.bytes,
-        lighter = false,
         onDownload = {},
         onCancel = {},
         onDelete = {},

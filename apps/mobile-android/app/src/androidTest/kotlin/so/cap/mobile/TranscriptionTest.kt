@@ -181,9 +181,11 @@ class TranscriptionTest {
         }
 
         runBlocking { app.services.removeLocalData() }
-        val finished = finished(id)
 
-        assertEquals(WorkInfo.State.CANCELLED, finished.state)
+        assertEquals(
+            emptyList<WorkInfo>(),
+            workManager.getWorkInfosForUniqueWork(TranscriptionWorker.name(id)).get(),
+        )
         assertNull(projects.speech(id))
         assertFalse(projects.transcribing(id).exists())
         assertFalse(projects.directory(id).exists())

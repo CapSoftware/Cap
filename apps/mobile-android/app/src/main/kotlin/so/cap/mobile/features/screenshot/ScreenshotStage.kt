@@ -1,5 +1,10 @@
 package so.cap.mobile.features.screenshot
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -16,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -24,6 +30,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
@@ -43,11 +50,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
 import so.cap.kit.ScreenshotProject
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.features.studio.exportTextMeasurer
 
@@ -62,7 +71,7 @@ fun ScreenshotStage(
     val haptics = rememberCapHaptics()
     val scope = rememberCoroutineScope()
     val text = remember(context) { exportTextMeasurer(context) }
-    val viewport = remember { ScreenshotViewport() }
+    val viewport = retain { ScreenshotViewport() }
     var size by remember { mutableStateOf(Size.Zero) }
     val hand = remember { Hand() }
 
@@ -72,9 +81,25 @@ fun ScreenshotStage(
             derivedStateOf { if (cropping) model.project.uncropped() else model.project }
         }
     val still by remember(cropping) { derivedStateOf { shown.around(model.active) } }
-    val wallpaper = remember(still.background.source) { still.wallpaper(context) }
-    val around = remember(still, wallpaper) { ScreenshotScene(still, images, wallpaper, text) }
-    val content = around.content
+    val changing by remember { derivedStateOf { model.project !== model.finished } }
+    val frame = rememberFrameMotion(still.background, held = changing)
+    fun scene(background: BackgroundConfiguration): ScreenshotScene {
+        val framed = still.copy(background = background)
+        return ScreenshotScene(
+            framed,
+            images,
+            framed.wallpaper(context),
+            text,
+            whole = images::onScreen,
+        )
+    }
+    val rested = remember(still) { scene(still.background) }
+    val content = rested.content
+    val around by
+        remember(still) {
+            derivedStateOf { if (frame.leaving == null) rested else scene(frame.arriving) }
+        }
+    val behind by remember(still) { derivedStateOf { frame.leaving?.let(::scene) } }
     fun DrawScope.drawHeld(hidden: String?) {
         val id = model.active ?: return
         val scene = ScreenshotScene(shown, images, null, text)
@@ -90,10 +115,23 @@ fun ScreenshotStage(
         }
     }
 
+    val presence =
+        animateFloatAsState(
+            if (model.leaving) LEAVING_ALPHA else 1f,
+            CapMotion.fade(),
+            label = "leaving",
+        )
+    val parting = remember(model.departed) { Animatable(presence.value) }
+    LaunchedEffect(parting) { parting.animateTo(0f, CapMotion.fade()) }
+
     val margin = with(density) { (if (cropping) CROP_MARGIN else MARGIN).toPx() }
     val typing = model.editingText != null
     LaunchedEffect(content, size, margin, typing) {
-        viewport.show(content, size, margin, typing)
+        if (size != Size.Zero) viewport.show(content, size, margin, typing, scope)
+    }
+
+    LaunchedEffect(images) {
+        snapshotFlow { images.halvings(viewport.scale) }.collectLatest { images.halve(it) }
     }
 
     if (images.sample > 1) {
@@ -126,9 +164,28 @@ fun ScreenshotStage(
                 compositingStrategy = CompositingStrategy.Offscreen
             }
         ) {
-            drawShot(viewport, around) { seen -> with(around) { drawBelow(seen, model.active) } }
+            val old = behind
+            if (old == null) {
+                drawShot(viewport, around) { with(around) { drawBelow(it, model.active) } }
+                return@Canvas
+            }
+            drawShot(viewport, old) { with(old) { drawBelow(it, model.active) } }
+            drawIntoCanvas { canvas ->
+                canvas.saveLayer(Rect(Offset.Zero, this.size), Paint().apply { alpha = frame.part })
+                drawShot(viewport, around) { with(around) { drawBelow(it, model.active) } }
+                canvas.restore()
+            }
         }
-        Canvas(Modifier.fillMaxSize()) { drawHeld(model.editingText) }
+        Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = presence.value }) {
+            drawHeld(model.editingText)
+        }
+        model.departed?.let { gone ->
+            Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = parting.value }) {
+                if (parting.value == 0f) return@Canvas
+                val scene = ScreenshotScene(gone.project, images, null, text)
+                drawShot(viewport, scene) { with(scene) { drawLive(gone.id, null) } }
+            }
+        }
         Canvas(
             Modifier.fillMaxSize().graphicsLayer {
                 compositingStrategy = CompositingStrategy.Offscreen
@@ -136,15 +193,21 @@ fun ScreenshotStage(
         ) {
             drawShot(viewport, around) { with(around) { drawAbove(model.active) } }
         }
-        if (cropping) CropOverlay(model, viewport)
-        else {
-            PictureEdge(viewport, content)
+        AnimatedVisibility(
+            cropping,
+            enter = fadeIn(CapMotion.fade()),
+            exit = fadeOut(CapMotion.fade()),
+        ) {
+            CropOverlay(model, viewport)
+        }
+        if (!cropping) {
+            PictureEdge(viewport) { around.content }
             SelectionOverlay(model, viewport)
         }
         if (edited != null) WordsField(model, edited, viewport)
         MarkNodes(model, images, viewport, content, hidden = cropping)
         PictureRail(viewport)
-        if (!cropping) MarkBubble(model, viewport)
+        if (cropping) CropReach(model, viewport) else MarkBubble(model, viewport, content, hand)
         Loupe(hand, model, viewport) {
             drawShot(viewport, around) { seen -> with(around) { drawBelow(seen, model.active) } }
             drawHeld(null)
@@ -186,6 +249,7 @@ private fun DrawScope.drawShot(
 
 // What the finger is doing right now, for the closer look above it.
 class Hand {
+    var down by mutableStateOf(false)
     var at: Offset? by mutableStateOf(null)
     var steady by mutableStateOf(false)
     var stylus = false
@@ -221,6 +285,7 @@ private suspend fun PointerInputScope.followHand(
     var pinchScale = 1f
     var pinchTurn = 0f
     var resting: Job? = null
+    hand.down = true
 
     fun reach(size: Float) = (size.dp.toPx() / viewport.scale).toDouble()
     fun view(pan: Offset, around: Offset, zoom: Float) {
@@ -326,6 +391,7 @@ private suspend fun PointerInputScope.followHand(
     } finally {
         if (model.busy) model.cancel()
         resting?.cancel()
+        hand.down = false
         hand.at = null
         hand.steady = false
         if (drag == Drag.Viewing) {
@@ -344,3 +410,5 @@ private const val FAST = 700f
 private const val HURRIED = 260f
 private const val CALM = 60f
 private const val RESTING_MILLIS = 130L
+
+private const val LEAVING_ALPHA = 0.35f

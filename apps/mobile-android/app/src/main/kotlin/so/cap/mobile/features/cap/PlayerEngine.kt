@@ -11,6 +11,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -23,6 +24,7 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,14 +37,17 @@ import so.cap.kit.PlaybackKind
 
 @OptIn(UnstableApi::class)
 object WatchedCache {
+    private const val EMPTIED = "emptied"
     private const val MAX_BYTES = 256L * 1024 * 1024
     private var cache: SimpleCache? = null
+
+    fun directory(context: Context): File = context.cacheDir.resolve("watched")
 
     @Synchronized
     fun get(context: Context): SimpleCache =
         cache
             ?: SimpleCache(
-                    context.cacheDir.resolve("watched"),
+                    directory(context),
                     LeastRecentlyUsedCacheEvictor(MAX_BYTES),
                     StandaloneDatabaseProvider(context.applicationContext),
                 )
@@ -51,6 +56,8 @@ object WatchedCache {
     fun clear(context: Context) {
         val watched = get(context)
         watched.keys.toList().forEach(watched::removeResource)
+        // The index on disk goes on naming every Cap until something else is written to it.
+        watched.applyContentMetadataMutations(EMPTIED, ContentMetadataMutations())
     }
 }
 

@@ -4,17 +4,18 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,13 +24,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.placeCursorAtEnd
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -37,7 +33,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,10 +41,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -59,25 +52,25 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapButton
-import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapChevron
 import so.cap.mobile.designsystem.CapChoiceRow
+import so.cap.mobile.designsystem.CapField
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapListGroup
 import so.cap.mobile.designsystem.CapListRow
 import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapScreen
-import so.cap.mobile.designsystem.CapSheet
-import so.cap.mobile.designsystem.CapSheetScope
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapSwitchRow
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.capIconSize
+import so.cap.mobile.designsystem.dividerAfterLeading
 import so.cap.mobile.designsystem.rememberCapHaptics
 
 internal val SettingsInset = 16.dp
@@ -94,50 +87,67 @@ internal fun SettingsPage(
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
-    CapScreen(
-        title = title,
-        onBack = onBack,
-        backLabel = backLabel,
-        large = true,
-        scrollState = scroll,
-    ) { padding ->
-        PullToRefreshBox(
-            isRefreshing = refreshing,
-            enabled = onRefresh != null,
-            onRefresh = {
-                if (onRefresh != null && !refreshing) {
-                    refreshing = true
-                    scope.launch {
-                        try {
-                            onRefresh()
-                        } finally {
-                            refreshing = false
+    CenteredPage(scroll) {
+        CapScreen(
+            title = title,
+            onBack = onBack,
+            backLabel = backLabel,
+            large = true,
+            scrollState = scroll,
+        ) { padding ->
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                enabled = onRefresh != null,
+                onRefresh = {
+                    if (onRefresh != null && !refreshing) {
+                        refreshing = true
+                        scope.launch {
+                            try {
+                                onRefresh()
+                            } finally {
+                                refreshing = false
+                            }
                         }
                     }
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Column(Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(padding)) {
+                },
+                modifier = Modifier.fillMaxSize(),
+            ) {
                 Column(
-                    Modifier.widthIn(max = 640.dp)
-                        .fillMaxWidth()
-                        .padding(horizontal = CapTheme.compactMargin),
-                    verticalArrangement = Arrangement.spacedBy(28.dp),
-                    content = content,
-                )
+                    Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(padding)
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin),
+                        verticalArrangement = Arrangement.spacedBy(28.dp),
+                        content = content,
+                    )
+                }
             }
         }
     }
 }
 
+// On a wide window the title and the rows stay together in the middle, and the empty sides still
+// scroll the page.
+@Composable
+private fun CenteredPage(scroll: ScrollState, content: @Composable () -> Unit) {
+    Box(
+        Modifier.fillMaxSize()
+            .background(CapTheme.colors.canvas)
+            .scrollable(scroll, Orientation.Vertical, reverseDirection = true),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(Modifier.widthIn(max = 680.dp)) { content() }
+    }
+}
+
 @Composable
 internal fun SettingsGroup(
+    modifier: Modifier = Modifier,
     title: String? = null,
     note: String? = null,
     content: @Composable () -> Unit,
 ) {
-    CapListGroup(title = title, footer = note, content = content)
+    CapListGroup(modifier, title = title, footer = note, content = content)
 }
 
 @Composable
@@ -156,8 +166,8 @@ internal fun SettingsRow(
     detail: String? = null,
     value: String? = null,
     selected: Boolean = false,
-    leading: (@Composable () -> Unit)? = null,
     leavesApp: Boolean = false,
+    arrow: Boolean = !leavesApp,
     onClick: (() -> Unit)? = null,
 ) {
     CapListRow(
@@ -172,10 +182,16 @@ internal fun SettingsRow(
         detail = detail,
         value = value,
         onClick = onClick,
-        chevron = onClick != null && !leavesApp,
-        leading = leading,
+        chevron = onClick != null && arrow,
         trailing = if (leavesApp) ({ LeavesApp() }) else null,
     )
+}
+
+// Icons sit inside a square with room around them. Without it they end on the line that switches,
+// arrows and values end on.
+private fun Modifier.reachingTheEdge(blank: Dp) = layout { measurable, constraints ->
+    val icon = measurable.measure(constraints)
+    layout(icon.width - blank.roundToPx(), icon.height) { icon.placeRelative(0, 0) }
 }
 
 @Composable
@@ -183,7 +199,7 @@ private fun LeavesApp() {
     Icon(
         painterResource(CapIcons.External),
         contentDescription = null,
-        modifier = Modifier.size(18.dp),
+        modifier = Modifier.reachingTheEdge(3.dp).size(capIconSize(18.dp)),
         tint = CapTheme.colors.mutedControl,
     )
 }
@@ -233,9 +249,23 @@ internal fun SettingsOption(
     selected: Boolean,
     detail: String? = null,
     leading: (@Composable () -> Unit)? = null,
+    leadingWidth: Dp = 24.dp,
     onClick: () -> Unit,
 ) {
-    CapChoiceRow(title, selected, onClick, detail = detail, leading = leading)
+    CapChoiceRow(
+        title,
+        selected,
+        onClick,
+        detail = detail,
+        leading = leading,
+        leadingWidth = leadingWidth,
+    )
+}
+
+// A menu opens beside its anchor, so the anchor is as tall as the row and the row stays readable.
+@Composable
+private fun RowMenu(open: Boolean, onClose: () -> Unit, items: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.fillMaxHeight()) { CapMenu(open, onClose, content = items) }
 }
 
 @Composable
@@ -251,7 +281,7 @@ internal fun <T> SettingsChoice(
 ) {
     val haptics = rememberCapHaptics()
     var open by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+    Box(Modifier.fillMaxWidth()) {
         CapListRow(
             title = title,
             value = label(selected),
@@ -262,13 +292,13 @@ internal fun <T> SettingsChoice(
                 Icon(
                     painterResource(CapIcons.ChevronDown),
                     contentDescription = null,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.reachingTheEdge(4.dp).size(capIconSize(20.dp)),
                     tint = CapTheme.colors.mutedControl,
                 )
             },
         )
-        Box {
-            CapMenu(open, { open = false }) {
+        Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+            RowMenu(open, { open = false }) {
                 options.forEach { option ->
                     CapMenuItem(
                         text = label(option),
@@ -291,121 +321,91 @@ internal fun <T> SettingsChoice(
 internal fun SettingsActionsRow(
     title: String,
     detail: String,
+    leading: @Composable () -> Unit,
+    leadingWidth: Dp,
     items: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+    Box(Modifier.fillMaxWidth().dividerAfterLeading(leadingWidth)) {
         CapListRow(
             title = title,
             detail = detail,
+            leading = leading,
+            leadingWidth = leadingWidth,
             onClick = { open = true },
             chevron = false,
             trailing = {
                 Icon(
                     painterResource(CapIcons.More),
                     contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = CapTheme.colors.mutedControl,
+                    modifier = Modifier.reachingTheEdge(4.dp).size(capIconSize(24.dp)),
+                    tint = CapTheme.colors.onCanvasSecondary,
                 )
             },
         )
-        Box { CapMenu(open, { open = false }) { items { open = false } } }
+        Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+            RowMenu(open, { open = false }) { items { open = false } }
+        }
     }
 }
 
+/** A bordered box is something to type in. Everything that only tells is a [SettingsRow]. */
 @Composable
-internal fun SettingsText(
-    title: String,
+internal fun SettingsField(
+    label: String,
     state: TextFieldState,
     keyboardOptions: KeyboardOptions,
-    hint: String? = null,
-    onCommit: () -> Unit,
+    placeholder: String? = null,
+    note: String? = null,
+    problem: String? = null,
+    onCommit: () -> Unit = {},
 ) {
-    val colors = CapTheme.colors
     val focus = LocalFocusManager.current
-    val interactions = remember { MutableInteractionSource() }
-    val focused by interactions.collectIsFocusedAsState()
     val commit by rememberUpdatedState(onCommit)
     var editing by remember { mutableStateOf(false) }
-    LaunchedEffect(focused) {
-        if (focused) editing = true
-        else if (editing) {
-            editing = false
-            commit()
-        }
-    }
     DisposableEffect(Unit) { onDispose { if (editing) commit() } }
-    val field = remember { FocusRequester() }
-    StackedRow(
-        title,
-        Modifier.pointerInput(field) {
-            detectTapGestures {
-                state.edit { placeCursorAtEnd() }
-                field.requestFocus()
-            }
-        },
-    ) {
-        BasicTextField(
-            state = state,
-            modifier =
-                Modifier.fillMaxWidth().focusRequester(field).semantics {
-                    contentDescription = title
-                },
-            textStyle = CapType.reading.copy(color = colors.onCanvas),
-            keyboardOptions = keyboardOptions,
-            onKeyboardAction = { focus.clearFocus() },
-            lineLimits = TextFieldLineLimits.SingleLine,
-            interactionSource = interactions,
-            cursorBrush = SolidColor(colors.link),
-            decorator = { text ->
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (state.text.isEmpty() && hint != null)
-                        Text(
-                            hint,
-                            Modifier.clearAndSetSemantics {},
-                            style = CapType.reading,
-                            color = colors.onCanvasSecondary,
-                        )
-                    text()
-                }
-            },
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            label,
+            Modifier.padding(start = SettingsInset, end = SettingsInset, bottom = 8.dp)
+                .clearAndSetSemantics {},
+            style = CapType.secondary.copy(fontWeight = CapType.control.fontWeight),
+            color = CapTheme.colors.onCanvasSecondary,
         )
+        CapField(
+            state = state,
+            label = label,
+            modifier =
+                Modifier.onFocusChanged {
+                    if (it.isFocused) editing = true
+                    else if (editing) {
+                        editing = false
+                        commit()
+                    }
+                },
+            showsLabel = false,
+            placeholder = placeholder,
+            problem = problem,
+            keyboardOptions = keyboardOptions,
+            onSubmit = { focus.clearFocus() },
+        )
+        if (note != null)
+            Text(
+                note,
+                Modifier.padding(start = SettingsInset, end = SettingsInset, top = 8.dp),
+                style = CapType.caption,
+                color = CapTheme.colors.onCanvasSecondary,
+            )
     }
 }
 
 @Composable
-internal fun SettingsFact(title: String, value: String, state: String? = null) {
-    StackedRow(title) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SelectionContainer(Modifier.weight(1f)) {
-                Text(value, style = CapType.reading, color = CapTheme.colors.onCanvas)
-            }
-            if (state != null)
-                Text(
-                    state,
-                    style = CapType.bodyText,
-                    color = CapTheme.colors.onCanvasSecondary,
-                )
-        }
-    }
-}
-
-@Composable
-private fun StackedRow(
-    title: String,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
+internal fun SettingsFields(content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 64.dp)
-            .padding(horizontal = SettingsInset, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-    ) {
-        Text(title, style = CapType.secondary, color = CapTheme.colors.onCanvasSecondary)
-        content()
-    }
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+        content = content,
+    )
 }
 
 @Composable
@@ -434,44 +434,9 @@ internal fun SettingsLead(
 }
 
 @Composable
-internal fun SettingsSheet(
-    title: String,
-    onDismiss: () -> Unit,
-    content: @Composable CapSheetScope.() -> Unit,
-) {
-    CapSheet(onDismiss, title = title, closeLabel = null, content = content)
-}
-
-@Composable
-internal fun CapSheetScope.SettingsSheetActions(keep: String, act: String, onAct: () -> Unit) {
-    val sheet = this
-    Column(Modifier.padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        CapButton(keep, { sheet.close() }, Modifier.fillMaxWidth(), style = CapButtonStyle.Quiet)
-        CapButton(
-            act,
-            { sheet.close(onAct) },
-            Modifier.fillMaxWidth(),
-            style = CapButtonStyle.Destructive,
-        )
-    }
-}
-
-@Composable
-internal fun SettingsLoading(rows: Int = 1) {
-    val block = CapTheme.colors.hairline
-    Column(Modifier.fillMaxWidth()) {
-        repeat(rows) {
-            Box(
-                Modifier.fillMaxWidth().height(56.dp).padding(horizontal = SettingsInset),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Box(
-                    Modifier.fillMaxWidth(if (it % 2 == 0) 0.46f else 0.34f)
-                        .height(12.dp)
-                        .background(block, CircleShape)
-                )
-            }
-        }
+internal fun SettingsLoading() {
+    Box(Modifier.fillMaxWidth().height(112.dp), contentAlignment = Alignment.Center) {
+        CapSpinner()
     }
 }
 

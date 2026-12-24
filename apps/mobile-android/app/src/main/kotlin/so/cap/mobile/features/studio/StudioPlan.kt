@@ -46,14 +46,21 @@ internal class StudioPlan(
     val row = (if (tight) 64.dp else 72.dp) * fontScale.coerceIn(1f, 1.4f)
     private val free = height - header - transport
     val timeline =
-        if (filmBesidePicture) if (reading) 0.dp else 96.dp
-        else if (beside) 168.dp
+        if (filmBesidePicture)
+            when (tray) {
+                StudioTraySize.READ -> 0.dp
+                StudioTraySize.ROW -> (height - header - row).coerceIn(FILM_ALONE, FILM_WITH_LANES)
+                else -> FILM_ALONE
+            }
+        else if (beside) FILM_WITH_LANES
         else
             max(
                 (free - row - screen / 2).coerceIn(64.dp, if (tight) 104.dp else 144.dp),
                 min(free - row - needed - 48.dp, 196.dp),
             )
     val pane = if (beside) (width * 0.42f).coerceIn(300.dp, 440.dp) else 0.dp
+    /** What the pane beside the picture has under its film once nothing moves. */
+    val underFilm = height - header - timeline
     private val bench = timeline + row
     val bottom =
         when {
@@ -70,4 +77,10 @@ internal class StudioPlan(
             else -> bench
         }
     val picture = height - bottom - transport - if (beside) 0.dp else header
+
+    companion object {
+        /** The film and its ruler, without a lane. */
+        val FILM_ALONE = 96.dp
+        private val FILM_WITH_LANES = 168.dp
+    }
 }
