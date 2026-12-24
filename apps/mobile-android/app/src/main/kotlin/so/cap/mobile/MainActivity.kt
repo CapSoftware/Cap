@@ -91,6 +91,7 @@ import so.cap.mobile.services.CapDeletionWork
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.StudioRecordingState
 
 class MainActivity : ComponentActivity() {
     private val services
@@ -288,6 +289,7 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(OPEN_STUDIO)?.let {
             services.putAwayFinished()
             StudioRecordingService.reopen(it)
+            if (!onScreen) holdForStudio()
         }
         intent.getStringExtra(OPEN_RECORDING)?.let {
             services.putAwayFinished()
@@ -307,6 +309,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** A recording that ended while Cap was away opens as its editor, not as Home first. */
+    private fun holdForStudio() {
+        val saved = StudioRecordingService.current.value as? StudioRecordingState.Saved ?: return
+        if (model.phase.value is Phase.SignedIn && !firstFrame.shows(saved.projectId)) {
+            firstFrame.hold(this)
+        }
+    }
+
     private fun opensScreenshot(id: String) =
         ScreenshotService.current.value == ScreenshotState.Captured(id) &&
             model.phase.value is Phase.SignedIn &&
@@ -317,6 +327,7 @@ class MainActivity : ComponentActivity() {
     // always follows onNewIntent, lets the callback be read while the sign-in is still pending.
     override fun onResume() {
         super.onResume()
+        if (!onScreen) holdForStudio()
         onScreen = true
         if (browserClosed) {
             browserClosed = false

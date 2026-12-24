@@ -565,7 +565,16 @@ fun MainShell(
                             },
                         )
                     }
-                    entry<Route.Studio>(metadata = CapNavMotion.rise) { route ->
+                    entry<Route.Studio>(
+                        metadata = {
+                            when {
+                                firstFrame.held -> AT_ONCE
+                                StudioRecordingService.ahead.value?.project?.id == it.id ->
+                                    CapNavMotion.grow
+                                else -> CapNavMotion.rise
+                            }
+                        }
+                    ) { route ->
                         CapPageEdge(CapTheme.colors.viewer)
                         StudioRoute(
                             projectId = route.id,

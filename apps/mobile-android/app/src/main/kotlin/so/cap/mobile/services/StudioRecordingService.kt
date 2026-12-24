@@ -68,6 +68,7 @@ import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.features.record.RecordingVideoFormats
 import so.cap.mobile.features.studio.OpeningPicture
+import so.cap.mobile.features.studio.StudioAhead
 
 sealed interface StudioRecordingState {
     data object Idle : StudioRecordingState
@@ -671,12 +672,17 @@ class StudioRecordingService : Service() {
             ),
         )
         val stopUs = CaptureClock.nowUs()
+        ready.value = null
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             launch(Dispatchers.Default) { current.audio?.stop() }
             // The editor opens on it, and its start is in the file long before Stop.
             val opening =
                 launch(Dispatchers.IO) {
-                    OpeningPicture.keep(projects, draft(current), beingWritten = true)
+                    val draft = draft(current)
+                    OpeningPicture.keep(projects, draft, beingWritten = true)
+                    if (!capOnScreen()) return@launch
+                    ready.value =
+                        OpeningPicture.read(projects, draft)?.let { StudioAhead(draft, it) }
                 }
             val camera =
                 current.camera?.let {
@@ -744,6 +750,11 @@ class StudioRecordingService : Service() {
                         SAVED_NOTIFICATION_ID,
                         services.notifications.studioSaved(outcome.project.id),
                     )
+                }
+                ready.update { ahead ->
+                    ahead
+                        ?.takeIf { capOnScreen() }
+                        ?.let { StudioAhead(outcome.project, it.picture) }
                 }
                 // Opening it takes the notice away, so the notice has to be there first.
                 state.value = StudioRecordingState.Saved(outcome.project.id, ending)
@@ -884,6 +895,17 @@ class StudioRecordingService : Service() {
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
         val current: StateFlow<StudioRecordingState> = state.asStateFlow()
         private val countdownRequested = AtomicBoolean(false)
+
+        private val ready = MutableStateFlow<StudioAhead?>(null)
+
+        /**
+         * The recording being saved, once it has a picture. Its project is whole when it's saved.
+         */
+        val ahead: StateFlow<StudioAhead?> = ready.asStateFlow()
+
+        fun forgetAhead() {
+            ready.value = null
+        }
 
         fun start(
             context: Context,
