@@ -77,6 +77,23 @@ function fixtureUrl(name = "test-with-audio.mp4") {
 	return `${baseUrl}/fixtures/${name}`;
 }
 
+function encodeAtLevel52(videoFilter: string) {
+	return [
+		"-vf",
+		videoFilter,
+		"-c:v",
+		"libx264",
+		"-preset",
+		"ultrafast",
+		"-pix_fmt",
+		"yuv420p",
+		"-level",
+		"5.2",
+		"-c:a",
+		"copy",
+	];
+}
+
 function restoreSourcePath(name: string) {
 	return join(name.startsWith("test-") ? FIXTURES_DIR : tempDir, name);
 }
@@ -266,22 +283,24 @@ beforeAll(async () => {
 			["-c", "copy", "-bsf:v", "h264_metadata=level=5.2"],
 		],
 		[
+			"restore-portrait-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			encodeAtLevel52("scale=1080:1920,setsar=1"),
+		],
+		[
+			"restore-720p-120fps-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			encodeAtLevel52("scale=1280:720,setsar=1,fps=120"),
+		],
+		[
+			"restore-1080p-120fps-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			encodeAtLevel52("scale=1920:1080,setsar=1,fps=120"),
+		],
+		[
 			"restore-1440p-level-5.2.mp4",
 			TEST_VIDEO_WITH_AUDIO,
-			[
-				"-vf",
-				"scale=2560:1440",
-				"-c:v",
-				"libx264",
-				"-preset",
-				"ultrafast",
-				"-pix_fmt",
-				"yuv420p",
-				"-level",
-				"5.2",
-				"-c:a",
-				"copy",
-			],
+			encodeAtLevel52("scale=2560:1440"),
 		],
 	] as const) {
 		execFileSync("ffmpeg", [
@@ -1976,6 +1995,7 @@ describe("media routes real-world integration tests", () => {
 		["with sound", "test-with-audio.mp4"],
 		["without sound", "test-no-audio.mp4"],
 		["above 1080p", "restore-1440p-level-5.2.mp4"],
+		["in 1080p at 120 fps", "restore-1080p-120fps-level-5.2.mp4"],
 	])(
 		"hands back the source %s unchanged when asked to copy it",
 		async (_label, name) => {
@@ -2038,6 +2058,16 @@ describe("media routes real-world integration tests", () => {
 		[
 			"is for H.264 above the level phones play",
 			"restore-level-5.2.mp4",
+			[[0, 1]],
+		],
+		[
+			"is for portrait H.264 above the level phones play",
+			"restore-portrait-level-5.2.mp4",
+			[[0, 1]],
+		],
+		[
+			"is for 720p H.264 at 120 fps above the level phones play",
+			"restore-720p-120fps-level-5.2.mp4",
 			[[0, 1]],
 		],
 	])("still renders a copy request that %s", async (_label, name, ranges) => {

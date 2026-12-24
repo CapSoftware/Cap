@@ -93,7 +93,7 @@ function formatTime(value: number) {
 	return roundTime(value).toFixed(3);
 }
 
-function getOutputFps(fps: number | undefined) {
+export function getOutputFps(fps: number | undefined) {
 	return Number.isFinite(fps) && fps && fps > 0
 		? Math.min(120, Math.max(1, Math.round(fps * 100) / 100))
 		: DEFAULT_OUTPUT_FPS;
