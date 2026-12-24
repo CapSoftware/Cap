@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -34,7 +35,6 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapSummary
@@ -154,7 +154,9 @@ internal fun CapListItem(
                 cap,
                 state,
                 actions,
-                Modifier.offset(x = 14.dp)
+                // As wide as its mark, so the words get the room; the target reaches further.
+                Modifier.width(20.dp)
+                    .wrapContentWidth(unbounded = true)
                     .then(if (morph == null) Modifier else Modifier.fadesWith(morph)),
             )
         }
@@ -260,7 +262,6 @@ private fun Modifier.capClick(
 ): Modifier {
     val available = CapAction.available(cap, state.owned, state.isUploading)
     val labels = available.map { stringResource(it.label) }
-    val visibility = stringResource(CapAccess.of(cap).label)
     val hold = stringResource(R.string.cap_actions_action)
     val label =
         stringResource(
@@ -269,7 +270,6 @@ private fun Modifier.capClick(
     return (if (state.isChoosing) this else preloadsCap(cap.id))
         .clickable(onClickLabel = label, role = Role.Button) { actions.open(cap) }
         .semantics {
-            stateDescription = visibility
             if (state.isChoosing) selected = state.isChosen else if (state.isOpen) selected = true
             if (!state.isChoosing) {
                 onLongClick(hold) {
