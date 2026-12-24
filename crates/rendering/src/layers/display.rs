@@ -58,20 +58,6 @@ impl DisplayLayer {
         self.enhanced_bind_group = None;
     }
 
-    #[allow(dead_code)]
-    pub fn new(device: &wgpu::Device) -> Self {
-        Self::new_with_options(device, false)
-    }
-
-    pub fn new_with_options(device: &wgpu::Device, prefer_cpu_conversion: bool) -> Self {
-        Self::new_with_all_shared_pipelines(
-            device,
-            Arc::new(YuvConverterPipelines::new(device)),
-            Arc::new(CompositeVideoFramePipeline::new(device)),
-            prefer_cpu_conversion,
-        )
-    }
-
     pub fn new_with_all_shared_pipelines(
         device: &wgpu::Device,
         yuv_pipelines: Arc<YuvConverterPipelines>,

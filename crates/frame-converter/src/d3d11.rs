@@ -884,18 +884,6 @@ fn pixel_to_dxgi(pixel: Pixel) -> Result<DXGI_FORMAT, ConvertError> {
     }
 }
 
-#[allow(dead_code)]
-fn dxgi_format_name(format: DXGI_FORMAT) -> &'static str {
-    match format {
-        DXGI_FORMAT_NV12 => "NV12",
-        DXGI_FORMAT_YUY2 => "YUY2",
-        DXGI_FORMAT_B8G8R8A8_UNORM => "BGRA",
-        DXGI_FORMAT_R8G8B8A8_UNORM => "RGBA",
-        DXGI_FORMAT_P010 => "P010",
-        _ => "Unknown",
-    }
-}
-
 fn create_texture(
     device: &ID3D11Device,
     width: u32,

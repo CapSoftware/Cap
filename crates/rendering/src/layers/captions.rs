@@ -15,36 +15,6 @@ use crate::{DecodedSegmentFrames, ProjectUniforms, RenderVideoConstants, parse_c
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable, Debug)]
-pub struct CaptionSettings {
-    pub enabled: u32,
-    pub font_size: f32,
-    pub color: [f32; 4],
-    pub background_color: [f32; 4],
-    pub position: u32,
-    pub outline: u32,
-    pub outline_color: [f32; 4],
-    pub font: u32,
-    pub _padding: [f32; 1],
-}
-
-impl Default for CaptionSettings {
-    fn default() -> Self {
-        Self {
-            enabled: 1,
-            font_size: 24.0,
-            color: [1.0, 1.0, 1.0, 1.0],
-            background_color: [0.0, 0.0, 0.0, 0.9],
-            position: 5,
-            outline: 1,
-            outline_color: [0.0, 0.0, 0.0, 1.0],
-            font: 0,
-            _padding: [0.0],
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable, Debug)]
 struct CaptionBackgroundUniforms {
     rect: [f32; 4],
     color: [f32; 4],
@@ -558,7 +528,6 @@ impl CaptionText {
 }
 
 pub struct CaptionsLayer {
-    _settings_buffer: wgpu::Buffer,
     font_system: FontSystem,
     swash_cache: SwashCache,
     text_atlas: TextAtlas,
@@ -584,13 +553,6 @@ pub struct CaptionsLayer {
 
 impl CaptionsLayer {
     pub fn new(device: &Device, queue: &Queue) -> Self {
-        let settings = CaptionSettings::default();
-        let settings_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Caption Settings Buffer"),
-            contents: bytemuck::cast_slice(&[settings]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-
         let font_system = super::new_font_system();
         let glyph_phase = crate::readiness::Phase::start("glyph.captions.gpu_resources");
         let swash_cache = SwashCache::new();
@@ -702,7 +664,6 @@ impl CaptionsLayer {
         });
 
         Self {
-            _settings_buffer: settings_buffer,
             font_system,
             swash_cache,
             text_atlas,
@@ -725,11 +686,6 @@ impl CaptionsLayer {
             active_layout: None,
             frame_box: None,
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn update_settings(&mut self, queue: &Queue, settings: CaptionSettings) {
-        queue.write_buffer(&self._settings_buffer, 0, bytemuck::cast_slice(&[settings]));
     }
 
     pub fn update_caption(&mut self, text: Option<String>, start: f32, end: f32) {

@@ -1,6 +1,5 @@
 import type {
 	DetectedDisplayRecordingMode,
-	RecordingPipeline,
 	UploadStatus,
 	VideoId,
 } from "@cap/recorder-core";
@@ -622,9 +621,3 @@ export type CameraPreviewEventRelay = {
 
 export type InstantRecordingCreation =
 	typeof Video.InstantRecordingCreateSuccess.Type;
-
-export type RecorderSession = {
-	videoId: VideoId;
-	shareUrl: string;
-	pipeline: RecordingPipeline;
-};

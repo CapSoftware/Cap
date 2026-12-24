@@ -333,8 +333,6 @@ struct MediaProbeResult {
     audio_info: Option<AudioInfo>,
     duration: Duration,
     video_frame_count: u64,
-    #[allow(dead_code)]
-    audio_sample_count: u64,
 }
 
 async fn probe_media_file(path: &Path) -> anyhow::Result<MediaProbeResult> {

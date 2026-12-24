@@ -362,14 +362,3 @@ impl FailureClassification {
         }
     }
 }
-
-#[allow(dead_code)]
-impl TestConfig {
-    pub fn recording_duration(&self) -> Duration {
-        Duration::from_secs(self.recording.duration_secs)
-    }
-
-    pub fn warmup_duration(&self) -> Duration {
-        Duration::from_secs(self.recording.warmup_secs)
-    }
-}

@@ -4042,9 +4042,6 @@ impl EditorWindow {
         window.refresh();
     }
 
-    // The two seams the config-sidebar unit reads. Unused here by design: this
-    // unit owns the selection, the next one routes on it.
-    #[allow(dead_code)]
     /// The timeline selection, for the config sidebar's context-sensitive
     /// panels. `editorState.timeline.selection` is what `ConfigSidebar` reads
     /// to decide whether it is showing the project's settings or a selected
@@ -4101,13 +4098,6 @@ impl EditorWindow {
         #[cfg(test)]
         let engine_ready = engine_ready || self.headless_editor;
         engine_ready && matches!(&self.state, LoadState::Ready(_))
-    }
-
-    #[allow(dead_code)]
-    /// The live project config, for the units that render from it (the config
-    /// sidebar's controls) or serialise it (export).
-    pub fn project(&self) -> &ProjectConfiguration {
-        &self.project
     }
 
     pub(crate) fn begin_preparing(&mut self, consumer: crate::editor_preparing::PreparingConsumer) {
