@@ -836,17 +836,45 @@ fn a_file_another_program_may_delete_is_not_left_out() {
     const SHARE_ALL: u32 = 0x7;
     let temporary = tempfile::tempdir().unwrap();
     let project = needs_remux_project(temporary.path(), "deletable", 4);
-    let display = project.join(DISPLAY);
-    let fragment = display.join(&fragment_names(&display)[1]);
-    let held = fs::OpenOptions::new()
-        .access_mode(DELETE)
-        .share_mode(SHARE_ALL)
-        .open(&fragment)
-        .unwrap();
-    assert!(fs::File::open(&fragment).is_ok());
-    assert!(super::read_up_to(&fragment, 1).is_err());
+    let segment = project.join("content/segments/segment-0");
+    let hold = |file: &str| {
+        let path = segment.join(file);
+        fs::write(&path, b"held").unwrap();
+        let held = fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(SHARE_ALL)
+            .open(&path)
+            .unwrap();
+        assert!(fs::File::open(&path).is_ok());
+        (path, held)
+    };
+    let (sound, held) = hold("audio-input.m4a");
+    assert!(super::read_up_to(&sound, 1).is_err());
     drop(held);
-    super::read_up_to(&fragment, 1).unwrap();
+    super::read_up_to(&sound, 1).unwrap();
+
+    for file in ["cursor.json", "start-times.json", "init.mp4"] {
+        let (path, _held) = hold(file);
+        super::read_up_to(&path, 1).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_strange_file_whose_name_is_not_text_does_not_stop_a_recording() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "strange", 4);
+    let display = project.join(DISPLAY);
+    let strange = display.join(std::ffi::OsStr::from_bytes(b"strange-\xff.mp4"));
+    // APFS takes no such name.
+    if fs::write(strange, b"not a film").is_err() {
+        return;
+    }
+    let output = temporary.path().join("joined.mp4");
+    RecoveryManager::finalize_to_progressive_mp4(&display, &output).unwrap();
+    assert_eq!(video_packets(&output), 8);
 }
 
 #[test]

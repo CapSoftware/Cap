@@ -4925,12 +4925,27 @@ fn is_finished(recovered: &RecoveredRecording) -> bool {
         .is_ok()
 }
 
+/// The name of a file that FFmpeg opens. Cap puts `init.mp4` and the `.m4s` pieces together itself,
+/// and gives none of its media a name that is not text.
+fn name_for_ffmpeg(path: &Path) -> Option<&str> {
+    let is_opened = path.extension().is_some_and(|extension| {
+        ["mp4", "m4a", "ogg", "mp3"]
+            .iter()
+            .any(|media| extension.eq_ignore_ascii_case(media))
+    });
+    (is_opened && !path.ends_with("init.mp4"))
+        .then(|| path.to_str())
+        .flatten()
+}
+
 /// Asks everything a listing asks before it reads, so that what was refused there is refused here.
 fn read_up_to(path: &Path, limit: u64) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom};
 
     path.symlink_metadata()?;
-    require_opens_in_ffmpeg(path).map_err(std::io::Error::other)?;
+    if let Some(name) = name_for_ffmpeg(path) {
+        require_opens_in_ffmpeg(name).map_err(std::io::Error::other)?;
+    }
     let mut file = std::fs::File::open(path)?;
     file.metadata()?;
     file.seek(SeekFrom::End(0))?;

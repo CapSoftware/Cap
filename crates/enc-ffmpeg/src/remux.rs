@@ -633,11 +633,8 @@ pub fn stream_copy_fragments(fragments: &[PathBuf], output: &Path) -> Result<(),
 
 /// A probe that fails says the same of a damaged file and of one that FFmpeg could not open. It can
 /// be refused where `File::open` is not: on Windows it does not share a file for deleting.
-pub fn require_opens_in_ffmpeg(path: &Path) -> Result<(), ffmpeg::Error> {
-    let path = path
-        .to_str()
-        .and_then(|path| std::ffi::CString::new(path).ok())
-        .ok_or(ffmpeg::Error::InvalidData)?;
+pub fn require_opens_in_ffmpeg(path: &str) -> Result<(), ffmpeg::Error> {
+    let path = std::ffi::CString::new(path).map_err(|_| ffmpeg::Error::InvalidData)?;
     let mut io = std::ptr::null_mut();
     unsafe {
         let opened = ffmpeg::ffi::avio_open(&mut io, path.as_ptr(), ffmpeg::ffi::AVIO_FLAG_READ);
