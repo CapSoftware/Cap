@@ -31,6 +31,9 @@ internal object Journeys {
     private val resume =
         listOf(By.res("studio-resume"), By.textStartsWith("Continue"), By.textStartsWith("Resume"))
 
+    private val resumeScreenshot =
+        listOf(By.res("screenshot-resume"), By.textStartsWith("Continue your last screenshot"))
+
     private fun mode(id: String, title: String) =
         listOf(By.res("recorder-dial-label-$id"), By.desc(title), By.text(title))
 
@@ -143,6 +146,40 @@ internal object Journeys {
         device.waitForIdle()
     }
 
+    fun MacrobenchmarkScope.openSettingsPages() {
+        tapSettings()
+        listOf(SettingsPage.Organisation, SettingsPage.Recording).forEach {
+            device.waitForIdle()
+            tapSettingsPage(it)
+            device.waitForIdle()
+            device.pressBack()
+        }
+        device.waitForIdle()
+    }
+
+    fun MacrobenchmarkScope.openAnalytics() {
+        tapSettings()
+        device.waitForIdle()
+        val row = By.text("Analytics")
+        val bounds = find(listOf(By.scrollable(true))).visibleBounds
+        repeat(4) {
+            if (device.hasObject(row)) return@repeat
+            val x = bounds.centerX()
+            device.swipe(x, bounds.centerY(), x, bounds.top + bounds.height() / 5, 20)
+            device.waitForIdle()
+        }
+        tap(listOf(row))
+        listOf("30 days", "7 days").forEach {
+            tap(listOf(By.text(it)))
+            device.waitForIdle()
+        }
+        val chart = find(listOf(By.descStartsWith("Views over time"))).visibleBounds
+        val y = chart.centerY()
+        device.swipe(chart.left + chart.width() / 5, y, chart.centerX(), y, 40)
+        device.waitForIdle()
+        scrollPage()
+    }
+
     /**
      * Opens the first Cap. A tap while the list still glides only stops it, so this waits first.
      */
@@ -152,6 +189,28 @@ internal object Journeys {
         tapFirstCap()
         check(device.wait(Until.gone(By.res("library")), CONTENT_TIMEOUT)) { "The Cap didn't open" }
         device.waitForIdle()
+    }
+
+    /** Opens the editor of a Cap that is already shared, from the Cap's own page. */
+    fun MacrobenchmarkScope.openCapEditor() {
+        tap(listOf(By.desc("More options")))
+        tap(listOf(By.text("Edit")))
+        val timeline = find(listOf(By.res("editor-timeline"))).visibleBounds
+        device.waitForIdle()
+        val y = timeline.centerY()
+        device.swipe(timeline.centerX(), y, timeline.left + timeline.width() / 5, y, 40)
+        device.waitForIdle()
+    }
+
+    fun MacrobenchmarkScope.openScreenshotEditor() {
+        tap(screenshot)
+        tap(resumeScreenshot)
+        find(listOf(By.res("screenshot-editor")))
+        device.waitForIdle()
+        listOf("arrow", "text", "draw").forEach {
+            tap(listOf(By.res("screenshot-tool-$it")))
+            device.waitForIdle()
+        }
     }
 
     fun MacrobenchmarkScope.resumeStudio() {
