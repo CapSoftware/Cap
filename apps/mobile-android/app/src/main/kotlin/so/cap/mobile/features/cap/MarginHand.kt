@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -51,32 +52,32 @@ internal fun rememberMarginHand(
     list: LazyListState,
     place: (HandSpot, Int) -> Float?,
     spot: () -> HandSpot?,
-): MarginHandState {
-    val placed by rememberUpdatedState(place)
-    val spotted by rememberUpdatedState(spot)
-    // Where the time already is when a page opens, the hand is there with the page.
-    val state =
-        remember(list) {
+): MarginHandState =
+    key(list) {
+        val placed by rememberUpdatedState(place)
+        val spotted by rememberUpdatedState(spot)
+        // Where the time already is when a page opens, the hand is there with the page.
+        val state = remember {
             val first = Snapshot.withoutReadObservation { spot() }
             MarginHandState(list, first) { at, size -> placed(at, size) }
         }
-    val now by remember { derivedStateOf { spotted() } }
-    LaunchedEffect(state) {
-        snapshotFlow { now }
-            .collect { next ->
-                val before = state.y()?.plus(state.slide.value)
-                state.spot = next
-                val after = state.y()
-                if (before != null && after != null) state.slide.snapTo(before - after)
-                else state.slide.snapTo(0f)
-            }
+        val now by remember { derivedStateOf { spotted() } }
+        LaunchedEffect(state) {
+            snapshotFlow { now }
+                .collect { next ->
+                    val before = state.y()?.plus(state.slide.value)
+                    state.spot = next
+                    val after = state.y()
+                    if (before != null && after != null) state.slide.snapTo(before - after)
+                    else state.slide.snapTo(0f)
+                }
+        }
+        LaunchedEffect(state, state.spot) { state.slide.animateTo(0f, CapMotion.smooth()) }
+        LaunchedEffect(state, state.spot != null) {
+            state.presence.animateTo(if (state.spot != null) 1f else 0f, CapMotion.snappy())
+        }
+        state
     }
-    LaunchedEffect(state, state.spot) { state.slide.animateTo(0f, CapMotion.smooth()) }
-    LaunchedEffect(state, state.spot != null) {
-        state.presence.animateTo(if (state.spot != null) 1f else 0f, CapMotion.snappy())
-    }
-    return state
-}
 
 @Composable
 internal fun Modifier.marginHand(
@@ -88,14 +89,23 @@ internal fun Modifier.marginHand(
     val red = CapTheme.colors.playhead
     return drawWithContent {
         drawContent()
-        val y = (state.y() ?: return@drawWithContent) + state.slide.value
-        val header = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == headerKey }
-        val ceiling =
-            if (header == null) 0f
-            else (header.offset + header.size - list.layoutInfo.viewportStartOffset).toFloat()
-        if (y < ceiling + HAND_WIDTH.toPx() || y > size.height) return@drawWithContent
-        drawHand(red.copy(alpha = alpha()), y, state.presence.value)
+        drawMarginHand(state, list, headerKey, red.copy(alpha = alpha().coerceIn(0f, 1f)))
     }
+}
+
+internal fun DrawScope.drawMarginHand(
+    state: MarginHandState,
+    list: LazyListState,
+    headerKey: Any,
+    color: Color,
+) {
+    val y = (state.y() ?: return) + state.slide.value
+    val header = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == headerKey }
+    val ceiling =
+        if (header == null) 0f
+        else (header.offset + header.size - list.layoutInfo.viewportStartOffset).toFloat()
+    if (y < ceiling + HAND_WIDTH.toPx() || y > size.height) return
+    drawHand(color, y, state.presence.value)
 }
 
 private fun DrawScope.drawHand(color: Color, y: Float, presence: Float) {

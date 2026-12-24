@@ -3,7 +3,6 @@ package so.cap.mobile.features.cap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,9 +47,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -234,23 +233,18 @@ internal fun ConversationFeed(
     }
     FollowTheVideo(reading, text, player, shown = current == Section.Transcript)
     RevealComment(model, session, state.comments, lead)
-    // Made with the page it belongs to: reset from an effect, a page would show whole for a frame.
-    var arrived by remember { mutableStateOf(false) }
-    val appear = remember(current) { Animatable(if (arrived) 0f else 1f) }
     val turn = rememberPageTurn()
+    val entrance = Modifier.onPage(turn)
     val pulled = remember(model) { PulledComment() }
     var tabsHeight by remember { mutableIntStateOf(0) }
+    val red = CapTheme.colors.playhead
+    val direction = LocalLayoutDirection.current
     DisposableEffect(current, list) {
-        onDispose { turn.leave(list.tabsTop() + tabsHeight) }
-    }
-    LaunchedEffect(appear) {
-        arrived = true
-        appear.animateTo(1f, CapMotion.smooth())
-        turn.forget(density)
-    }
-    val entrance = Modifier.graphicsLayer {
-        alpha = appear.value
-        translationY = (1f - appear.value) * 10.dp.toPx()
+        onDispose {
+            turn.leave(list.tabsTop() + tabsHeight, direction) {
+                drawMarginHand(hand, list, SECTIONS_KEY, red)
+            }
+        }
     }
     val reads = current == Section.Transcript && text != null
     val bar = rememberReadingBar(reading, activeSentence)
@@ -260,12 +254,13 @@ internal fun ConversationFeed(
             CapMotion.smooth(),
             label = "foot",
         )
-    Box(modifier.fillMaxSize().then(turn.drawn { appear.value })) {
+    Box(modifier.fillMaxSize()) {
         LazyColumn(
             modifier =
                 Modifier.fillMaxSize()
                     .softEdges(list, CapTheme.colors.canvas) { foot.value }
-                    .marginHand(hand, list, SECTIONS_KEY) { appear.value },
+                    .then(turn.ground)
+                    .marginHand(hand, list, SECTIONS_KEY) { turn.arrival.value },
             state = list,
             contentPadding =
                 PaddingValues(
@@ -332,7 +327,7 @@ internal fun ConversationFeed(
                 text,
                 activeSentence,
                 session.toasts,
-                Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = appear.value },
+                Modifier.align(Alignment.BottomCenter).onPage(turn),
             )
         }
     }
