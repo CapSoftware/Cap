@@ -1,6 +1,7 @@
 package so.cap.mobile.features.studio
 
 import android.text.format.Formatter
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
@@ -42,6 +43,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -143,9 +146,9 @@ private fun Choosing(
     failure: String?,
 ) {
     val context = LocalContext.current
-    val size = exports.sizes[exports.quality].takeUnless { sizesFitHeader() }
     Column(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.weight(1f)) {
+            val size = exports.sizes[exports.quality].takeIf { headerSizes(maxWidth) == null }
             val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
             val above = if (size == null) 0.dp else 28.dp * fontScale
             val strip =
@@ -225,11 +228,38 @@ private fun Shapes(
     )
 }
 
-/** Whether both file sizes fit beside the way back, or only the chosen one, in the sheet. */
-@Composable internal fun sizesFitHeader(): Boolean = LocalDensity.current.fontScale < 1.1f
+/**
+ * How a guessed file size is written beside each quality so that both fit in a header [width] wide.
+ * If nothing fits, only the chosen one is shown, in the sheet. The sizes themselves come later, so
+ * this asks for the widest.
+ */
+@Composable
+@StringRes
+internal fun headerSizes(width: Dp): Int? {
+    val resources = LocalResources.current
+    val size = Formatter.formatShortFileSize(LocalContext.current, WIDEST_SIZE)
+    val measurer = rememberTextMeasurer()
+    val style = CapType.secondary.copy(fontWeight = CapType.control.fontWeight)
+    val each = (width - BESIDE_SIZES) / ExportQuality.entries.size - BESIDE_SIZE
+    val room = with(LocalDensity.current) { each.toPx() }
+    fun fits(@StringRes guessed: Int) =
+        ExportQuality.entries.all { quality ->
+            val name = resources.getString(guessed, resources.getString(quality.label), size)
+            measurer.measure(name, style, maxLines = 1).size.width <= room
+        }
+    return when {
+        fits(R.string.export_quality_size) -> R.string.export_quality_size
+        fits(R.string.export_quality_size_short) -> R.string.export_quality_size_short
+        else -> null
+    }
+}
 
 @Composable
-internal fun ExportQualityChoice(exports: StudioExportModel, modifier: Modifier = Modifier) {
+internal fun ExportQualityChoice(
+    exports: StudioExportModel,
+    @StringRes guessed: Int?,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     LaunchedEffect(exports.format, exports.project) { exports.measure() }
     CapSegmented(
@@ -240,16 +270,14 @@ internal fun ExportQualityChoice(exports: StudioExportModel, modifier: Modifier 
         role = Role.RadioButton,
     ) { quality ->
         val name = stringResource(quality.label)
-        exports.sizes[quality]
-            ?.takeIf { sizesFitHeader() }
-            ?.let {
-                stringResource(
-                    if (it.exact) R.string.export_quality_exact_size
-                    else R.string.export_quality_size,
-                    name,
-                    Formatter.formatShortFileSize(context, it.bytes),
-                )
-            } ?: name
+        val size = exports.sizes[quality]
+        if (size == null || guessed == null) name
+        else
+            stringResource(
+                if (size.exact) R.string.export_quality_exact_size else guessed,
+                name,
+                Formatter.formatShortFileSize(context, size.bytes),
+            )
     }
 }
 
@@ -449,3 +477,9 @@ private fun Finished(
         }
     }
 }
+
+private const val WIDEST_SIZE = 900_000L
+
+// The way back and the space around the choice, and the space around each name in it.
+private val BESIDE_SIZES = 72.dp
+private val BESIDE_SIZE = 12.dp
