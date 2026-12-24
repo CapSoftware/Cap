@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { type Client, type Event, eventFiltersIntegration } from "@sentry/core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 

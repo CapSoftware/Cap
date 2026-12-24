@@ -1,10 +1,9 @@
 import * as Sentry from "@sentry/nextjs";
-
-type EarlyFailure = ErrorEvent | PromiseRejectionEvent;
+import { takeEarlyFailures } from "./early-failures";
 
 let started = false;
 
-export function startSentry(earlyFailures: EarlyFailure[] = []) {
+export function startSentry() {
 	const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
 	if (!dsn || started) return;
 	started = true;
@@ -25,7 +24,7 @@ export function startSentry(earlyFailures: EarlyFailure[] = []) {
 
 	// Sentry listens through these two handlers, so a failure from before it
 	// loaded takes the same path, filters included.
-	for (const failure of earlyFailures) {
+	for (const failure of takeEarlyFailures()) {
 		if ("reason" in failure) window.onunhandledrejection?.(failure);
 		else
 			window.onerror?.(
