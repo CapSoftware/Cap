@@ -29,8 +29,8 @@
     <string name="recorder_flip_to_back">Switch to back camera</string>
     <string name="recorder_flip_to_front">Switch to front camera</string>
     <string name="recorder_recording">Recording</string>
-    <string name="first_recording_ready">Ten seconds is plenty.</string>
-    <string name="first_recording_rolling">Show or say anything.</string>
+    <string name="first_recording_ready">Show or say anything.</string>
+    <string name="first_recording_rolling">Ten seconds is plenty.</string>
     <string name="first_recording_enough">That\'s enough. Stop when you like.</string>
     <string name="recorder_camera_unavailable">Camera unavailable</string>
     <string name="recorder_camera_denied_title">Cap needs your camera</string>
