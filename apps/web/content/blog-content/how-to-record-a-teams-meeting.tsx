@@ -118,7 +118,7 @@ export const howToRecordATeamsMeetingContent = {
 		{
 			question: "Where are Teams meeting recordings saved?",
 			answer:
-				"Microsoft says recordings made in Teams are saved to the meeting organizer's OneDrive for most meetings outside a channel, and to the team's SharePoint site for channel meetings. A Cap recording made in Studio Mode is saved on your computer. Recordings can live in Cap Cloud, your own S3-compatible bucket, your Google Drive, or stay on your computer.",
+				"Microsoft says recordings made in Teams are saved to the meeting organizer's OneDrive for most meetings outside a channel, and to the team's SharePoint site for channel meetings. For where to look in Teams and what to check when a recording seems missing, read our guide to <a href='/blog/where-to-find-teams-recordings'>where to find Teams recordings</a>. A Cap recording made in Studio Mode is saved on your computer. Recordings can live in Cap Cloud, your own S3-compatible bucket, your Google Drive, or stay on your computer.",
 		},
 		{
 			question: "Does Teams tell people a meeting is being recorded?",
@@ -153,6 +153,10 @@ export const howToRecordATeamsMeetingContent = {
 	},
 
 	relatedLinks: [
+		{
+			text: "where to find Teams recordings",
+			url: "/blog/where-to-find-teams-recordings",
+		},
 		{
 			text: "how to screen record on any device",
 			url: "/how-to-screen-record",
