@@ -149,13 +149,32 @@ class CaptureCards(
         }
     }
 
-    /** An Instant recording. It has a [link] unless the phone was offline. */
-    suspend fun recording(jobId: String, seconds: Double, capId: String?, link: String?): Boolean =
-        recording(notices.picture(jobId), seconds, capId, link)
+    /**
+     * An Instant recording. It has a [link] unless the phone was offline. If it was [cutShort], the
+     * notice that says why is the only one.
+     */
+    suspend fun recording(
+        jobId: String,
+        seconds: Double,
+        capId: String?,
+        link: String?,
+        cutShort: Boolean,
+    ): Boolean = recording(notices.picture(jobId), seconds, capId, link, cutShort)
 
     /** A recording that stays on the phone, in [video], pictured as it is at [cover] seconds. */
-    suspend fun recording(video: File, seconds: Double, cover: Double): Boolean =
-        recording(withContext(Dispatchers.IO) { frame(video, cover) }, seconds, null, null)
+    suspend fun recording(
+        video: File,
+        seconds: Double,
+        cover: Double,
+        cutShort: Boolean,
+    ): Boolean =
+        recording(
+            withContext(Dispatchers.IO) { frame(video, cover) },
+            seconds,
+            null,
+            null,
+            cutShort,
+        )
 
     private fun frame(video: File, at: Double): Bitmap? {
         val retriever = MediaMetadataRetriever()
@@ -179,6 +198,7 @@ class CaptureCards(
         seconds: Double,
         capId: String?,
         link: String?,
+        cutShort: Boolean,
     ): Boolean {
         val open =
             capId?.let(CapId::parse)?.let {
@@ -197,7 +217,10 @@ class CaptureCards(
             )
         val share = link?.let(::shareLink)
         val notice = {
-            notices.recording(picture, state.length.orEmpty(), status, checkNotNull(open), share)
+            if (!cutShort) {
+                val length = state.length.orEmpty()
+                notices.recording(picture, length, status, checkNotNull(open), share)
+            }
         }
         val shown =
             show(state) { card ->

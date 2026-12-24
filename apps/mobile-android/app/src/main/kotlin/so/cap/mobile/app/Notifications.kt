@@ -316,7 +316,9 @@ class Notifications(
         ending: String? = null,
     ): Notification.Builder {
         val line = LiveCopy.line(kind, state, stale)
-        val channel = if (state.phase == LivePhase.Failed) PROBLEMS else UPLOADS
+        val done = state.phase == LivePhase.Done
+        val channel =
+            if (state.phase == LivePhase.Failed || (done && ending != null)) PROBLEMS else UPLOADS
         val icon =
             when (state.phase) {
                 LivePhase.Done -> CapIcons.CheckCircle
@@ -324,7 +326,6 @@ class Notifications(
                 else -> CapIcons.Upload
             }
         val name = title.ifEmpty { context.getString(R.string.app_name) }
-        val done = state.phase == LivePhase.Done
         val builder =
             builder(
                     channel,
@@ -332,7 +333,13 @@ class Notifications(
                     state.capId?.let(CapId::parse)?.let(::capLink),
                 )
                 .setSmallIcon(icon)
-                .setContentText(if (done) ending ?: name else line)
+                .setContentText(
+                    when {
+                        state.phase == LivePhase.Failed -> line
+                        ending != null -> ending
+                        else -> if (done) name else line
+                    }
+                )
                 .setCategory(
                     if (state.isActive) Notification.CATEGORY_PROGRESS
                     else Notification.CATEGORY_STATUS
@@ -389,7 +396,7 @@ class Notifications(
                 }
                 builder
                     .setAutoCancel(true)
-                    .illustrated(state.artKey?.let(art::of))
+                    .illustrated(state.artKey?.let(art::of), whole = ending == null)
                     .setTimeoutAfter(READY_TIMEOUT.inWholeMilliseconds)
             }
             else -> {
@@ -457,8 +464,13 @@ class Notifications(
             }
             .build()
 
-    private fun Notification.Builder.illustrated(picture: Bitmap?): Notification.Builder {
+    private fun Notification.Builder.illustrated(
+        picture: Bitmap?,
+        whole: Boolean = true,
+    ): Notification.Builder {
         if (picture == null) return this
+        // Opened up, a notice shows either a picture or all of its words.
+        if (!whole) return setLargeIcon(picture.top(1f))
         return setLargeIcon(picture.top(1f))
             .setStyle(
                 Notification.BigPictureStyle()

@@ -701,7 +701,8 @@ class StudioRecordingService : Service() {
                 val ending = end.cut?.message(resources, seconds)
                 state.value = StudioRecordingState.Saved(outcome.project.id, ending)
                 // With Cap on screen its editor opens by itself, so only a loss is worth saying.
-                if (ending != null || camera?.isFailure == true) {
+                val cutShort = ending != null || camera?.isFailure == true
+                if (cutShort) {
                     services.notifications.post(
                         SAVED_NOTIFICATION_ID,
                         services.notifications.studioSaved(
@@ -719,6 +720,7 @@ class StudioRecordingService : Service() {
                     projects.screen(outcome.project.id),
                     seconds,
                     outcome.project.recording.cover,
+                    cutShort,
                 )
             }
             StudioAssembled.Unfinished -> {

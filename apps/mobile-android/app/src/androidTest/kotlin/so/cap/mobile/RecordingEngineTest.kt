@@ -297,17 +297,15 @@ class RecordingEngineTest {
         val reason = RecordingCut.NO_SPACE.message(app.resources, seconds)
         device.openNotification()
         try {
-            assertTrue(
-                device.wait(Until.hasObject(By.text("Ready to share")), WAIT_SECONDS * 1_000)
-            )
-            assertEquals(
-                listOf(reason),
+            assertTrue(device.wait(Until.hasObject(By.text(reason)), WAIT_SECONDS * 1_000))
+            val notices =
                 app.getSystemService(NotificationManager::class.java)
                     .activeNotifications
-                    .mapNotNull {
-                        it.notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
-                    }
-                    .map { it.toString() },
+                    .map { it.notification }
+                    .filter { it.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+            assertEquals(
+                listOf(reason),
+                notices.map { it.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString() },
             )
         } finally {
             device.pressBack()
