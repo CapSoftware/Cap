@@ -55,7 +55,6 @@ data class RecentRecording(
     val durationSeconds: Double? = null,
     val createdAt: Instant? = null,
     val title: String? = null,
-    val recovered: Boolean = false,
     val rescue: RecordingRescue = RecordingRescue(),
     /** What ended it, if nobody did. */
     val cut: RecordingCut? = null,
@@ -181,7 +180,6 @@ class RecordingCoordinator(
                     durationSeconds = job.durationSeconds,
                     createdAt = job.createdAt,
                     title = job.title,
-                    recovered = true,
                     cut = RecordingCut.CAP_CLOSED,
                 )
         )
@@ -257,8 +255,6 @@ class RecordingCoordinator(
             cut = job.cut,
         )
     }
-
-    fun recoveryExplained(jobId: String) = update(jobId) { it.copy(recovered = false) }
 
     fun dismissAfter() {
         afterJobId = null

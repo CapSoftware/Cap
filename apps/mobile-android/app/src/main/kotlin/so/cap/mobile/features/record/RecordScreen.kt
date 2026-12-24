@@ -434,9 +434,9 @@ internal fun RecordScreen(
         }
     }
     LaunchedEffect(model) { ScreenRecordingService.current.collect(model::screenChanged) }
-    if (current) ExplainRecovery(session, coordinator)
     ExplainEndings(
         session,
+        coordinator,
         spoken = captureMode == CaptureMode.INSTANT && model.mode == RecordMode.CAMERA,
     )
     // A recording can also start from the tile, the widget or a notice, in a mode of its own.
@@ -911,19 +911,16 @@ internal fun RecordScreen(
     }
 }
 
+/**
+ * Says why a recording stopped by itself or never began, once, when Cap is next in front. The
+ * finished page says it for a recording that was kept.
+ */
 @Composable
-private fun ExplainRecovery(session: SessionModel, coordinator: RecordingCoordinator) {
-    val item = coordinator.afterItem()?.takeIf { it.recovered } ?: return
-    val message = stringResource(R.string.recording_recovered)
-    LaunchedEffect(item.jobId) {
-        session.toasts.show(message, CapIcons.Record, Toast.Style.Info)
-        coordinator.recoveryExplained(item.jobId)
-    }
-}
-
-/** Says why a recording stopped by itself or never began, once, when Cap is next in front. */
-@Composable
-private fun ExplainEndings(session: SessionModel, spoken: Boolean) {
+private fun ExplainEndings(
+    session: SessionModel,
+    coordinator: RecordingCoordinator,
+    spoken: Boolean,
+) {
     val owner = LocalLifecycleOwner.current
     val resources = LocalResources.current
     val alreadySpoken by rememberUpdatedState(spoken)
@@ -934,6 +931,7 @@ private fun ExplainEndings(session: SessionModel, spoken: Boolean) {
                     val message = ended?.end?.message ?: return@collect
                     LiveRecordings.seen()
                     if (ended.kind == RecordingKind.CAMERA) return@collect
+                    if (coordinator.afterItem()?.cut != null) return@collect
                     session.toasts.show(
                         resources.getString(message),
                         CapIcons.Record,

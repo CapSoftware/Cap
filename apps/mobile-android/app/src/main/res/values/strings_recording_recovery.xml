@@ -6,7 +6,6 @@
     </plurals>
     <string name="review_failed_uploads">Review failed uploads</string>
     <string name="failed_uploads_title">Failed uploads</string>
-    <string name="recording_recovered">Cap closed while you were recording. This much was saved.</string>
     <string name="after_new_cap">Upload as a new Cap</string>
     <string name="after_save">Save to phone</string>
     <string name="after_saving">Saving</string>

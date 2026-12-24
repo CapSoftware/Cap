@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -33,6 +34,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.RecordedSegment
+import so.cap.kit.RecordingCut
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploads
@@ -267,7 +269,18 @@ class AfterScreenTest {
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
     }
 
-    private fun finishUpload(title: String) {
+    @Test
+    fun aRecordingThatStoppedByItselfSaysWhyOnItsPageOnly() {
+        finishUpload("Quarterly walkthrough", RecordingCut.PHONE_LOCKED)
+        compose
+            .onNode(hasTestTag("afterCut"))
+            .assertTextEquals(
+                "The screen turned off, so the recording stopped at 0:02. It's saved."
+            )
+        compose.onNode(hasText("Recording stopped", substring = true)).assertDoesNotExist()
+    }
+
+    private fun finishUpload(title: String, cut: RecordingCut? = null) {
         val job =
             RecordingJob(
                 userId = "user_richie",
@@ -291,7 +304,7 @@ class AfterScreenTest {
             )
         scenario.onActivity {
             app.services.recordingUploads.begin(job)
-            app.services.recordingUploads.finish(job.id, 2.0)
+            app.services.recordingUploads.finish(job.id, 2.0, cut)
             app.services.recordingCoordinator.cameraRecordingStopped(job.id)
         }
         compose.waitUntil(UI_TIMEOUT) {

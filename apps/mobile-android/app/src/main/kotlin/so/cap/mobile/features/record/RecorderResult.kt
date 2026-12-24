@@ -59,6 +59,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -93,6 +94,7 @@ import so.cap.mobile.designsystem.LocalImageLoader
 import so.cap.mobile.designsystem.capShared
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.features.cap.keepRecorded
+import so.cap.mobile.services.message
 
 /** A finished recording, told with the same dial, strip and button that made it. */
 internal class RecorderResult(
@@ -313,6 +315,15 @@ private fun ResultInfo(
             }
         } else {
             TitleField(title, editable, onRename)
+        }
+        item.cut?.let { cut ->
+            Text(
+                cut.message(LocalResources.current, item.durationSeconds ?: 0.0),
+                style = CapType.bodyText,
+                color = colors.onCanvas,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(bottom = 4.dp).testTag("afterCut"),
+            )
         }
         val status = item.status
         val line =

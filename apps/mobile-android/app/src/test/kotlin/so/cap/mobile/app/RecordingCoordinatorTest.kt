@@ -169,7 +169,7 @@ class RecordingCoordinatorTest {
 
         coordinator.session = session
         val item = checkNotNull(coordinator.afterItem())
-        assertTrue(item.recovered)
+        assertEquals(RecordingCut.CAP_CLOSED, item.cut)
         assertEquals("cap_rec", item.capId)
         assertEquals(RecentStatus.Ready, item.status)
         assertFalse(copied.isCompleted)
