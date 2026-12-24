@@ -5,6 +5,7 @@ import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.DecayAnimationSpec
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.runtime.MutableDoubleState
 import androidx.compose.runtime.Stable
@@ -13,14 +14,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sign
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -33,7 +39,9 @@ import so.cap.kit.ClipShuffle
 import so.cap.kit.ClipSpan
 import so.cap.kit.EditRange
 import so.cap.kit.FilmstripPlan
+import so.cap.kit.LaneRoom
 import so.cap.kit.PlaybackClock
+import so.cap.kit.TimelineRuler
 import so.cap.kit.TimelineScale
 import so.cap.kit.TimelineSnap
 import so.cap.kit.TimelineTargets
@@ -54,7 +62,6 @@ internal class TimelineView(
     private val scope: CoroutineScope,
     private val decay: DecayAnimationSpec<Float>,
     private val haptics: CapHaptics,
-    private val length: (Double) -> String,
     val density: Float,
     /** The widest a picture on the film gets, for a film [REFERENCE_FILM] high. */
     val tile: Float,
@@ -87,7 +94,7 @@ internal class TimelineView(
 
     private var height by mutableIntStateOf(0)
 
-    var lanes: List<TimelineLane> by mutableStateOf(emptyList())
+    private var lanes: List<TimelineLane> by mutableStateOf(emptyList())
 
     var sound: AudioPeaks? = null
 
@@ -107,22 +114,92 @@ internal class TimelineView(
 
     fun timeAt(x: Float): Double = if (scale > 0) time + (x - centre) / scale else time
 
-    private val shownLanes by derivedStateOf {
-        var room = height - ruler - MARGIN * density - SMALLEST_FILM * density
-        lanes.takeWhile { lane ->
-            room -= (lane.height.value + LANE_GAP) * density
-            room >= 0
+    /** A lane at the height there is room for. A [slim] one only says that something is there. */
+    class Row(val lane: TimelineLane, val height: Float, val slim: Boolean)
+
+    val rows: List<Row> by derivedStateOf {
+        val room = height / density - RULER - MARGIN - SMALLEST_FILM
+        val heights =
+            LaneRoom.heights(
+                lanes.map { it.height.value.toDouble() },
+                room.toDouble(),
+                LANE_GAP.toDouble(),
+                SLIM.toDouble(),
+                SLIM_GAP.toDouble(),
+            )
+        heights
+            .mapIndexed { index, high ->
+                Row(lanes[index], high.toFloat() * density, high < lanes[index].height.value)
+            }
+            .filter { !it.slim || it.lane.slims }
+    }
+
+    /**
+     * How much of each lane that comes or goes is there. A lane that isn't in here is all there.
+     */
+    private val presence = mutableStateMapOf<String, Float>()
+    private val turns = HashMap<String, Job>()
+
+    /** Lanes that are on their way out, and where they were. */
+    private var leaving: List<IndexedValue<Row>> by mutableStateOf(emptyList())
+
+    fun presence(row: Row): Float = presence[row.lane.name] ?: 1f
+
+    /** The [rows], and the ones that are still going. */
+    val drawnRows: List<Row> by derivedStateOf {
+        if (leaving.isEmpty()) rows
+        else
+            rows.toMutableList().apply {
+                for ((at, row) in leaving) add(min(at, size), row)
+            }
+    }
+
+    /**
+     * The lanes to show from now on. The film makes room for a new one as it fades in and closes up
+     * after one that goes. The first ones are just there.
+     */
+    fun show(next: List<TimelineLane>) {
+        if (next === lanes) return
+        val before = rows
+        val known = lanes
+        lanes = next
+        if (!opened) {
+            opened = true
+            return
+        }
+        for ((at, row) in before.withIndex()) {
+            val name = row.lane.name
+            if (next.any { it.name == name }) continue
+            leaving = (leaving + IndexedValue(at, row)).sortedBy { it.index }
+            turn(name, 0f)
+        }
+        for (lane in next) {
+            if (known.any { it.name == lane.name }) continue
+            leaving = leaving.filter { it.value.lane.name != lane.name }
+            turn(lane.name, 1f)
         }
     }
 
-    val visibleLanes: List<TimelineLane>
-        get() = shownLanes
+    private var opened = false
+
+    private fun turn(name: String, to: Float) {
+        turns.remove(name)?.cancel()
+        val from = presence[name] ?: (1 - to)
+        presence[name] = from
+        turns[name] = scope.launch {
+            animate(from, to, animationSpec = CapMotion.smooth()) { value, _ ->
+                presence[name] = value.coerceIn(0f, 1f)
+            }
+            presence -= name
+            leaving = leaving.filter { it.value.lane.name != name }
+        }
+    }
 
     val ruler = RULER * density
 
     val filmTarget: Float by derivedStateOf {
-        val taken = shownLanes.sumOf { (it.height.value + LANE_GAP).toDouble() }.toFloat()
-        (height - ruler - (MARGIN + taken) * density).coerceIn(
+        val taken = rows.sumOf { (it.height + it.gap).toDouble() }.toFloat()
+        (height - ruler - MARGIN * density - taken).coerceIn(
             min(SMALLEST_FILM * density, max(0f, height - ruler)),
             LARGEST_FILM * density,
         )
@@ -139,16 +216,43 @@ internal class TimelineView(
 
     fun laneTop(index: Int): Float {
         var top = ruler + filmHeight + LANE_GAP * density
-        for (at in 0 until min(index, lanes.size)) top +=
-            (lanes[at].height.value + LANE_GAP) * density
+        for (at in 0 until min(index, rows.size)) top += rows[at].height + rows[at].gap
         return top
     }
+
+    val Row.gap: Float
+        get() = (if (slim) SLIM_GAP else LANE_GAP) * density
 
     fun resized(width: Int, height: Int) {
         if (width == this.width && height == this.height) return
         this.width = width
         this.height = height
         scale = if (scale == 0.0) limits.initial else limits.clamp(scale)
+    }
+
+    private var clips: List<EditRange> = emptyList()
+    private var cut = -1
+    private var opening by mutableFloatStateOf(1f)
+    private var openingJob: Job? = null
+
+    /** How far the film has come apart in front of [clip], from 0 when it was only just cut. */
+    fun opened(clip: Int): Float = if (clip == cut) opening else 1f
+
+    /** Looks for a new cut, to open it from nothing. */
+    fun notice(next: List<EditRange>) {
+        val before = clips
+        clips = next
+        if (before.isEmpty() || next.size != before.size + 1) return
+        val at = next.indices.first { next[it] != before.getOrNull(it) }
+        if (next[at].start != before[at].start || next[at + 1].end != before[at].end) return
+        cut = at + 1
+        opening = 0f
+        openingJob?.cancel()
+        openingJob = scope.launch {
+            animate(0f, 1f, animationSpec = CapMotion.snappy()) { value, _ ->
+                opening = value.coerceIn(0f, 1f)
+            }
+        }
     }
 
     /** The level of the filmstrip to draw a clip playing at [rate] with. */
@@ -162,6 +266,9 @@ internal class TimelineView(
 
     /** From 0 to 1 while the hand's head is grown into the time under it. */
     val clock = Animatable(0f)
+
+    /** From 0 to 1 while the time bubble of a [grip] is grown. */
+    val bubble = Animatable(0f)
 
     /** From 0 to 1 while a clip is lifted and every clip is an equal tile. */
     var lift by mutableFloatStateOf(0f)
@@ -191,7 +298,7 @@ internal class TimelineView(
     fun hit(at: Offset): Hit {
         if (at.y < ruler) return Hit.Ruler
         val filmBottom = ruler + filmHeight
-        if (at.y <= filmBottom + LANE_GAP * density / 2 || shownLanes.isEmpty()) {
+        if (at.y <= filmBottom + LANE_GAP * density / 2 || rows.isEmpty()) {
             handleAt(at.x)?.let {
                 return it
             }
@@ -200,11 +307,10 @@ internal class TimelineView(
                 .firstOrNull { under >= it.start && under < it.end }
                 ?.let { Hit.Clip(it.index) } ?: Hit.Empty
         }
-        val lane =
-            shownLanes.indices.minByOrNull {
-                abs(at.y - laneTop(it) - shownLanes[it].height.value * density / 2)
-            } ?: return Hit.Empty
-        return blockAt(lane, at.x) ?: Hit.Empty
+        val nearest = rows.indices.sortedBy { abs(at.y - laneTop(it) - rows[it].height / 2) }
+        return blockAt(nearest.first(), at.x)
+            ?: nearest.drop(1).filter { rows[it].slim }.firstNotNullOfOrNull { blockAt(it, at.x) }
+            ?: Hit.Empty
     }
 
     /** Whether a drag starting at [hit] moves it, rather than the film. */
@@ -212,10 +318,11 @@ internal class TimelineView(
         when (hit) {
             is Hit.Handle -> true
             is Hit.Block ->
-                shownLanes.getOrNull(hit.lane)?.let {
-                    it.editing != null &&
-                        it.selection(hit.index) == model.selection &&
-                        hit.part in it.blocks[hit.index].parts
+                rows.getOrNull(hit.lane)?.let {
+                    it.lane.editing != null &&
+                        !it.slim &&
+                        it.lane.selection(hit.index) == model.selection &&
+                        hit.part in it.lane.blocks[hit.index].parts
                 } == true
             else -> false
         }
@@ -236,7 +343,7 @@ internal class TimelineView(
     }
 
     private fun blockAt(laneAt: Int, x: Float): Hit? {
-        val lane = shownLanes[laneAt]
+        val lane = rows[laneAt].lane
         for (held in lane.blocks.indices) {
             if (lane.editing == null || lane.selection(held) != model.selection) continue
             val start = position(lane.blocks[held].start)
@@ -276,7 +383,7 @@ internal class TimelineView(
             is Hit.Handle -> Unit
             is Hit.Clip -> pick(TimelineSelection.Clip(hit.index))
             is Hit.Block -> {
-                val lane = shownLanes.getOrNull(hit.lane) ?: return
+                val lane = rows.getOrNull(hit.lane)?.lane ?: return
                 val block = lane.blocks.getOrNull(hit.index) ?: return
                 val next = lane.selection(hit.index)
                 pick(next)
@@ -382,11 +489,52 @@ internal class TimelineView(
             haptics.detent()
         }
         if (next == to) atLimit = false
+        if (grain(next) != grain(scale)) regrain()
         scale = next
         time = (anchor - (x - centre) / next).coerceIn(0.0, duration)
     }
 
     private var atLimit = false
+
+    /**
+     * While zooming, the film, the sound and the ruler now and then go to coarser or finer steps.
+     * [regrained] goes from 0 to 1 as the ones for the scale [regrainedFrom] fade into the new.
+     */
+    var regrained by mutableFloatStateOf(1f)
+        private set
+
+    var regrainedFrom = 0.0
+        private set
+
+    private var regraining: Job? = null
+
+    private fun regrain() {
+        regraining?.cancel()
+        regrainedFrom = scale
+        regrained = 0f
+        regraining = scope.launch {
+            animate(0f, 1f, animationSpec = tween(REGRAIN_MILLIS)) { value, _ ->
+                regrained = value
+            }
+        }
+    }
+
+    private fun grain(scale: Double): Int {
+        var hash = rulerAt(scale).step.hashCode()
+        for (span in spans) {
+            hash = 31 * hash + FilmstripPlan.step(tile / scale * span.rate)
+            hash = 31 * hash + barSeconds(scale / span.rate).hashCode()
+        }
+        return hash
+    }
+
+    fun rulerAt(scale: Double) = TimelineRuler(scale, LABEL_SPACING * density.toDouble())
+
+    /** How much sound one bar stands for, when a second is [pixels] wide. */
+    fun barSeconds(pixels: Double): Double {
+        val moment = 1.0 / AudioPeaks.RATE
+        return moment * 2.0.pow(ceil(log2(BAR * density / pixels / moment)))
+    }
 
     /** Follows playback, and glides to wherever else the model goes. */
     suspend fun follow() {
@@ -431,8 +579,9 @@ internal class TimelineView(
     fun hold(hit: Hit.Handle, x: Float) = take(TrimGrip(hit.clip, hit.edge, x), x)
 
     fun hold(hit: Hit.Block, x: Float): Boolean {
-        val lane = shownLanes[hit.lane]
-        val editing = lane.editing ?: return false
+        val row = rows[hit.lane]
+        val lane = row.lane
+        val editing = lane.editing?.takeUnless { row.slim } ?: return false
         if (hit.part !in lane.blocks[hit.index].parts) return false
         val picked = lane.selection(hit.index)
         if (model.selection != picked) model.select(picked)
@@ -507,11 +656,11 @@ internal class TimelineView(
 
         abstract fun end()
 
-        protected fun say(seconds: Double, how: (Double) -> String) {
-            val tenths = Math.round(seconds * 10)
+        protected fun say(seconds: Double) {
+            val tenths = floor(seconds * 10 + 1e-6).toLong()
             if (tenths == labelled) return
             labelled = tenths
-            label = how(tenths / 10.0)
+            label = CapFormat.precise(tenths / 10.0)
         }
     }
 
@@ -553,7 +702,7 @@ internal class TimelineView(
             if (snap.landed) haptics.detent()
             model.trim(clip, edge, at)
             time = origin + drag.shift(model.displayedTimeline)
-            say(spans[clip].duration, length)
+            say(spans[clip].duration)
         }
 
         override fun frame(seconds: Double, pushed: Double) {
@@ -605,8 +754,7 @@ internal class TimelineView(
                 editing.drag(index, next.start, next.end)
                 model.peek(if (part == BlockDrag.Part.END) next.end else next.start)
             }
-            if (part == BlockDrag.Part.BODY) say(now.start, CapFormat::precise)
-            else say(now.end - now.start, length)
+            say(if (part == BlockDrag.Part.BODY) now.start else now.end - now.start)
         }
 
         override fun frame(seconds: Double, pushed: Double) {
@@ -699,6 +847,7 @@ internal class TimelineView(
             step(visible.firstOrNull()?.let { rateAt(time) } ?: 1.0),
             spans.map { it.source },
             model.isPlaying || touched || model.isScrubbing,
+            touched || model.isScrubbing,
         )
     }
 
@@ -708,8 +857,10 @@ internal class TimelineView(
     companion object {
         const val RULER = 28f
         const val LANE_GAP = 6f
+        const val SLIM = 4f
+        const val SLIM_GAP = 4f
         const val MARGIN = 10f
-        const val SMALLEST_FILM = 40f
+        const val SMALLEST_FILM = 36f
         const val LARGEST_FILM = 92f
         const val REFERENCE_FILM = 64f
         const val HANDLE = 14f
@@ -717,6 +868,9 @@ internal class TimelineView(
         const val REACH_IN = 20f
         const val REACH_OUT = 28f
         const val BLOCK_REACH_IN = 14f
+        const val LABEL_SPACING = 72f
+        private const val BAR = 3.2f
+        private const val REGRAIN_MILLIS = 180
         private const val TILE = 72f
         private const val TILE_GAP = 8f
         private const val MARGIN_TILES = 20f

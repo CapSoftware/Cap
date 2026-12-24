@@ -10,12 +10,12 @@ import java.util.Locale
 import so.cap.kit.BlockDrag
 import so.cap.kit.CaptionTrack
 import so.cap.kit.EditRange
-import so.cap.kit.EditTimeline
 import so.cap.kit.HiddenArea
 import so.cap.kit.HideStyle
 import so.cap.kit.Studio
 import so.cap.kit.ZoomSegment
 import so.cap.kit.played
+import so.cap.kit.playedInPart
 import so.cap.kit.trimmingHidden
 import so.cap.mobile.R
 
@@ -31,12 +31,13 @@ class TimelineBlock(
     val parts: Set<BlockDrag.Part> = BlockDrag.Part.entries.toSet(),
     /** Stretches of it that need another look. */
     val doubts: List<EditRange> = emptyList(),
+    /** For when [label] doesn't fit. */
+    val short: String? = null,
 ) {
     enum class Look {
         SOLID,
         OUTLINE,
         QUIET,
-        LINE,
     }
 }
 
@@ -62,12 +63,17 @@ class TimelineLane(
     val height: Dp,
     val blocks: List<TimelineBlock>,
     val editing: LaneEditing? = null,
+    /** Whether it still says something as a thin line. */
+    val slims: Boolean = true,
     val selection: (Int) -> TimelineSelection,
 ) {
     val ranges: List<EditRange> = blocks.map { EditRange(it.start, it.end) }
 }
 
-/** The lanes this project has something to show in, most useful first. */
+/**
+ * The lanes this project has something to show in, most useful first. A camera that is there from
+ * start to finish has nothing to say, so it only gets a lane when it comes or goes.
+ */
 @Composable
 internal fun timelineLanes(
     model: StudioEditorModel,
@@ -78,8 +84,9 @@ internal fun timelineLanes(
     val zoomName = stringResource(R.string.timeline_zooms)
     val zoomLabel = stringResource(R.string.timeline_zoom_label)
     val suggestedLabel = stringResource(R.string.timeline_suggested_zoom_label)
+    val zoomWords = stringResource(R.string.timeline_zoom_words)
     val zooms =
-        remember(model, project.zoomSegments, zoomName, zoomLabel, suggestedLabel) {
+        remember(model, project.zoomSegments, zoomName, zoomLabel, suggestedLabel, zoomWords) {
             TimelineLane(
                 zoomName,
                 26.dp,
@@ -88,14 +95,15 @@ internal fun timelineLanes(
                     TimelineBlock(
                         zoom.start,
                         zoom.end,
-                        amount,
+                        String.format(zoomWords, amount),
                         String.format(if (zoom.suggested) suggestedLabel else zoomLabel, amount),
                         if (zoom.suggested) TimelineBlock.Look.OUTLINE
                         else TimelineBlock.Look.SOLID,
+                        short = amount,
                     )
                 },
                 ZoomEditing(model),
-                TimelineSelection::Zoom,
+                selection = TimelineSelection::Zoom,
             )
         }
     val captionsName = stringResource(R.string.studio_tool_captions)
@@ -131,13 +139,24 @@ internal fun timelineLanes(
             else
                 TimelineLane(
                     cameraName,
-                    12.dp,
-                    cameraBlocks(
-                        project.recording.cameraOffset,
-                        project.recording.cameraDuration,
-                        timeline,
-                        cameraName,
-                    ),
+                    20.dp,
+                    timeline
+                        .playedInPart(
+                            project.recording.cameraOffset,
+                            project.recording.cameraDuration?.let {
+                                project.recording.cameraOffset + it
+                            } ?: Double.MAX_VALUE,
+                        )
+                        .map {
+                            TimelineBlock(
+                                it.start,
+                                it.end,
+                                cameraName,
+                                cameraName,
+                                TimelineBlock.Look.QUIET,
+                            )
+                        },
+                    slims = false,
                     selection = { TimelineSelection.Camera },
                 )
         }
@@ -201,20 +220,6 @@ private class HiddenPiece(
 internal fun times(amount: Double): String =
     if (amount % 1.0 < 0.05) String.format(Locale.ROOT, "%.0f×", amount)
     else String.format(Locale.ROOT, "%.1f×", amount)
-
-private fun cameraBlocks(
-    offset: Double,
-    duration: Double?,
-    timeline: EditTimeline,
-    name: String,
-): List<TimelineBlock> {
-    val end = duration?.let { offset + it } ?: Double.MAX_VALUE
-    return timeline.played(offset - CAMERA_SLACK, end + CAMERA_SLACK).map {
-        TimelineBlock(it.start, it.end, null, name, TimelineBlock.Look.LINE)
-    }
-}
-
-private const val CAMERA_SLACK = 0.25
 
 private class ZoomEditing(private val model: StudioEditorModel) : LaneEditing {
     override val minimum = Studio.MIN_ZOOM
