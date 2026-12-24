@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -36,23 +38,27 @@ import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonSize
 import so.cap.mobile.designsystem.CapButtonStyle
-import so.cap.mobile.designsystem.CapLockup
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.openInAppBrowser
 import so.cap.mobile.features.auth.SignInModel.Activity
-import so.cap.mobile.features.launch.launchMark
+import so.cap.mobile.features.launch.LaunchLockup
 
 @Composable
-internal fun StartScreen(model: SignInModel, notice: String?, onProvider: (String) -> Unit) {
+internal fun StartScreen(
+    model: SignInModel,
+    notice: String?,
+    beside: Boolean,
+    onProvider: (String) -> Unit,
+) {
     val waiting = model.activity is Activity.Provider
     BackHandler(waiting) { model.cancelProvider() }
-    StartPage(
-        hero = { SignInHero(Modifier.fillMaxSize()) },
-        words = {
-            Column(Modifier.fillMaxWidth()) {
+    ReportDrawn()
+    val words =
+        @Composable {
+            Column(Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin)) {
                 Text(
                     stringResource(R.string.sign_in_title),
                     Modifier.semantics { heading() },
@@ -61,12 +67,44 @@ internal fun StartScreen(model: SignInModel, notice: String?, onProvider: (Strin
                 )
                 SignInStatusLine(startStatus(model, notice), Modifier.padding(top = 10.dp))
             }
-        },
-        actions = {
-            StartActions(model, waiting, onProvider)
-            Legal()
-        },
-    )
+        }
+    val actions =
+        @Composable {
+            Column(
+                Modifier.padding(horizontal = CapTheme.compactMargin).padding(top = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                StartActions(model, waiting, onProvider)
+                Legal()
+            }
+        }
+    if (beside) {
+        Box(
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(Modifier.widthIn(max = PAGE_WIDTH).verticalScroll(rememberScrollState())) {
+                words()
+                actions()
+            }
+        }
+    } else {
+        StartPage(words, actions)
+    }
+}
+
+/** What Cap does, beside the sign-in it belongs to. It gives way to the keyboard. */
+@Composable
+internal fun HeroBesideSignIn(modifier: Modifier = Modifier) {
+    Column(modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Lockup()
+        Box(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 32.dp).padding(bottom = 32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            SignInHero(Modifier.heightIn(max = LARGEST_DIAL_BESIDE).fillMaxSize())
+        }
+    }
 }
 
 @Composable
@@ -132,12 +170,7 @@ internal fun BusyButton(text: Int, modifier: Modifier = Modifier) {
  * to read, the words and buttons have the screen to themselves.
  */
 @Composable
-private fun StartPage(
-    hero: @Composable () -> Unit,
-    words: @Composable () -> Unit,
-    actions: @Composable () -> Unit,
-) {
-    ReportDrawn()
+private fun StartPage(words: @Composable () -> Unit, actions: @Composable () -> Unit) {
     BoxWithConstraints(
         Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
@@ -146,17 +179,14 @@ private fun StartPage(
         val viewport = maxHeight
         Layout(
             modifier =
-                Modifier.widthIn(max = 512.dp).fillMaxWidth().verticalScroll(rememberScrollState()),
+                Modifier.widthIn(max = PAGE_WIDTH)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
             content = {
                 Lockup()
-                Box(Modifier.padding(horizontal = CapTheme.compactMargin)) { words() }
-                Column(
-                    Modifier.padding(horizontal = CapTheme.compactMargin).padding(top = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    actions()
-                }
-                hero()
+                words()
+                actions()
+                SignInHero(Modifier.fillMaxSize())
             },
         ) { measurables, constraints ->
             val loose = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
@@ -165,15 +195,11 @@ private fun StartPage(
             val buttons = measurables[2].measure(loose)
             val taken = lockup.height + text.height + buttons.height
             val free = viewport.roundToPx() - taken
-            val side =
-                minOf(
-                    free - 12.dp.roundToPx(),
-                    constraints.maxWidth - 28.dp.roundToPx(),
-                    LARGEST_DIAL.roundToPx(),
-                )
+            val width = constraints.maxWidth - HERO_MARGIN.roundToPx() * 2
+            val side = minOf(free - 12.dp.roundToPx(), width, LARGEST_DIAL.roundToPx())
             val art =
                 if (side < SMALLEST_DIAL.roundToPx()) null
-                else measurables[3].measure(Constraints.fixed(side, side))
+                else measurables[3].measure(Constraints.fixed(width, side))
             val height = maxOf(viewport.roundToPx(), taken)
             layout(constraints.maxWidth, height) {
                 lockup.place(0, 0)
@@ -194,7 +220,7 @@ private fun Lockup() {
         Modifier.height(64.dp).padding(start = CapTheme.compactMargin),
         contentAlignment = Alignment.CenterStart,
     ) {
-        CapLockup(ring = Modifier.launchMark())
+        LaunchLockup()
     }
 }
 
@@ -224,5 +250,8 @@ private fun LegalLink(text: Int, onClick: () -> Unit) {
     }
 }
 
+internal val PAGE_WIDTH = 512.dp
+private val HERO_MARGIN = 14.dp
 private val LARGEST_DIAL = 382.dp
+private val LARGEST_DIAL_BESIDE = 480.dp
 private val SMALLEST_DIAL = 140.dp
