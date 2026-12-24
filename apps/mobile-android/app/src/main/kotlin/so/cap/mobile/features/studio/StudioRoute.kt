@@ -43,6 +43,7 @@ import androidx.work.WorkManager
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,11 +62,13 @@ import so.cap.kit.ExportSize
 import so.cap.kit.SafeUrl
 import so.cap.kit.SocialAspect
 import so.cap.kit.SpokenWord
+import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
 import so.cap.kit.ZoomSegment
 import so.cap.kit.fixedWith
 import so.cap.kit.reframed
 import so.cap.mobile.CapApplication
+import so.cap.mobile.LocalFirstFrame
 import so.cap.mobile.R
 import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SpeechModelStatus
@@ -78,14 +81,18 @@ import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.capGrown
+import so.cap.mobile.designsystem.isArriving
 import so.cap.mobile.features.edit.EditorPreview
 import so.cap.mobile.features.home.copyLink
+import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.saveInMovies
 
 /** An edit lasts until its page is closed. A Cap or a recording can cover the page meanwhile. */
 private class StudioEdit(
     val opened: StudioProject,
     val opening: OpeningPicture?,
+    val justMade: Boolean,
     private val projects: StudioProjects,
     app: Context,
 ) {
@@ -139,8 +146,9 @@ private class StudioEdit(
     }
 }
 
-private class StudioOpening : RetainObserver {
-    var edit: EditorLoad<StudioEdit> by mutableStateOf(EditorLoad.Loading)
+private class StudioOpening(ahead: StudioEdit?) : RetainObserver {
+    var edit: EditorLoad<StudioEdit> by
+        mutableStateOf(ahead?.let { EditorLoad.Ready(it) } ?: EditorLoad.Loading)
 
     override fun onRetained() = Unit
 
@@ -165,22 +173,31 @@ fun StudioRoute(
     speechModels: SpeechModels,
     onClose: () -> Unit,
 ) {
-    val opening = retain { StudioOpening() }
     val app = LocalContext.current.applicationContext
+    val opening = retain {
+        StudioOpening(
+            StudioRecordingService.ahead.value
+                ?.takeIf { it.project.id == projectId }
+                ?.let { StudioEdit(it.project, it.picture, true, projects, app) }
+        )
+    }
     LaunchedEffect(opening) {
+        StudioRecordingService.forgetAhead()
+        if (opening.edit is EditorLoad.Ready) return@LaunchedEffect
         val found =
             withContext(Dispatchers.IO) {
                 projects.load(projectId)?.let { it to OpeningPicture.read(projects, it) }
             }
-        if (found == null) opening.edit = EditorLoad.Missing
-        else if (opening.edit !is EditorLoad.Ready)
-            opening.edit = EditorLoad.Ready(StudioEdit(found.first, found.second, projects, app))
+        opening.edit =
+            if (found == null) EditorLoad.Missing
+            else EditorLoad.Ready(StudioEdit(found.first, found.second, false, projects, app))
     }
     val state = opening.edit
     if (state == EditorLoad.Loading) {
         CapMediaTheme { Box(Modifier.fillMaxSize().background(CapTheme.colors.canvas)) }
         return
     }
+    LocalFirstFrame.current.Shows(projectId)
     if (state !is EditorLoad.Ready) {
         EditorOpening(
             stringResource(R.string.recorder_mode_studio_short),
@@ -365,23 +382,26 @@ private fun StudioSession(
         }
     }
     val sendLink = {
-        exports.files.singleOrNull()?.let { file ->
-            exports.uploading(
-                uploads.enqueue(
-                    Uri.fromFile(file),
-                    UploadSource.Files,
-                    null,
-                    copyShareLink = true,
-                    title = model.project.title,
+        val stopped = exports.upload?.takeIf { it.canRetry }
+        if (stopped != null) uploads.retry(stopped.id)
+        else
+            exports.files.singleOrNull()?.let { file ->
+                exports.uploading(
+                    uploads.enqueue(
+                        Uri.fromFile(file),
+                        UploadSource.Files,
+                        null,
+                        copyShareLink = true,
+                        title = model.project.title,
+                    )
                 )
-            )
-            if (exports.upload == null)
-                toasts.show(
-                    resources.getString(R.string.export_link_unavailable),
-                    CapIcons.Warning,
-                    Toast.Style.Error,
-                )
-        }
+                if (exports.upload == null)
+                    toasts.show(
+                        resources.getString(R.string.export_link_unavailable),
+                        CapIcons.Warning,
+                        Toast.Style.Error,
+                    )
+            }
         Unit
     }
     val saveExports = edit::saveExports
@@ -400,6 +420,7 @@ private fun StudioSession(
                 .filter { it.first != null }
                 .collectLatest { (screen, camera) -> value = StudioStills.of(screen, camera) }
         }
+    val arriving = edit.justMade && isArriving()
     val thumbnails = remember { StudioThumbnails(projects.screen(initial.id), scope) }
     val cameraPlayer = preview.cameraPlayer?.takeIf { preview.cameraShown }
     StudioEditorScreen(
@@ -412,7 +433,10 @@ private fun StudioSession(
                         PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
                         if (covered.shown == null && !frames.surfaceIsReady)
                             Box(Modifier.fillMaxSize().background(CapTheme.colors.panel))
-                        PausedStill(covered.shown)
+                        PausedStill(
+                            covered.shown,
+                            if (arriving) Modifier.fromDial(initial) else Modifier,
+                        )
                     }
                 },
                 camera =
@@ -436,6 +460,7 @@ private fun StudioSession(
                         ?.takeIf { model.project.captions.enabled && !model.isTrimming }
                         ?.let { StageCaptions(it, model.project.captions) { model.outputTime } },
                 stills = stills,
+                arriving = arriving,
                 frameAt = thumbnails::at,
             ),
         slots =
@@ -612,4 +637,16 @@ internal fun saveToMovies(context: Context, file: File): Uri? =
 private fun formatDuration(seconds: Double): String {
     val total = seconds.toInt()
     return "%d:%02d".format(total / 60, total % 60)
+}
+
+/** A recording that was just made comes out of the dial it was made with. */
+@Composable
+private fun Modifier.fromDial(project: StudioProject): Modifier {
+    val frame = remember(project) { StudioLayout.frame(project, StudioLayout.baseSize(project)) }
+    val display = frame.display
+    return capGrown(
+        studioPictureKey(project.id),
+        (display.width / display.height).toFloat(),
+        (frame.displayRadius / min(display.width, display.height)).toFloat(),
+    )
 }

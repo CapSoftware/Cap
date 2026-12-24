@@ -79,7 +79,8 @@ internal class LibraryMorph(private val grid: LazyGridState) {
     }
 
     fun caption(scope: GraphicsLayerScope) {
-        if (isRunning) scope.alpha = ((progress.value - 0.75f) / 0.25f).coerceIn(0f, 1f)
+        if (isRunning)
+            scope.alpha = ((progress.value - NAMES_FROM) / (1f - NAMES_FROM)).coerceIn(0f, 1f)
     }
 
     private companion object {
@@ -94,3 +95,6 @@ internal fun Modifier.fliesWith(morph: LibraryMorph, key: String): Modifier = gr
 internal fun Modifier.fadesWith(morph: LibraryMorph): Modifier = graphicsLayer {
     morph.caption(this)
 }
+
+// A picture that shrinks into a row is wider than its place until here, and would cover the name.
+private const val NAMES_FROM = 0.92f

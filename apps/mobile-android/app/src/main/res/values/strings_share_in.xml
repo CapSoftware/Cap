@@ -7,6 +7,7 @@
     <string name="share_in_choose_folder">Choose a folder</string>
     <string name="share_in_upload">Upload and copy link</string>
     <string name="share_in_done">Uploading. Your link is copied.</string>
+    <string name="share_in_waiting">Saved. It uploads when you’re back online.</string>
     <plurals name="share_in_done_many">
         <item quantity="one">Uploading. %d link is copied.</item>
         <item quantity="other">Uploading. %d links are copied.</item>

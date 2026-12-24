@@ -254,12 +254,19 @@ class FilmFrames(
 }
 
 /** Small JPEGs in one append-only file. A torn last frame is dropped when it is opened again. */
-private class FrameStore(private val file: File, private val width: Int, private val height: Int) {
+internal class FrameStore(private val file: File, private val width: Int, private val height: Int) {
     private class Entry(val offset: Long, val length: Int)
 
     private val entries = ConcurrentHashMap<Int, Entry>()
     private val output = ByteArrayOutputStream()
     private var end = 0L
+
+    val slots: Set<Int>
+        get() = entries.keys
+
+    /** Bytes on disk. */
+    val size: Long
+        get() = end
 
     /** Seconds between the video's key frames, once it has been opened. */
     var keys: Double? = null
@@ -297,7 +304,8 @@ private class FrameStore(private val file: File, private val width: Int, private
 
     operator fun contains(slot: Int): Boolean = entries.containsKey(slot)
 
-    fun read(slot: Int): Bitmap? {
+    /** The picture is written over [into] when it has the same size. */
+    fun read(slot: Int, into: Bitmap? = null): Bitmap? {
         val entry = entries[slot] ?: return null
         val bytes = ByteArray(entry.length)
         try {
@@ -308,7 +316,12 @@ private class FrameStore(private val file: File, private val width: Int, private
         } catch (_: IOException) {
             return null
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val options = BitmapFactory.Options()
+        if (into != null) {
+            options.inMutable = true
+            options.inBitmap = into
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }
 
     fun write(slot: Int, image: Bitmap) {

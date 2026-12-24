@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import androidx.core.graphics.createBitmap
 import coil3.ImageLoader
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
@@ -31,6 +32,7 @@ import so.cap.kit.CapSummary
 import so.cap.kit.CapsPage
 import so.cap.kit.SafeUrl
 import so.cap.kit.SnapshotCache
+import so.cap.mobile.features.home.FOLDER_PEEKS
 
 class LatestCap(val cap: CapSummary, val picture: Bitmap?)
 
@@ -67,7 +69,28 @@ class LatestCaps(
     suspend fun followLibrary() = loading.withLock {
         val user = userId() ?: return@withLock
         val library = fromLibrary(user) ?: return@withLock
-        keep(library, foldered.newest(user, library.folders), user)
+        val inFolders = foldered.newest(user, library.folders)
+        keep(library, inFolders, user)
+        inFolders
+            .groupBy { it.folderId }
+            .values
+            .take(FOLDERS)
+            .flatMap { it.take(FOLDER_PEEKS) }
+            .forEach(::keepPicture)
+    }
+
+    // The library shows a folder with its newest pictures in it, on a phone without a network too.
+    private fun keepPicture(cap: CapSummary) {
+        val url = SafeUrl.media(cap.thumbnailUrl, environment) ?: return
+        if (images.diskCache?.openSnapshot(cap.thumbnailKey)?.use { true } == true) return
+        images.enqueue(
+            ImageRequest.Builder(context)
+                .data(url)
+                .diskCacheKey(cap.thumbnailKey)
+                .memoryCachePolicy(CachePolicy.DISABLED)
+                .size(THUMBNAIL)
+                .build()
+        )
     }
 
     suspend fun refresh() = loading.withLock {
@@ -161,13 +184,12 @@ class LatestCaps(
 
     private suspend fun served(cap: CapSummary): Bitmap? {
         val url = SafeUrl.media(cap.thumbnailUrl, environment) ?: return null
-        val key = "${cap.thumbnailKey}@$THUMBNAIL"
         val result =
             images.execute(
                 ImageRequest.Builder(context)
                     .data(url)
-                    .memoryCacheKey(key)
-                    .diskCacheKey(key)
+                    .memoryCacheKey("${cap.thumbnailKey}@$THUMBNAIL")
+                    .diskCacheKey(cap.thumbnailKey)
                     .size(THUMBNAIL)
                     .scale(Scale.FIT)
                     .allowHardware(false)
@@ -183,6 +205,7 @@ class LatestCaps(
         const val KEY = "latest-caps"
         const val COUNT = 5
         const val THUMBNAIL = 320
+        const val FOLDERS = 8
         const val WIDTH_DP = 72
         const val HEIGHT_DP = 42
         const val RADIUS_DP = 9f

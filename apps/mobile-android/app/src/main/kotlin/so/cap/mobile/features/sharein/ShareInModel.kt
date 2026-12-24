@@ -56,7 +56,8 @@ sealed interface ShareInStatus {
 
     data object Sending : ShareInStatus
 
-    class Sent(val count: Int) : ShareInStatus
+    /** Without a network it [isWaiting] for one, and there is no link yet. */
+    class Sent(val count: Int, val isWaiting: Boolean) : ShareInStatus
 }
 
 internal fun acceptsShared(scheme: String?, authority: String?, packageName: String): Boolean =
@@ -69,7 +70,7 @@ internal fun acceptsShared(scheme: String?, authority: String?, packageName: Str
 class ShareInModel(application: Application) : AndroidViewModel(application) {
     private val services = (application as CapApplication).services
     private var owner: UploadOwner? = null
-    private val links = linkedMapOf<Uri, String>()
+    private val links = linkedMapOf<Uri, String?>()
 
     val name = TextFieldState()
     var items: List<SharedItem> by mutableStateOf(emptyList())
@@ -148,17 +149,19 @@ class ShareInModel(application: Application) : AndroidViewModel(application) {
                     status = ShareInStatus.Ready
                     return@launch
                 }
-                links[item.uri] = job.shareUrl.orEmpty()
+                links[item.uri] = job.shareUrl
             }
-            if (items.size > 1) copyAll()
+            val isWaiting = links.values.any { it == null }
+            if (items.size > 1 && !isWaiting) copyAll()
             folder?.let { rememberShareTarget(getApplication(), it) }
-            status = ShareInStatus.Sent(items.size)
+            status = ShareInStatus.Sent(items.size, isWaiting)
         }
     }
 
     private suspend fun handedOver(job: UploadJob): String? {
-        val phase = snapshotFlow { job.phase }.first { it != UploadPhase.Preparing }
-        return (phase as? UploadPhase.Failed)?.message
+        snapshotFlow { job.phase != UploadPhase.Preparing || services.uploadCenter.isWaiting(job) }
+            .first { it }
+        return (job.phase as? UploadPhase.Failed)?.message
     }
 
     private fun copyAll() {

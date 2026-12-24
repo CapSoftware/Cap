@@ -59,6 +59,7 @@ import so.cap.kit.CapEditState
 import so.cap.kit.CapFormat
 import so.cap.kit.CapSummary
 import so.cap.kit.PictureFrame
+import so.cap.kit.UploadPhase
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapIconButton
@@ -192,7 +193,7 @@ private fun Viewer(
             viewer = viewer,
             aspect = { aspect.value },
             inPane = inPane,
-            hasTimeline = playable?.let { (it.duration ?: 0.0) > 0 } ?: model.expectsVideo,
+            hasTimeline = (playable?.duration ?: 0.0) > 0 || model.expectsVideo,
             room = rememberConversationRoom(model.knownCap?.title),
             bar = { Box(Modifier.placedWhile { !viewer.isFull }) { bar(viewer) } },
             stage = {
@@ -263,8 +264,20 @@ private fun Viewer(
     }
 }
 
+/** Keeps the room for the times while there is none to show yet, as when an edit is applied. */
 private val CapDetailModel.expectsVideo: Boolean
-    get() = content == Content.Loading && (knownCap == null || knownCap?.durationSeconds != null)
+    get() =
+        when (val content = content) {
+            Content.Loading -> knownCap == null || knownCap?.durationSeconds != null
+            is Content.Loaded ->
+                content.detail.run {
+                    !viewer.isScreenshot &&
+                        !viewer.overShareLimit &&
+                        !playbackFailed &&
+                        cap.upload?.phase != UploadPhase.ERROR
+                }
+            else -> false
+        }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

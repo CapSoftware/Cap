@@ -76,8 +76,16 @@ class OutgoingCaps(
         withContext(Dispatchers.IO) {
                 val video =
                     jobOf(id)?.let(recordings::picture)
-                        ?: importOf(id)?.takeUnless { it.isImage }?.let { File(it.sourceFile) }
-                video?.let { videoFrame(it, atSeconds = 0.0, PICTURE_WIDTH, whole) } ?: art.of(id)
+                        ?: importOf(id)?.takeUnless { it.isImage }?.file?.let { File(it.path) }
+                video?.let { videoFrame(it, atSeconds = 0.0, PICTURE_WIDTH, whole) }
+                    ?: art.of(id)
+                    ?: importOf(id)
+                        ?.takeIf { it.isImage }
+                        ?.file
+                        ?.let {
+                            art.saveImage(id, File(it.path))
+                            art.of(id)
+                        }
             }
             ?.also { if (!whole) tiles[id] = WeakReference(it) }
 
@@ -93,7 +101,8 @@ class OutgoingCaps(
             } else {
                 importOf(id)
                     ?.takeUnless { it.isImage }
-                    ?.let { File(it.sourceFile) }
+                    ?.file
+                    ?.let { File(it.path) }
                     ?.takeIf { it.isFile }
                     ?.let { OutgoingFilm(it.toUri(), PlaybackKind.MP4) }
             }
@@ -102,7 +111,7 @@ class OutgoingCaps(
     private fun jobOf(id: String): String? =
         recordings.jobs.firstOrNull { it.id == id || it.capId == id }?.id
 
-    private fun importOf(id: String) = imports.records.firstOrNull { it.capId == id }
+    private fun importOf(id: String) = imports.of(id) ?: imports.ofCap(id)
 
     private fun UploadJob.outgoing(capId: String): OutgoingCap? {
         val record = importOf(capId) ?: return null
@@ -110,12 +119,12 @@ class OutgoingCaps(
             id = capId,
             userId = record.userId,
             capId = capId,
-            folderId = null,
+            folderId = record.folderId,
             title = fileName,
             createdAt = record.createdAt,
-            durationSeconds = null,
+            durationSeconds = record.file?.durationSeconds,
             fraction = fraction,
-            isWaiting = isOffline,
+            isWaiting = isOffline || isHeldUp,
             failure = null,
         )
     }
