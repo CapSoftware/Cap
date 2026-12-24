@@ -311,6 +311,7 @@ beforeEach(() => {
 		ASSEMBLY_BASE_URL: "https://speech.example/asr",
 		NEXTAUTH_SECRET: "test-secret",
 		WEB_URL: "https://cap.so",
+		CAP_NOTE_SHARING: true,
 	};
 	mocks.aiConfigured = true;
 	mocks.after = [];
@@ -373,11 +374,11 @@ describe("GET /capabilities", () => {
 		expect(
 			await (await call("/capabilities", { method: "GET" })).json(),
 		).toMatchObject({ transcription: true, notes: true });
-		mocks.env = {};
+		mocks.env = { CAP_NOTE_SHARING: false };
 		mocks.aiConfigured = false;
 		expect(
 			await (await call("/capabilities", { method: "GET" })).json(),
-		).toMatchObject({ transcription: false, notes: false, noteSharing: true });
+		).toMatchObject({ transcription: false, notes: false, noteSharing: false });
 	});
 });
 

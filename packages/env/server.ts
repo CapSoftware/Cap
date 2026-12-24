@@ -145,6 +145,9 @@ function createServerEnv() {
 			CAP_TEAM_PATH_CARD: boolString(false).describe(
 				"Show the shared workspace card to people whose work domain already has other Cap users",
 			),
+			CAP_NOTE_SHARING: boolString(false).describe(
+				"Tell the desktop app that this server can share meeting notes",
+			),
 			CAP_ENCRYPT_ACCOUNT_TOKENS: boolString(false).describe(
 				"Encrypt OAuth access, refresh and ID tokens with DATABASE_ENCRYPTION_KEY when an account is linked",
 			),
