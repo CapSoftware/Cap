@@ -14,8 +14,13 @@ import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.core.view.isVisible
+import kotlin.math.ceil
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import so.cap.kit.OverlayArea
+import so.cap.kit.OverlayBounds
+import so.cap.kit.OverlayRoom
+import so.cap.kit.OverlaySize
 import so.cap.kit.SpringSpec
 import so.cap.kit.SpringValue
 import so.cap.mobile.R
@@ -37,15 +42,22 @@ internal class PutAwayTarget(
     private val window = OverlayWindow(windows, root, TITLE, touchable = false)
     private val shown = SpringValue(0.0, SpringSpec.SMOOTH, 0.002)
     private val armed = SpringValue(0.0, SpringSpec.SNAPPY, 0.002)
+    private val left = SpringValue(0.0, SpringSpec.SNAPPY)
+    private val top = SpringValue(0.0, SpringSpec.SNAPPY)
+    private val springs = listOf(shown, armed, left, top)
     private val loop = FrameLoop(::step)
     private val leave = Runnable { dismiss() }
     private var area = OverlayArea(0, 0, 1, 1, style.density.toDouble())
+    private var others = emptyList<OverlayBounds>()
+    private var size = OverlaySize(1, 1)
     private var text = ""
+    private var lines = emptyList<String>()
     private var saying = false
 
     init {
         root.clipChildren = false
         root.clipToPadding = false
+        root.setPadding(style.dp(PAD), style.dp(PAD), style.dp(PAD), style.dp(PAD))
         root.addView(pill, FrameLayout.LayoutParams(MATCH, MATCH))
         pill.addView(
             undo,
@@ -54,10 +66,7 @@ internal class PutAwayTarget(
         root.visibility = View.GONE
     }
 
-    fun add(area: OverlayArea): Boolean {
-        this.area = area
-        return window.add()
-    }
+    fun add(): Boolean = window.add()
 
     fun remove() {
         main.removeCallbacks(leave)
@@ -65,9 +74,11 @@ internal class PutAwayTarget(
         window.remove()
     }
 
-    fun relayout(area: OverlayArea) {
+    /** The message keeps clear of the [others], and moves with them while it is up. */
+    fun relayout(area: OverlayArea, others: List<OverlayBounds>) {
         this.area = area
-        if (root.isVisible) frame()
+        this.others = others
+        if (root.isVisible) place(::moveTo)
     }
 
     fun offer(label: Int) {
@@ -94,13 +105,15 @@ internal class PutAwayTarget(
         main.postDelayed(leave, MESSAGE_MILLIS)
     }
 
-    fun pull(x: Float, y: Float): PointF? {
-        val centreX = (area.left + area.right) / 2f
-        val centreY = area.floor - style.dp(BOTTOM + HEIGHT / 2f)
-        val near = hypot(x - centreX, y - centreY) < style.dp(NEAR)
+    /** Where a piece whose edge is [reach] from its middle waits to be dropped: just above. */
+    fun pull(x: Float, y: Float, reach: Float): PointF? {
+        val centreX = (left.target + size.width / 2.0).toFloat()
+        val top = top.target.toFloat()
+        val near = hypot(x - centreX, y - top - size.height / 2f) < style.dp(NEAR)
         armed.moveTo(if (near) 1.0 else 0.0)
         loop.start()
-        return if (near) PointF(centreX, centreY - style.dp(HEIGHT)) else null
+        return if (near) PointF(centreX, top - style.dp(OverlayRoom.GAP.toFloat()) - reach)
+        else null
     }
 
     fun dismiss() {
@@ -111,32 +124,51 @@ internal class PutAwayTarget(
     }
 
     private fun appear() {
+        val moves = root.isVisible && shown.value > 0.5
         root.visibility = View.VISIBLE
-        frame()
+        place(if (moves) ::moveTo else SpringValue::snapTo)
         // Android fades a window that can't be touched, and the page would show through the words.
         window.touchable(true)
         shown.moveTo(1.0)
         loop.start()
     }
 
+    private fun moveTo(value: SpringValue, target: Double) = value.moveTo(target)
+
+    private fun place(move: (SpringValue, Double) -> Unit) {
+        val around = style.dp(if (saying) 76 else 48)
+        val widest = area.width - 2 * style.dp(PAD)
+        val halves = pill.halves(text)
+        val oneLine = pill.width(text)
+        val twoLines = maxOf(pill.width(halves.first), pill.width(halves.second))
+        val shapes =
+            listOf(
+                OverlaySize((oneLine + around).coerceAtMost(widest), style.dp(ONE_LINE)),
+                OverlaySize((twoLines + around).coerceAtMost(widest), style.dp(TWO_LINES)),
+            )
+        val placed = OverlayRoom.message(shapes, area, others)
+        size = OverlaySize(placed.right - placed.left, placed.bottom - placed.top)
+        lines = if (size == shapes.first()) listOf(text) else listOf(halves.first, halves.second)
+        move(left, placed.left.toDouble())
+        move(top, placed.top.toDouble())
+        frame()
+        pill.invalidateOutline()
+        loop.start()
+    }
+
     private fun frame() {
         val pad = style.dp(PAD)
-        val room = area.width - style.dp(24)
-        val wide = (pill.measured() + style.dp(if (saying) 76 else 48)).toInt().coerceAtMost(room)
-        val tall = style.dp(HEIGHT.toInt())
         window.frame(
-            (area.left + area.right - wide) / 2 - pad,
-            area.floor - style.dp(BOTTOM.toInt()) - tall - pad,
-            wide + 2 * pad,
-            tall + 2 * pad,
+            left.value.roundToInt() - pad,
+            top.value.roundToInt() - pad,
+            size.width + 2 * pad,
+            size.height + 2 * pad,
         )
-        root.setPadding(pad, pad, pad, pad)
-        pill.invalidate()
     }
 
     private fun step(seconds: Double): Boolean {
-        shown.step(seconds)
-        armed.step(seconds)
+        springs.forEach { it.step(seconds) }
+        frame()
         val here = shown.value.toFloat()
         val near = armed.value.toFloat()
         pill.alpha = here.coerceIn(0f, 1f)
@@ -144,7 +176,7 @@ internal class PutAwayTarget(
         pill.scaleX = 1 + near * 0.05f
         pill.scaleY = pill.scaleX
         pill.invalidate()
-        val moving = !shown.settled || !armed.settled
+        val moving = springs.any { !it.settled }
         if (!moving && shown.value == 0.0) root.visibility = View.GONE
         return moving
     }
@@ -153,9 +185,10 @@ internal class PutAwayTarget(
         private val words =
             TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = this@PutAwayTarget.style.labelFont
-                textSize = this@PutAwayTarget.style.sp(14f)
+                textSize = this@PutAwayTarget.style.sp(TEXT)
             }
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val round = this@PutAwayTarget.style.dp(ONE_LINE / 2f)
 
         init {
             setWillNotDraw(false)
@@ -164,7 +197,7 @@ internal class PutAwayTarget(
             outlineProvider =
                 object : ViewOutlineProvider() {
                     override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, view.height / 2f)
+                        outline.setRoundRect(0, 0, view.width, view.height, round)
                     }
                 }
         }
@@ -173,12 +206,22 @@ internal class PutAwayTarget(
             contentDescription = text
         }
 
-        fun measured(): Float = words.measureText(text)
+        fun width(text: String): Int {
+            words.textSize = this@PutAwayTarget.style.sp(TEXT)
+            return ceil(words.measureText(text)).toInt()
+        }
+
+        /** Two lines as even as the spaces allow. */
+        fun halves(text: String): Pair<String, String> =
+            text.indices
+                .filter { text[it] == ' ' }
+                .map { text.substring(0, it) to text.substring(it + 1) }
+                .minByOrNull { (first, second) -> maxOf(width(first), width(second)) }
+                ?: (text to "")
 
         override fun onDraw(canvas: Canvas) {
             val look = this@PutAwayTarget.style
             val near = armed.value.toFloat().coerceIn(0f, 1f)
-            val round = height / 2f
             fill.style = Paint.Style.FILL
             fill.color = look.surface
             canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), round, round, fill)
@@ -197,25 +240,31 @@ internal class PutAwayTarget(
                 round,
                 fill,
             )
-            words.textSize = look.sp(14f)
+            words.textSize = look.sp(TEXT)
             val room = width - look.dp(if (saying) 76f else 48f)
-            val wide = words.measureText(text)
+            val wide = lines.maxOf(words::measureText)
             if (wide > room) words.textSize *= room / wide
             words.color = if (near > 0.5f) look.onInk else look.ink
-            canvas.drawText(
-                text,
-                look.dp(24f),
-                height / 2f - (words.ascent() + words.descent()) / 2,
-                words,
-            )
+            val line = words.fontSpacing
+            val first = height / 2f - line * (lines.size - 1) / 2
+            lines.forEachIndexed { index, words ->
+                val middle = first + index * line
+                canvas.drawText(
+                    words,
+                    look.dp(24f),
+                    middle - (this.words.ascent() + this.words.descent()) / 2,
+                    this.words,
+                )
+            }
         }
     }
 
     private companion object {
         const val TITLE = "Cap overlay message"
         const val MATCH = FrameLayout.LayoutParams.MATCH_PARENT
-        const val HEIGHT = 48f
-        const val BOTTOM = 20f
+        const val ONE_LINE = 48
+        const val TWO_LINES = 62
+        const val TEXT = 14f
         const val PAD = 12
         const val NEAR = 96f
         const val FAINT = 0.8f

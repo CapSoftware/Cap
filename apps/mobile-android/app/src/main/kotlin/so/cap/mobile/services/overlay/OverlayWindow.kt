@@ -2,10 +2,14 @@ package so.cap.mobile.services.overlay
 
 import android.annotation.SuppressLint
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.Region
 import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import androidx.annotation.RequiresApi
+import kotlin.math.roundToInt
 
 // Every place in here is measured from the left edge of the screen, whichever way text runs.
 @SuppressLint("RtlHardcoded")
@@ -50,6 +54,7 @@ internal class OverlayWindow(
             }
 
     private var added = false
+    private var taken: Rect? = null
 
     init {
         root.layoutDirection = View.LAYOUT_DIRECTION_LTR
@@ -97,6 +102,20 @@ internal class OverlayWindow(
         params.flags = flags
         params.alpha = alpha
         update()
+    }
+
+    /** Lets touches through everywhere but on [view], or takes them all again. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun takesTouchesOn(view: View?) {
+        val part = view?.run {
+            Rect(0, 0, width, height).apply {
+                offset(translationX.roundToInt(), translationY.roundToInt())
+            }
+        }
+        if (part == taken) return
+        val surface = root.rootSurfaceControl ?: return
+        taken = part
+        surface.setTouchableRegion(part?.let(::Region))
     }
 
     private fun Int.with(flag: Int, on: Boolean) = if (on) this or flag else this and flag.inv()
