@@ -439,12 +439,13 @@ private fun CapHeader(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (owned) CapAccessMark(CapAccess.of(cap))
+            if (owned) CapAccessMark(CapAccess.of(cap), Modifier.align(Alignment.Top))
+            val whose = if (owned) "· $owner" else owner
             val seen = "${CapFormat.relative(cap.createdAt)} · $views"
             if (LocalDensity.current.fontScale < LARGE_TEXT) {
                 Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
                     Text(
-                        owner,
+                        whose,
                         modifier = Modifier.weight(1f, fill = false),
                         color = colors.onCanvasSecondary,
                         style = CapType.secondary,
@@ -460,7 +461,7 @@ private fun CapHeader(
                 }
             } else {
                 Text(
-                    "$owner · $seen",
+                    "$whose · $seen",
                     modifier = Modifier.weight(1f),
                     color = colors.onCanvasSecondary,
                     style = CapType.secondary,
