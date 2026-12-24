@@ -10,9 +10,13 @@ export const metadata: Metadata = {
 
 export default async function CapsPage(props: PageProps<"/dashboard/caps">) {
 	const searchParams = await props.searchParams;
-	if (searchParams.page !== undefined)
-		redirect(
-			`${capKindHref("videos")}?page=${parsePageParam(searchParams.page)}`,
-		);
+	if (searchParams.page !== undefined) {
+		const query = new URLSearchParams({
+			page: String(parsePageParam(searchParams.page)),
+		});
+		const limit = [searchParams.limit].flat()[0];
+		if (limit) query.set("limit", limit);
+		redirect(`${capKindHref("videos")}?${query}`);
+	}
 	return CapsPageView({ searchParams, view: "library" });
 }

@@ -53,6 +53,12 @@ describe("note excerpt", () => {
 		).toBe("Before After alert(1)bold");
 	});
 
+	it("leaves out a code block that runs past what is read", () => {
+		const markdown = `Before\n\`\`\`ts\n${"secret();\n".repeat(1_000)}\`\`\``;
+
+		expect(noteExcerpt(markdown)).toBe("Before");
+	});
+
 	it("is empty for a note with only headings", () => {
 		expect(noteExcerpt("# Title\n\n## Section")).toBe("");
 	});

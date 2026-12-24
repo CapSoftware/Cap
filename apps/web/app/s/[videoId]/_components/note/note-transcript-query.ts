@@ -11,7 +11,7 @@ export const noteTranscriptQuery = (videoId: Video.VideoId, version: number) =>
 			return result.turns;
 		},
 		staleTime: Number.POSITIVE_INFINITY,
-		gcTime: Number.POSITIVE_INFINITY,
+		gcTime: 5 * 60 * 1000,
 		refetchOnWindowFocus: false,
 		refetchOnReconnect: false,
 		retry: false,

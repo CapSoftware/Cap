@@ -631,11 +631,13 @@ export const SharedCaps = ({
 									title={CAP_KIND_LABEL[group.kind]}
 									count={kindCounts ? kindCounts[group.kind] : undefined}
 									selectionState={
-										groupIndex === 0 && canManageCurrentSharedCollection
-											? selection.pageState
+										canManageCurrentSharedCollection
+											? selection.stateOf(group.caps.map((cap) => cap.id))
 											: undefined
 									}
-									onToggleSelectAll={selection.togglePage}
+									onToggleSelectAll={() =>
+										selection.toggleAll(group.caps.map((cap) => cap.id))
+									}
 									actions={
 										groupIndex === 0 ? (
 											<>

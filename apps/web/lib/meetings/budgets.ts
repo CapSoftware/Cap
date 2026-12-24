@@ -9,13 +9,19 @@ import {
 import { consumeDailyAudioUnits } from "./audio-usage";
 import { MEETING_CLIP_SAMPLE_RATE } from "./wav";
 
-export type MeetingEndpoint = "transcribe" | "notes" | "ask" | "share";
+export type MeetingEndpoint =
+	| "transcribe"
+	| "notes"
+	| "ask"
+	| "share"
+	| "unshare";
 
 export const MEETING_REQUEST_RULE_IDS = {
 	transcribe: RATE_LIMIT_IDS.MEETINGS_TRANSCRIBE,
 	notes: RATE_LIMIT_IDS.MEETINGS_NOTES,
 	ask: RATE_LIMIT_IDS.MEETINGS_ASK,
 	share: RATE_LIMIT_IDS.MEETINGS_SHARE,
+	unshare: RATE_LIMIT_IDS.MEETINGS_UNSHARE,
 } as const satisfies Record<MeetingEndpoint, string>;
 
 export const MEETING_AUDIO_UNIT_SECONDS = 10;

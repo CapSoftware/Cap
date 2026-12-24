@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 const fixture = vi.hoisted(() => ({
 	database: undefined as unknown,
 	storageListed: [] as string[],
+	storageDown: false,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -31,7 +32,9 @@ vi.mock("@cap/web-backend/src/Storage/index", async () => {
 					{
 						listObjects: ({ prefix }: { prefix: string }) => {
 							fixture.storageListed.push(prefix);
-							return Effect.succeed({ Contents: [] });
+							return fixture.storageDown
+								? Effect.fail(new Error("storage is down"))
+								: Effect.succeed({ Contents: [] });
 						},
 						deleteObjects: () => Effect.void,
 					},
@@ -335,6 +338,30 @@ describe.runIf(Boolean(databaseUrl))("shared notes in MySQL", () => {
 		expect(fixture.storageListed).toContain(`${user.id}/${videoId}/`);
 		expect(await share.deleteSharedNote(user, input.documentId)).toBe(false);
 		expect(await saved(user, input)).toMatchObject({ created: true });
+	});
+
+	it("stops sharing while storage is down", async () => {
+		const { user } = await createUser();
+		const input = note();
+		const { id: videoId } = await saved(user, input);
+
+		fixture.storageDown = true;
+		try {
+			expect(await share.deleteSharedNote(user, input.documentId)).toBe(true);
+		} finally {
+			fixture.storageDown = false;
+		}
+
+		expect(await capRow(videoId)).toBeUndefined();
+		expect(await noteRow(videoId)).toBeUndefined();
+	});
+
+	it("starts closed when the team the app asked for is gone", async () => {
+		const { user } = await createUser();
+
+		const { id: videoId } = await saved(user, note({ orgId: "left-team" }));
+
+		expect((await capRow(videoId))?.public).toBe(false);
 	});
 
 	it("does not let one person stop another's share of the same document id", async () => {

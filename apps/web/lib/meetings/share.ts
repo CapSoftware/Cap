@@ -65,7 +65,7 @@ function noteContent(input: MeetingShareRequest) {
 async function resolveShareOrganization(
 	user: ShareUser,
 	requested: string | undefined,
-): Promise<Organisation.OrganisationId | null> {
+): Promise<{ id: Organisation.OrganisationId; asked: boolean } | null> {
 	const columns = { id: organizations.id, createdAt: organizations.createdAt };
 	const [owned, joined] = await Promise.all([
 		db()
@@ -102,10 +102,12 @@ async function resolveShareOrganization(
 	}
 
 	const requestedId = ids.find((id) => id === requested);
-	if (requestedId) return requestedId;
-	if (user.defaultOrgId && ids.includes(user.defaultOrgId))
-		return user.defaultOrgId;
-	return ids[0] ?? null;
+	if (requestedId) return { id: requestedId, asked: true };
+	const id =
+		user.defaultOrgId && ids.includes(user.defaultOrgId)
+			? user.defaultOrgId
+			: ids[0];
+	return id ? { id, asked: !requested } : null;
 }
 
 // New text must not reach a team the owner has left.
@@ -214,9 +216,12 @@ export async function upsertSharedNote(
 		// open with nobody looking after it.
 		if (await isSharedElsewhere(user.id, input.documentId)) return "conflict";
 
-		const orgId = await resolveShareOrganization(user, input.orgId);
-		if (!orgId) return "no_organization";
-		const isPublic = await getNewVideoPublic(orgId);
+		const organization = await resolveShareOrganization(user, input.orgId);
+		if (!organization) return "no_organization";
+		const orgId = organization.id;
+		// The app asked for a team this person is no longer in. Its sharing
+		// default is unknown here, so the link starts closed.
+		const isPublic = organization.asked && (await getNewVideoPublic(orgId));
 		const id = Video.VideoId.make(nanoId());
 		try {
 			await db().transaction(async (tx) => {

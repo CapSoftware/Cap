@@ -1120,7 +1120,7 @@ app.delete("/share/:documentId", async (c) => {
 	}
 
 	const budget = await consumeMeetingRequestBudget(
-		"share",
+		"unshare",
 		user.id,
 		c.req.raw.headers,
 	);

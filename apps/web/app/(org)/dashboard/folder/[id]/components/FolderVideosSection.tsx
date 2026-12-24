@@ -162,10 +162,15 @@ export default function FolderVideosSection({
 	const analytics = analyticsQuery.data || {};
 
 	const kindGroups = groupCapsByKind(visibleVideos);
-	const sections =
-		kindGroups.length > 0
-			? kindGroups
-			: [{ kind: "videos" as const, caps: visibleVideos }];
+	const needsVideos =
+		kindGroups.length === 0 ||
+		(isUploading && kindGroups[0]?.kind !== "videos");
+	const sections = needsVideos
+		? [
+				{ kind: "videos" as const, caps: [] as typeof visibleVideos },
+				...kindGroups,
+			]
+		: kindGroups;
 
 	return (
 		<>
@@ -179,11 +184,13 @@ export default function FolderVideosSection({
 						title={CAP_KIND_LABEL[section.kind]}
 						count={section.caps.length > 0 ? section.caps.length : undefined}
 						selectionState={
-							sectionIndex === 0 && canSelect && visibleVideos.length > 0
-								? selection.pageState
+							canSelect && section.caps.length > 0
+								? selection.stateOf(section.caps.map((video) => video.id))
 								: undefined
 						}
-						onToggleSelectAll={selection.togglePage}
+						onToggleSelectAll={() =>
+							selection.toggleAll(section.caps.map((video) => video.id))
+						}
 					/>
 					<div className="grid relative grid-cols-1 gap-x-5 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
 						{visibleVideos.length === 0 && !isUploading ? (
@@ -207,7 +214,7 @@ export default function FolderVideosSection({
 							</div>
 						) : (
 							<>
-								{isUploading && sectionIndex === 0 && (
+								{isUploading && section.kind === "videos" && (
 									<UploadPlaceholderCard key={"upload-placeholder"} />
 								)}
 								<AnimatePresence

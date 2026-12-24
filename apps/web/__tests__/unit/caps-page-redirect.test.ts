@@ -42,6 +42,12 @@ describe("My Caps page links", () => {
 		},
 	);
 
+	it("keeps the page size of an old link", async () => {
+		await expect(open({ page: "3", limit: "30" })).rejects.toThrow(
+			"redirect:/dashboard/caps/videos?page=3&limit=30",
+		);
+	});
+
 	it("shows the overview when no page is asked for", async () => {
 		await open({ upgrade: "true" });
 

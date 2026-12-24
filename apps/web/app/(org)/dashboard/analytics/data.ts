@@ -299,12 +299,41 @@ export const getOrgAnalyticsData = async (
 				?.count ?? 0,
 	}));
 
-	const videoNames = await loadVideoNames(
-		tinybirdData.topCapsRaw
-			.map((cap: TopCapRow) => cap.videoId)
-			.filter(Boolean),
-		videoBelongsToOrganization(typedOrgId),
-	);
+	// The whole team reads this list, and a note's link opens the note.
+	const withoutNotes = async (rows: TopCapRow[]) => {
+		const names = await loadVideoNames(
+			rows.map((row) => row.videoId).filter(Boolean),
+			videoBelongsToOrganization(typedOrgId),
+		);
+		return rows
+			.filter((row) => !names.get(row.videoId)?.isNote)
+			.slice(0, TOP_CAPS_SHOWN)
+			.map((row) => ({
+				id: row.videoId,
+				name: names.get(row.videoId)?.name ?? row.videoId,
+				views: row.views,
+				percentage: totalViews > 0 ? row.views / totalViews : 0,
+			}));
+	};
+	let topCaps = await withoutNotes(tinybirdData.topCapsRaw);
+	if (
+		topCaps.length < TOP_CAPS_SHOWN &&
+		tinybirdData.topCapsRaw.length >= TOP_CAPS_FETCHED
+	)
+		topCaps = await withoutNotes(
+			await runPromise(
+				Effect.flatMap(Tinybird, (tinybird) =>
+					queryTopCaps(
+						tinybird,
+						typedOrgId,
+						from,
+						to,
+						videoIds,
+						TOP_CAPS_FETCHED_AGAIN,
+					),
+				),
+			),
+		);
 
 	let capName: string | undefined;
 	if (capId) {
@@ -349,16 +378,7 @@ export const getOrgAnalyticsData = async (
 				(row) => row.name,
 				normalizeDeviceName,
 			),
-			// The whole team reads this list, and a note's link opens the note.
-			topCaps: tinybirdData.topCapsRaw
-				.filter((row: TopCapRow) => !videoNames.get(row.videoId)?.isNote)
-				.slice(0, TOP_CAPS_SHOWN)
-				.map((row: TopCapRow) => ({
-					id: row.videoId,
-					name: videoNames.get(row.videoId)?.name ?? row.videoId,
-					views: row.views,
-					percentage: totalViews > 0 ? row.views / totalViews : 0,
-				})),
+			topCaps,
 		},
 		capName,
 	};
@@ -896,9 +916,11 @@ const queryOperatingSystems = (
 	);
 };
 
-// Notes are left out of the list after this, so ask for more than it shows.
+// Notes are left out of the list after this, so ask for more than it shows,
+// and for many more if a team's notes fill the first answer.
 const TOP_CAPS_SHOWN = 10;
 const TOP_CAPS_FETCHED = 50;
+const TOP_CAPS_FETCHED_AGAIN = 1_000;
 
 const queryTopCaps = (
 	tinybird: TinybirdService,
@@ -906,6 +928,7 @@ const queryTopCaps = (
 	from: Date,
 	to: Date,
 	spaceVideoIds?: VideoId[],
+	limit = TOP_CAPS_FETCHED,
 ) => {
 	const pathnameFilter = buildPathnameFilter(spaceVideoIds);
 	const aggregatedSql = `
@@ -919,7 +942,7 @@ const queryTopCaps = (
 			${pathnameFilter}
 		GROUP BY pathname
 		ORDER BY views DESC
-		LIMIT ${TOP_CAPS_FETCHED}
+		LIMIT ${limit}
 	`;
 
 	const rawSql = `
@@ -934,7 +957,7 @@ const queryTopCaps = (
 		GROUP BY pathname
 		HAVING startsWith(pathname, '/s/')
 		ORDER BY views DESC
-		LIMIT ${TOP_CAPS_FETCHED}
+		LIMIT ${limit}
 	`;
 
 	type Row = { pathname: string; views: number };
