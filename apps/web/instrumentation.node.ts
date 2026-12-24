@@ -59,13 +59,31 @@ export function isLegacyCapPublicPolicyStatement(
 	const s = statement as Record<string, unknown>;
 	if (s.Effect !== "Allow") return false;
 	if (s.Condition !== undefined && s.Condition !== null) return false;
+	if (
+		s.NotPrincipal !== undefined ||
+		s.NotAction !== undefined ||
+		s.NotResource !== undefined
+	) {
+		return false;
+	}
 
-	const isWildcardPrincipal =
-		s.Principal === "*" ||
-		(typeof s.Principal === "object" &&
-			s.Principal !== null &&
-			"AWS" in s.Principal &&
-			(s.Principal as { AWS: unknown }).AWS === "*");
+	const isWildcardPrincipal = (() => {
+		if (s.Principal === "*") return true;
+		if (
+			typeof s.Principal !== "object" ||
+			s.Principal === null ||
+			Array.isArray(s.Principal)
+		) {
+			return false;
+		}
+		const principal = s.Principal as Record<string, unknown>;
+		const keys = Object.keys(principal);
+		if (keys.length !== 1 || keys[0] !== "AWS") return false;
+		const aws = principal.AWS;
+		return (
+			aws === "*" || (Array.isArray(aws) && aws.length === 1 && aws[0] === "*")
+		);
+	})();
 
 	if (!isWildcardPrincipal) return false;
 

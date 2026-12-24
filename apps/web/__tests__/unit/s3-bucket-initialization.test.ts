@@ -59,6 +59,75 @@ describe("isLegacyCapPublicPolicyStatement", () => {
 		expect(isLegacyCapPublicPolicyStatement(statement, "cap")).toBe(true);
 	});
 
+	it("identifies legacy statement with MinIO single-element AWS wildcard array", () => {
+		const statement = {
+			Effect: "Allow",
+			Principal: { AWS: ["*"] },
+			Action: ["s3:GetObject"],
+			Resource: ["arn:aws:s3:::cap/*"],
+		};
+		expect(isLegacyCapPublicPolicyStatement(statement, "cap")).toBe(true);
+	});
+
+	it("rejects AWS principal arrays with multiple entries", () => {
+		const statement = {
+			Effect: "Allow",
+			Principal: { AWS: ["*", "arn:aws:iam::123456789012:root"] },
+			Action: ["s3:GetObject"],
+			Resource: ["arn:aws:s3:::cap/*"],
+		};
+		expect(isLegacyCapPublicPolicyStatement(statement, "cap")).toBe(false);
+	});
+
+	it("rejects statements with extra Principal keys", () => {
+		const statement = {
+			Effect: "Allow",
+			Principal: { AWS: ["*"], Service: "cloudfront.amazonaws.com" },
+			Action: ["s3:GetObject"],
+			Resource: ["arn:aws:s3:::cap/*"],
+		};
+		expect(isLegacyCapPublicPolicyStatement(statement, "cap")).toBe(false);
+	});
+
+	it("rejects statements with NotPrincipal, NotAction, or NotResource", () => {
+		expect(
+			isLegacyCapPublicPolicyStatement(
+				{
+					Effect: "Allow",
+					Principal: "*",
+					NotPrincipal: { AWS: "arn:aws:iam::123456789012:root" },
+					Action: ["s3:GetObject"],
+					Resource: ["arn:aws:s3:::cap/*"],
+				},
+				"cap",
+			),
+		).toBe(false);
+		expect(
+			isLegacyCapPublicPolicyStatement(
+				{
+					Effect: "Allow",
+					Principal: "*",
+					Action: ["s3:GetObject"],
+					NotAction: ["s3:DeleteObject"],
+					Resource: ["arn:aws:s3:::cap/*"],
+				},
+				"cap",
+			),
+		).toBe(false);
+		expect(
+			isLegacyCapPublicPolicyStatement(
+				{
+					Effect: "Allow",
+					Principal: "*",
+					Action: ["s3:GetObject"],
+					Resource: ["arn:aws:s3:::cap/*"],
+					NotResource: ["arn:aws:s3:::cap/private/*"],
+				},
+				"cap",
+			),
+		).toBe(false);
+	});
+
 	it("rejects statements with Effect Deny", () => {
 		const statement = {
 			Effect: "Deny",
