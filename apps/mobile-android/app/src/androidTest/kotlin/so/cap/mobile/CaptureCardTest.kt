@@ -113,6 +113,20 @@ class CaptureCardTest {
     }
 
     @Test
+    fun openingCapInsteadTakesTheCardAway() {
+        overlay(allowed = true)
+        takeScreenshot()
+        shown(By.desc(EDIT))
+
+        app.startActivity(app.packageManager.getLaunchIntentForPackage(app.packageName))
+
+        gone(By.desc(EDIT))
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
     fun draggingTheCardAwayDismissesIt() {
         overlay(allowed = true)
         takeScreenshot()
