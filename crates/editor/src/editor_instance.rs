@@ -2417,10 +2417,10 @@ fn spawn_audio_prewarm(
                 };
                 for ((segment, old), new) in segments.iter().zip(&previous).zip(&next) {
                     if old.mic != new.mic {
-                        segment.audio.clear_cached_ranges();
+                        segment.audio.retain_cached_ranges(&new.mic);
                     }
                     if old.system_audio != new.system_audio {
-                        segment.system_audio.clear_cached_ranges();
+                        segment.system_audio.retain_cached_ranges(&new.system_audio);
                     }
                 }
                 previous = next;

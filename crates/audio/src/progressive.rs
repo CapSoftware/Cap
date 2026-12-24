@@ -627,6 +627,7 @@ pub struct ProgressiveAudio {
 
 #[derive(Default)]
 struct CachedDecode {
+    ranges: Vec<Range<usize>>,
     audio: Option<Arc<DecodedAudio>>,
     generation: u64,
 }
@@ -749,12 +750,19 @@ impl ProgressiveAudio {
         self.source.as_ref().map(|source| source.path.clone())
     }
 
-    pub fn clear_cached_ranges(&self) {
+    pub fn retain_cached_ranges(&self, required: &[(usize, usize)]) {
         if let Some(source) = &self.source
             && let Ok(mut cached) = source.cached_decode.lock()
         {
             cached.generation = source.cache_generation.fetch_add(1, Ordering::AcqRel) + 1;
-            cached.audio = None;
+            let ranges = required
+                .iter()
+                .map(|&(start, end)| start..end)
+                .collect::<Vec<_>>();
+            if ranges.is_empty() || cached.ranges != ranges {
+                cached.audio = None;
+                cached.ranges = ranges;
+            }
         }
     }
 
@@ -792,10 +800,12 @@ impl ProgressiveAudio {
             let cache_result = |result: &Option<Arc<DecodedAudio>>| {
                 if let Ok(mut cached) = source.cached_decode.lock()
                     && !cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
-                    && generation >= cached.generation
+                    && (generation >= cached.generation
+                        || (cached.audio.is_none() && cached.ranges == ranges))
                 {
                     cached.audio.clone_from(result);
-                    cached.generation = generation;
+                    cached.generation = cached.generation.max(generation);
+                    ranges.clone_into(&mut cached.ranges);
                 }
             };
             if let Some(cached_audio) = cached.as_ref() {
@@ -1494,6 +1504,15 @@ mod tests {
 
     #[tokio::test]
     async fn idle_trim_prevents_an_older_decode_from_refilling_the_cache() {
+        assert_trim_during_decode(false);
+    }
+
+    #[tokio::test]
+    async fn current_decode_survives_a_late_trim_notification() {
+        assert_trim_during_decode(true);
+    }
+
+    fn assert_trim_during_decode(current: bool) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("warmup.wav");
         wave(&path, AudioData::SAMPLE_RATE, 1);
@@ -1511,12 +1530,25 @@ mod tests {
                 assert!(start.elapsed() < std::time::Duration::from_secs(5));
                 std::thread::yield_now();
             }
-            loader.clear_cached_ranges();
+            let end = AudioData::SAMPLE_RATE as usize;
+            loader.retain_cached_ranges(&[(0, if current { end } else { end / 2 })]);
             drop(guard);
             worker
         };
-        assert!(worker.join().unwrap().unwrap().is_some());
-        assert!(source.cached_decode.lock().unwrap().audio.is_none());
+        let decoded = worker.join().unwrap().unwrap().unwrap();
+        assert_eq!(
+            source.cached_decode.lock().unwrap().audio.is_some(),
+            current
+        );
+        if current {
+            let range = 0..AudioData::SAMPLE_RATE as usize;
+            loader.retain_cached_ranges(&[(range.start, range.end)]);
+            let replay = loader
+                .decode_ranges(std::slice::from_ref(&range), None)
+                .unwrap()
+                .unwrap();
+            assert!(Arc::ptr_eq(&decoded, &replay));
+        }
     }
 
     #[tokio::test]
@@ -1533,7 +1565,7 @@ mod tests {
         let cached = Arc::downgrade(&audio);
         drop(audio);
         assert!(cached.upgrade().is_some());
-        loader.clear_cached_ranges();
+        loader.retain_cached_ranges(&[]);
         assert!(cached.upgrade().is_none());
     }
 
