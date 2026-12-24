@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { isCrossSiteRequest } from "@cap/database/auth/request-site";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { users, videos } from "@cap/database/schema";
 import type { VideoMetadata } from "@cap/database/types";
@@ -109,7 +110,7 @@ export async function GET(request: NextRequest) {
 			);
 		}
 
-		if (video.ownerId !== user.id) {
+		if (video.ownerId !== user.id || isCrossSiteRequest(request)) {
 			return Response.json(
 				{
 					processing: false,
