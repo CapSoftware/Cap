@@ -202,7 +202,7 @@ class LibraryModel(
     }
 
     fun prefetch(expected: Int): Job? {
-        if (status != Status.Idle) return null
+        if (refreshing || (status != Status.Idle && total == expected)) return null
         paused = true
         return scope.launch {
             showSaved()

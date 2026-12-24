@@ -25,9 +25,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import java.io.File
 import java.io.IOException
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.ZERO
 import kotlin.time.Duration.Companion.seconds
@@ -64,8 +61,10 @@ import so.cap.media.VideoEncoderCapabilities
 import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
+import so.cap.mobile.app.MadeKind
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.capOnScreen
+import so.cap.mobile.app.madeTitle
 import so.cap.mobile.features.record.RecordingVideoFormats
 import so.cap.mobile.features.studio.OpeningPicture
 import so.cap.mobile.features.studio.StudioAhead
@@ -435,14 +434,7 @@ class StudioRecordingService : Service() {
         recording =
             Recording(
                 id,
-                "Studio Recording " +
-                    LocalDateTime.now()
-                        .format(
-                            DateTimeFormatter.ofLocalizedDateTime(
-                                FormatStyle.MEDIUM,
-                                FormatStyle.SHORT,
-                            )
-                        ),
+                madeTitle(MadeKind.Studio),
                 prepared.size,
                 prepared.pipeline,
                 prepared.audio,

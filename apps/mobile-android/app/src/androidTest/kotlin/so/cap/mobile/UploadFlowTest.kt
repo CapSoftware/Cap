@@ -30,11 +30,14 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.PendingUpload
+import so.cap.mobile.app.MediaProbe
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
@@ -141,9 +144,10 @@ class UploadFlowTest {
             uploads.enqueue(Uri.fromFile(picked), UploadSource.Files, folderId = null)
         }
         await { uploads.visibleJob?.capId != null }
-        val capId = checkNotNull(uploads.visibleJob?.capId)
+        val job = checkNotNull(uploads.visibleJob)
+        val capId = checkNotNull(job.capId)
         val workManager = WorkManager.getInstance(app)
-        val work = UploadWorker.workName(capId)
+        val work = UploadWorker.workName(job.id)
         fun attempt(): WorkInfo? = workManager.getWorkInfosForUniqueWork(work).get().singleOrNull()
 
         await {
@@ -161,9 +165,86 @@ class UploadFlowTest {
             relay.requests.toString(),
             "POST /api/mobile/uploads/$capId/complete" in relay.requests,
         )
-        val record = app.services.pendingUploads.records.single { it.capId == capId }
-        assertTrue(File(record.sourceFile).exists())
+        val record = checkNotNull(app.services.pendingUploads.ofCap(capId))
+        assertTrue(File(checkNotNull(record.file).path).exists())
         picked.delete()
+    }
+
+    /** What Cap leaves behind when it is closed right after [picked] was chosen. */
+    private fun closedAfterPicking(picked: File): PendingUpload {
+        val pick =
+            PendingUpload(
+                userId = richie.substringAfter(':'),
+                organizationId = null,
+                folderId = "folder_support",
+                title = "Whiteboard",
+                isImage = true,
+                pickedFrom = Uri.fromFile(picked).toString(),
+            )
+        app.services.pendingUploads.add(pick)
+        return pick
+    }
+
+    @Test
+    fun aPickThatWasNotCopiedYetWhenCapClosedArrivesOnceItOpensAgain() {
+        val picked = pickedPhoto()
+        val pick = closedAfterPicking(picked)
+
+        launch()
+
+        val uploads = app.services.uploadCenter
+        await { uploads.visibleJob?.phase is UploadPhase.Done }
+        assertEquals(pick.id, uploads.visibleJob?.id)
+        val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
+        assertTrue(created, created.contains("\"fileName\":\"Whiteboard.jpg\""))
+        assertTrue(created, created.contains("\"folderId\":\"folder_support\""))
+        assertTrue(app.services.pendingUploads.records.isEmpty())
+        picked.delete()
+    }
+
+    @Test
+    fun aCopyThatWasWaitingWhenCapClosedArrivesWithoutThePickedFile() {
+        val picked = pickedPhoto()
+        val pick = closedAfterPicking(picked)
+        val directory = app.services.pendingUploads.directory
+        val copy = MediaProbe(app, directory).prepare(Uri.fromFile(picked))
+        app.services.pendingUploads.update(pick.id) { it.copy(file = copy) }
+        picked.delete()
+
+        launch()
+
+        val uploads = app.services.uploadCenter
+        await { uploads.visibleJob?.phase is UploadPhase.Done }
+        val capId = checkNotNull(uploads.visibleJob?.capId)
+        assertTrue(relay.requests.toString(), "PUT /upload/$capId" in relay.requests)
+        assertFalse(File(copy.path).exists())
+    }
+
+    @Test
+    fun aRefusedUploadKeepsItsFileAndTryAgainSendsItWithoutChoosingItAgain() {
+        relay.storageStatus = 400
+        launch()
+        val picked = pickedPhoto()
+        val uploads = app.services.uploadCenter
+        checkNotNull(scenario).onActivity {
+            uploads.enqueue(Uri.fromFile(picked), UploadSource.Files, folderId = null)
+        }
+        await { uploads.visibleJob?.phase is UploadPhase.Failed }
+        picked.delete()
+        val kept = app.services.pendingUploads.records.single()
+        assertNull(kept.cap)
+        assertTrue(File(checkNotNull(kept.file).path).exists())
+        assertTrue(
+            relay.requests.toString(),
+            relay.requests.any { it.startsWith("DELETE /api/mobile/caps/") },
+        )
+
+        relay.storageStatus = null
+        compose.onNode(hasText("Try again") and hasClickAction()).performClick()
+
+        await { uploads.visibleJob?.phase is UploadPhase.Done }
+        assertTrue(app.services.pendingUploads.records.isEmpty())
+        assertEquals(2, relay.requests.count { it == "POST /api/mobile/uploads" })
     }
 
     private fun startAStuckUpload(): String {
@@ -192,7 +273,7 @@ class UploadFlowTest {
 
         await { deletion(capId)?.state == WorkInfo.State.SUCCEEDED }
         assertTrue(relay.requests.toString(), "DELETE /api/mobile/caps/$capId" in relay.requests)
-        assertTrue(app.services.pendingUploads.records.none { it.capId == capId })
+        assertNull(app.services.pendingUploads.ofCap(capId))
     }
 
     @Test

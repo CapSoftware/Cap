@@ -1,6 +1,5 @@
 package so.cap.mobile.features.record
 
-import java.time.LocalDateTime
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -130,7 +129,7 @@ class RecordModelTest {
                 folderId,
                 clock.scope,
                 time,
-                now = { LocalDateTime.of(2026, 12, 1, 9, 30) },
+                title = { "Camera recording 1 Dec, 09:30" },
                 defaults = defaults,
                 capVideoFrameRate = capVideoFrameRate,
             )
@@ -258,7 +257,7 @@ class RecordModelTest {
         assertEquals("folder_1", job.folderId)
         assertTrue(job.hasAudio)
         assertEquals(Samples.richie.userId, job.userId)
-        assertTrue(job.title.startsWith("Cap Recording "))
+        assertEquals("Camera recording 1 Dec, 09:30", job.title)
         assertEquals(RecordingJob.Phase.RECORDING, world.recordings.job(job.id)?.phase)
         runBlocking { created.await() }
     }
@@ -859,14 +858,6 @@ class RecordModelTest {
         world.model.pause()
         world.model.prepare(cameraGranted = true, microphoneGranted = true)
         assertFalse(world.model.screenMicrophone)
-    }
-
-    @Test
-    fun recordingsAreTitledWithTheirDate() {
-        assertEquals(
-            "Cap Recording ",
-            RecordModel.title(LocalDateTime.of(2026, 12, 1, 9, 30)).take(14),
-        )
     }
 
     @Test

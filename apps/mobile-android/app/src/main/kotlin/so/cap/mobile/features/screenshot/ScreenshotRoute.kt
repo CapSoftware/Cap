@@ -55,12 +55,14 @@ import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
 import so.cap.mobile.LocalFirstFrame
 import so.cap.mobile.R
+import so.cap.mobile.app.MadeKind
 import so.cap.mobile.app.MediaProbe
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.app.madeTitle
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMediaTheme
@@ -318,7 +320,11 @@ private fun ScreenshotSession(
                             UploadSource.Files,
                             null,
                             copyShareLink = true,
-                            title = resources.takenTitle(projects.takenAt(model.project.id)),
+                            title =
+                                context.madeTitle(
+                                    MadeKind.Screenshot,
+                                    projects.takenAt(model.project.id),
+                                ),
                             screenshot = sent,
                         )
                         toasts.show(
