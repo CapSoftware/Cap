@@ -299,8 +299,8 @@ private fun KeptRows(
         }
     }
     others()
-    val more = minOf(kept.size - shown.size, MORE_KEPT)
-    if (more > 0) SettingsAction(stringResource(R.string.storage_show_more, more)) { count += more }
+    if (shown.size < kept.size)
+        SettingsAction(stringResource(R.string.storage_show_more)) { count += MORE_KEPT }
 }
 
 @Composable

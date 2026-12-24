@@ -177,7 +177,7 @@
     <string name="storage_screenshot_delete_title">Delete this screenshot?</string>
     <string name="storage_screenshot_delete_detail">It\'s only on this phone, so it can\'t be brought back.</string>
     <string name="storage_screenshot_delete_uploaded">The one in your library stays.</string>
-    <string name="storage_show_more">Show %1$d more</string>
+    <string name="storage_show_more">Show more</string>
 
     <string name="plan_title">Plan</string>
     <string name="plan_pro">Cap Pro</string>
