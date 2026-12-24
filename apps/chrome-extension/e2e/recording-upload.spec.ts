@@ -22,6 +22,8 @@ type ChromeRuntimeResponse =
 	  };
 
 type MockState = {
+	created: number;
+	deleted: number;
 	completeBodies: unknown[];
 	progressBodies: unknown[];
 	initiateBodies: unknown[];
@@ -176,6 +178,8 @@ const audibleCapturePage = () => `<!doctype html>
 
 const createMockCapServer = async () => {
 	const state: MockState = {
+		created: 0,
+		deleted: 0,
 		completeBodies: [],
 		progressBodies: [],
 		initiateBodies: [],
@@ -235,6 +239,7 @@ const createMockCapServer = async () => {
 				url.pathname === "/api/extension/instant-recordings"
 			) {
 				await parseJsonBody(request);
+				state.created++;
 				sendJson(response, 200, {
 					id: state.videoId,
 					shareUrl: `${baseUrl()}/share/${state.videoId}`,
@@ -321,6 +326,7 @@ const createMockCapServer = async () => {
 				request.method === "DELETE" &&
 				url.pathname.startsWith("/api/extension/instant-recordings/")
 			) {
+				state.deleted++;
 				sendJson(response, 200, {
 					success: true,
 				});
@@ -905,6 +911,83 @@ test.describe("extension recording upload", () => {
 		await expectSuccessfulUpload(messengerPage, mockServer.state);
 	});
 
+	test("restarts a paused recording from the popup and uploads only the new take", async () => {
+		if (!extension || !mockServer)
+			throw new Error("Test harness did not start");
+		const { state } = mockServer;
+		const worker = await getServiceWorker(extension.context);
+		const { messengerPage } = await startRecording(
+			extension.context,
+			worker,
+			mockServer.origin,
+			{ ...DEFAULT_RECORDING_OPTIONS, microphone: true },
+		);
+		const send = (type: string, extra: Record<string, unknown> = {}) =>
+			sendServiceWorkerMessage(messengerPage, {
+				target: "service-worker",
+				type,
+				...extra,
+			});
+		expect(await send("toggle-microphone-mute", { muted: true })).toMatchObject(
+			{
+				status: { microphone: "muted" },
+			},
+		);
+		await messengerPage.setViewportSize({ width: 300, height: 600 });
+		await messengerPage.reload();
+		await messengerPage.bringToFront();
+		await messengerPage
+			.getByRole("button", { name: "Pause recording" })
+			.click();
+		await expect(
+			messengerPage.getByRole("button", { name: "Resume recording" }),
+		).toBeVisible();
+		await messengerPage
+			.getByRole("button", { name: "Restart recording" })
+			.click();
+		const dialog = messengerPage.getByRole("alertdialog", {
+			name: "Restart recording?",
+		});
+		await expect(dialog).toBeVisible();
+		await messengerPage.screenshot({
+			path: "test-results/restart-popup.png",
+			animations: "disabled",
+		});
+		await dialog.getByRole("button", { name: "Restart" }).click();
+		await expect(
+			messengerPage.getByRole("button", { name: "Pause recording" }),
+		).toBeVisible();
+		expect(await send("get-recording-status")).toMatchObject({
+			status: {
+				phase: "recording",
+				videoId: state.videoId,
+				microphone: "muted",
+				durationMs: 0,
+			},
+		});
+		expect(state.completeBodies).toHaveLength(0);
+		await messengerPage.waitForTimeout(2300);
+		const stopped = await send("stop-recording");
+		if (!stopped.ok || stopped.status?.phase !== "uploading")
+			throw new Error("Expected the restarted recording to upload");
+		const duration = stopped.status.durationMs / 1000;
+		expect(duration).toBeLessThan(4);
+		await expectSuccessfulUpload(messengerPage, state);
+		expect(state.created).toBe(1);
+		expect(state.deleted).toBe(0);
+		const { durations, audioPeak } = await probeUploadedRecording(state);
+		expect(durations.video).toBeGreaterThan(1.5);
+		expect(Math.abs(durations.video - duration)).toBeLessThan(0.6);
+		expect(durations.audio).toBeGreaterThan(1.5);
+		expect(audioPeak).toBeLessThan(0.01);
+		expect(await send("get-recording-status")).toMatchObject({
+			status: {
+				phase: "completed",
+				shareUrl: `${mockServer.origin}/share/${state.videoId}`,
+			},
+		});
+	});
+
 	test("records a tab in the tab's own shape", async () => {
 		if (!extension || !mockServer)
 			throw new Error("Test harness did not start");
@@ -1270,6 +1353,19 @@ test.describe("extension recording upload", () => {
 					});
 			},
 			stop: () => send({ type: "stop-recording" }),
+			restart: async () => {
+				const current = await send({ type: "get-recording-status" });
+				if (
+					!current.ok ||
+					(current.status?.phase !== "recording" &&
+						current.status?.phase !== "paused")
+				)
+					return;
+				await send({
+					type: "restart-recording",
+					startedAt: current.status.startedAt,
+				});
+			},
 			pause: () => send({ type: "pause-recording" }),
 			resume: () => send({ type: "resume-recording" }),
 			openPanel: () => send({ type: "open-recorder-panel" }),
@@ -1327,6 +1423,7 @@ test.describe("extension recording upload", () => {
 		const weighted = [
 			...Array(4).fill("start"),
 			...Array(3).fill("stop"),
+			"restart",
 			"pause",
 			"resume",
 			"openPanel",
@@ -1540,6 +1637,30 @@ test.describe("camera and microphone start", () => {
 							.toBe("live");
 						const previewAfterMs = Date.now() - startedAt;
 
+						if (
+							index === 0 &&
+							status.ok &&
+							status.status?.phase === "recording"
+						) {
+							const restarted = await sendServiceWorkerMessage(messengerPage, {
+								target: "service-worker",
+								type: "restart-recording",
+								startedAt: status.status.startedAt,
+							});
+							expect(restarted).toMatchObject({
+								ok: true,
+								status: {
+									phase: "recording",
+									microphone: "live",
+									videoId: status.status.videoId,
+									durationMs: 0,
+								},
+							});
+							expect(mockServer.state.created).toBe(1);
+							await expect
+								.poll(() => readCameraPreview(capturePage))
+								.toBe("live");
+						}
 						await capturePage.waitForTimeout(3_000);
 						const stopResponse = await sendServiceWorkerMessage(messengerPage, {
 							target: "service-worker",

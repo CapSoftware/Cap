@@ -340,6 +340,68 @@ describe("runLoomImport", () => {
 		);
 		await cp(audioOnly, join(root, "hls-audio-gap"), { recursive: true });
 		await rm(join(root, "hls-audio-gap", "audio-001.ts"));
+		const lateVideo = join(root, "hls-late-video");
+		await mkdir(lateVideo);
+		for (const [name, args] of [
+			[
+				"audio",
+				[
+					"-f",
+					"lavfi",
+					"-i",
+					"sine=frequency=440:sample_rate=48000",
+					"-t",
+					"10",
+					"-c:a",
+					"aac",
+				],
+			],
+			[
+				"video",
+				[
+					"-f",
+					"lavfi",
+					"-i",
+					"testsrc2=size=320x240:rate=30",
+					"-t",
+					"4",
+					"-c:v",
+					"libx264",
+					"-preset",
+					"ultrafast",
+					"-g",
+					"30",
+					"-output_ts_offset",
+					"6",
+				],
+			],
+		] as const) {
+			ffmpeg(
+				[
+					...args,
+					"-f",
+					"hls",
+					"-hls_time",
+					"2",
+					"-hls_playlist_type",
+					"vod",
+					"-hls_segment_filename",
+					`${name}-%03d.ts`,
+					`${name}.m3u8`,
+				],
+				lateVideo,
+			);
+		}
+		await writeFile(
+			join(lateVideo, "master.m3u8"),
+			[
+				"#EXTM3U",
+				"#EXT-X-VERSION:3",
+				'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="audio",DEFAULT="YES",URI="audio.m3u8"',
+				'#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=320x240,AUDIO="audio"',
+				"video.m3u8",
+			].join("\n"),
+		);
 		const lostSource = join(root, "loom-lost-source");
 		await mkdir(lostSource);
 		for (const [name, args] of [
@@ -827,6 +889,32 @@ describe("runLoomImport", () => {
 			),
 		).toBe(false);
 	}, 60_000);
+
+	test("imports video that starts several seconds after the audio", async () => {
+		const job = await run(
+			request(
+				"hls-late-video",
+				`${base}/media/hls-late-video/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata).toMatchObject({
+			width: 320,
+			height: 240,
+			videoCodec: "h264",
+			audioCodec: "aac",
+		});
+		expect(job?.metadata?.duration).toBeCloseTo(10, 0);
+		const imported = join(root, "late-video.mp4");
+		await writeFile(
+			imported,
+			uploads.get("hls-late-video/result.mp4") ?? new Uint8Array(),
+		);
+		const output = probe(imported);
+		expect(
+			streamStart(output, "video") - streamStart(output, "audio"),
+		).toBeCloseTo(6, 1);
+	});
 
 	test("still fails when the video rendition has no segments", async () => {
 		const job = await run(

@@ -29,12 +29,7 @@ pub fn scale_to_1x(image: RgbaImage, scale: f64) -> RgbaImage {
     if (width, height) == image.dimensions() {
         return image;
     }
-    image::imageops::resize(
-        &image,
-        width,
-        height,
-        image::imageops::FilterType::Lanczos3,
-    )
+    cap_gpui_kernels::thumbnail::resize_lanczos3(&image, width, height)
 }
 
 pub fn add_border(image: &RgbaImage) -> RgbaImage {
@@ -520,6 +515,60 @@ mod tests {
                 image::Rgba([0, 0, 255, alpha])
             }
         })
+    }
+
+    #[test]
+    fn scaled_screenshots_match_lanczos_with_odd_edges_and_alpha() {
+        for (w, h) in [(0, 3), (1, 39), (39, 1), (45, 27), (640, 361)] {
+            let mut image = RgbaImage::from_fn(w, h, |x, y| {
+                image::Rgba([x as u8, y as u8, (x ^ y) as u8, (x * 7 + y * 3) as u8])
+            });
+            image.set_transfer_function(image::metadata::CicpTransferCharacteristics::Linear);
+            for scale in [1.25, 1.5, 2., 3.] {
+                let (width, height) = scaled_size(w, h, scale);
+                let expected = image::imageops::resize(
+                    &image,
+                    width,
+                    height,
+                    image::imageops::FilterType::Lanczos3,
+                );
+                let actual = scale_to_1x(image.clone(), scale);
+                assert_eq!(actual.color_space(), expected.color_space());
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual screenshot scaling benchmark"]
+    fn benchmark_screenshot_1x() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png");
+        let image = image::open(path).unwrap().into_rgba8();
+        for scale in [1.25, 2.] {
+            let (w, h) = scaled_size(image.width(), image.height(), scale);
+            let mut samples = [Vec::new(), Vec::new()];
+            for trial in 0..11 {
+                let mut outputs = Vec::new();
+                for index in [trial % 2, 1 - trial % 2] {
+                    let input = image.clone();
+                    let start = std::time::Instant::now();
+                    let result = if index == 0 {
+                        image::imageops::resize(&input, w, h, image::imageops::FilterType::Lanczos3)
+                    } else {
+                        scale_to_1x(input, scale)
+                    };
+                    samples[index].push(start.elapsed().as_micros());
+                    outputs.push(result);
+                }
+                assert_eq!(outputs[0], outputs[1]);
+            }
+            let medians = samples.map(|mut values| {
+                values.sort_unstable();
+                values[5]
+            });
+            eprintln!("{scale}x to 1x {medians:?} us");
+        }
     }
 
     #[test]

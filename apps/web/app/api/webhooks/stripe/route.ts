@@ -43,6 +43,12 @@ import {
 	US_EIN_METADATA_KEY,
 } from "@/lib/checkout/customer-us-ein";
 import { parseCheckoutSource } from "@/lib/checkout/plans";
+import { isProGift } from "@/lib/checkout/pro-gift";
+import {
+	emailProGiftLinks,
+	recordProGiftClaim,
+	revokeProGift,
+} from "@/lib/checkout/pro-gift-server";
 import { addCreditsToAccount } from "@/lib/developer-credits";
 import {
 	saveCardFromCheckout,
@@ -591,6 +597,11 @@ export const POST = async (req: Request) => {
 						status: 503,
 					});
 				}
+				if ([reversed].flat().some((result) => result.state === "ignored")) {
+					await revokeProGift(
+						event.data.object as Stripe.Charge | Stripe.Dispute,
+					);
+				}
 				return NextResponse.json({ received: true });
 			}
 			if (
@@ -668,6 +679,10 @@ export const POST = async (req: Request) => {
 				}
 				if (session.metadata?.type === "developer_card") {
 					await saveCardFromCheckout(session);
+					return NextResponse.json({ received: true });
+				}
+				if (isProGift(session)) {
+					await emailProGiftLinks(session);
 					return NextResponse.json({ received: true });
 				}
 				const subscriptionId =
@@ -907,10 +922,17 @@ export const POST = async (req: Request) => {
 				if (isSignedBaaSubscription(subscription)) {
 					return await syncSignedBaaStatus(subscription);
 				}
+				if (isProGift(subscription)) await recordProGiftClaim(subscription);
 			}
 
-			if (event.type === "customer.subscription.updated") {
-				console.log("Processing customer.subscription.updated event");
+			// A claimed gift starts its plan without a checkout, so its creation
+			// event is what backs up the account update made by the claim.
+			if (
+				event.type === "customer.subscription.updated" ||
+				(event.type === "customer.subscription.created" &&
+					isProGift(event.data.object as Stripe.Subscription))
+			) {
+				console.log(`Processing ${event.type} event`);
 				const subscription = event.data.object as Stripe.Subscription;
 				console.log("Subscription data:", {
 					id: subscription.id,

@@ -14,6 +14,7 @@ import {
 import type { Organisation } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import type Stripe from "stripe";
+import { isProGift } from "@/lib/checkout/pro-gift";
 
 export type SubscriptionDetails = {
 	planName: string;
@@ -24,6 +25,7 @@ export type SubscriptionDetails = {
 	currentPeriodEnd: number;
 	currency: string;
 	cancelAtPeriodEnd: boolean;
+	gift: boolean;
 	canSwitchToYearly: boolean;
 	pause: {
 		started: boolean;
@@ -139,6 +141,7 @@ export async function getSubscriptionDetails(
 		currentPeriodEnd: subscription.current_period_end,
 		currency: subscription.currency,
 		cancelAtPeriodEnd: subscription.cancel_at_period_end,
+		gift: isProGift(subscription) && subscription.cancel_at_period_end,
 		pause: pauseDetails(subscription),
 		collectionPaused: Boolean(subscription.pause_collection),
 		canSwitchToYearly:
