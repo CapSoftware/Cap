@@ -101,8 +101,8 @@ internal fun LibraryDock(
                 targetState = mode,
                 contentKey = { it == DockMode.CHOOSE },
                 transitionSpec = {
-                    (fadeIn(CapMotion.fade()) + scaleIn(CapMotion.snappy(), 0.94f)).togetherWith(
-                        fadeOut(CapMotion.fade()) + scaleOut(CapMotion.snappy(), 0.94f)
+                    (wordsCome() + scaleIn(CapMotion.snappy(), 0.94f)).togetherWith(
+                        wordsGo() + scaleOut(CapMotion.snappy(), 0.94f)
                     )
                 },
             ) { shown ->
