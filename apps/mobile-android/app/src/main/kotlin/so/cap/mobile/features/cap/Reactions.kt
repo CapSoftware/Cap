@@ -153,7 +153,6 @@ internal fun personName(model: CapDetailModel, comment: CapComment): String =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: () -> Unit) {
-    val colors = CapTheme.colors
     val reactions = model.reactions
     val at = remember { player?.currentTime ?: 0.0 }
     CapSheet(
@@ -174,7 +173,7 @@ private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: 
                         Box(
                             Modifier.size(CapTheme.touchTarget)
                                 .clip(CircleShape)
-                                .background(colors.panel)
+                                .background(CapTheme.colors.panel)
                                 .clickable(role = Role.Button) {
                                     sheet.close { model.react(emoji, at) }
                                 }

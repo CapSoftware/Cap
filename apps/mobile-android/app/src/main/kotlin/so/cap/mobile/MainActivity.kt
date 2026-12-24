@@ -371,7 +371,7 @@ internal fun SystemBarIcons(
     darkNavigationBar: Boolean = CapTheme.isDark,
 ) {
     val ground = LocalStatusBarGround.current
-    SideEffect { ground?.isLight = !darkStatusBar }
+    SideEffect { ground?.pageIsLight = !darkStatusBar }
     val window = LocalActivity.current?.window ?: return
     val canvas = CapTheme.colors.canvas.toArgb()
     val configuration = LocalConfiguration.current

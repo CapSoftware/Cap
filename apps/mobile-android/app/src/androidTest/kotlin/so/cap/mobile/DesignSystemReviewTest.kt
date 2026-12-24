@@ -235,11 +235,11 @@ class DesignSystemReviewTest {
         compose.runOnIdle {
             assertFalse(sheet.insetsController().isAppearanceLightStatusBars)
             assertTrue(sheet.insetsController().isAppearanceLightNavigationBars)
-            ground.isLight = true
+            ground.pageIsLight = true
         }
         compose.runOnIdle {
             assertTrue(sheet.insetsController().isAppearanceLightStatusBars)
-            ground.isLight = false
+            ground.pageIsLight = false
             dark = true
         }
         compose.runOnIdle {
@@ -249,9 +249,10 @@ class DesignSystemReviewTest {
     }
 
     @Test
-    fun aSheetThatReachesTheTopUsesItsOwnIconsAndSoDoesOneOpenedFromIt() {
-        val ground = StatusBarGround().apply { isLight = false }
+    fun aSheetThatReachesTheTopSetsTheIconsForItselfAndForOneOverIt() {
+        val ground = StatusBarGround().apply { pageIsLight = false }
         var question by mutableStateOf(false)
+        var covered by mutableStateOf(true)
         lateinit var tall: Window
         lateinit var over: Window
         compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
@@ -260,12 +261,12 @@ class DesignSystemReviewTest {
                 CapTheme(darkTheme = false) {
                     CapSheet(onDismiss = {}, title = "Share") {
                         tall = sheetWindow()
-                        Spacer(Modifier.height(2000.dp))
-                        if (question) {
-                            CapSheet(onDismiss = {}, title = "Sure?") {
-                                over = sheetWindow()
-                                Text("Copy link")
-                            }
+                        Spacer(Modifier.height(if (covered) 2000.dp else 100.dp))
+                    }
+                    if (question) {
+                        CapSheet(onDismiss = {}, title = "Sure?") {
+                            over = sheetWindow()
+                            Text("Copy link")
                         }
                     }
                 }
@@ -277,7 +278,11 @@ class DesignSystemReviewTest {
             question = true
         }
         compose.onNodeWithText("Copy link").assertIsDisplayed()
-        compose.runOnIdle { assertTrue(over.insetsController().isAppearanceLightStatusBars) }
+        compose.runOnIdle {
+            assertTrue(over.insetsController().isAppearanceLightStatusBars)
+            covered = false
+        }
+        compose.runOnIdle { assertFalse(over.insetsController().isAppearanceLightStatusBars) }
     }
 
     @Test
