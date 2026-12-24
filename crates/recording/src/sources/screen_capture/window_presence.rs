@@ -84,7 +84,6 @@ impl WindowGate {
         }
     }
 
-    /// The picture for a captured frame.
     pub fn frame(&self) -> Picture {
         if self.away() {
             Picture::Black
@@ -178,7 +177,6 @@ impl WindowWatch {
         }
     }
 
-    /// Resolves every [`WATCH_INTERVAL`].
     pub async fn wake(&mut self) {
         self.interval.tick().await;
     }

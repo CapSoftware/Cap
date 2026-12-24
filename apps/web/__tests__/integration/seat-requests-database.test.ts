@@ -22,6 +22,7 @@ const fixture = vi.hoisted(() => ({
 	events: [] as { event: string; properties?: Record<string, unknown> }[],
 	stripeQuantity: new Map<string, number>(),
 	stripeFails: false,
+	paymentPending: false,
 	purchases: [] as { organizationId: string; quantity: number }[],
 	purchaseGate: null as null | { started: () => void; release: Promise<void> },
 	env: {
@@ -98,6 +99,13 @@ vi.mock("@/actions/organization/update-seat-quantity", async () => {
 	const { eq } = await import("drizzle-orm");
 	return {
 		updateSeatQuantity: async (organizationId: string, quantity: number) => {
+			if (fixture.paymentPending) {
+				return {
+					success: false,
+					message: "Payment is pending.",
+					paymentUrl: "https://invoice.stripe.com/i/example",
+				};
+			}
 			if (fixture.purchaseGate) {
 				fixture.purchaseGate.started();
 				await fixture.purchaseGate.release;
@@ -295,6 +303,7 @@ describe.runIf(Boolean(databaseUrl))(
 		beforeEach(() => {
 			fixture.rateLimited = false;
 			fixture.stripeFails = false;
+			fixture.paymentPending = false;
 			fixture.sent = [];
 			fixture.events = [];
 			fixture.purchases = [];
@@ -511,6 +520,30 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(await getSeatRequests(organizationId)).toMatchObject({
 				requests: [],
 			});
+		});
+
+		it("keeps the request open and the seat unassigned while payment is pending", async () => {
+			const { owner, member, organizationId } = await workspace({ quota: 1 });
+			const request = await requestFor(organizationId, member);
+			as(owner);
+			fixture.paymentPending = true;
+			expect(
+				await approveSeatRequest({ requestId: request.id, seatQuantity: 2 }),
+			).toEqual({
+				ok: false,
+				reason: "billing",
+				message: "Payment is pending.",
+				paymentUrl: "https://invoice.stripe.com/i/example",
+			});
+			expect(await seat(organizationId, member)).toMatchObject({
+				hasProSeat: false,
+				thirdParty: null,
+			});
+			const [row] = await requestRows(organizationId);
+			expect(row?.status).toBe("pending");
+			expect(fixture.events.map(({ event }) => event)).not.toContain(
+				"seat_request_seat_added",
+			);
 		});
 
 		it("leaves everything unchanged when billing fails or an admin can't buy", async () => {

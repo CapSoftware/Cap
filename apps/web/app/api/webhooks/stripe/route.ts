@@ -30,6 +30,10 @@ import {
 	isSignedBaaSubscription,
 } from "@/lib/baa/billing";
 import {
+	endedByCancelRequest,
+	voidMarkedOpenInvoices,
+} from "@/lib/billing/void-open-invoices";
+import {
 	CAP_FRIDAY_METADATA,
 	grantCapFridayCredit,
 	reverseCapFridayCredit,
@@ -39,6 +43,12 @@ import {
 	US_EIN_METADATA_KEY,
 } from "@/lib/checkout/customer-us-ein";
 import { parseCheckoutSource } from "@/lib/checkout/plans";
+import { isProGift } from "@/lib/checkout/pro-gift";
+import {
+	emailProGiftLinks,
+	recordProGiftClaim,
+	revokeProGift,
+} from "@/lib/checkout/pro-gift-server";
 import { addCreditsToAccount } from "@/lib/developer-credits";
 import {
 	saveCardFromCheckout,
@@ -149,6 +159,9 @@ async function grantDeveloperCredits(
 	console.log("Developer credits added successfully");
 	return NextResponse.json({ received: true });
 }
+
+// Stripe never moves a subscription out of these statuses.
+const ENDED_SUBSCRIPTION_STATUSES = new Set(["canceled", "incomplete_expired"]);
 
 const ENTITLED_SUBSCRIPTION_STATUSES = new Set([
 	"active",
@@ -584,6 +597,11 @@ export const POST = async (req: Request) => {
 						status: 503,
 					});
 				}
+				if ([reversed].flat().some((result) => result.state === "ignored")) {
+					await revokeProGift(
+						event.data.object as Stripe.Charge | Stripe.Dispute,
+					);
+				}
 				return NextResponse.json({ received: true });
 			}
 			if (
@@ -661,6 +679,10 @@ export const POST = async (req: Request) => {
 				}
 				if (session.metadata?.type === "developer_card") {
 					await saveCardFromCheckout(session);
+					return NextResponse.json({ received: true });
+				}
+				if (isProGift(session)) {
+					await emailProGiftLinks(session);
 					return NextResponse.json({ received: true });
 				}
 				const subscriptionId =
@@ -900,10 +922,17 @@ export const POST = async (req: Request) => {
 				if (isSignedBaaSubscription(subscription)) {
 					return await syncSignedBaaStatus(subscription);
 				}
+				if (isProGift(subscription)) await recordProGiftClaim(subscription);
 			}
 
-			if (event.type === "customer.subscription.updated") {
-				console.log("Processing customer.subscription.updated event");
+			// A claimed gift starts its plan without a checkout, so its creation
+			// event is what backs up the account update made by the claim.
+			if (
+				event.type === "customer.subscription.updated" ||
+				(event.type === "customer.subscription.created" &&
+					isProGift(event.data.object as Stripe.Subscription))
+			) {
+				console.log(`Processing ${event.type} event`);
 				const subscription = event.data.object as Stripe.Subscription;
 				console.log("Subscription data:", {
 					id: subscription.id,
@@ -963,6 +992,25 @@ export const POST = async (req: Request) => {
 					await cancelEntitledBaaSubscriptions(subscriptions.data, customer.id);
 				}
 
+				// Stripe can deliver an older update after the deleted event, so a
+				// live status is only written while Stripe still has the plan live.
+				let currentSubscription = subscriptions.data.find(
+					(sub) => sub.id === subscription.id,
+				);
+				if (!ENDED_SUBSCRIPTION_STATUSES.has(subscription.status)) {
+					currentSubscription ??= await stripe().subscriptions.retrieve(
+						subscription.id,
+					);
+					if (ENDED_SUBSCRIPTION_STATUSES.has(currentSubscription.status)) {
+						console.log("Ignoring stale subscription update", {
+							subscriptionId: subscription.id,
+							eventStatus: subscription.status,
+							currentStatus: currentSubscription.status,
+						});
+						return NextResponse.json({ received: true });
+					}
+				}
+
 				if (!dbUser) {
 					console.log(
 						"No user found after all retries. Returning 202 to allow retry.",
@@ -1008,7 +1056,7 @@ export const POST = async (req: Request) => {
 					Boolean(subscription.pause_collection) ||
 					dbUser.stripeSubscriptionStatus === "paused";
 				const entitlementSource = pauseInvolved
-					? (subscriptions.data.find((sub) => sub.id === subscription.id) ??
+					? (currentSubscription ??
 						(await stripe().subscriptions.retrieve(subscription.id)))
 					: subscription;
 
@@ -1149,6 +1197,11 @@ export const POST = async (req: Request) => {
 
 			if (event.type === "customer.subscription.deleted") {
 				const subscription = event.data.object as Stripe.Subscription;
+
+				// Throws on failure so Stripe redelivers the event.
+				if (endedByCancelRequest(subscription)) {
+					await voidMarkedOpenInvoices(subscription.id);
+				}
 
 				if (isSignedBaaSubscription(subscription)) {
 					return await syncSignedBaaStatus(subscription);

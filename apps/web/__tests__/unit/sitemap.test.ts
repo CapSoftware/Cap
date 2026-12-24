@@ -36,6 +36,7 @@ const nonIndexablePaths = [
 	"/checkout",
 	"/checkout/complete",
 	"/download/started",
+	"/gift/sent",
 	"/redeem",
 	"/blackfriday/plan",
 	"/cli/authorize",
@@ -43,6 +44,8 @@ const nonIndexablePaths = [
 	"/mcp/authorize",
 	"/docs/introduction",
 	"/home",
+	"/lp/loom",
+	"/lp/teams",
 ];
 
 describe("sitemap", () => {
