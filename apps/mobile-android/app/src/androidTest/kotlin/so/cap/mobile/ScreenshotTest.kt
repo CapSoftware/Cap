@@ -205,6 +205,7 @@ class ScreenshotTest {
         compose.waitUntil(WAIT_MILLIS) { icons() == listOf(R.drawable.ic_blank) }
 
         assertTrue(ScreenshotService.current.value is ScreenshotState.Counting)
+        runBlocking { ScreenshotService.discard(app) }
     }
 
     @Test
