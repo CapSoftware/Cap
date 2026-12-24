@@ -92,6 +92,8 @@ internal fun RecorderControls(
     model: RecordModel,
     coordinator: RecordingCoordinator,
     session: SessionModel,
+    folder: String?,
+    onClearFolder: () -> Unit,
     captureMode: CaptureMode,
     onCaptureMode: (CaptureMode) -> Unit,
     motion: StageMotion,
@@ -463,6 +465,23 @@ internal fun RecorderControls(
                 }
             )
         }
+        if (folder != null && !starting) {
+            add(
+                RecorderHint(
+                    "folder",
+                    stringResource(
+                        if (captureMode == CaptureMode.INSTANT) R.string.recorder_saves_to
+                        else R.string.recorder_only_instant_saves_to,
+                        folder,
+                    ),
+                    CapIcons.Folder,
+                    tag = "recorder-folder",
+                    trailing = CapIcons.Close,
+                    onClickLabel = stringResource(R.string.recorder_leave_folder),
+                    onClick = onClearFolder,
+                )
+            )
+        }
         if (failedRecordings.isNotEmpty() && !starting) {
             add(
                 RecorderHint(
@@ -481,7 +500,7 @@ internal fun RecorderControls(
                 }
             )
         }
-        if (captureMode == CaptureMode.STUDIO) {
+        if (captureMode == CaptureMode.STUDIO && folder == null) {
             studio.lastProject?.let { id ->
                 add(
                     RecorderHint(
@@ -495,7 +514,7 @@ internal fun RecorderControls(
                 )
             }
         }
-        if (shots) {
+        if (shots && folder == null) {
             screenshot.last?.let { last ->
                 add(
                     RecorderHint(
@@ -519,7 +538,7 @@ internal fun RecorderControls(
                     onClick = useScreen,
                 )
             )
-        } else if (screenMode && overlay.overlayOff) {
+        } else if (screenMode && overlay.overlayOff && folder == null) {
             add(
                 RecorderHint(
                     "overlay",

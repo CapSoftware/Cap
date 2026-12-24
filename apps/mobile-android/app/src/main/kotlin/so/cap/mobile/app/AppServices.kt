@@ -149,6 +149,17 @@ class AppServices(
         )
     }
 
+    val outgoing: OutgoingCaps by lazy {
+        OutgoingCaps(
+            recordings = recordingUploads,
+            imports = pendingUploads,
+            jobs = { uploadCenter.jobs },
+            art = notifications.art,
+            online = context.online(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        )
+    }
+
     val recorderSurfaces: RecorderSurfaceCenter by lazy {
         RecorderSurfaceCenter(
                 capture = capture,
