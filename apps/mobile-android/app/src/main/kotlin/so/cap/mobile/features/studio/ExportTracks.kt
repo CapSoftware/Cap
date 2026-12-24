@@ -8,33 +8,46 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import so.cap.kit.SampleTimes
 
+/** The samples of a track, one after another. */
+internal interface Packets {
+    val timeUs: Long
+
+    val ended: Boolean
+
+    fun read(into: ByteBuffer): Int
+
+    fun advance()
+
+    /** Moves to the last sync sample shown by [timeUs]. */
+    fun seek(timeUs: Long)
+}
+
 /** One track of a recording, read in the order it is stored. */
 internal class TrackReader
 private constructor(
     private val extractor: MediaExtractor,
     val format: MediaFormat,
-) : Closeable {
-    val timeUs: Long
+) : Packets, Closeable {
+    override val timeUs: Long
         get() = extractor.sampleTime
 
     val isSync: Boolean
         get() = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
 
     /** Sound can start before zero, so its time doesn't say this. */
-    val ended: Boolean
+    override val ended: Boolean
         get() = extractor.sampleTrackIndex < 0
 
     val size: Int
         get() = extractor.sampleSize.toInt()
 
-    fun read(into: ByteBuffer): Int = extractor.readSampleData(into, 0)
+    override fun read(into: ByteBuffer): Int = extractor.readSampleData(into, 0)
 
-    fun advance() {
+    override fun advance() {
         extractor.advance()
     }
 
-    /** Moves to the last sync sample shown by [timeUs]. */
-    fun seek(timeUs: Long) = extractor.seekTo(timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+    override fun seek(timeUs: Long) = extractor.seekTo(timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
     override fun close() = extractor.release()
 

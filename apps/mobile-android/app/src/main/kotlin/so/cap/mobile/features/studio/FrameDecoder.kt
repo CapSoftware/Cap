@@ -17,6 +17,7 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import so.cap.kit.YuvMatrix
 
 /** Points an extractor at a video, wherever that video is. */
 typealias VideoSource = (MediaExtractor) -> Unit
@@ -485,7 +486,7 @@ internal class FrameSampler(val width: Int, val height: Int) {
                 val x = left + (index / taps + (index % taps + 0.5f) / taps) * scale
                 x.toInt().coerceIn(crop.left, crop.right - 1)
             }
-        val matrix = YuvMatrix.of(format)
+        val matrix = format.yuvMatrix()
         for (y in 0 until height) {
             sums.fill(0)
             for (tap in 0 until taps) {
@@ -527,45 +528,16 @@ internal class FrameSampler(val width: Int, val height: Int) {
     }
 }
 
-private class YuvMatrix(
-    private val offset: Int,
-    private val gain: Int,
-    private val redV: Int,
-    private val greenU: Int,
-    private val greenV: Int,
-    private val blueU: Int,
-) {
-    fun argb(y: Int, u: Int, v: Int): Int {
-        val light = (y - offset) * gain
-        val blue = u - 128
-        val red = v - 128
-        val r = clamp(light + redV * red)
-        val g = clamp(light - greenU * blue - greenV * red)
-        val b = clamp(light + blueU * blue)
-        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-    }
-
-    private fun clamp(value: Int): Int = ((value + HALF) shr BITS).coerceIn(0, 255)
-
-    companion object {
-        private const val BITS = 10
-        private const val HALF = 1 shl (BITS - 1)
-        private val LIMITED_709 = YuvMatrix(16, 1192, 1836, 218, 546, 2163)
-        private val LIMITED_601 = YuvMatrix(16, 1192, 1634, 401, 833, 2066)
-        private val FULL_709 = YuvMatrix(0, 1024, 1613, 192, 479, 1900)
-        private val FULL_601 = YuvMatrix(0, 1024, 1436, 352, 731, 1815)
-
-        fun of(format: MediaFormat?): YuvMatrix {
-            val full = format.integer(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL
-            val standard = format.integer(MediaFormat.KEY_COLOR_STANDARD)
-            val old =
-                standard == MediaFormat.COLOR_STANDARD_BT601_PAL ||
-                    standard == MediaFormat.COLOR_STANDARD_BT601_NTSC
-            return if (old) if (full) FULL_601 else LIMITED_601
-            else if (full) FULL_709 else LIMITED_709
-        }
-    }
-}
-
-private fun MediaFormat?.integer(key: String): Int? =
+internal fun MediaFormat?.integer(key: String): Int? =
     if (this != null && containsKey(key)) getInteger(key) else null
+
+/** What a video says of its colours. One that says nothing is taken for BT.709, as players do. */
+internal fun MediaFormat?.yuvMatrix(): YuvMatrix {
+    val standard = integer(MediaFormat.KEY_COLOR_STANDARD)
+    return YuvMatrix.of(
+        bt601 =
+            standard == MediaFormat.COLOR_STANDARD_BT601_PAL ||
+                standard == MediaFormat.COLOR_STANDARD_BT601_NTSC,
+        full = integer(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL,
+    )
+}
