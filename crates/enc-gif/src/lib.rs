@@ -1,5 +1,6 @@
 use gifski::{Collector, Repeat, Settings};
 use rgb::RGBA8;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -24,6 +25,11 @@ pub enum GifEncodingError {
 }
 
 const MIN_GIF_DELAY_CENTIS: u64 = 2;
+
+struct HeldFrame {
+    img: imgref::ImgVec<RGBA8>,
+    centis: u64,
+}
 
 /// Quality settings for GIF encoding
 #[derive(Clone, Debug)]
@@ -51,7 +57,8 @@ pub struct GifEncoderWrapper {
     height: u32,
     frame_index: u32,
     submitted_frames: u32,
-    last_submitted_centis: Option<u64>,
+    held: VecDeque<HeldFrame>,
+    skipped: Option<imgref::ImgVec<RGBA8>>,
     fps: u32,
     finished: bool,
 }
@@ -99,7 +106,8 @@ impl GifEncoderWrapper {
             height,
             frame_index: 0,
             submitted_frames: 0,
-            last_submitted_centis: None,
+            held: VecDeque::new(),
+            skipped: None,
             fps,
             finished: false,
         })
@@ -194,32 +202,98 @@ impl GifEncoderWrapper {
     }
 
     fn submit_frame(&mut self, img: imgref::ImgVec<RGBA8>) -> Result<(), GifEncodingError> {
-        let collector = self
-            .collector
-            .as_mut()
-            .ok_or(GifEncodingError::EncoderFinished)?;
+        if self.collector.is_none() {
+            return Err(GifEncodingError::EncoderFinished);
+        }
 
-        let pts = (self.frame_index as f64) / (self.fps as f64);
+        let index = self.frame_index;
         self.frame_index += 1;
+        if !self.needs_thinning() {
+            return self.collect(img, f64::from(index) / f64::from(self.fps));
+        }
 
         // GIF delays are whole centiseconds and gifski raises any delay under 2
         // to 2 without dropping frames, so above 50 fps every frame would last
         // 20 ms and the animation would run long (60 fps plays at 0.83x).
-        // Drop a frame that would land under 2 centiseconds after the last one.
-        let centis = (pts * 100.0).round() as u64;
+        // Keep only frames at least 2 centiseconds apart, and hold each one
+        // until the last image is sure to have room after it.
+        let centis = self.centis_at(index);
         if self
-            .last_submitted_centis
-            .is_some_and(|last| centis < last + MIN_GIF_DELAY_CENTIS)
+            .held
+            .back()
+            .is_some_and(|last| centis < last.centis + MIN_GIF_DELAY_CENTIS)
         {
+            self.skipped = Some(img);
             return Ok(());
         }
+        self.skipped = None;
+        self.held.push_back(HeldFrame { img, centis });
+        while self
+            .held
+            .front()
+            .is_some_and(|frame| frame.centis + 2 * MIN_GIF_DELAY_CENTIS <= centis)
+            && let Some(frame) = self.held.pop_front()
+        {
+            self.collect_at(frame.img, frame.centis)?;
+        }
+        Ok(())
+    }
 
-        collector
+    fn submit_held_frames(&mut self) -> Result<(), GifEncodingError> {
+        let Some(last) = self
+            .skipped
+            .take()
+            .or_else(|| self.held.pop_back().map(|frame| frame.img))
+        else {
+            return Ok(());
+        };
+
+        let end = self.centis_at(self.frame_index);
+        while self
+            .held
+            .back()
+            .is_some_and(|frame| frame.centis > 0 && frame.centis + 2 * MIN_GIF_DELAY_CENTIS > end)
+        {
+            self.held.pop_back();
+        }
+        while let Some(frame) = self.held.pop_front() {
+            self.collect_at(frame.img, frame.centis)?;
+        }
+        let start = if self.submitted_frames == 0 {
+            0
+        } else {
+            end.saturating_sub(MIN_GIF_DELAY_CENTIS)
+                .max(MIN_GIF_DELAY_CENTIS)
+        };
+        self.collect_at(last, start)
+    }
+
+    fn needs_thinning(&self) -> bool {
+        u64::from(self.fps) * MIN_GIF_DELAY_CENTIS > 100
+    }
+
+    fn centis_at(&self, index: u32) -> u64 {
+        (f64::from(index) * 100.0 / f64::from(self.fps)).round() as u64
+    }
+
+    // gifski treats a non-zero first timestamp as an offset on every frame and
+    // as the delay of the last one, which would otherwise repeat the gap
+    // before it and overrun the source.
+    fn collect_at(
+        &mut self,
+        img: imgref::ImgVec<RGBA8>,
+        centis: u64,
+    ) -> Result<(), GifEncodingError> {
+        self.collect(img, (centis + MIN_GIF_DELAY_CENTIS) as f64 / 100.0)
+    }
+
+    fn collect(&mut self, img: imgref::ImgVec<RGBA8>, pts: f64) -> Result<(), GifEncodingError> {
+        self.collector
+            .as_mut()
+            .ok_or(GifEncodingError::EncoderFinished)?
             .add_frame_rgba(self.submitted_frames as usize, img, pts)
             .map_err(|e| GifEncodingError::Gifski(e.to_string()))?;
-
         self.submitted_frames += 1;
-        self.last_submitted_centis = Some(centis);
         Ok(())
     }
 
@@ -231,6 +305,8 @@ impl GifEncoderWrapper {
         if self.finished {
             return Ok(());
         }
+
+        let submitted = self.submit_held_frames();
 
         // Drop the collector to signal that we're done adding frames
         drop(self.collector.take());
@@ -246,6 +322,7 @@ impl GifEncoderWrapper {
                 }
             }
         }
+        submitted?;
 
         self.finished = true;
         Ok(())
@@ -314,6 +391,8 @@ fn write_gif(
 impl Drop for GifEncoderWrapper {
     fn drop(&mut self) {
         if !self.finished && self.collector.is_some() {
+            let _ = self.submit_held_frames();
+
             // Drop the collector to signal completion
             drop(self.collector.take());
 
@@ -401,6 +480,48 @@ mod tests {
                 (98..=102).contains(&delay),
                 "{fps} fps: one second of frames lasts {delay} cs in {frames} frames"
             );
+        }
+    }
+
+    fn encode_solid_frames(name: &str, fps: u32, shades: &[u8]) -> Vec<u8> {
+        let path = std::env::temp_dir().join(format!(
+            "cap-enc-gif-{name}-{}-{fps}-{}.gif",
+            std::process::id(),
+            shades.len()
+        ));
+        let mut encoder = GifEncoderWrapper::new(&path, 4, 4, fps).unwrap();
+        for &shade in shades {
+            let frame = [shade, shade, shade, 255].repeat(16);
+            encoder.add_frame(&frame, 16).unwrap();
+        }
+        encoder.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn frame_rates_above_fifty_end_with_the_source() {
+        for fps in [51u32, 60, 75, 90, 120, 144, 240] {
+            for count in 1..=40u32 {
+                let shades: Vec<u8> = (0..count).map(|i| (i % 2) as u8 * 255).collect();
+                let (_, delay) = gif_frames_and_delay(&encode_solid_frames("end", fps, &shades));
+                let end = (f64::from(count) * 100.0 / f64::from(fps)).round() as u32;
+                let shortest = if count == 1 { 2 } else { 4 };
+                assert_eq!(delay, end.max(shortest), "{count} frames at {fps} fps");
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_in_only_the_last_frame_is_kept() {
+        for fps in [51u32, 60, 75, 90, 120, 144, 240] {
+            for count in 2..=40usize {
+                let mut shades = vec![0; count];
+                shades[count - 1] = 255;
+                let (frames, _) = gif_frames_and_delay(&encode_solid_frames("last", fps, &shades));
+                assert_eq!(frames, 2, "{count} frames at {fps} fps");
+            }
         }
     }
 
