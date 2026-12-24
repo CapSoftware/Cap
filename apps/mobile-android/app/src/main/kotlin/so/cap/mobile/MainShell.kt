@@ -110,6 +110,7 @@ import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
 import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.record.AfterScreen
+import so.cap.mobile.features.record.RecordAgain
 import so.cap.mobile.features.record.RecordFolder
 import so.cap.mobile.features.record.RecordScreen
 import so.cap.mobile.features.record.RecorderLaunchRequests
@@ -681,6 +682,7 @@ fun MainShell(
                 onRecordAnother = {
                     dismissAfter()
                     backStack.openRecorder()
+                    recorderLaunches.offer(RecordAgain)
                 },
                 onDiscardFailedRecording = recordings::discardFailed,
             )

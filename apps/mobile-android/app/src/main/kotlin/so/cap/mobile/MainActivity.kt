@@ -149,6 +149,7 @@ class MainActivity : ComponentActivity() {
                     services.media,
                     services.playback,
                     (application as CapApplication).nowPlaying,
+                    services.outgoing,
                 )
             }
         }

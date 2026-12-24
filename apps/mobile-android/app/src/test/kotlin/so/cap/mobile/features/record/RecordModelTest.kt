@@ -832,6 +832,17 @@ class RecordModelTest {
     }
 
     @Test
+    fun aScreenRecordingStartedOutsideCapTakesOverFromTheCamera() {
+        val world = world()
+        world.ready()
+
+        world.model.screenChanged(ScreenRecordingState.Recording(startedAt = 0))
+
+        assertEquals(RecordMode.SCREEN, world.model.mode)
+        assertEquals(RecorderCommand.Close, commands.last())
+    }
+
+    @Test
     fun theModeCanChangeWhileTheScreenCountdownIsCancelling() {
         val world = world()
         world.ready()

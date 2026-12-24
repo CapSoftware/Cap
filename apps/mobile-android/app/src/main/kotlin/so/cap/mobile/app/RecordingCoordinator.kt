@@ -56,7 +56,6 @@ data class RecentRecording(
     val durationSeconds: Double? = null,
     val createdAt: Instant? = null,
     val title: String? = null,
-    val recovered: Boolean = false,
     val rescue: RecordingRescue = RecordingRescue(),
     /** What ended it, if nobody did. */
     val cut: RecordingCut? = null,
@@ -145,8 +144,8 @@ class RecordingCoordinator(
             RecentRecording(
                 jobId,
                 if (completion != null) RecentStatus.Ready else RecentStatus.Uploading(0.0),
-                link?.first,
-                link?.second,
+                link?.first ?: job?.capId,
+                link?.second ?: job?.shareUrl,
                 durationSeconds = job?.durationSeconds ?: completion?.durationSeconds,
                 screen = screen,
                 createdAt = job?.createdAt,
@@ -182,7 +181,6 @@ class RecordingCoordinator(
                     durationSeconds = job.durationSeconds,
                     createdAt = job.createdAt,
                     title = job.title,
-                    recovered = true,
                     cut = RecordingCut.CAP_CLOSED,
                 )
         )
@@ -232,6 +230,15 @@ class RecordingCoordinator(
         afterJobId = jobId
     }
 
+    /** Recorded and not sent yet, newest first. */
+    fun waitingRecordings(): List<RecentRecording> {
+        val userId = session?.credentials?.userId
+        return recordings.jobs
+            .filter { it.userId == userId && !RecordingUploads.isActive(it.id) }
+            .mapNotNull { job -> recent.firstOrNull { it.jobId == job.id } ?: unsentItem(job.id) }
+            .asReversed()
+    }
+
     private fun unsentItem(jobId: String): RecentRecording? {
         val job =
             recordings.job(jobId)?.takeUnless {
@@ -249,8 +256,6 @@ class RecordingCoordinator(
             cut = job.cut,
         )
     }
-
-    fun recoveryExplained(jobId: String) = update(jobId) { it.copy(recovered = false) }
 
     fun dismissAfter() {
         afterJobId = null
