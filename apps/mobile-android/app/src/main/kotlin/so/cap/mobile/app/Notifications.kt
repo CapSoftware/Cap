@@ -325,16 +325,23 @@ class Notifications(
             .build()
     }
 
-    fun screenshotCountdown(captureAtMillis: Long, cancel: PendingIntent): Notification =
+    /** For the picture itself the icon goes, and what is left of its place comes last. */
+    fun screenshotCountdown(
+        captureAtMillis: Long,
+        cancel: PendingIntent,
+        iconShows: Boolean,
+    ): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_counting), null)
             .setGroup(LIVE)
-            .setSmallIcon(CapIcons.Timer)
+            .setSmallIcon(if (iconShows) CapIcons.Timer else R.drawable.ic_blank)
             .setContentText(context.getString(R.string.screenshot_counting_detail))
             .setOngoing(true)
-            .setShowWhen(true)
-            .setWhen(captureAtMillis)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
+            .setShowWhen(iconShows)
+            .setWhen(
+                if (iconShows) captureAtMillis else captureAtMillis - OLDEST.inWholeMilliseconds
+            )
+            .setUsesChronometer(iconShows)
+            .setChronometerCountDown(iconShows)
             .addAction(action(R.string.action_cancel, cancel))
             .build()
 
@@ -763,6 +770,8 @@ class Notifications(
 
         // The notice is the only way back to a screenshot that was never shared.
         private val SCREENSHOT_TIMEOUT = 1.days
+        // Last in the status bar, but not from 1970: Android 17 ignores a notice that old.
+        private val OLDEST = 1.days
         private val FAILED_TIMEOUT = 24.hours
 
         fun uploadId(capId: String): Int = capId.hashCode()

@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,8 +33,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -47,7 +50,6 @@ import so.cap.kit.LinkAccess
 import so.cap.kit.SafeUrl
 import so.cap.kit.SharingAudience
 import so.cap.mobile.R
-import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapChoiceRow
 import so.cap.mobile.designsystem.CapIcons
@@ -71,7 +73,6 @@ internal fun ShareSheet(
     model: CapDetailModel,
     player: CapPlayer?,
     detail: CapDetail,
-    toasts: ToastCenter,
     onPassword: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -86,6 +87,11 @@ internal fun ShareSheet(
         }
     val manages = model.isOwner && model.detail != null
     LaunchedEffect(management) { if (manages) management.loadSharingAudience() }
+    DisposableEffect(management) {
+        management.shareOpened()
+        onDispose { management.shareClosed() }
+    }
+    val notes = management.shareNotes
     CapSheet(
         onDismiss = onDismiss,
         title = stringResource(R.string.cap_action_share),
@@ -93,7 +99,7 @@ internal fun ShareSheet(
         closeLabel = null,
     ) {
         val link = SafeUrl.web(cap.shareUrl)
-        if (link != null) LinkBlock(model, player, detail, link, toasts)
+        if (link != null) LinkBlock(model, player, detail, link)
         if (manages) {
             CapListGroup(
                 Modifier.padding(top = 24.dp),
@@ -101,6 +107,7 @@ internal fun ShareSheet(
             ) {
                 Audience(cap, management)
             }
+            SheetProblem(notes?.sharing?.description)
             CapListGroup(Modifier.padding(top = 12.dp)) {
                 CapSwitchRow(
                     stringResource(R.string.cap_password_sheet_title),
@@ -115,6 +122,7 @@ internal fun ShareSheet(
                     )
                 }
             }
+            SheetProblem(notes?.password?.description)
         }
         if (detail.viewer.canDownload) {
             CapListGroup(Modifier.padding(top = 12.dp)) {
@@ -123,6 +131,7 @@ internal fun ShareSheet(
                     else pictures?.let(management::saveToDevice)
                 }
             }
+            SheetProblem(notes?.save)
         }
     }
 }
@@ -133,7 +142,6 @@ private fun LinkBlock(
     player: CapPlayer?,
     detail: CapDetail,
     link: String,
-    toasts: ToastCenter,
 ) {
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
@@ -171,7 +179,7 @@ private fun LinkBlock(
             onClick = {
                 haptics.confirm()
                 copies += 1
-                copyLink(context, url, toasts)
+                copyLink(context, url, toasts = null)
             },
             modifier = Modifier.weight(1f),
         ) {
@@ -276,16 +284,24 @@ private fun LinkAudience(
 @Composable
 private fun DownloadRow(management: CapManagement, enabled: Boolean, onDownload: () -> Unit) {
     val saving = management.isSaving
+    val saved = management.shareNotes?.isSaved == true
     val fill = CapTheme.colors.link.copy(alpha = 0.14f)
     CapListRow(
-        stringResource(if (saving) R.string.cap_downloading else R.string.cap_action_save_to_phone),
+        stringResource(
+            when {
+                saving -> R.string.cap_downloading
+                saved -> R.string.cap_saved_to_phone
+                else -> R.string.cap_action_save_to_phone
+            }
+        ),
         modifier =
-            Modifier.drawBehind {
-                if (!management.isSaving) return@drawBehind
-                val done = (management.saveProgress ?: 0f) * size.width
-                val left = if (layoutDirection == LayoutDirection.Rtl) size.width - done else 0f
-                drawRect(fill, Offset(left, 0f), Size(done, size.height))
-            },
+            Modifier.semantics { if (saved) liveRegion = LiveRegionMode.Polite }
+                .drawBehind {
+                    if (!management.isSaving) return@drawBehind
+                    val done = (management.saveProgress ?: 0f) * size.width
+                    val left = if (layoutDirection == LayoutDirection.Rtl) size.width - done else 0f
+                    drawRect(fill, Offset(left, 0f), Size(done, size.height))
+                },
         value =
             management.saveProgress
                 ?.takeIf { saving }
@@ -300,7 +316,7 @@ private fun DownloadRow(management: CapManagement, enabled: Boolean, onDownload:
             else {
                 {
                     Icon(
-                        painterResource(CapIcons.Download),
+                        painterResource(if (saved) CapIcons.Check else CapIcons.Download),
                         contentDescription = null,
                         modifier = Modifier.size(capIconSize(22.dp)),
                         tint = CapTheme.colors.onCanvasSecondary,

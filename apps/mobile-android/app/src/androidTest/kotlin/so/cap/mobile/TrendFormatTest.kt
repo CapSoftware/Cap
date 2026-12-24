@@ -53,6 +53,21 @@ class TrendFormatTest {
     private fun String.plain() = replace(Regex("[\\u2009\\u202F\\u00A0]"), " ")
 
     @Test
+    fun anAgeIsWrittenOutSoItsSentenceEndsWithOneFullStop() {
+        fun age(minutes: Long) = format().age(now.minus(Duration.ofMinutes(minutes)), now)
+        assertEquals("just now", age(0))
+        assertEquals("1 minute ago", age(1))
+        assertEquals("7 minutes ago", age(7))
+        assertEquals("2 hours ago", age(150))
+    }
+
+    @Test
+    fun aCountOfEverythingSaysSo() {
+        assertEquals("1 view in all", format().viewsInAll(1))
+        assertEquals("2,310 views in all", format().viewsInAll(2310))
+    }
+
+    @Test
     fun aDayKeepsTheNameTheServerGaveItWhereverThePhoneIs() {
         val trend =
             trend(

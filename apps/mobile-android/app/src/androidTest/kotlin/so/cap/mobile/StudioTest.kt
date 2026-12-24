@@ -1127,6 +1127,7 @@ class StudioTest {
         compose.onNode(hasContentDescription("Stop recording")).performClick()
         awaitStudio("give up saving", SAVE_MILLIS) { it == StudioRecordingState.Idle }
 
+        assertNull(StudioRecordingService.ahead.value)
         assertNull(projects.load(id))
         assertTrue(TrackFile.hasVideo(projects.screen(id)))
         assertEquals(listOf(id), projects.unfinished())

@@ -90,6 +90,10 @@ object CapNavMotion {
                     slideOutVertically(followFinger()) { it }
             }
 
+    // For a recording that was just made: its picture grows out of the dial into the editor.
+    val grow: Map<String, Any> =
+        rise + NavDisplay.transitionSpec { appear() togetherWith fadeOut(tween(AWAY_MILLIS)) }
+
     // For a Cap, whose picture flies between its thumbnail and the player. A page that slid would
     // carry the picture off its path, and two half-faded pages would print text over text, so one
     // page is gone before the other appears and the picture holds the gap.

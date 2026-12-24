@@ -149,10 +149,11 @@ internal fun RecorderControls(
         screenRecording != null || studioRecording != null || cameraRecording != null || launching
     val paused =
         screenRecording?.paused ?: studioRecording?.paused ?: cameraRecording?.paused ?: false
+    val studioLeaving = studioIsLeaving(studio.state, current)
     val saving =
         phase == RecordPhase.Finishing ||
             screenState == ScreenRecordingState.Saving ||
-            studio.state == StudioRecordingState.Saving
+            studioLeaving
     // Opened from here, a recording stays until its own page has covered this one.
     var opening by remember { mutableStateOf<RecentRecording?>(null) }
     LaunchedEffect(current) { if (current) opening = null }
@@ -735,6 +736,7 @@ internal fun RecorderControls(
             )
         },
         picture = result?.picture,
+        opening = if (studioLeaving) { modifier -> StudioOpensHere(modifier) } else null,
         pictureAspect = result?.aspect,
         info = result?.info,
         notice = notice,
