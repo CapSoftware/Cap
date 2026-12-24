@@ -3,7 +3,6 @@ package so.cap.mobile.features.studio
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -491,8 +490,7 @@ private fun Bench(
                 (fadeIn(tween(COMES, LEAVES)) +
                     slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 8 }) togetherWith
                     (fadeOut(tween(LEAVES)) +
-                        slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 8 }) using
-                    SizeTransform(clip = false)
+                        slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 8 })
             },
             label = "studio tray",
         ) { (shown, exports) ->
@@ -507,6 +505,8 @@ private fun Bench(
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.WORDS -> slots.words(fill)
+                // Nothing is as large as a tray, or the one that leaves would drift to the middle.
+                else -> Spacer(Modifier.fillMaxSize())
             }
         }
     }
