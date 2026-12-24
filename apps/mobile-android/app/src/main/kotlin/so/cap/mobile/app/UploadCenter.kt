@@ -321,22 +321,32 @@ class UploadCenter(private val services: AppServices, context: Context) {
             }
         val owner = UploadOwner(session.credentials.userId, session.organizationId)
         val called = title ?: name.takeIf { source == UploadSource.Photos }
-        start(job, owner, uri, called, folderId, kind, copyShareLink, screenshot)
+        start(
+            job,
+            owner,
+            uri,
+            called,
+            folderId,
+            kind,
+            ::copyLink.takeIf { copyShareLink },
+            screenshot,
+        )
         return job
     }
 
+    /** [copyLink] puts the link on the clipboard, and the notice says so. */
     fun share(
         uri: Uri,
         title: String,
         isVideo: Boolean,
         owner: UploadOwner,
         folderId: String?,
-        copyShareLink: Boolean,
+        copyLink: (String) -> Unit,
     ): UploadJob {
         own(owner.userId)
         val job = UploadJob(title)
         val kind = if (isVideo) LiveKind.Video else LiveKind.Image
-        start(job, owner, uri, title, folderId, kind, copyShareLink)
+        start(job, owner, uri, title, folderId, kind, copyLink)
         return job
     }
 
@@ -347,7 +357,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         title: String?,
         folderId: String?,
         kind: LiveKind,
-        copyShareLink: Boolean,
+        copyLink: ((String) -> Unit)?,
         screenshot: ScreenshotProject? = null,
     ) {
         queue.launch(job) {
@@ -356,7 +366,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 show = { notifications.post(job.id, notice) },
                 visible = { notifications.isPosted(job.id) },
             ) {
-                run(job, owner, uri, title, folderId, kind, copyShareLink, screenshot)
+                run(job, owner, uri, title, folderId, kind, copyLink, screenshot)
             }
         }
     }
@@ -368,7 +378,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         title: String?,
         folderId: String?,
         kind: LiveKind,
-        copyShareLink: Boolean,
+        copyLink: ((String) -> Unit)?,
         screenshot: ScreenshotProject?,
     ) {
         var prepared: PreparedUpload? = null
@@ -410,7 +420,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     isImage = upload.isImage,
                     sourceFile = upload.file.path,
                     temporaryBody = null,
-                    linkCopied = copyShareLink,
+                    linkCopied = copyLink != null,
                     screenshot = screenshot,
                 )
             services.pendingUploads.add(record)
@@ -427,7 +437,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                         LivePhase.Preparing,
                         capId = created.id,
                         shareUrl = created.shareUrl,
-                        linkCopied = copyShareLink,
+                        linkCopied = copyLink != null,
                     ),
                     stale = false,
                 ),
@@ -441,7 +451,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 created.upload,
             )
             handedOff = true
-            if (copyShareLink) copyShareLink(created.shareUrl)
+            copyLink?.invoke(created.shareUrl)
             job.capId = created.id
             job.shareUrl = created.shareUrl
             job.phase = UploadPhase.Uploading(0.0)
@@ -487,7 +497,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         }
     }
 
-    private fun copyShareLink(link: String) {
+    private fun copyLink(link: String) {
         applicationContext
             .getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(

@@ -70,6 +70,7 @@ class ShareInModel(application: Application) : AndroidViewModel(application) {
     private val services = (application as CapApplication).services
     private var owner: UploadOwner? = null
     private val links = linkedMapOf<Uri, String>()
+    private var closed = false
 
     val name = TextFieldState()
     var items: List<SharedItem> by mutableStateOf(emptyList())
@@ -139,18 +140,18 @@ class ShareInModel(application: Application) : AndroidViewModel(application) {
                         item.isVideo,
                         owner,
                         folder?.id,
-                        copyShareLink = items.size == 1,
-                    )
+                    ) {
+                        linked(item.uri, it)
+                    }
                 val failure = handedOver(job)
                 if (failure != null) {
                     services.uploadCenter.dismiss(job)
                     error = failure
                     status = ShareInStatus.Ready
+                    if (links.isNotEmpty()) copyLinks()
                     return@launch
                 }
-                links[item.uri] = job.shareUrl.orEmpty()
             }
-            if (items.size > 1) copyAll()
             folder?.let { rememberShareTarget(getApplication(), it) }
             status = ShareInStatus.Sent(items.size)
         }
@@ -161,7 +162,18 @@ class ShareInModel(application: Application) : AndroidViewModel(application) {
         return (phase as? UploadPhase.Failed)?.message
     }
 
-    private fun copyAll() {
+    private fun linked(uri: Uri, link: String) {
+        links[uri] = link
+        if (closed || links.size == items.size) copyLinks()
+    }
+
+    // A sheet swiped away while it sends has still promised the links of what went.
+    override fun onCleared() {
+        closed = true
+        if (status == ShareInStatus.Sending && links.isNotEmpty()) copyLinks()
+    }
+
+    private fun copyLinks() {
         val application = getApplication<Application>()
         application
             .getSystemService(ClipboardManager::class.java)
