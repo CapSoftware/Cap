@@ -605,6 +605,7 @@ fun MainShell(
                             preview = capModels.editorPreview(id),
                             poster = { capModels.editorCap(id)?.let { EditorPoster(it) } },
                             page = LocalNavAnimatedContentScope.current,
+                            pictureKey = "cap-thumb-${route.id}".takeUnless { twoPane },
                             onFinished = { outcome ->
                                 backStack.remove(route)
                                 val cap =
