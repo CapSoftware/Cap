@@ -22,7 +22,7 @@ pub const WATCH_INTERVAL: Duration = Duration::from_millis(50);
 /// A window going into or out of full screen is not shown on its Space for a
 /// moment (30 ms measured). A window that is not shown where it could be
 /// only counts as away once that has lasted this long.
-const UNSHOWN_SETTLE: Duration = Duration::from_millis(250);
+const UNSHOWN_SETTLE: Duration = Duration::from_millis(100);
 
 static WINDOW_CLOSED_END: AtomicBool = AtomicBool::new(false);
 
@@ -292,12 +292,12 @@ mod tests {
     fn a_window_not_shown_where_it_could_be_is_black_once_it_has_lasted_and_never_stops() {
         let mut rig = Rig::default();
         assert_eq!(rig.sighted(Unshown, millis(0)), KEEP);
-        assert_eq!(rig.sighted(Unshown, millis(200)), KEEP);
+        assert_eq!(rig.sighted(Unshown, millis(50)), KEEP);
         assert_eq!(rig.gate.frame(), Picture::Screen);
-        assert_eq!(rig.sighted(Present, millis(220)), KEEP);
+        assert_eq!(rig.sighted(Present, millis(90)), KEEP);
 
         assert_eq!(rig.sighted(Unshown, seconds(10)), KEEP);
-        assert_eq!(rig.sighted(Unshown, millis(10_250)), BLACK);
+        assert_eq!(rig.sighted(Unshown, millis(10_100)), BLACK);
         for second in 11..600 {
             assert_eq!(rig.sighted(Unshown, seconds(second)), KEEP);
             assert_eq!(rig.gate.frame(), Picture::Black);

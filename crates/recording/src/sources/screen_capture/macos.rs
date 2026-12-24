@@ -190,7 +190,7 @@ impl WatchedWindow {
         // more calls, and a shown window is checked many times a second.
         let not_shown = listing == WindowListing::NotShown;
         let put_away = not_shown && (self.minimizing || self.owner_pid.is_some_and(app_is_hidden));
-        let space = (not_shown && !put_away)
+        let space = (not_shown && !put_away && !away)
             .then(|| self.window.space())
             .flatten();
         window_sighting(listing, fading, put_away, away, space)
@@ -219,7 +219,7 @@ fn in_a_fade(usual: f64, last: f64, alpha: f64) -> bool {
 /// window that is not shown is on. That is no answer, and changes nothing.
 /// A window on a Space that is not showing is there, for all that can be
 /// told, unless it was `away` already: one that went away and is still not
-/// shown has not come back because the Space showing changed.
+/// shown has not come back, whatever Space is showing.
 fn window_sighting(
     listing: scap_targets::platform::WindowListing,
     fading: bool,
@@ -234,9 +234,9 @@ fn window_sighting(
         WindowListing::Shown { .. } if fading => WindowSighting::PutAway,
         WindowListing::Shown { .. } => WindowSighting::Present,
         WindowListing::NotShown if put_away => WindowSighting::PutAway,
+        WindowListing::NotShown if away => WindowSighting::Unshown,
         WindowListing::NotShown => match space? {
             WindowSpace::Showing => WindowSighting::Unshown,
-            WindowSpace::Elsewhere | WindowSpace::Between if away => WindowSighting::Unshown,
             WindowSpace::Elsewhere | WindowSpace::Between => WindowSighting::Present,
         },
     })
@@ -247,23 +247,6 @@ fn window_sighting(
 fn window_is_gone(window: &WindowId) -> bool {
     scap_targets::Window::from_id_direct(window).and_then(|window| window.raw_handle().listing())
         == Some(scap_targets::platform::WindowListing::Closed)
-}
-
-/// The region window that was away when it was last watched. Each Studio
-/// segment has a watcher of its own, so a pause would forget it, and a window
-/// away and one on another Space look the same at the resume.
-static LAST_AWAY: Mutex<Option<WindowId>> = Mutex::new(None);
-
-fn was_away(window: &WindowId) -> bool {
-    LAST_AWAY
-        .lock()
-        .is_ok_and(|last| last.as_ref() == Some(window))
-}
-
-fn remember_away(window: &WindowId, away: bool) {
-    if let Ok(mut last) = LAST_AWAY.lock() {
-        *last = away.then(|| window.clone());
-    }
 }
 
 struct BlackFrame {
@@ -327,7 +310,6 @@ const RETURN_MARGIN: Duration = Duration::from_millis(40);
 /// or put away the region shows whatever is behind it, so black frames are
 /// recorded in place of the captured ones.
 struct RegionWindow {
-    id: WindowId,
     window: WatchedWindow,
     frame_size: (usize, usize),
     gate: Arc<WindowGate>,
@@ -343,7 +325,9 @@ struct RegionWindow {
 
 impl RegionWindow {
     /// An excluded window is not in the picture, so its region is left as it
-    /// is. A segment that starts after a pause can find the window away.
+    /// is. Nobody watched the window during a pause, and one put away then
+    /// looks like one on another Space, so a window that is not shown at the
+    /// start counts as away until it is.
     fn new(config: &Config, excluded_windows: &[WindowId], video_info: &VideoInfo) -> Option<Self> {
         let window_id = config
             .region_window
@@ -351,24 +335,15 @@ impl RegionWindow {
             .filter(|window| !excluded_windows.contains(window))?;
         let mut window =
             WatchedWindow::of(*scap_targets::Window::from_id_direct(window_id)?.raw_handle());
-        let gate = WindowGate::starting(window.sighting(was_away(window_id)));
-        remember_away(window_id, gate.away());
         Some(Self::watching(
-            window_id.clone(),
             window,
-            gate,
+            WindowGate::starting(window.sighting(true)),
             (video_info.width as usize, video_info.height as usize),
         ))
     }
 
-    fn watching(
-        id: WindowId,
-        window: WatchedWindow,
-        gate: WindowGate,
-        frame_size: (usize, usize),
-    ) -> Self {
+    fn watching(window: WatchedWindow, gate: WindowGate, frame_size: (usize, usize)) -> Self {
         Self {
-            id,
             window,
             frame_size,
             gate: Arc::new(gate),
@@ -390,14 +365,21 @@ impl RegionWindow {
         f64::from_bits(of.load(atomic::Ordering::Acquire))
     }
 
-    /// The watcher found the window still away at `host_secs`.
-    fn away_at(&self, host_secs: f64) {
-        self.last_away
-            .store(host_secs.to_bits(), atomic::Ordering::Release);
+    /// The window is away, and the check at `host_secs` may find it back:
+    /// captured frames are then recorded a margin after that check. Set
+    /// before the check, because the gate opens within it.
+    fn checking_at(&self, host_secs: f64) {
         self.screen_from.store(
             (host_secs + RETURN_MARGIN.as_secs_f64()).to_bits(),
             atomic::Ordering::Release,
         );
+    }
+
+    /// The check at `host_secs` found the window away. One that comes back
+    /// before the next check can have its only frame captured in between.
+    fn away_at(&self, host_secs: f64) {
+        self.last_away
+            .store(host_secs.to_bits(), atomic::Ordering::Release);
     }
 
     /// What to record for a captured frame: the frame, or a black one while
@@ -1685,15 +1667,17 @@ impl output_pipeline::VideoSource for VideoSource {
                                 .load(atomic::Ordering::Relaxed);
                         let now = cm::Clock::make_host_time_from_sys_units(cidre::mach::abs_time())
                             .as_secs();
+                        let away = region.gate.away();
+                        if away {
+                            region.checking_at(now);
+                        }
+                        let watched = watch.sighted(window.sighting(away), recording);
                         if region.gate.away() {
                             region.away_at(now);
                         }
-                        let watched =
-                            watch.sighted(window.sighting(region.gate.away()), recording);
                         // Owed at the turn and at the check after it: a frame
                         // captured before the turn can still arrive after the first.
                         if let Some(picture) = watched.turned {
-                            remember_away(&region.id, picture == Picture::Black);
                             *black_owed = if picture == Picture::Black { 2 } else { 0 };
                         }
                         if recording {
@@ -2967,7 +2951,11 @@ mod tests {
             );
         }
         assert_eq!(sighted(false, false, None), None);
-        assert_eq!(sighted(false, true, None), None);
+        assert_eq!(
+            sighted(false, true, None),
+            Some(WindowSighting::Unshown),
+            "a window not shown at the start of a segment, or still away"
+        );
     }
 
     #[test]
@@ -3022,16 +3010,6 @@ mod tests {
             );
         }
         assert_eq!(listed.replace(0), 50);
-    }
-
-    #[test]
-    fn a_window_away_before_a_pause_is_remembered_until_it_is_seen_again() {
-        let (recorded, other) = (window_id("4294967001"), window_id("4294967002"));
-        remember_away(&recorded, true);
-        assert!(was_away(&recorded));
-        assert!(!was_away(&other));
-        remember_away(&recorded, false);
-        assert!(!was_away(&recorded));
     }
 
     #[test]
@@ -3143,10 +3121,8 @@ mod tests {
     }
 
     fn region_window(frame_size: (usize, usize)) -> RegionWindow {
-        let id = window_id("4294967294");
-        let window = scap_targets::Window::from_id_direct(&id).unwrap();
+        let window = scap_targets::Window::from_id_direct(&window_id("4294967294")).unwrap();
         RegionWindow::watching(
-            id,
             WatchedWindow::of(*window.raw_handle()),
             WindowGate::default(),
             frame_size,
@@ -3209,7 +3185,8 @@ mod tests {
         region.show_held(19.95, &video_tx);
         assert_eq!(watcher_recorded(), None);
 
-        region.away_at(20.0);
+        region.away_at(19.95);
+        region.checking_at(20.0);
         let back = watch.sighted(Some(WindowSighting::Present), true);
         assert_eq!(back.turned, Some(Picture::Screen));
         assert_eq!(recorded(91, 20.01), Some(16));
@@ -3229,6 +3206,30 @@ mod tests {
         assert_eq!(watcher_recorded(), None);
     }
 
+    /// On a still screen the frame of the window coming back is the last one
+    /// there is, and it is captured before the check that sees the window.
+    #[tokio::test]
+    async fn a_window_back_between_two_checks_on_a_still_screen_is_shown() {
+        let region = region_window((320, 180));
+        let mut watch = WindowWatch::new(region.gate.clone());
+        let (video_tx, video_rx) = flume::bounded(4);
+        let source = BlackFrame::new(320, 180).unwrap();
+
+        watch.sighted(Some(WindowSighting::PutAway), true);
+        region.away_at(19.95);
+        assert!(
+            region
+                .frame(source.at(cm::Time::with_secs(19.98, 1000)).unwrap())
+                .is_some()
+        );
+        region.checking_at(20.0);
+        watch.sighted(Some(WindowSighting::Present), true);
+        region.show_held(20.0, &video_tx);
+        assert!(video_rx.try_recv().is_err());
+        region.show_held(20.05, &video_tx);
+        assert!(video_rx.try_recv().is_ok());
+    }
+
     /// The last frame captured while the window was away shows what was
     /// behind it. It is never recorded when the window comes back.
     #[tokio::test]
@@ -3243,6 +3244,7 @@ mod tests {
         assert!(region.frame(captured(19.99)).is_some());
         assert!(region.holding.load(atomic::Ordering::Acquire));
         region.away_at(20.0);
+        region.checking_at(20.0);
         watch.sighted(Some(WindowSighting::Present), true);
         region.show_held(20.05, &video_tx);
         assert!(video_rx.try_recv().is_err());
