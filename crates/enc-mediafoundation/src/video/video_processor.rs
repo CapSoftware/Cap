@@ -56,6 +56,10 @@ impl<V: Clone> InputViewCache<V> {
     where
         F: FnOnce() -> Option<V>,
     {
+        if self.capacity == 0 {
+            return None;
+        }
+
         self.frame_counter = self.frame_counter.wrapping_add(1);
         let now = self.frame_counter;
         self.entries.retain(|entry| {
@@ -75,19 +79,17 @@ impl<V: Clone> InputViewCache<V> {
         }
 
         let view = create()?;
-        if self.capacity > 0 {
-            if self.entries.len() >= self.capacity {
-                self.entries.pop();
-            }
-            self.entries.insert(
-                0,
-                CachedInputView {
-                    texture_key,
-                    last_used_frame: now,
-                    view: view.clone(),
-                },
-            );
+        if self.entries.len() >= self.capacity {
+            self.entries.pop();
         }
+        self.entries.insert(
+            0,
+            CachedInputView {
+                texture_key,
+                last_used_frame: now,
+                view: view.clone(),
+            },
+        );
         Some(view)
     }
 }
@@ -851,24 +853,20 @@ mod tests {
     fn input_view_cache_prunes_stale_entries_after_capture_restart() {
         let mut cache = InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY);
 
-        // Old capture pool of 2 textures.
         assert_eq!(cache.get_or_try_insert(1, || Some(101usize)), Some(101));
         assert_eq!(cache.get_or_try_insert(2, || Some(102usize)), Some(102));
         assert_eq!(cache.entries.len(), 2);
 
-        // Simulate capture restart: 2 new pool textures cycle without hitting capacity 8.
         for i in 0..INPUT_VIEW_CACHE_MAX_IDLE_FRAMES {
             let key = if i % 2 == 0 { 10 } else { 11 };
             assert!(cache.get_or_try_insert(key, || Some(key + 100)).is_some());
         }
 
-        // Old capture pool entries must have been pruned even though total textures < capacity.
         let keys: Vec<usize> = cache.entries.iter().map(|e| e.texture_key).collect();
         assert_eq!(keys.len(), 2);
         assert!(keys.contains(&10));
         assert!(keys.contains(&11));
 
-        // Simulate resize/fallback (create returns None) for another idle window: all entries drop.
         for _ in 0..INPUT_VIEW_CACHE_MAX_IDLE_FRAMES {
             assert_eq!(cache.get_or_try_insert(99, || None), None);
         }
@@ -876,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn input_view_cache_disabled_returns_view_without_retaining_entries() {
+    fn input_view_cache_disabled_skips_view_creation() {
         let mut cache = InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY);
         assert_eq!(cache.get_or_try_insert(1, || Some(101usize)), Some(101));
         assert_eq!(cache.entries.len(), 1);
@@ -884,12 +882,17 @@ mod tests {
         cache.capacity = 0;
         cache.entries.clear();
 
+        let mut create_calls = 0usize;
         for key in 2..16 {
             assert_eq!(
-                cache.get_or_try_insert(key, || Some(key + 100)),
-                Some(key + 100)
+                cache.get_or_try_insert(key, || {
+                    create_calls += 1;
+                    Some(key + 100)
+                }),
+                None
             );
             assert!(cache.entries.is_empty());
         }
+        assert_eq!(create_calls, 0);
     }
 }
