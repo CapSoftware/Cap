@@ -189,6 +189,7 @@ class Notifications(
         studio: Boolean = false,
         paused: Boolean = false,
         pausedAtMillis: Long? = null,
+        refused: Boolean = false,
     ): Notification =
         builder(
                 RECORDING,
@@ -219,6 +220,7 @@ class Notifications(
                     pausedAtMillis?.let {
                         DateUtils.formatElapsedTime((it - startedAtMillis) / 1000)
                     },
+                    refused,
                 )
             )
             .setOngoing(true)
