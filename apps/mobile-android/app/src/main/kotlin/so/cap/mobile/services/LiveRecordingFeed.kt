@@ -24,6 +24,7 @@ internal class LiveRecordingFeed(
     private val directory: File,
     private val forecast: RecordingSpace,
     private val scope: CoroutineScope,
+    private val oneApp: Boolean = false,
     private val onNoSpace: () -> Unit,
 ) {
     private val sound = SoundLevel(AudioSource.SAMPLE_RATE) { live.level = it }
@@ -50,8 +51,12 @@ internal class LiveRecordingFeed(
         }
     }
 
-    /** Cap being in front is what the picture shows then, which nobody wants as its cover. */
+    /**
+     * Cap being in front is what the picture shows then, which nobody wants as its cover. A picture
+     * of one app never has Cap in it.
+     */
     fun followCap(shows: Flow<Boolean>, onChange: () -> Unit = {}) {
+        if (oneApp) return
         jobs += scope.launch {
             shows.collect {
                 cap.screen(it, live.elapsedMillis() / 1_000.0)
@@ -60,8 +65,10 @@ internal class LiveRecordingFeed(
         }
     }
 
-    fun controls(area: PictureArea?, open: Boolean) =
+    fun controls(area: PictureArea?, open: Boolean) {
+        if (oneApp) return
         cap.controls(area, open, live.elapsedMillis() / 1_000.0)
+    }
 
     fun followUpload(uploads: RecordingUploads, jobId: String) {
         jobs += scope.launch {
@@ -73,6 +80,7 @@ internal class LiveRecordingFeed(
                     val url = job?.shareUrl
                     if (capId != null && url != null) live.link = RecordingLink.Live(capId, url)
                 }
+                if (transfer.refused) live.link = RecordingLink.StaysOnPhone
             }
         }
     }
