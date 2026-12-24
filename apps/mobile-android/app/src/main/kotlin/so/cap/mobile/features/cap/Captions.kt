@@ -43,7 +43,7 @@ internal fun CaptionOverlay(
     cues: List<TranscriptCue>,
     aspect: Float,
     isFull: Boolean,
-    isHidden: Boolean,
+    presence: () -> Float,
     modifier: Modifier = Modifier,
 ) {
     if (!player.captionsEnabled) return
@@ -79,7 +79,7 @@ internal fun CaptionOverlay(
             modifier =
                 Modifier.align(Alignment.BottomCenter)
                     .offset { IntOffset(0, -gap.roundToPx()) }
-                    .graphicsLayer { alpha = if (isHidden) 0f else 1f },
+                    .graphicsLayer { alpha = presence() },
             enter = fadeIn(CapMotion.fade()),
             exit = fadeOut(CapMotion.fade()),
         ) {

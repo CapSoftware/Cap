@@ -58,6 +58,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -155,6 +156,7 @@ internal fun PlayerOverlay(
     title: String,
     aspect: Float,
     hasCaptions: Boolean,
+    presence: () -> Float,
     onReply: (() -> Unit)?,
 ) {
     val full = viewer.isFull
@@ -172,22 +174,19 @@ internal fun PlayerOverlay(
             .collect { viewer.controlsAlpha = it }
     }
     var options by remember { mutableStateOf(false) }
-    Box(
-        Modifier.fillMaxSize().graphicsLayer {
-            this.alpha =
-                (1f - viewer.shrunk * 4f).coerceIn(0f, 1f) * if (viewer.isSettled) 1f else 0f
-        }
-    ) {
-        if (viewer.isStrip) return@Box
-        val shows by remember { derivedStateOf { alpha > 0.01f } }
+    if (options) PlaybackOptions(player, hasCaptions) { options = false }
+    if (viewer.isStrip) return
+    val shows by remember { derivedStateOf { alpha > 0.01f } }
+    val open = { (1f - viewer.shrunk * 4f).coerceIn(0f, 1f) }
+    // The shade rides along to full screen and back. Without it the picture would flash bright.
+    if (shows) Box(Modifier.fillMaxSize().shade(viewer, aspect) { alpha * open() })
+    Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = open() * presence() }) {
         if (shows) {
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { this.alpha = alpha }
                     .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})
             ) {
-                if (full) Box(Modifier.fillMaxSize().background(FullShade))
-                else Box(Modifier.fillMaxSize().shadePicture(aspect, Shade))
                 PlayButton(player, Modifier.align(Alignment.Center), enabled = visible)
                 if (full) FullscreenBar(title) { player.isFullscreen = false }
                 Row(
@@ -232,7 +231,6 @@ internal fun PlayerOverlay(
             )
         ResumedChip(player, Modifier.align(Alignment.TopStart))
     }
-    if (options) PlaybackOptions(player, hasCaptions) { options = false }
 }
 
 @Composable
@@ -256,6 +254,29 @@ internal fun PictureBar(picture: PictureView, viewer: ViewerState, title: String
         }
     }
 }
+
+private fun Modifier.shade(viewer: ViewerState, aspect: Float, alpha: () -> Float): Modifier =
+    drawBehind {
+        val shown = alpha()
+        val full = viewer.fullness
+        if (full < 1f) {
+            val picture = ViewerGeometry.fitted(aspect, size.width, size.height)
+            val corner = if (picture.width < size.width - 1f) STAGE_CORNER.toPx() else 0f
+            translate(picture.left, picture.top) {
+                drawRoundRect(
+                    Shade,
+                    size = picture.size,
+                    cornerRadius = CornerRadius(corner),
+                    alpha = shown * (1f - full),
+                )
+            }
+            clipRect(picture.left, picture.top, picture.right, picture.bottom) {
+                drawRect(FullShade, alpha = shown * full)
+            }
+        } else {
+            drawRect(FullShade, alpha = shown)
+        }
+    }
 
 // Shades the video and not the page beside a tall one.
 private fun Modifier.shadePicture(aspect: Float, shade: Brush): Modifier = drawBehind {
@@ -629,8 +650,9 @@ private val BarShade = Color.Black.copy(alpha = 0.86f)
 private val EndShade = SolidColor(Color.Black.copy(alpha = 0.5f))
 private val FullShade =
     Brush.verticalGradient(
-        0f to Color.Black.copy(alpha = 0.34f),
-        0.5f to Color.Black.copy(alpha = 0.16f),
+        0f to Color.Black.copy(alpha = 0.6f),
+        0.3f to Color.Black.copy(alpha = 0.16f),
+        0.6f to Color.Black.copy(alpha = 0.16f),
         1f to Color.Black.copy(alpha = 0.6f),
     )
 private val WAIT_BEFORE_SPINNER = 400.milliseconds
