@@ -186,8 +186,8 @@ class LiveUpdateShadeTest {
         val capId = checkNotNull(uploads.visibleJob?.capId)
         val posted = posted(capId)
         val extras = posted.notification.extras
-        assertEquals("Ready to share", extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("Whiteboard", extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Whiteboard", extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Ready to share", extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         device.openNotification()
         assertNotNull(device.wait(Until.findObject(By.text("Ready to share")), SHADE_OPENS))
         assertNotNull(device.findObject(By.text("Whiteboard")))
@@ -241,6 +241,83 @@ class LiveUpdateShadeTest {
         assertNotNull(device.wait(Until.findObject(By.text(body)), SHADE_OPENS))
         assertNotNull(device.wait(Until.findObject(By.text("Share")), SHADE_OPENS))
         assertNotNull(device.wait(Until.findObject(By.text("Cancel upload")), SHADE_OPENS))
+    }
+
+    @Test
+    fun capsThatFinishTogetherAreCountedAndNamedOnce() {
+        val notifications = app.services.notifications
+        val names = listOf("London", "Miami", "Monaco", "Oslo")
+        for (name in names) {
+            notifications.post(
+                name,
+                notifications.upload(
+                    name,
+                    LiveKind.Video,
+                    LiveState(LivePhase.Done),
+                    stale = false,
+                ),
+            )
+        }
+
+        fun words(notice: StatusBarNotification, key: String) =
+            notice.notification.extras.getCharSequence(key)?.toString()
+        val manager = app.getSystemService(NotificationManager::class.java)
+        fun together() =
+            manager.activeNotifications.firstOrNull {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+            }
+        await { together()?.let { words(it, Notification.EXTRA_TITLE) } == "4 Caps ready" }
+        assertEquals(
+            "Oslo, Monaco, Miami, London",
+            words(checkNotNull(together()), Notification.EXTRA_TEXT),
+        )
+        await {
+            manager.activeNotifications.count {
+                it.tag in names &&
+                    words(it, Notification.EXTRA_TEXT) == null &&
+                    words(it, Notification.EXTRA_SUB_TEXT) == "Ready to share"
+            } == names.size
+        }
+
+        names.drop(1).forEach(notifications::cancel)
+        await {
+            manager.activeNotifications.singleOrNull()?.let {
+                words(it, Notification.EXTRA_TEXT)
+            } == "Ready to share"
+        }
+        assertEquals("London", words(posted("London"), Notification.EXTRA_TITLE))
+    }
+
+    @Test
+    fun aStudioRecordingCountsAsReadyBesideAFinishedUpload() {
+        val notifications = app.services.notifications
+        notifications.post(
+            "Berlin",
+            notifications.upload(
+                "Berlin",
+                LiveKind.Video,
+                LiveState(LivePhase.Done),
+                stale = false,
+            ),
+        )
+        notifications.post(
+            "Lisbon",
+            notifications.studioSaved("project", "Lisbon", picture = null, loud = false),
+        )
+
+        val manager = app.getSystemService(NotificationManager::class.java)
+        await {
+            manager.activeNotifications.any {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 &&
+                    it.notification.extras.getString(Notification.EXTRA_TITLE) == "2 Caps ready"
+            }
+        }
+        await {
+            manager.activeNotifications.any {
+                it.tag == "Lisbon" &&
+                    it.notification.extras.getString(Notification.EXTRA_SUB_TEXT) == "Ready to edit"
+            }
+        }
     }
 
     @Test

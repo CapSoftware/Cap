@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.IdlingResource
@@ -576,8 +577,14 @@ class LibraryTest {
         compose.onNode(card(titles.last())).assertIsSelected()
 
         compose.onNode(hasText("Copy links")).performClick()
-        awaitToast("2 links copied")
         compose.onNode(hasText("2 selected")).assertDoesNotExist()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) awaitToast("2 links copied")
+        scenario.onActivity {
+            val copied = it.getSystemService(ClipboardManager::class.java).primaryClip
+            val links = checkNotNull(copied).getItemAt(0).text.lines()
+            assertEquals(2, links.distinct().size)
+            assertTrue(links.all { link -> link.startsWith("https://") })
+        }
         assertPlace("My Caps")
     }
 

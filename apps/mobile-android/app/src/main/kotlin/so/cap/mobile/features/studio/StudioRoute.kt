@@ -502,7 +502,7 @@ private fun StudioSession(
                     )
                 },
                 hide = { modifier -> HideRow(model, hide, modifier) },
-                stage = { frame, _ -> HideStage(model, hide, frame) },
+                stage = { frame, _ -> HideStage(model, hide, covered, frame) },
             ),
         onClose = {
             val first = (context.applicationContext as CapApplication).services.firstRun

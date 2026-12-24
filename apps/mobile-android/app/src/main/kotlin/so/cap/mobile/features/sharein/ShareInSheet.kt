@@ -55,6 +55,7 @@ import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapSheetScope
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.clearOfCursor
 import so.cap.mobile.designsystem.rememberCapHaptics
 
 @Composable
@@ -263,6 +264,7 @@ private fun NameField(model: ShareInModel, enabled: Boolean, modifier: Modifier 
                 if (model.name.text.isEmpty()) {
                     Text(
                         label,
+                        Modifier.clearOfCursor(),
                         style = CapType.bodyText,
                         color = CapTheme.colors.onCanvasSecondary,
                     )

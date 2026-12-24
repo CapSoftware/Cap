@@ -108,7 +108,8 @@ import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.openInBrowser
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.designsystem.thumbnailBucket
-import so.cap.mobile.features.cap.RenameDialog
+import so.cap.mobile.designsystem.toastsStandHere
+import so.cap.mobile.features.cap.RenameSheet
 
 private val BACK_ONLINE = listOf(Duration.ZERO, 2.seconds, 8.seconds)
 
@@ -755,6 +756,7 @@ internal fun LibraryContent(
                         if (folder != null) R.string.library_search_folder
                         else R.string.library_search_all
                     ),
+                modifier = Modifier.toastsStandHere(),
                 onSearch = search,
                 selection = selection,
                 onCopy = {
@@ -802,12 +804,9 @@ internal fun LibraryContent(
     }
 
     renaming?.let { cap ->
-        RenameDialog(
+        RenameSheet(
             title = cap.title,
-            onSave = { title ->
-                renaming = null
-                session.rename(cap, title)
-            },
+            onSave = { session.rename(cap, it) },
             onDismiss = { renaming = null },
         )
     }
