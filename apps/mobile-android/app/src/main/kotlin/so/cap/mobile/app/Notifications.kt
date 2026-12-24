@@ -306,7 +306,7 @@ class Notifications(
             .setAutoCancel(true)
             .build()
 
-    fun screenshotCountdown(captureAtMillis: Long): Notification =
+    fun screenshotCountdown(captureAtMillis: Long, cancel: PendingIntent): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_counting), null)
             .setGroup(LIVE)
             .setSmallIcon(CapIcons.Timer)
@@ -316,6 +316,7 @@ class Notifications(
             .setWhen(captureAtMillis)
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
+            .addAction(action(R.string.action_cancel, cancel))
             .build()
 
     fun screenshotReady(id: String): Notification =

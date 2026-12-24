@@ -22,10 +22,13 @@ import kotlin.math.roundToLong
 import kotlin.math.sqrt
 import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -45,10 +48,11 @@ import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
 import so.cap.mobile.features.studio.ExportQuality
+import so.cap.mobile.features.studio.FollowedFrames
 import so.cap.mobile.features.studio.HideShader
 import so.cap.mobile.features.studio.StillPainter
 import so.cap.mobile.features.studio.StudioExportResult
-import so.cap.mobile.features.studio.recordedFrames
+import so.cap.mobile.features.studio.readLuma
 import so.cap.mobile.features.studio.startStudioExport
 
 @UnstableApi
@@ -175,9 +179,11 @@ class HideTest {
                 listOf(HideKey(0.0, place(0.0), placed = true)),
             )
         val started = System.nanoTime()
-        val followed = runBlocking { HideFollowing.follow(drawn, recordedFrames(screen)) }
+        val followed = runBlocking {
+            HideFollowing.follow(drawn, FollowedFrames(screen, CoroutineScope(Dispatchers.IO)))
+        }
         Log.i(TAG, "followed $SECONDS s in ${(System.nanoTime() - started) / 1_000_000} ms")
-        val hidden = drawn.following(EditRange(0.0, SECONDS.toDouble()), followed.path)
+        val hidden = drawn.following(EditRange(0.0, SECONDS.toDouble()), followed)
         assertTrue(hidden.lost.toString(), hidden.lost.isEmpty())
 
         val project =
@@ -208,6 +214,31 @@ class HideTest {
             Log.i(TAG, "$style $worst")
             assertTrue("$style $worst", worst.outside < 3.0)
             assertTrue("$style $worst", worst.likeness < 0.3)
+        }
+    }
+
+    @Test
+    fun framesForFollowingAreTheRecordingsOwnInEitherDirection() {
+        val screen = File(app.cacheDir, "list.mp4")
+        listVideo(screen, 3 * HEIGHT / LIST_ROW, 5) { (it * 60).roundToInt() }
+        runBlocking {
+            val all = buildList { readLuma(screen, 270) { add(it) } }
+            assertEquals(150, all.size)
+            val frames = FollowedFrames(screen, CoroutineScope(Dispatchers.IO))
+            suspend fun read(from: Double, to: Double, backwards: Boolean) = buildList {
+                frames.read(from, to, backwards) { add(it) }
+            }
+            for ((from, to) in listOf(0.0 to 5.0, 1.31 to 3.62, 2.21 to 2.22, 4.0 to 9.0)) {
+                val first = all.indexOfLast { it.time <= from }
+                val wanted = all.subList(first, all.size).takeWhile { it.time <= to }
+                val forwards = read(from, to, false)
+                assertEquals(wanted.map { it.time }, forwards.map { it.time })
+                for ((one, other) in wanted.zip(forwards)) assertArrayEquals(one.luma, other.luma)
+                assertEquals(
+                    wanted.map { it.time }.reversed(),
+                    read(from, to, true).map { it.time },
+                )
+            }
         }
     }
 
