@@ -688,6 +688,13 @@ fn read_back_plane(
             .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .map_err(|e| format!("Map staging texture failed: {e:?}"))?;
         let pitch = mapped.RowPitch as usize;
+        if mapped.pData.is_null() || pitch < row_bytes {
+            context.Unmap(&staging, 0);
+            return Err(format!(
+                "Mapped staging texture is unusable: null data {}, pitch {pitch} for {row_bytes} byte rows",
+                mapped.pData.is_null()
+            ));
+        }
         let source =
             std::slice::from_raw_parts(mapped.pData as *const u8, pitch * plane.height as usize);
         let mut data = Vec::with_capacity(row_bytes * plane.height as usize);
@@ -844,7 +851,7 @@ pub struct MediaFoundationDecoder {
     _init_guard: MFInitGuard,
 }
 
-const GPU_WAIT_TIMEOUT_MS: u32 = 5_000;
+const GPU_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct OwnedEvent(HANDLE);
 
@@ -861,6 +868,30 @@ struct GpuFence {
     context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext4,
     event: OwnedEvent,
     value: u64,
+}
+
+impl GpuFence {
+    /// Waits for the fence to reach `value`. A wait that timed out leaves its event armed, so a
+    /// wake-up can belong to an earlier value and only the fence says whether this one is done.
+    fn wait(&self, timeout: Duration) -> Result<(), String> {
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        unsafe {
+            if self.fence.GetCompletedValue() >= self.value {
+                return Ok(());
+            }
+            self.fence
+                .SetEventOnCompletion(self.value, self.event.0)
+                .map_err(|e| format!("SetEventOnCompletion failed: {e:?}"))?;
+            let deadline = Instant::now() + timeout;
+            while self.fence.GetCompletedValue() < self.value {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if WaitForSingleObject(self.event.0, remaining.as_millis() as u32).0 != 0 {
+                    return Err("Timed out waiting for the decoded frame's planes".to_string());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 struct MFInitGuard {
@@ -1089,7 +1120,7 @@ impl MediaFoundationDecoder {
     unsafe fn wait_for_gpu(&mut self) -> Result<(), String> {
         use windows::Win32::{
             Graphics::Direct3D11::{D3D11_FENCE_FLAG_NONE, ID3D11Device5, ID3D11DeviceContext4},
-            System::Threading::{CreateEventW, WaitForSingleObject},
+            System::Threading::CreateEventW,
         };
         if self.gpu_fence.is_none() {
             let device5: ID3D11Device5 = self
@@ -1122,17 +1153,8 @@ impl MediaFoundationDecoder {
             gpu.context
                 .Signal(&gpu.fence, gpu.value)
                 .map_err(|e| format!("Fence signal failed: {e:?}"))?;
-            if gpu.fence.GetCompletedValue() >= gpu.value {
-                return Ok(());
-            }
-            gpu.fence
-                .SetEventOnCompletion(gpu.value, gpu.event.0)
-                .map_err(|e| format!("SetEventOnCompletion failed: {e:?}"))?;
-            if WaitForSingleObject(gpu.event.0, GPU_WAIT_TIMEOUT_MS).0 != 0 {
-                return Err("Timed out waiting for the decoded frame's planes".to_string());
-            }
         }
-        Ok(())
+        gpu.wait(GPU_WAIT_TIMEOUT)
     }
 
     unsafe fn read_decoder_surface(&mut self) -> Result<Option<DecoderSurface>, String> {
@@ -1731,6 +1753,24 @@ mod tests {
         }
         assert_eq!(read.len(), expected.len());
         assert!(read == expected);
+    }
+
+    #[test]
+    #[ignore = "requires a Windows D3D11 device"]
+    fn a_stale_fence_event_does_not_end_the_next_wait() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-decoder-lifecycle.mp4");
+        let mut decoder = MediaFoundationDecoder::new(&path).unwrap();
+        decoder.enable_gpu_frames().unwrap();
+
+        let gpu = decoder.gpu_fence.as_mut().unwrap();
+        gpu.value += 1;
+        unsafe { windows::Win32::System::Threading::SetEvent(gpu.event.0) }.unwrap();
+        assert!(gpu.wait(Duration::from_millis(50)).is_err());
+
+        unsafe { gpu.context.Signal(&gpu.fence, gpu.value) }.unwrap();
+        gpu.wait(GPU_WAIT_TIMEOUT).unwrap();
+        assert!(decoder.read_sample().unwrap().is_some());
     }
 
     fn normalized(path: &str) -> String {

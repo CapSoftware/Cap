@@ -261,7 +261,7 @@ impl DisplayLayer {
                 actual_height,
             )
             .is_ok();
-        if !self.yuv_converter.is_using_zero_copy() {
+        if !converted || !self.yuv_converter.is_using_zero_copy() {
             screen_frame.request_cpu_frames();
         }
         if converted && self.yuv_converter.output_texture().is_some() {
