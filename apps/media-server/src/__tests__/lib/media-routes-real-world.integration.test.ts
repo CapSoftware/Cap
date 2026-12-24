@@ -10,16 +10,17 @@ import {
 } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type appType from "../../app";
 import * as audioLevels from "../../lib/audio-levels";
 import * as containerCpu from "../../lib/container-cpu";
 import * as containerMemory from "../../lib/container-memory";
 import type { Job, JobProgress } from "../../lib/job-manager";
+import { waitForDrain } from "../../lib/lifecycle";
 import { withTimeout } from "../../lib/media-common";
 import { probeVideoFile } from "../../lib/media-probe";
 import * as mediaVideo from "../../lib/media-video";
@@ -1914,6 +1915,79 @@ describe("media routes real-world integration tests", () => {
 			deleteJob(data.jobId);
 		}
 	}, 90000);
+
+	test.each([
+		["with sound", TEST_VIDEO_WITH_AUDIO],
+		["without sound", TEST_VIDEO_NO_AUDIO],
+	])(
+		"hands back the source %s unchanged when asked to copy it",
+		async (_label, path) => {
+			const name = basename(path);
+			const { duration } = await probeVideoFile(path);
+			const response = await app.fetch(
+				mediaPostRequest("/video/edit", {
+					videoId: "real-restore-video",
+					userId: "real-restore-user",
+					sourceUrl: fixtureUrl(name),
+					outputPresignedUrl: uploadUrl(`restored-${name}`),
+					outputVerificationUrl: uploadUrl(`restored-${name}`),
+					thumbnailPresignedUrl: uploadUrl(`restored-${name}.jpg`),
+					keepRanges: [{ start: 0, end: duration }],
+					copySource: true,
+				}),
+			);
+
+			expect(response.status).toBe(200);
+			const data = (await response.json()) as { jobId: string };
+			const job = await waitForTerminalJob(data.jobId);
+			try {
+				expect(job.error).toBeUndefined();
+				expect(job.phase).toBe("complete");
+				expect(job.metadata?.duration).toBe(duration);
+				expect(
+					Buffer.compare(
+						uploadedBytes(`/uploads/restored-${name}`),
+						await readFile(path),
+					),
+				).toBe(0);
+				expectJpeg(uploadedBytes(`/uploads/restored-${name}.jpg`));
+
+				expect(await waitForDrain(2_000)).toBe(true);
+				expect(job.outputTempFile).toBeDefined();
+				expect(existsSync(job.outputTempFile?.path ?? "")).toBe(false);
+			} finally {
+				deleteJob(data.jobId);
+			}
+		},
+	);
+
+	test("still renders a copy request that keeps less than the source", async () => {
+		const response = await app.fetch(
+			mediaPostRequest("/video/edit", {
+				videoId: "short-restore-video",
+				userId: "short-restore-user",
+				sourceUrl: fixtureUrl(),
+				outputPresignedUrl: uploadUrl("short-restore.mp4"),
+				outputVerificationUrl: uploadUrl("short-restore.mp4"),
+				keepRanges: [{ start: 0, end: 0.4 }],
+				copySource: true,
+			}),
+		);
+
+		expect(response.status).toBe(200);
+		const data = (await response.json()) as { jobId: string };
+		const job = await waitForTerminalJob(data.jobId);
+		try {
+			expect(job.error).toBeUndefined();
+			expect(job.phase).toBe("complete");
+			expect(job.metadata?.duration).toBeCloseTo(0.4, 0);
+			expect(job.metadata?.duration).toBeLessThan(
+				(await probeVideoFile(TEST_VIDEO_WITH_AUDIO)).duration - 0.3,
+			);
+		} finally {
+			deleteJob(data.jobId);
+		}
+	});
 
 	test("fails an edit job when uploaded video verification sees stale bytes", async () => {
 		const response = await app.fetch(

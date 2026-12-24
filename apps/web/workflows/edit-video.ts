@@ -58,6 +58,7 @@ interface EditVideoWorkflowPayload {
 	keepRanges: VideoEditRange[];
 	aiGenerationEnabled: boolean;
 	operation: EditOperation;
+	copySource?: boolean;
 }
 
 interface VideoEditRenderResult {
@@ -275,7 +276,8 @@ async function renderVideoEditOnMediaServer(
 ): Promise<EditDispatch> {
 	"use step";
 
-	const { videoId, userId, sourceKey, keepRanges, operation } = payload;
+	const { videoId, userId, sourceKey, keepRanges, operation, copySource } =
+		payload;
 	const mediaServerUrl = serverEnv().MEDIA_SERVER_URL;
 	const webhookBaseUrl =
 		serverEnv().MEDIA_SERVER_WEBHOOK_URL || serverEnv().WEB_URL;
@@ -390,6 +392,7 @@ async function renderVideoEditOnMediaServer(
 			webhookUrl: webhookUrl.toString(),
 			webhookSecret: webhookSecret || undefined,
 			keepRanges,
+			copySource,
 		});
 	} catch {
 		return { status: "accepted" };

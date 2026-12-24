@@ -458,6 +458,7 @@ export async function restoreVideoToOriginalAsUser(
 				keepRanges: restoredSpec.keepRanges,
 				aiGenerationEnabled,
 				operation,
+				copySource: true,
 			},
 		]);
 	} catch (error) {

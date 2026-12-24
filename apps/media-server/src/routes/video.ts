@@ -299,6 +299,7 @@ const editSchema = z.object({
 	webhookUrl: z.string().url().optional(),
 	webhookSecret: z.string().optional(),
 	keepRanges: z.array(editRangeSchema).min(1),
+	copySource: z.boolean().optional(),
 });
 
 function getInstanceId(): string {
@@ -1565,6 +1566,19 @@ function isDurationClose(actual: number, expected: number) {
 	);
 }
 
+// Whoever asked for the edit rejects an output that is not as long as
+// keepRanges or that has no frame rate, so such a source is still rendered.
+function canCopyEditSource(
+	metadata: VideoMetadata,
+	keepRanges: z.infer<typeof editSchema>["keepRanges"],
+) {
+	const keptDuration = keepRanges.reduce(
+		(total, range) => total + range.end - range.start,
+		0,
+	);
+	return metadata.fps > 0 && isDurationClose(metadata.duration, keptDuration);
+}
+
 async function waitForVerificationRetry(
 	attempt: number,
 	abortSignal?: AbortSignal,
@@ -1817,29 +1831,33 @@ async function editVideoAsync(
 			await sendWebhook(processingJob);
 		}
 
-		const output = await withJobHeartbeat(jobId, () =>
-			renderEditedVideo({
-				inputPath: input.path,
-				keepRanges: options.keepRanges,
-				metadata: sourceMetadata,
-				abortSignal: signal,
-				onProgress: (progress, message) => {
-					updateJob(jobId, {
-						progress: Math.min(80, 10 + progress * 0.9),
-						message,
-					});
-					const currentJob = getJob(jobId);
-					if (currentJob) {
-						void sendWebhook(currentJob).catch((error) =>
-							console.warn(
-								`[video/edit] Failed to send webhook update for job ${jobId}:`,
-								error,
-							),
-						);
-					}
-				},
-			}),
-		);
+		const output =
+			options.copySource &&
+			canCopyEditSource(sourceMetadata, options.keepRanges)
+				? input
+				: await withJobHeartbeat(jobId, () =>
+						renderEditedVideo({
+							inputPath: input.path,
+							keepRanges: options.keepRanges,
+							metadata: sourceMetadata,
+							abortSignal: signal,
+							onProgress: (progress, message) => {
+								updateJob(jobId, {
+									progress: Math.min(80, 10 + progress * 0.9),
+									message,
+								});
+								const currentJob = getJob(jobId);
+								if (currentJob) {
+									void sendWebhook(currentJob).catch((error) =>
+										console.warn(
+											`[video/edit] Failed to send webhook update for job ${jobId}:`,
+											error,
+										),
+									);
+								}
+							},
+						}),
+					);
 		outputTempFile = output;
 		updateJob(jobId, { outputTempFile: output });
 

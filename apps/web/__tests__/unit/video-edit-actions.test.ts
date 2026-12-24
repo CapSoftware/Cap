@@ -220,6 +220,26 @@ describe("video edit claims and recovery", () => {
 		]);
 		expect(mocks.copy).not.toHaveBeenCalled();
 	});
+	it("asks for the stored original on restore but not on an edit", async () => {
+		mocks.edit = {
+			sourceKey,
+			editSpec: { ...trim, keepRanges: [{ start: 0, end: 8 }] },
+		};
+		await saveVideoEdits(videoId, trim);
+		expect(mocks.start).toHaveBeenLastCalledWith(expect.any(Function), [
+			expect.not.objectContaining({ copySource: true }),
+		]);
+
+		mocks.upload = undefined;
+		mocks.video.metadata = null;
+		await restoreVideoToOriginal(videoId);
+		expect(mocks.start).toHaveBeenLastCalledWith(expect.any(Function), [
+			expect.objectContaining({
+				copySource: true,
+				keepRanges: [{ start: 0, end: 10 }],
+			}),
+		]);
+	});
 	it("refuses to replace a legacy row that changed during original verification", async () => {
 		legacyUpload();
 		mocks.fetch.mockImplementation(async () => {
