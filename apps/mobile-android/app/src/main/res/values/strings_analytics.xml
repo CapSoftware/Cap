@@ -38,6 +38,10 @@
         <item quantity="one">%1$s reaction</item>
         <item quantity="other">%1$s reactions</item>
     </plurals>
+    <plurals name="analytics_count_views_in_all">
+        <item quantity="one">%1$s view in all</item>
+        <item quantity="other">%1$s views in all</item>
+    </plurals>
     <plurals name="analytics_count_views">
         <item quantity="one">%1$s view</item>
         <item quantity="other">%1$s views</item>
@@ -58,6 +62,7 @@
     <string name="analytics_in_full_week">in the last 7 full days</string>
     <string name="analytics_in_month">in the last 30 days</string>
     <string name="analytics_in_week">in the last 7 days</string>
+    <string name="analytics_just_now">just now</string>
     <string name="analytics_level">Level with %1$s</string>
     <string name="analytics_counting">Counting</string>
     <string name="analytics_loading">Loading analytics</string>
@@ -82,8 +87,8 @@
     <string name="analytics_pro_title">Charts come with Cap Pro</string>
     <string name="analytics_pro_where">Plans are changed on the web. The organisation\'s owner can do it at cap.so, under Settings, then Billing.</string>
     <plurals name="analytics_pro_views">
-        <item quantity="one">view so far</item>
-        <item quantity="other">views so far</item>
+        <item quantity="one">view in all</item>
+        <item quantity="other">views in all</item>
     </plurals>
     <string name="analytics_range_all_short">All</string>
     <string name="analytics_range_all">All time</string>
