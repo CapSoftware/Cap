@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
@@ -13,8 +14,10 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
@@ -26,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -181,14 +185,14 @@ class CapMenuTest {
         choose("Anyone with the link")
         awaitToast("Anyone with the link can view")
         choose("Your organisation")
-        awaitToast("Only your organization's emails can view")
+        awaitToast("Only your organisation's emails can view")
         choose("Only you and your team")
         awaitToast("Only you and your team can view")
         choose("Your organisation")
-        awaitToast("Only your organization's emails can view")
+        awaitToast("Only your organisation's emails can view")
 
         assertTrue(model.cap.isPublic)
-        compose.onNode(hasContentDescription("Public")).assertIsDisplayed()
+        compose.onNode(hasText("Organisation")).assertIsDisplayed()
     }
 
     @Test
@@ -215,7 +219,7 @@ class CapMenuTest {
         awaitToast("Only you and your team can view")
         choose("Your organisation")
         compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
-        awaitToast("Only your organization's emails can view")
+        awaitToast("Only your organisation's emails can view")
         assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_link/sharing"))
         assertTrue(model.cap.isPublic)
         assertTrue(model.cap.linkRestricted == true)
@@ -339,14 +343,16 @@ class CapMenuTest {
 
         compose.onNode(hasText(title) and hasClickAction()).performClick()
         loaded(Route.Cap(id))
-        chooseInMenu("Delete this Cap")
-        compose.onNode(hasText("Delete this Cap?")).assertIsDisplayed()
-        compose.onNode(hasText("Delete Cap")).performClick()
+        chooseInMenu("Delete")
         awaitToast("Cap deleted")
 
         compose.onNode(hasText("Share")).assertDoesNotExist()
         compose.onNode(hasText(title) and hasClickAction()).assertDoesNotExist()
-        assertEquals(1, relay.requests.count { it == "DELETE /api/mobile/caps/$id" })
+        val deletion = "DELETE /api/mobile/caps/$id"
+        assertFalse(deletion in relay.requests)
+        checkNotNull(scenario).moveToState(Lifecycle.State.CREATED)
+        checkNotNull(scenario).moveToState(Lifecycle.State.RESUMED)
+        await { deletion in relay.requests }
     }
 
     @Test
@@ -393,11 +399,63 @@ class CapMenuTest {
         saved().forEach { resolver.delete(ContentUris.withAppendedId(videos, it), null, null) }
 
         choose("Save to phone")
-        awaitToast("Saved to your device")
+        awaitToast("Saved to your phone")
 
         val added = saved()
         assertEquals(1, added.size)
         added.forEach { resolver.delete(ContentUris.withAppendedId(videos, it), null, null) }
+    }
+
+    @Test
+    fun aSavedScreenshotIsAddedToThePhonesPictures() {
+        open("cap_shot")
+        val resolver = app.contentResolver
+        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val where =
+            "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ? AND " +
+                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
+        val arguments = arrayOf("Screenshot of the pricing page%", "Pictures/Cap%")
+        fun saved(): List<Long> =
+            resolver
+                .query(pictures, arrayOf(MediaStore.Images.Media._ID), where, arguments, null)
+                ?.use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+                .orEmpty()
+        saved().forEach { resolver.delete(ContentUris.withAppendedId(pictures, it), null, null) }
+
+        choose("Save to phone")
+        awaitToast("Saved to your phone")
+
+        val added = saved()
+        assertEquals(1, added.size)
+        added.forEach { resolver.delete(ContentUris.withAppendedId(pictures, it), null, null) }
+    }
+
+    @Test
+    fun aScreenshotOpensFullScreenAndComesBack() {
+        open("cap_shot")
+        val picture = hasContentDescription("Screenshot of the pricing page")
+        compose.waitUntil(10_000) { compose.onAllNodes(picture).fetchSemanticsNodes().isNotEmpty() }
+
+        compose.onNode(picture).performSemanticsAction(SemanticsActions.OnClick)
+        compose
+            .onNode(hasContentDescription("Close full screen"))
+            .assertIsDisplayed()
+            .performClick()
+
+        compose.onNode(hasContentDescription("Close full screen")).assertDoesNotExist()
+        compose.onNode(labelled("Share") and hasClickAction()).assertIsDisplayed()
+    }
+
+    @Test
+    fun theVideoWaitsWhileItsCapIsRenamed() {
+        open("cap_london")
+        await { models.player(Route.Cap("cap_london"))?.isPlaying == true }
+
+        chooseInMenu("Rename")
+        await { models.player(Route.Cap("cap_london"))?.isPlaying == false }
+        compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
+
+        await { models.player(Route.Cap("cap_london"))?.isPlaying == true }
     }
 
     @Test
@@ -406,7 +464,7 @@ class CapMenuTest {
 
         openMenu()
         compose.onNode(hasText("Rename")).assertDoesNotExist()
-        compose.onNode(hasText("Delete this Cap")).assertDoesNotExist()
+        compose.onNode(hasText("Delete")).assertDoesNotExist()
         compose.onNode(labelled("Report Cap") and hasClickAction()).performClick()
         compose.onNode(hasText("Why are you reporting this Cap?")).assertIsDisplayed()
         compose.onNode(hasText("Copyright infringement") and hasClickAction()).performClick()

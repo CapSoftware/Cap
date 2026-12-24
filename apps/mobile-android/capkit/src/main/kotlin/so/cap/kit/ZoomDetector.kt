@@ -27,7 +27,10 @@ class LumaFrame(val time: Double, val width: Int, val height: Int, val luma: Byt
     }
 }
 
-class ZoomDetector {
+class ZoomDetector(
+    private val cap: CapInPicture = CapInPicture(),
+    private val duration: Double = 0.0,
+) {
     private class Box(val left: Int, val top: Int, val right: Int, val bottom: Int)
 
     private data class Region(
@@ -287,7 +290,10 @@ class ZoomDetector {
         val changed = BooleanArray(width * height)
         val rows = IntArray(height)
         var total = 0
+        val covered = cap.covered(before.time, after.time, duration)
+        if (PictureArea.WHOLE in covered) return Break(before.time, after.time)
         for (index in changed.indices) {
+            if (covered.any { it.holds(index % width, index / width, width, height) }) continue
             val difference =
                 abs((before.luma[index].toInt() and 0xFF) - (after.luma[index].toInt() and 0xFF))
             if (difference > PIXEL_THRESHOLD) {
@@ -345,6 +351,12 @@ class ZoomDetector {
         val touched = regionsOf(changed, width, height, limit).take(MAX_PLACES)
         if (regions.size > MAX_PLACES || touched.isEmpty()) return null
         return Activity(before.time, after.time, regions, touched)
+    }
+
+    private fun PictureArea.holds(x: Int, y: Int, width: Int, height: Int): Boolean {
+        val across = (x + 0.5) / width
+        val down = (y + 0.5) / height
+        return across in left..right && down in top..bottom
     }
 
     private fun bottomBand(changed: BooleanArray, rows: IntArray, width: Int, height: Int): Int? {

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,12 +34,11 @@ import so.cap.mobile.designsystem.CapMenuDivider
 import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.openInBrowser
-import so.cap.mobile.features.home.DeleteCapDialog
+import so.cap.mobile.features.home.deleteCaps
 
 private enum class DetailDialog {
     Rename,
     Password,
-    Delete,
     Report,
     Block,
 }
@@ -59,7 +59,17 @@ internal fun CapMoreActions(
     val isGone = management.isGone
     LaunchedEffect(isGone) { if (isGone) onClose() }
     ShareButton { sharing = true }
-    MoreMenu(model, player, detail, onEdit, onAnalytics) { dialog = it }
+    val context = LocalContext.current
+    MoreMenu(
+        model,
+        player,
+        detail,
+        onEdit,
+        onAnalytics,
+        onDelete = { if (deleteCaps(context, session, listOf(detail.cap))) onClose() },
+    ) {
+        dialog = it
+    }
     // The buttons sit on the video's dark bar. What they open belongs to the page.
     CapTheme {
         if (sharing) {
@@ -75,7 +85,17 @@ internal fun CapMoreActions(
                 onDismiss = { sharing = false },
             )
         }
+        if (dialog == DetailDialog.Rename && player != null) PausedMeanwhile(player)
         dialog?.let { DetailDialogs(it, model, detail.cap) { dialog = null } }
+    }
+}
+
+@Composable
+private fun PausedMeanwhile(player: CapPlayer) {
+    DisposableEffect(player) {
+        val wasPlaying = player.wantsToPlay && !player.hasEnded
+        if (wasPlaying) player.player.pause()
+        onDispose { if (wasPlaying) player.player.play() }
     }
 }
 
@@ -103,11 +123,13 @@ private fun MoreMenu(
     detail: CapDetail,
     onEdit: (CapEditState) -> Unit,
     onAnalytics: (CapSummary) -> Unit,
+    onDelete: () -> Unit,
     onDialog: (DetailDialog) -> Unit,
 ) {
     val context = LocalContext.current
     val cap = detail.cap
     val link = SafeUrl.web(cap.shareUrl)
+    val canChange = model.detail != null
     var open by remember { mutableStateOf(false) }
 
     @Composable
@@ -137,13 +159,17 @@ private fun MoreMenu(
                         Item(
                             R.string.cap_action_edit,
                             CapIcons.Trim,
-                            enabled = !cap.isProcessing && !model.isOpeningEditor,
+                            enabled = canChange && !cap.isProcessing && !model.isOpeningEditor,
                         ) {
                             player?.player?.pause()
                             model.openEditor(onEdit)
                         }
                     }
-                    Item(R.string.cap_action_rename, CapIcons.Edit) {
+                    Item(
+                        R.string.cap_action_rename,
+                        CapIcons.Edit,
+                        enabled = canChange,
+                    ) {
                         onDialog(DetailDialog.Rename)
                     }
                     Item(R.string.cap_action_analytics, CapIcons.Chart) { onAnalytics(cap) }
@@ -155,15 +181,13 @@ private fun MoreMenu(
                 }
                 CapMenuDivider()
                 if (model.isOwner) {
-                    Item(R.string.cap_action_delete_this_cap, CapIcons.Delete) {
-                        onDialog(DetailDialog.Delete)
-                    }
+                    Item(R.string.cap_action_delete, CapIcons.Delete, canChange, onDelete)
                 } else {
-                    Item(R.string.cap_action_report, CapIcons.Flag) {
+                    Item(R.string.cap_action_report, CapIcons.Flag, canChange) {
                         onDialog(DetailDialog.Report)
                     }
                     if (cap.ownerId != null) {
-                        Item(R.string.cap_action_block_owner, CapIcons.Block) {
+                        Item(R.string.cap_action_block_owner, CapIcons.Block, canChange) {
                             onDialog(DetailDialog.Block)
                         }
                     }
@@ -205,15 +229,6 @@ private fun DetailDialogs(
                 onDismiss = onDone,
             )
         }
-        DetailDialog.Delete ->
-            DeleteCapDialog(
-                cap = cap,
-                onConfirm = {
-                    onDone()
-                    management.delete()
-                },
-                onDismiss = onDone,
-            )
         DetailDialog.Report ->
             ReportDialog(
                 onReport = {

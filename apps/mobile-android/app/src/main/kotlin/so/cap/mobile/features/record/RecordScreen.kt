@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -146,11 +148,15 @@ internal class RecorderLaunchRequests {
     }
 }
 
+/** Where the next recording goes, when that is not the library itself. */
+@Immutable internal class RecordFolder(val id: String, val name: String?)
+
 @Composable
 internal fun RecordScreen(
     session: SessionModel,
     coordinator: RecordingCoordinator,
-    folderId: String?,
+    folder: RecordFolder?,
+    onClearFolder: () -> Unit,
     capture: CapturePreferences,
     studioProjects: StudioProjects,
     screenshotProjects: ScreenshotProjects,
@@ -256,7 +262,7 @@ internal fun RecordScreen(
                     session,
                     coordinator.recordings,
                     coordinator,
-                    folderId,
+                    folder?.id,
                     scope,
                     defaults = defaults,
                     capVideoFrameRate = VideoEncoderCapabilities::capFrameRate,
@@ -270,6 +276,7 @@ internal fun RecordScreen(
     val recorder = remember {
         CameraRecorder(context.applicationContext, model, coordinator.recordings)
     }
+    SideEffect { model.folderId = folder?.id }
     LaunchedEffect(model) { model.commands.collect(recorder::execute) }
     val consent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
@@ -286,7 +293,7 @@ internal fun RecordScreen(
                     model.screenMicrophone,
                     camera = screenCamera,
                     overlay = withOverlay,
-                    folderId = folderId,
+                    folderId = folder?.id,
                     quality = defaults.quality,
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = delaySeconds,
@@ -758,6 +765,8 @@ internal fun RecordScreen(
                 model = model,
                 coordinator = coordinator,
                 session = session,
+                folder = folder?.name,
+                onClearFolder = onClearFolder,
                 captureMode = captureMode,
                 onCaptureMode = chooseMode,
                 motion = motion,

@@ -290,12 +290,14 @@ private fun PlaceSwitch(
 
 @Composable
 internal fun LibraryViewMenu(
+    hasCaps: Boolean,
     layout: LibraryLayout,
     sort: LibrarySort,
     sorts: List<LibrarySort>,
     onLayout: (LibraryLayout) -> Unit,
     onSort: (LibrarySort) -> Unit,
     onSelect: () -> Unit,
+    onManage: (() -> Unit)?,
 ) {
     var open by remember { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(false) }
@@ -310,34 +312,40 @@ internal fun LibraryViewMenu(
                 open = false
                 it()
             }
-            CapMenuItem(
-                stringResource(R.string.library_view_grid),
-                icon = CapIcons.Grid,
-                selected = layout == LibraryLayout.GRID,
-                onClick = { change { onLayout(LibraryLayout.GRID) } },
-            )
-            CapMenuItem(
-                stringResource(R.string.library_view_list),
-                icon = CapIcons.List,
-                selected = layout == LibraryLayout.LIST,
-                onClick = { change { onLayout(LibraryLayout.LIST) } },
-            )
-            CapMenuDivider()
-            if (sorts.size > 1) {
+            if (hasCaps) {
                 CapMenuItem(
-                    stringResource(R.string.library_sort_title),
-                    icon = CapIcons.Sort,
-                    detail = stringResource(sort.label),
-                    onClick = {
-                        change { sorting = true }
-                    },
+                    stringResource(R.string.library_view_grid),
+                    icon = CapIcons.Grid,
+                    selected = layout == LibraryLayout.GRID,
+                    onClick = { change { onLayout(LibraryLayout.GRID) } },
+                )
+                CapMenuItem(
+                    stringResource(R.string.library_view_list),
+                    icon = CapIcons.List,
+                    selected = layout == LibraryLayout.LIST,
+                    onClick = { change { onLayout(LibraryLayout.LIST) } },
+                )
+                CapMenuDivider()
+                if (sorts.size > 1) {
+                    CapMenuItem(
+                        stringResource(R.string.library_sort_title),
+                        icon = CapIcons.Sort,
+                        detail = stringResource(sort.label),
+                        onClick = {
+                            change { sorting = true }
+                        },
+                    )
+                }
+                CapMenuItem(
+                    stringResource(R.string.library_select_caps),
+                    icon = CapIcons.CheckCircle,
+                    onClick = { change(onSelect) },
                 )
             }
-            CapMenuItem(
-                stringResource(R.string.library_select_caps),
-                icon = CapIcons.CheckCircle,
-                onClick = { change(onSelect) },
-            )
+            if (onManage != null) {
+                if (hasCaps) CapMenuDivider()
+                ManageFolderItem { change(onManage) }
+            }
         }
         CapMenu(sorting, onDismiss = { sorting = false }) {
             sorts.forEach { option ->

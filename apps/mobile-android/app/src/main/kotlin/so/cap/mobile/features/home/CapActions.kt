@@ -4,25 +4,17 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.os.Build
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
+import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
-import so.cap.mobile.designsystem.CapButton
-import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapType
 
 enum class CapAction(@StringRes val label: Int, @DrawableRes val icon: Int) {
     CopyLink(R.string.cap_action_copy_link, CapIcons.Link),
@@ -45,26 +37,34 @@ enum class CapAction(@StringRes val label: Int, @DrawableRes val icon: Int) {
     }
 }
 
-@Composable
-fun DeleteCapDialog(cap: CapSummary, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    LibrarySheet(title = stringResource(R.string.cap_delete_title), onDismiss = onDismiss) {
-        Text(
-            stringResource(
-                R.string.cap_delete_message,
-                cap.title.ifEmpty { stringResource(R.string.cap_untitled) },
-            ),
-            style = CapType.bodyText,
-            color = CapTheme.colors.onCanvasSecondary,
-            modifier = Modifier.padding(bottom = 20.dp),
+/** Deletes the person's own [caps] at once and offers Undo. False when there was nothing to do. */
+fun deleteCaps(context: Context, session: SessionModel, caps: List<CapSummary>): Boolean {
+    val resources = context.resources
+    val owned = caps.filter { it.isOwned(session.credentials.userId) }
+    if (owned.isEmpty()) {
+        session.toasts.show(
+            resources.getString(R.string.library_delete_not_yours),
+            CapIcons.Info,
+            Toast.Style.Info,
         )
-        CapButton(stringResource(R.string.library_keep), onDismiss, Modifier.fillMaxWidth())
-        CapButton(
-            stringResource(R.string.cap_delete_confirm),
-            onConfirm,
-            Modifier.fillMaxWidth().padding(top = 8.dp),
-            style = CapButtonStyle.Destructive,
-        )
+        return false
     }
+    if (!session.deletions.delete(owned)) return false
+    session.toasts.show(
+        deletionMessage(resources, owned.size, caps.size - owned.size),
+        CapIcons.Delete,
+        Toast.Style.Info,
+        Toast.Action(resources.getString(R.string.library_undo), session.deletions::undo),
+    )
+    return true
+}
+
+private fun deletionMessage(resources: Resources, deleted: Int, kept: Int): String {
+    val done =
+        if (deleted == 1) resources.getString(R.string.library_deleted_one)
+        else resources.getQuantityString(R.plurals.library_deleted, deleted, deleted)
+    if (kept == 0) return done
+    return "$done ${resources.getQuantityString(R.plurals.library_not_yours, kept, kept)}"
 }
 
 // Android 13 and later show their own confirmation when an app copies, so the toast is for the
