@@ -73,7 +73,8 @@ import so.cap.mobile.features.studio.StudioAhead
 sealed interface StudioRecordingState {
     data object Idle : StudioRecordingState
 
-    data class Counting(val recordingAt: Long) : StudioRecordingState
+    /** [floats] when the countdown stands over other apps, with its own Cancel. */
+    data class Counting(val recordingAt: Long, val floats: Boolean = false) : StudioRecordingState
 
     data class Recording(override val startedAt: Long, override val pausedAt: Long? = null) :
         StudioRecordingState, TimedRecordingState {
@@ -267,8 +268,8 @@ class StudioRecordingService : Service() {
         val projection = project(intent) ?: return fail(RecordingBlocker.CONSENT_LOST)
         if (countdown.counts) {
             status.recordingAt = recordingAt
-            state.value = StudioRecordingState.Counting(recordingAt)
             if (intent.getBooleanExtra(EXTRA_OVERLAY, false)) overlay = overlay(status)
+            state.value = StudioRecordingState.Counting(recordingAt, floats = overlay != null)
         }
         preparing = scope.launch {
             var prepared: Prepared? = null
@@ -713,6 +714,7 @@ class StudioRecordingService : Service() {
                         )
                     }
             }
+        var saved = false
         val outcome =
             withContext(Dispatchers.IO) {
                 try {
@@ -734,23 +736,7 @@ class StudioRecordingService : Service() {
             is StudioAssembled.Saved -> {
                 val seconds = outcome.project.recording.duration
                 val ending = end.cut?.message(resources, seconds)
-                // With Cap on screen its editor opens by itself, so only a loss is worth saying,
-                // and that stays until it has been read.
-                val cutShort = ending != null || camera?.isFailure == true
-                if (cutShort) {
-                    services.notifications.post(
-                        CUT_SHORT_NOTIFICATION_ID,
-                        services.notifications.studioSaved(
-                            outcome.project.id,
-                            ending ?: getString(R.string.studio_recording_kept, seconds.toInt()),
-                        ),
-                    )
-                } else if (!capOnScreen()) {
-                    services.notifications.post(
-                        SAVED_NOTIFICATION_ID,
-                        services.notifications.studioSaved(outcome.project.id),
-                    )
-                }
+                saved = announce(outcome.project, ending, lost = camera?.isFailure == true)
                 ready.update { ahead ->
                     ahead
                         ?.takeIf { capOnScreen() }
@@ -758,18 +744,11 @@ class StudioRecordingService : Service() {
                 }
                 // Opening it takes the notice away, so the notice has to be there first.
                 state.value = StudioRecordingState.Saved(outcome.project.id, ending)
-                services.captureCards.recording(
-                    outcome.project.id,
-                    projects.screen(outcome.project.id),
-                    seconds,
-                    outcome.project.recording.cover,
-                    cutShort,
-                )
             }
             StudioAssembled.Unfinished -> {
                 state.value = StudioRecordingState.Idle
                 services.notifications.post(
-                    SAVED_NOTIFICATION_ID,
+                    PROBLEM_NOTIFICATION_ID,
                     services.notifications.recordingFailed(
                         getString(R.string.studio_recording_unfinished)
                     ),
@@ -782,7 +761,7 @@ class StudioRecordingService : Service() {
                     reason != ScreenRecordingStop.APP && reason != ScreenRecordingStop.NOTIFICATION
                 ) {
                     services.notifications.post(
-                        SAVED_NOTIFICATION_ID,
+                        PROBLEM_NOTIFICATION_ID,
                         services.notifications.recordingFailed(
                             getString(R.string.studio_recording_failed)
                         ),
@@ -790,7 +769,35 @@ class StudioRecordingService : Service() {
                 }
             }
         }
-        end()
+        end(keepNotice = saved)
+    }
+
+    // The notice that said it was being saved becomes the one that says it is ready. With Cap on
+    // screen its editor opens by itself, so only a loss is worth saying, and that stays until it
+    // has been read. Returns whether the notice is to stay.
+    private suspend fun announce(project: StudioProject, ending: String?, lost: Boolean): Boolean {
+        val seconds = project.recording.duration
+        val away = !capOnScreen()
+        val picture =
+            if (away)
+                services.captureCards.picture(projects.screen(project.id), project.recording.cover)
+            else null
+        val said =
+            ending ?: if (lost) getString(R.string.studio_recording_kept, seconds.toInt()) else null
+        fun say(id: Int, loud: Boolean) =
+            services.notifications.post(
+                id,
+                services.notifications.studioSaved(project.id, project.title, picture, loud, said),
+            )
+        val card =
+            services.captureCards.recording(project.id, picture, seconds) {
+                if (said == null && services.notifications.isPosted(NOTIFICATION_ID)) {
+                    say(NOTIFICATION_ID, loud = true)
+                }
+            }
+        if (said != null) say(CUT_SHORT_NOTIFICATION_ID, loud = false)
+        else if (away) say(NOTIFICATION_ID, loud = !card)
+        return said == null && away
     }
 
     // How long it is comes from the finished file, so an interrupted recording and a normal one are
@@ -834,7 +841,7 @@ class StudioRecordingService : Service() {
     private fun fail(blocker: RecordingBlocker) {
         status?.let { LiveRecordings.refuse(it, blocker) }
         services.notifications.post(
-            SAVED_NOTIFICATION_ID,
+            PROBLEM_NOTIFICATION_ID,
             services.notifications.recordingFailed(getString(blocker.message)),
         )
         state.value = StudioRecordingState.Idle
@@ -849,7 +856,7 @@ class StudioRecordingService : Service() {
         projection = null
     }
 
-    private fun end() {
+    private fun end(keepNotice: Boolean = false) {
         dismissOverlay()
         preparing?.cancel()
         preparing = null
@@ -857,7 +864,7 @@ class StudioRecordingService : Service() {
         live?.let(StudioAssembly::recorded)
         live = null
         releaseProjection()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopForeground(if (keepNotice) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
@@ -888,7 +895,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_COUNTDOWN_SEEN = "countdown-seen"
         private const val EXTRA_ONE_APP = "one-app"
         private const val NOTIFICATION_ID = 5
-        private const val SAVED_NOTIFICATION_ID = 6
+        private const val PROBLEM_NOTIFICATION_ID = 6
         private const val CUT_SHORT_NOTIFICATION_ID = 11
         private const val MICROS = 1_000_000.0
 
@@ -989,7 +996,7 @@ class StudioRecordingService : Service() {
         }
 
         fun opened(context: Context, projectId: String) {
-            context.getSystemService(NotificationManager::class.java).cancel(SAVED_NOTIFICATION_ID)
+            context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
             opened(projectId)
         }
 

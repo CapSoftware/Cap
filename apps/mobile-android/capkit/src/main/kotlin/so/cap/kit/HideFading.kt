@@ -17,8 +17,6 @@ internal class HideFading(private val seen: LumaFrame, private val box: HideBox)
     private val right = (box.right * seen.width).roundToInt().coerceIn(left + 1, seen.width)
     private val bottom = (box.bottom * seen.height).roundToInt().coerceIn(top + 1, seen.height)
     private val step = max(1, sqrt((right - left) * (bottom - top) / SAMPLES).toInt())
-    private val shape = values(seen, 0, 0)
-    private val contrast = shape?.let(::spread) ?: 0.0
     private var dx = 0
     private var dy = 0
     private var leaving = 0
@@ -51,17 +49,13 @@ internal class HideFading(private val seen: LumaFrame, private val box: HideBox)
     }
 
     private fun find(frame: LumaFrame, sure: Boolean): HideBox? {
-        if (shape == null || contrast < SHAPELESS) return null
         var best = 0.0
         var x = dx
         var y = dy
         for (down in dy - REACH..dy + REACH) for (across in dx - REACH..dx + REACH) {
-            val here = values(frame, across, down) ?: continue
-            val spread = spread(here)
-            if (spread < UNSEEN) continue
-            var sum = 0.0
-            for (index in here.indices) sum += here[index] * shape[index]
-            val alike = sum / (here.size * spread * contrast)
+            if (min(left + across, top + down) < 0) continue
+            if (right + across > seen.width || bottom + down > seen.height) continue
+            val alike = alike(frame, left, right, top, bottom, across, down, step, step)
             if (alike > best) {
                 best = alike
                 x = across
@@ -82,68 +76,66 @@ internal class HideFading(private val seen: LumaFrame, private val box: HideBox)
         val pad = max(4, (bottom - top) / 2)
         val from = max(0, top - pad)
         val to = min(seen.height, bottom + pad)
-        val rows = (from until to step max(1, (to - from) / LINES)).toList()
+        val every = max(1, (to - from) / LINES)
         val width = seen.width
+        fun alike(across: Int) =
+            alike(frame, max(0, -across), min(width, width - across), from, to, across, 0, 2, every)
         var best = 0.0
         var shift = 0
-        var still = 0.0
         val furthest = (width * (1 - LEAST_LEFT)).toInt()
         for (across in -(furthest / 2) * 2..furthest step 2) {
-            var count = 0
-            var sumA = 0.0
-            var sumB = 0.0
-            var squareA = 0.0
-            var squareB = 0.0
-            var both = 0.0
-            for (row in rows) {
-                val line = row * width
-                for (column in max(0, across) until min(width, width + across) step 2) {
-                    val a = (seen.luma[line + column - across].toInt() and 0xFF).toDouble()
-                    val b = (frame.luma[line + column].toInt() and 0xFF).toDouble()
-                    count++
-                    sumA += a
-                    sumB += b
-                    squareA += a * a
-                    squareB += b * b
-                    both += a * b
-                }
-            }
-            val spreadA = sqrt(max(0.0, squareA / count - sumA * sumA / count / count))
-            val spreadB = sqrt(max(0.0, squareB / count - sumB * sumB / count / count))
-            if (spreadA < SHAPELESS || spreadB < UNSEEN) continue
-            val alike = (both / count - sumA * sumB / count / count) / (spreadA * spreadB)
-            if (across == 0) still = alike
+            val alike = alike(across)
             val enough = if (width - abs(across) < width * HALF) SAME else SLID
             if (alike >= enough && alike > best) {
                 best = alike
                 shift = across
             }
         }
-        return shift.takeIf { abs(it) > 2 && best >= still + CLEARLY }
+        return shift.takeIf { abs(it) > 2 && best >= alike(0) + CLEARLY }
     }
 
-    /** What is in the box moved by ([across], [down]), less its average. Null off the picture. */
-    private fun values(frame: LumaFrame, across: Int, down: Int): DoubleArray? {
-        if (min(left + across, top + down) < 0) return null
-        if (right + across > frame.width || bottom + down > frame.height) return null
-        val columns = (right - left + step - 1) / step
-        val rows = (bottom - top + step - 1) / step
-        val result = DoubleArray(columns * rows)
-        var sum = 0.0
-        for (row in 0 until rows) {
-            val line = (top + down + row * step) * frame.width + left + across
-            for (column in 0 until columns) {
-                val value = (frame.luma[line + column * step].toInt() and 0xFF).toDouble()
-                result[row * columns + column] = value
-                sum += value
+    /**
+     * How much a part of the picture as it was [seen] looks like what is ([across], [down]) from
+     * there in [frame], however faint: 1 is the same shape, 0 is something else.
+     */
+    private fun alike(
+        frame: LumaFrame,
+        left: Int,
+        right: Int,
+        top: Int,
+        bottom: Int,
+        across: Int,
+        down: Int,
+        stepX: Int,
+        stepY: Int,
+    ): Double {
+        val width = seen.width
+        var count = 0
+        var sumA = 0L
+        var sumB = 0L
+        var squareA = 0L
+        var squareB = 0L
+        var both = 0L
+        for (row in top until bottom step stepY) {
+            val line = row * width
+            val there = line + down * width + across
+            for (column in left until right step stepX) {
+                val a = seen.luma[line + column].toInt() and 0xFF
+                val b = frame.luma[there + column].toInt() and 0xFF
+                count++
+                sumA += a
+                sumB += b
+                squareA += a * a
+                squareB += b * b
+                both += a * b
             }
         }
-        val mean = sum / result.size
-        for (index in result.indices) result[index] -= mean
-        return result
+        val n = count.toDouble()
+        val spreadA = sqrt(max(0.0, squareA / n - sumA / n * (sumA / n)))
+        val spreadB = sqrt(max(0.0, squareB / n - sumB / n * (sumB / n)))
+        if (spreadA < SHAPELESS || spreadB < UNSEEN) return 0.0
+        return (both / n - sumA / n * (sumB / n)) / (spreadA * spreadB)
     }
-
-    private fun spread(values: DoubleArray): Double = sqrt(values.sumOf { it * it } / values.size)
 
     private companion object {
         const val SAMPLES = 1_200.0

@@ -1,0 +1,6 @@
+# Compiled ahead with the generated profiles, which stop before the screenshot editor. It is often
+# the first thing Cap is opened for.
+HPLso/cap/mobile/features/screenshot/**->**(**)**
+Lso/cap/mobile/features/screenshot/**;
+HPLso/cap/kit/Picture**->**(**)**
+HPLso/cap/kit/Screenshot**->**(**)**

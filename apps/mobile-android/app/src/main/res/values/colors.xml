@@ -2,12 +2,14 @@
 <resources>
     <color name="ic_launcher_background">#FFFFFF</color>
     <color name="window_background">#FFFFFF</color>
+    <color name="editor_background">#081A3D</color>
     <color name="notice_live">#141922</color>
     <color name="widget_surface">#F3F6FB</color>
     <color name="widget_text">#0A0C10</color>
     <color name="widget_text_secondary">#5B6472</color>
     <color name="widget_action">#FFFFFF</color>
     <color name="widget_primary">#326CE2</color>
+    <color name="widget_stop">#FF345C</color>
     <color name="widget_ripple">#1F2356BD</color>
     <color name="widget_on_primary">#FFFFFF</color>
     <color name="widget_on_primary_secondary">#E6FFFFFF</color>

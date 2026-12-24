@@ -93,6 +93,12 @@
                 android:resource="@xml/shortcuts" />
         </activity>
         <activity
+            android:name=".features.screenshot.ScreenshotDoorActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Cap.Editor" />
+        <activity
             android:name=".features.sharein.ShareInActivity"
             android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize"
             android:excludeFromRecents="true"
@@ -130,7 +136,7 @@
         <service
             android:name=".services.RecorderTileService"
             android:exported="true"
-            android:icon="@drawable/ic_cap_tile"
+            android:icon="@drawable/ic_notification"
             android:label="@string/tile_cap"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -45,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -53,6 +56,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -88,8 +92,9 @@ fun ToolRow(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
                 CapMotion.fade(),
                 label = "in hand",
             )
+        val row = rememberScrollState()
         Box(
-            Modifier.align(Alignment.Center).sideways().padding(horizontal = 8.dp).drawBehind {
+            Modifier.align(Alignment.Center).sideways(row).padding(horizontal = 8.dp).drawBehind {
                 val bar = Size(20.dp.toPx(), 2.dp.toPx())
                 drawRoundRect(
                     Color.White,
@@ -110,7 +115,7 @@ fun ToolRow(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
                             label = "ink",
                         )
                     Column(
-                        Modifier.inView(selected)
+                        Modifier.inView(selected, row)
                             .width(slot)
                             .heightIn(min = 60.dp)
                             .selectable(
@@ -337,10 +342,11 @@ fun LevelTrack(
     onFinished: () -> Unit,
     label: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val fill = CapTheme.colors.link
     val track = CapTheme.colors.selectedTray
-    Slide(place, onChange, onFinished, label, modifier) { at, thumb ->
+    Slide(place, onChange, onFinished, label, modifier, enabled) { at, thumb ->
         val thick = 6.dp.toPx()
         val top = size.height / 2 - thick / 2
         val round = CornerRadius(thick / 2)
@@ -356,6 +362,7 @@ private fun Slide(
     onFinished: () -> Unit,
     label: String,
     modifier: Modifier,
+    enabled: Boolean = true,
     drawTrack: DrawScope.(at: Float, thumb: Float) -> Unit,
 ) {
     val haptics = rememberCapHaptics()
@@ -369,13 +376,19 @@ private fun Slide(
             .semantics {
                 contentDescription = label
                 progressBarRangeInfo = ProgressBarRangeInfo(place.toFloat(), 0f..1f)
+                if (!enabled) {
+                    disabled()
+                    return@semantics
+                }
                 setProgress {
                     change(it.toDouble().coerceIn(0.0, 1.0))
                     finish()
                     true
                 }
             }
-            .pointerInput(Unit) {
+            .graphicsLayer { alpha = if (enabled) 1f else OUT_OF_USE }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
                 val thumb = THUMB.toPx()
                 fun at(x: Float) = ((x - thumb) / (size.width - 2 * thumb)).coerceIn(0f, 1f)
                 awaitEachGesture {
@@ -421,25 +434,14 @@ fun <T> WordChoices(
     tag: String? = null,
 ) {
     val haptics = rememberCapHaptics()
-    val colors = CapTheme.colors
-    Row(modifier.sideways().selectableGroup()) {
+    val row = rememberScrollState()
+    Row(modifier.sideways(row).selectableGroup()) {
         options.forEachIndexed { index, (option, label) ->
             val chosen = option == selected
-            val ink by
-                animateColorAsState(
-                    if (chosen) Color.White else colors.onCanvasSecondary.copy(alpha = UNCHOSEN),
-                    CapMotion.fade(),
-                    label = "word",
-                )
-            val bar by
-                animateFloatAsState(
-                    if (chosen) 1f else 0f,
-                    CapMotion.snappy(),
-                    label = "word bar",
-                )
-            Box(
-                Modifier.inView(chosen)
-                    .heightIn(min = 48.dp)
+            Word(
+                label,
+                chosen,
+                Modifier.inView(chosen, row)
                     .selectable(
                         chosen,
                         remember { MutableInteractionSource() },
@@ -450,28 +452,63 @@ fun <T> WordChoices(
                         onSelect(option)
                     }
                     .then(if (tag == null) Modifier else Modifier.testTag("$tag-$index")),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label,
-                    Modifier.padding(horizontal = 9.dp).drawBehind {
-                        val line = Size(size.width * bar, 2.dp.toPx())
-                        drawRoundRect(
-                            Color.White,
-                            Offset((size.width - line.width) / 2, size.height + 4.dp.toPx()),
-                            line,
-                            CornerRadius(line.height / 2),
-                            alpha = bar,
-                        )
-                    },
-                    color = ink,
-                    style = CapType.secondary,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+            )
         }
     }
+}
+
+@Composable
+private fun Word(label: String, chosen: Boolean, modifier: Modifier) {
+    val ink by
+        animateColorAsState(
+            if (chosen) Color.White else CapTheme.colors.onCanvasSecondary.copy(alpha = UNCHOSEN),
+            CapMotion.fade(),
+            label = "word",
+        )
+    val bar by animateFloatAsState(if (chosen) 1f else 0f, CapMotion.snappy(), label = "word bar")
+    Box(modifier.heightIn(min = 48.dp), Alignment.Center) {
+        Text(
+            label,
+            Modifier.padding(horizontal = 9.dp).drawBehind {
+                val line = Size(size.width * bar, 2.dp.toPx())
+                drawRoundRect(
+                    Color.White,
+                    Offset((size.width - line.width) / 2, size.height + 4.dp.toPx()),
+                    line,
+                    CornerRadius(line.height / 2),
+                    alpha = bar,
+                )
+            },
+            color = ink,
+            style = CapType.secondary,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/** A word that is on while it is underlined. */
+@Composable
+fun WordSwitch(
+    label: String,
+    on: Boolean,
+    onChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberCapHaptics()
+    Word(
+        label,
+        on,
+        modifier.toggleable(
+            on,
+            remember { MutableInteractionSource() },
+            null,
+            role = Role.Switch,
+        ) {
+            haptics.tick()
+            onChange(it)
+        },
+    )
 }
 
 @Composable
@@ -495,3 +532,4 @@ fun DockAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier)
 private val THUMB: Dp = 10.dp
 private val DOT: Dp = 36.dp
 const val UNCHOSEN = 0.74f
+private const val OUT_OF_USE = 0.38f

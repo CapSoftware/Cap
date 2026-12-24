@@ -1,9 +1,11 @@
 package so.cap.mobile.features.screenshot
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -11,6 +13,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 import so.cap.kit.ScreenshotProject
 import so.cap.mobile.app.ScreenshotProjects
+import so.cap.mobile.app.edited
 
 internal sealed interface Opening {
     data object Reading : Opening
@@ -30,7 +33,18 @@ class ScreenshotAhead(context: Context, private val projects: ScreenshotProjects
         var opening: Opening by mutableStateOf(Opening.Reading)
             private set
 
-        private val reading = scope.async { open(id).also { opening = it } }
+        private val picture = CompletableDeferred<Bitmap?>()
+
+        private val reading = scope.async {
+            try {
+                open(id, picture::complete).also { opening = it }
+            } finally {
+                picture.complete(null)
+            }
+        }
+
+        /** The picture on its own, when that is all there is to the screenshot. */
+        suspend fun plain(): Bitmap? = picture.await()
 
         suspend fun await() = reading.await()
     }
@@ -40,9 +54,8 @@ class ScreenshotAhead(context: Context, private val projects: ScreenshotProjects
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var read: Read? = null
 
-    fun start(id: String) {
-        read = Read(id)
-    }
+    internal fun start(id: String): Read =
+        read?.takeIf { it.id == id } ?: Read(id).also { read = it }
 
     /** Waits for it, but not for long: a page of 30,000 rows can finish on its page. */
     suspend fun ready(id: String) {
@@ -60,9 +73,11 @@ class ScreenshotAhead(context: Context, private val projects: ScreenshotProjects
         read = null
     }
 
-    private fun open(id: String): Opening {
+    private fun open(id: String, plain: (Bitmap?) -> Unit): Opening {
         val project = projects.load(id) ?: return Opening.Missing
-        val images = ScreenshotImages.open(projects.source(id)) ?: return Opening.Missing
+        if (project.edited) plain(null)
+        val images =
+            ScreenshotImages.open(projects.source(id), seen = plain) ?: return Opening.Missing
         project.annotations.firstNotNullOfOrNull { it.maskType }?.let(images::cover)
         return Opening.Ready(project, images, preferences.taste)
     }
