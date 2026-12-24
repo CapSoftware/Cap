@@ -298,10 +298,10 @@ class UploadFlowTest {
 
         compose.onNode(hasContentDescription("Stop upload")).performClick()
         await { "Upload stopped" in shownToasts }
-        assertNull(deletion(capId))
+        assertFalse(capId in app.services.deletions.kept)
 
-        await { deletion(capId)?.state == WorkInfo.State.SUCCEEDED }
-        assertTrue(relay.requests.toString(), "DELETE /api/mobile/caps/$capId" in relay.requests)
+        await { "DELETE /api/mobile/caps/$capId" in relay.requests }
+        await { capId !in app.services.deletions.kept }
         assertTrue(app.services.pendingUploads.records.isEmpty())
     }
 
