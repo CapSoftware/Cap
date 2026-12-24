@@ -55,6 +55,7 @@ internal data class WatchedCap(
     val title: String,
     val views: Int?,
     val summary: CapSummary?,
+    val isInAll: Boolean = false,
 )
 
 @Composable
@@ -161,7 +162,10 @@ internal fun WatchedRow(
 ) {
     val colors = CapTheme.colors
     val name = cap.title.ifBlank { stringResource(R.string.cap_untitled) }
-    val views = cap.views?.let { format.counted(AnalyticsMetric.VIEWS, it) }
+    val views =
+        cap.views?.let {
+            if (cap.isInAll) format.viewsInAll(it) else format.counted(AnalyticsMetric.VIEWS, it)
+        }
     val description =
         if (views == null) name else stringResource(R.string.analytics_top_cap, name, views)
     Row(
@@ -192,8 +196,7 @@ internal fun WatchedRow(
             )
             if (cap.views != null && views != null) {
                 Text(
-                    if (total == null || total <= 0) views
-                    else "$views · ${format.share(cap.views, total)}",
+                    if (total == null) views else "$views · ${format.share(cap.views, total)}",
                     color = colors.onCanvasSecondary,
                     style = CapType.secondary.monospacedDigit(),
                     maxLines = 1,
