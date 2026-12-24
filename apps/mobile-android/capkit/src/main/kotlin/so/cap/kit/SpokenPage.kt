@@ -33,6 +33,9 @@ class SpokenPage(
 ) {
     val hasWords: Boolean = tokens.any { it.kind == PageToken.Kind.WORD }
 
+    /** Nothing was said that is known of, so all there could be on the page is pauses. */
+    val isSilent: Boolean = tokens.all { it.kind == PageToken.Kind.PAUSE }
+
     fun gone(timeline: EditTimeline): BooleanArray {
         val clips = timeline.clips.sortedBy { it.start }
         var clip = 0

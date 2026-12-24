@@ -1,12 +1,14 @@
 package so.cap.mobile.services.capture
 
 import android.animation.ValueAnimator
+import android.app.ActivityOptions
 import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.core.Animatable
@@ -17,6 +19,9 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.AndroidUiDispatcher
@@ -35,15 +40,20 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import so.cap.kit.CapId
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.app.Appearance
+import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.capLink
 import so.cap.mobile.app.capOnScreen
+import so.cap.mobile.app.studioIntent
 import so.cap.mobile.designsystem.CapHaptics
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
@@ -148,13 +158,25 @@ class CaptureCards(
         }
     }
 
-    /** An Instant recording. It has a [link] unless the phone was offline. */
-    suspend fun recording(jobId: String, seconds: Double, capId: String?, link: String?): Boolean =
-        recording(notices.picture(jobId), seconds, capId, link)
+    /**
+     * An Instant recording. [copied] is the recording once its link is on the clipboard, which can
+     * be a while after it ends, and is never when the phone is offline.
+     */
+    suspend fun recording(
+        jobId: String,
+        seconds: Double,
+        copied: () -> RecentRecording?,
+    ): Boolean = recording(notices.picture(jobId), seconds, home(), copied)
 
-    /** A recording that stays on the phone, in [video]. */
-    suspend fun recording(video: File, seconds: Double): Boolean =
-        recording(withContext(Dispatchers.IO) { firstFrame(video) }, seconds, null, null)
+    /** A recording that stays on the phone, in [video], and opens in Studio. */
+    suspend fun recording(projectId: String, video: File, seconds: Double): Boolean =
+        recording(
+            withContext(Dispatchers.IO) { firstFrame(video) },
+            seconds,
+            studioIntent(context, projectId),
+        ) {
+            null
+        }
 
     private fun firstFrame(video: File): Bitmap? {
         val retriever = MediaMetadataRetriever()
@@ -174,61 +196,79 @@ class CaptureCards(
     private fun recording(
         picture: Bitmap?,
         seconds: Double,
-        capId: String?,
-        link: String?,
+        unlinked: Intent,
+        copied: () -> RecentRecording?,
     ): Boolean {
-        val open =
-            capId?.let(CapId::parse)?.let {
-                Intent(
-                    Intent.ACTION_VIEW,
-                    capLink(it).toUri(),
-                    context,
-                    MainActivity::class.java,
-                )
-            } ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
         val state = CardState(picture?.asImageBitmap(), clock(seconds))
-        val status =
-            context.getString(
-                if (link != null) R.string.capture_card_link_copied
-                else R.string.capture_card_on_phone
+        val linked = snapshotFlow(copied).filterNotNull()
+        val post = { cap: RecentRecording? ->
+            val share = cap?.shareUrl?.let(::shareLink)
+            notices.recording(
+                picture,
+                state.length.orEmpty(),
+                status(cap),
+                open(cap, unlinked),
+                share,
             )
-        val share = link?.let(::shareLink)
-        val notice = {
-            notices.recording(picture, state.length.orEmpty(), status, checkNotNull(open), share)
+        }
+        val notice: suspend () -> Unit = {
+            val now = copied()
+            post(now)
+            if (now == null) {
+                withTimeoutOrNull(CaptureNotices.RECORDING_MILLIS) { linked.first() }
+                    ?.takeIf { notices.showsRecording() }
+                    ?.let(post)
+            }
         }
         val shown =
             show(state) { card ->
-                val openIt = {
-                    card.leaveFor(checkNotNull(open).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
+                card.scope.launch { card.linked(recordingText(card, linked.first(), unlinked)) }
                 scope.launch { if (card.hidden()) notice() }
-                CardText(
-                    title = context.getString(R.string.capture_card_recording),
-                    openLabel = context.getString(R.string.capture_card_open_recording),
-                    status = status,
-                    actions =
-                        listOfNotNull(
-                            CardAction(
-                                CapIcons.Play,
-                                context.getString(R.string.capture_card_open),
-                                run = openIt,
-                            ),
-                            share?.let {
-                                CardAction(
-                                    CapIcons.Share,
-                                    context.getString(R.string.capture_card_share),
-                                ) {
-                                    card.leaveFor(it)
-                                }
-                            },
-                        ),
-                    reached = 1,
-                    onOpen = openIt,
-                )
+                recordingText(card, copied(), unlinked)
             }
-        if (!shown && !context.capOnScreen()) notice()
+        if (!shown && !context.capOnScreen()) scope.launch { notice() }
         return shown
     }
+
+    private fun recordingText(card: Shown, cap: RecentRecording?, unlinked: Intent): CardText {
+        val openIt = { card.leaveFor(open(cap, unlinked).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        return CardText(
+            title = context.getString(R.string.capture_card_recording),
+            openLabel = context.getString(R.string.capture_card_open_recording),
+            status = status(cap),
+            actions =
+                listOfNotNull(
+                    CardAction(
+                        CapIcons.Play,
+                        context.getString(R.string.capture_card_open),
+                        run = openIt,
+                    ),
+                    cap?.shareUrl?.let {
+                        CardAction(
+                            CapIcons.Share,
+                            context.getString(R.string.capture_card_share),
+                        ) {
+                            card.leaveFor(shareLink(it))
+                        }
+                    },
+                ),
+            reached = 1,
+            onOpen = openIt,
+        )
+    }
+
+    private fun status(cap: RecentRecording?): String =
+        context.getString(
+            if (cap != null) R.string.capture_card_link_copied else R.string.capture_card_on_phone
+        )
+
+    private fun open(cap: RecentRecording?, unlinked: Intent): Intent =
+        cap?.capId?.let(CapId::parse)?.let {
+            Intent(Intent.ACTION_VIEW, capLink(it).toUri(), context, MainActivity::class.java)
+        } ?: unlinked
+
+    private fun home(): Intent =
+        checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
 
     private fun shareLink(link: String): Intent =
         Intent.createChooser(
@@ -273,11 +313,13 @@ class CaptureCards(
         val scope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main)
         private val density = overlay.resources.displayMetrics.density
         private val moves = ValueAnimator.areAnimatorsEnabled()
-        private val text = text(this)
+        private var text by mutableStateOf(text(this))
+        private val lift = Animatable(0f)
         private val place = Animatable(Offset.Zero, Offset.VectorConverter)
         private var timer: Job? = null
         private var dragged = Offset.Zero
         private var closed = false
+        private var left = false
         private lateinit var haptics: CapHaptics
 
         private val card =
@@ -320,6 +362,18 @@ class CaptureCards(
             return true
         }
 
+        /** The link was copied, and [now] is what there is to say about it. */
+        suspend fun linked(now: CardText) {
+            if (state.done != null) return
+            text = now
+            if (state.landed) run()
+            // From Android 13 the system shows what was copied, in the other corner but as wide.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+            if (moves) lift.animateTo(CLIPBOARD, CapMotion.smooth()) { settle() }
+            else lift.snapTo(CLIPBOARD)
+            settle()
+        }
+
         private fun landed() {
             state.landed = true
             card.root.afterDrawn { stage?.close() }
@@ -332,7 +386,7 @@ class CaptureCards(
 
         private fun run() {
             timer?.cancel()
-            if (state.kept || closed) return
+            if (state.kept || closed || left) return
             val manager = context.getSystemService(AccessibilityManager::class.java)
             // Someone exploring by touch needs time to find it, so it waits for them.
             if (manager.isTouchExplorationEnabled) return
@@ -374,8 +428,34 @@ class CaptureCards(
 
         /** Starts [intent] while the card is still there, which is what lets Android allow it. */
         fun leaveFor(intent: Intent) {
-            context.startActivity(intent)
-            leave()
+            if (left) return
+            left = true
+            timer?.cancel()
+            val cap = intent.component?.packageName == context.packageName
+            scope.launch {
+                if (cap) {
+                    withTimeoutOrNull(COVERED_MILLIS) {
+                        context.nextDrawn {
+                            context.startActivity(intent, growing().toBundle())
+                        }
+                    }
+                } else {
+                    context.startActivity(intent)
+                }
+                leave()
+            }
+        }
+
+        private fun growing(): ActivityOptions {
+            val margin = (CARD_MARGIN.value * density).roundToInt()
+            val root = card.root
+            return ActivityOptions.makeScaleUpAnimation(
+                root,
+                margin,
+                margin,
+                root.width - margin * 2,
+                root.height - margin * 2,
+            )
         }
 
         private fun leave() {
@@ -408,7 +488,9 @@ class CaptureCards(
             val edges = systemEdges(overlay)
             val gap = ((EDGE - CARD_MARGIN.value) * density).roundToInt()
             card.params.x = edges.right + gap - place.value.x.roundToInt()
-            card.params.y = edges.bottom + gap - place.value.y.roundToInt()
+            card.params.y =
+                edges.bottom + gap + (lift.value * density).roundToInt() -
+                    place.value.y.roundToInt()
             card.update()
         }
 
@@ -510,10 +592,14 @@ class CaptureCards(
         const val DONE_MILLIS = 700L
         const val FAILED_MILLIS = 2_500L
         const val HIDDEN_AFTER_MILLIS = 1_000L
+        const val COVERED_MILLIS = 1_500L
         const val EDGE = 12f
+        const val CLIPBOARD = 100f
         const val REACH = 72f
         const val ROOM = 120f
-        const val AWAY = 72f
+
+        /** Less than there is between the far end of the card and the edge of the screen. */
+        const val AWAY = 48f
         const val THROW = 700f
         const val FLY = 360f
     }

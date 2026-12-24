@@ -21,8 +21,8 @@ internal class DialPainter(private val style: OverlayStyle) {
     private val box = RectF()
 
     init {
-        val wide = style.dp(2.6f)
-        val tall = style.dp(6.4f)
+        val wide = style.dp(2.4f)
+        val tall = style.dp(5.6f)
         flag.moveTo(-wide, style.dp(0.6f))
         flag.quadTo(-wide, 0f, -wide + style.dp(0.6f), 0f)
         flag.lineTo(wide - style.dp(0.6f), 0f)
@@ -40,71 +40,47 @@ internal class DialPainter(private val style: OverlayStyle) {
         clock: String,
         seconds: Float,
         paused: Boolean,
-        microphone: Boolean?,
-        level: Float,
         shown: Float,
     ) {
         if (shown <= 0f) return
-        val rim = style.dp(RADIUS - 3f)
+        val rim = style.dp(REACH)
         line.strokeWidth = style.dp(1.1f)
         line.style = Paint.Style.STROKE
         for (tick in 0 until 12) {
             line.color = style.secondary
             line.alpha = (shown * if (tick % 3 == 0) 170 else 95).toInt()
             canvas.withRotation(tick * 30f, centreX, centreY) {
-                drawLine(centreX, centreY - rim, centreX, centreY - rim + style.dp(3f), line)
+                drawLine(centreX, centreY - rim, centreX, centreY - rim + style.dp(2.6f), line)
             }
         }
         val wide =
             when {
-                clock.length <= 4 -> 14.5f
-                clock.length == 5 -> 12.5f
-                else -> 9f
+                clock.length <= 4 -> 14f
+                clock.length == 5 -> 11.5f
+                else -> 8.4f
             }
         text.textSize = style.dp(wide)
         text.color = if (paused) style.secondary else style.ink
         text.alpha = (255 * shown).toInt()
-        val hasStatus = paused || microphone != null
-        val middle = centreY - if (hasStatus) style.dp(2f) else 0f
+        val middle = centreY - if (paused) style.dp(2f) else 0f
         canvas.drawText(
             clock,
             centreX,
             middle - (text.fontMetrics.ascent + text.fontMetrics.descent) / 2,
             text,
         )
-        val status = middle + style.dp(12f)
-        fill.color = style.accent
-        fill.alpha = (255 * shown).toInt()
         if (paused) {
-            for (side in listOf(-1f, 1f)) {
+            val bars = middle + style.dp(11f)
+            fill.color = style.accent
+            fill.alpha = (255 * shown).toInt()
+            for (side in -1..1 step 2) {
                 box.set(
                     centreX + side * style.dp(2.2f) - style.dp(1.1f),
-                    status - style.dp(3.4f),
+                    bars - style.dp(3.2f),
                     centreX + side * style.dp(2.2f) + style.dp(1.1f),
-                    status + style.dp(3.4f),
+                    bars + style.dp(3.2f),
                 )
                 canvas.drawRoundRect(box, style.dp(0.8f), style.dp(0.8f), fill)
-            }
-        } else if (microphone != null) {
-            val half = style.dp(if (microphone) mixed(1.5f, 8f, level) else 6f)
-            if (!microphone) {
-                fill.color = style.secondary
-                fill.alpha = (110 * shown).toInt()
-            }
-            val thick = style.dp(if (microphone) 1.5f else 0.75f)
-            box.set(centreX - half, status - thick, centreX + half, status + thick)
-            canvas.drawRoundRect(box, thick, thick, fill)
-            if (!microphone) {
-                line.color = style.secondary
-                line.alpha = (220 * shown).toInt()
-                line.strokeWidth = style.dp(1.4f)
-                canvas.drawLine(
-                    centreX - style.dp(3f),
-                    status - style.dp(3f),
-                    centreX + style.dp(3f),
-                    status + style.dp(3f),
-                    line,
-                )
             }
         }
         fill.color = OverlayStyle.TIME
@@ -113,9 +89,9 @@ internal class DialPainter(private val style: OverlayStyle) {
         line.alpha = (255 * shown).toInt()
         line.strokeWidth = style.dp(1.2f)
         canvas.withRotation(seconds % 60 * 6f, centreX, centreY) {
-            translate(centreX, centreY - style.dp(RADIUS - 1f))
+            translate(centreX, centreY - rim)
             drawPath(flag, fill)
-            drawLine(0f, style.dp(5f), 0f, style.dp(9f), line)
+            drawLine(0f, style.dp(4.6f), 0f, style.dp(7f), line)
         }
     }
 
@@ -131,6 +107,9 @@ internal class DialPainter(private val style: OverlayStyle) {
 
     companion object {
         const val RADIUS = 28f
+
+        // Short of the edge, so no corner the dial sits in cuts its hand.
+        private const val REACH = 24.5f
     }
 }
 

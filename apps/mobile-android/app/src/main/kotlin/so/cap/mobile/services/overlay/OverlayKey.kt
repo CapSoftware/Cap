@@ -151,7 +151,7 @@ internal class OverlayKey(
         val side = style.dp(24f)
         fit(style.sp(12f), width - style.dp(4f))
         val line = text.fontMetrics.run { descent - ascent }
-        val gap = style.dp(5f)
+        val gap = style.dp(4f)
         val top = (height - side - gap - line) / 2
         val centre = width / 2f
         if (level > 0f) {
