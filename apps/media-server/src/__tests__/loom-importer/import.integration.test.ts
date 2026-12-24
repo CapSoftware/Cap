@@ -314,6 +314,31 @@ describe("runLoomImport", () => {
 				),
 			);
 		}
+		await cp(join(root, "hls-tail"), join(root, "hls-tail-past-504"), {
+			recursive: true,
+		});
+		await cp(join(root, "hls-tail"), join(root, "hls-tail-resumes"), {
+			recursive: true,
+		});
+		for (const variant of [0, 1, 2]) {
+			for (const index of [0, 1])
+				await writeFile(
+					join(
+						root,
+						"hls-tail-past-504",
+						`stream${variant}-never-written-${index}.ts.504`,
+					),
+					"",
+				);
+			const playlist = join(root, "hls-tail-resumes", `stream${variant}.m3u8`);
+			await writeFile(
+				playlist,
+				(await readFile(playlist, "utf8")).replace(
+					"#EXT-X-ENDLIST",
+					`#EXTINF:2.000000,\nstream${variant}-000.ts\n#EXT-X-ENDLIST`,
+				),
+			);
+		}
 		await cp(hls, join(root, "hls-tail-504"), { recursive: true });
 		await rename(
 			join(root, "hls-tail-504", "stream2-004.ts"),
@@ -905,6 +930,30 @@ describe("runLoomImport", () => {
 		);
 		expect(job?.phase).toBe("error");
 		expect(job?.error).toContain("Loom is missing 2 of 5 audio segments");
+	});
+
+	test("fails when segments past the end time out instead of being gone", async () => {
+		const job = await run(
+			request(
+				"hls-tail-past-504",
+				`${base}/media/hls-tail-past-504/master.m3u8?${SIGNATURE}`,
+				{ expectedDurationSeconds: 9 },
+			),
+		);
+		expect(job?.phase).toBe("error");
+		expect(job?.error).toMatch(/Loom is missing 2 of 7 (audio|video) segments/);
+	});
+
+	test("fails when media resumes after missing segments past the end", async () => {
+		const job = await run(
+			request(
+				"hls-tail-resumes",
+				`${base}/media/hls-tail-resumes/master.m3u8?${SIGNATURE}`,
+				{ expectedDurationSeconds: 9 },
+			),
+		);
+		expect(job?.phase).toBe("error");
+		expect(job?.error).toMatch(/Loom is missing 2 of 8 (audio|video) segments/);
 	});
 
 	test("imports an audio-only HLS recording with a still video track", async () => {
