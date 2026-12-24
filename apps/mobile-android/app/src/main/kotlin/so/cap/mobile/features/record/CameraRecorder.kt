@@ -7,6 +7,7 @@ import android.view.Surface
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import so.cap.kit.RecordedSegment
+import so.cap.kit.RecordingCut
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploads
@@ -30,6 +31,7 @@ import so.cap.mobile.services.RecordingStage
 import so.cap.mobile.services.ScreenRecordingStop
 import so.cap.mobile.services.ScreenRecordingStops
 import so.cap.mobile.services.end
+import so.cap.mobile.services.explained
 
 class CameraRecorder(
     private val context: Context,
@@ -237,8 +239,7 @@ class CameraRecorder(
             writer.finish(CaptureClock.nowUs()) { result ->
                 main.post {
                     pending--
-                    if (feed != null) end(feed, result)
-                    model.recordingFinished(result)
+                    model.recordingFinished(result, feed?.let { end(it, result) })
                     settle()
                 }
             }
@@ -274,7 +275,7 @@ class CameraRecorder(
         scope.cancel()
     }
 
-    private fun end(feed: LiveRecordingFeed, result: Result<Double>) {
+    private fun end(feed: LiveRecordingFeed, result: Result<Double>): RecordingCut? {
         feed.stop()
         val stop =
             when {
@@ -283,7 +284,12 @@ class CameraRecorder(
                 else -> ScreenRecordingStop.APP
             }
         val kept = result.getOrDefault(0.0) >= ScreenRecordingStops.MINIMUM_SECONDS
-        LiveRecordings.end(feed.live, stop.end(failure), kept || failure != null)
+        val end =
+            stop.end(failure).explained {
+                RecordingReadiness.spaceLeft(context, RecordingKind.CAMERA)
+            }
+        LiveRecordings.end(feed.live, end, kept || failure != null)
+        return end.cut
     }
 
     private companion object {

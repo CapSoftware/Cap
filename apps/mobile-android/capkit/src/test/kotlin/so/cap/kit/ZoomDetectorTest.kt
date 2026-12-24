@@ -591,6 +591,53 @@ class ZoomDetectorTest {
         zoom.focusesOn(60, 30, 16, 16, screen)
     }
 
+    private fun zoomsAfterTapping(cap: CapInPicture): List<ZoomSegment> {
+        val screen = Screen()
+        val detector = ZoomDetector(cap, duration = 6.0)
+        detector.hold(screen, 0.0, 2.0)
+        screen.fill(60, 30, 16, 16, 150)
+        detector.hold(screen, 2.0, 2.2)
+        detector.openPage(screen, 2.2, 6.0)
+        return detector.suggestions(6.0)
+    }
+
+    @Test
+    fun aTapOnCapsOwnControlsSuggestsNoZoom() {
+        val controls = PictureArea(0.6, 0.1, 1.0, 0.3)
+
+        assertEquals(1, zoomsAfterTapping(CapInPicture()).size)
+        assertTrue(
+            zoomsAfterTapping(CapInPicture(controls = listOf(ControlsSpan(1.8, 2.1, controls))))
+                .isEmpty()
+        )
+        assertEquals(
+            1,
+            zoomsAfterTapping(CapInPicture(controls = listOf(ControlsSpan(4.0, 6.0, controls))))
+                .size,
+        )
+    }
+
+    @Test
+    fun aTapInCapItselfSuggestsNoZoomUnlessCapIsWhatIsBeingShown() {
+        assertTrue(zoomsAfterTapping(CapInPicture(screens = listOf(EditRange(0.0, 2.3)))).isEmpty())
+        assertEquals(
+            1,
+            zoomsAfterTapping(CapInPicture(screens = listOf(EditRange(0.0, 6.0)))).size,
+        )
+    }
+
+    @Test
+    fun typingBesideCapsControlsStillZooms() {
+        val screen = Screen()
+        val dial = ControlsSpan(0.0, 6.0, PictureArea(0.8, 0.8, 1.0, 0.95))
+        val detector = ZoomDetector(CapInPicture(controls = listOf(dial)), duration = 6.0)
+        detector.hold(screen, 0.0, 1.0)
+        val end = detector.type(screen, 1.0, 12, 14, 62)
+        detector.hold(screen, end, 6.0)
+
+        assertEquals(1, detector.suggestions(6.0).size)
+    }
+
     @Test
     fun aTimerTickingBeforeAPageChangeSuggestsNoZoom() {
         val screen = Screen()

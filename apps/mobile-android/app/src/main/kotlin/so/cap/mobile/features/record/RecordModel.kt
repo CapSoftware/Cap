@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.RecordingCut
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
 import so.cap.media.CameraCapture.Facing
@@ -143,6 +144,7 @@ class RecordModel(
     private var jobId: String? = null
     private var limitJob: Job? = null
     private var stopping = false
+    private var limitReached = false
     private var wantsCamera = false
     private var cameraRunning = false
     private var rotation = 0
@@ -270,6 +272,7 @@ class RecordModel(
         cameraAudioAvailable = job.hasAudio
         recordingRotation = rotationAtStart
         stopping = false
+        limitReached = false
         RecordingUploads.markActive(job.id, true)
         coordinator.activeModel = this
         recordings.begin(job)
@@ -305,6 +308,7 @@ class RecordModel(
         limitJob = scope.launch {
             delay(if (remaining < Duration.ZERO) Duration.ZERO else remaining)
             if (session.isPro) return@launch
+            limitReached = true
             session.toasts.show(
                 "Stopped at 5 minutes, the free plan limit. Cap Pro has no limit.",
                 CapIcons.Clock,
@@ -336,7 +340,7 @@ class RecordModel(
         if (jobId == this.jobId) stop()
     }
 
-    fun recordingFinished(result: Result<Double>) {
+    fun recordingFinished(result: Result<Double>, cut: RecordingCut? = null) {
         val jobId = jobId ?: return
         if (phase != RecordPhase.Finishing) return
         val job = recordings.job(jobId)
@@ -364,7 +368,8 @@ class RecordModel(
                 Toast.Style.Error,
             )
         }
-        recordings.finish(jobId, duration)
+        val reached = if (limitReached) RecordingCut.TIME_LIMIT else cut
+        recordings.finish(jobId, duration, reached)
         RecordingUploads.markActive(jobId, false)
         this.jobId = null
         coordinator.cameraRecordingStopped(jobId)
@@ -484,6 +489,7 @@ class RecordModel(
 
     private fun becomeReady() {
         stopping = false
+        limitReached = false
         recordingRotation = null
         send(RecorderCommand.Rotate(rotation))
         if (cameraRunning) phase = RecordPhase.Ready else reopen()

@@ -71,6 +71,7 @@ import so.cap.mobile.designsystem.openInBrowser
 internal fun StageStatus(model: CapDetailModel, detail: CapDetail?, posterFailed: Boolean) {
     val upload = detail?.cap?.upload
     when {
+        model.isOutOfReach -> StageNotice(CapIcons.Offline, stringResource(R.string.viewer_offline))
         detail == null -> Waiting(Modifier.size(48.dp))
         detail.viewer.overShareLimit ->
             StageMessage(
@@ -143,6 +144,20 @@ internal fun StageMessage(
             )
         }
         if (action != null) Box(Modifier.padding(top = 8.dp)) { action() }
+    }
+}
+
+@Composable
+private fun StageNotice(@DrawableRes icon: Int, text: String) {
+    Column(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.76f)).padding(24.dp).semantics(
+            mergeDescendants = true
+        ) {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = Color.White)
+        Text(text, color = Color.White, style = CapType.control, textAlign = TextAlign.Center)
     }
 }
 
@@ -292,7 +307,7 @@ internal fun ProblemDetails(model: CapDetailModel, problem: Problem, onBack: () 
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            problem.title,
+            if (model.isOutOfReach) model.knownCap?.title.orEmpty() else problem.title,
             modifier = Modifier.semantics { heading() },
             color = CapTheme.colors.onCanvas,
             style = CapType.panelHeading,
