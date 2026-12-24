@@ -69,6 +69,7 @@ class ScreenshotService : Service() {
 
     private val main = Handler(Looper.getMainLooper())
     private val scope = MainScope()
+    private var consent: Intent? = null
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
@@ -80,9 +81,7 @@ class ScreenshotService : Service() {
     private val projectionStopped =
         object : MediaProjection.Callback() {
             override fun onStop() {
-                val page = long
-                if (page != null) page.end(mayOpen = false)
-                else if (state.value is ScreenshotState.Counting) finish(failed = false)
+                long?.end(mayOpen = false)
             }
         }
 
@@ -95,6 +94,7 @@ class ScreenshotService : Service() {
             }
         }
 
+    private val clearStatusBar = Runnable { clearStatusBar() }
     private val capture = Runnable { capture() }
     private val noFrame = Runnable { finish(failed = true) }
 
@@ -125,8 +125,8 @@ class ScreenshotService : Service() {
     }
 
     private fun start(intent: Intent) {
-        if (projection != null) return
-        val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
+        if (consent != null) return
+        val granted = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
         val delayMillis = intent.getIntExtra(EXTRA_DELAY, 0) * 1000L
         statusBar =
             AppStatusBar(
@@ -137,16 +137,14 @@ class ScreenshotService : Service() {
         val wholePage = intent.getBooleanExtra(EXTRA_WHOLE_PAGE, false)
         startForeground(
             NOTIFICATION_ID,
-            services.notifications.screenshotCountdown(captureAt, services.captureNotices.cancel()),
+            services.notifications.screenshotCountdown(
+                captureAt,
+                services.captureNotices.cancel(),
+                iconShows = true,
+            ),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
         )
-        val started =
-            consent?.let {
-                getSystemService(MediaProjectionManager::class.java)
-                    .getMediaProjection(Activity.RESULT_OK, it)
-            } ?: return finish(failed = true)
-        started.registerCallback(projectionStopped, main)
-        projection = started
+        consent = granted ?: return finish(failed = true)
         ContextCompat.registerReceiver(
             this,
             screenOff,
@@ -154,7 +152,39 @@ class ScreenshotService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         state.value = ScreenshotState.Counting(captureAt)
-        if (wholePage) scroll(started, captureAt) else main.postDelayed(capture, delayMillis)
+        if (wholePage) scroll(project() ?: return finish(failed = true), captureAt)
+        else main.postDelayed(clearStatusBar, delayMillis - STATUS_BAR_CLEARS_MILLIS)
+    }
+
+    private fun project(): MediaProjection? {
+        val started =
+            try {
+                getSystemService(MediaProjectionManager::class.java)
+                    .getMediaProjection(Activity.RESULT_OK, consent ?: return null)
+            } catch (_: SecurityException) {
+                null
+            }
+        started?.registerCallback(projectionStopped, main)
+        projection = started
+        return started
+    }
+
+    /**
+     * Cap's own icons would be in the picture. Android keeps the notice for as long as the service
+     * runs, so it stays without its icon.
+     */
+    private fun clearStatusBar() {
+        val counting = state.value as? ScreenshotState.Counting ?: return
+        services.notifications.cancel(READY_NOTIFICATION_ID)
+        services.notifications.post(
+            NOTIFICATION_ID,
+            services.notifications.screenshotCountdown(
+                counting.captureAt,
+                services.captureNotices.cancel(),
+                iconShows = false,
+            ),
+        )
+        main.postDelayed(capture, STATUS_BAR_CLEARS_MILLIS)
     }
 
     private fun cancel() {
@@ -243,7 +273,6 @@ class ScreenshotService : Service() {
     }
 
     private fun capture() {
-        val started = projection ?: return
         state.value = ScreenshotState.Capturing
         val screen = screen()
         val insets = ScreenInsetsProbe.measure(this, statusBar)
@@ -255,6 +284,8 @@ class ScreenshotService : Service() {
                 2,
             )
         reader = images
+        // Android puts its own sign in the status bar for as long as the screen is shared.
+        val started = project() ?: return finish(failed = true)
         images.setOnImageAvailableListener(
             { source ->
                 val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -337,6 +368,7 @@ class ScreenshotService : Service() {
     private fun screen(): CapturedScreen = CapturedScreen.of(this, statusBar.height)
 
     private fun release() {
+        main.removeCallbacks(clearStatusBar)
         main.removeCallbacks(capture)
         main.removeCallbacks(noFrame)
         long?.close()
@@ -345,8 +377,9 @@ class ScreenshotService : Service() {
         display = null
         reader?.close()
         reader = null
+        if (consent != null) unregisterReceiver(screenOff)
+        consent = null
         projection?.let {
-            unregisterReceiver(screenOff)
             it.unregisterCallback(projectionStopped)
             it.stop()
         }
@@ -380,6 +413,7 @@ class ScreenshotService : Service() {
         private const val EXTRA_STATUS_BAR_TURNED = "status-bar-turned"
         private const val NOTIFICATION_ID = 7
         private const val READY_NOTIFICATION_ID = 8
+        private const val STATUS_BAR_CLEARS_MILLIS = 1_000L
         private const val FRAME_TIMEOUT_MILLIS = 3_000L
 
         private val state = MutableStateFlow<ScreenshotState>(ScreenshotState.Idle)
