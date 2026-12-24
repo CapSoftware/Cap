@@ -194,9 +194,28 @@ class RecordingCoordinator(
 
     fun openAfter(jobId: String) {
         if (recent.none { it.jobId == jobId }) {
-            insert(failedRecordings.firstOrNull { it.jobId == jobId } ?: return)
+            insert(
+                failedRecordings.firstOrNull { it.jobId == jobId } ?: unsentItem(jobId) ?: return
+            )
         }
         afterJobId = jobId
+    }
+
+    private fun unsentItem(jobId: String): RecentRecording? {
+        val job =
+            recordings.job(jobId)?.takeUnless {
+                it.isFinished || it.phase == RecordingJob.Phase.RECORDING
+            } ?: return null
+        val sent = if (job.totalBytes > 0) job.uploadedBytes.toDouble() / job.totalBytes else 0.0
+        return RecentRecording(
+            job.id,
+            RecentStatus.Uploading(sent),
+            job.capId,
+            job.shareUrl,
+            durationSeconds = job.durationSeconds,
+            createdAt = job.createdAt,
+            title = job.title,
+        )
     }
 
     fun recoveryExplained(jobId: String) = update(jobId) { it.copy(recovered = false) }

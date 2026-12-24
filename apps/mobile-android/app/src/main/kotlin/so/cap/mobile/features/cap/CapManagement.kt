@@ -179,11 +179,6 @@ class CapManagement(
         }
     }
 
-    fun delete(): Deferred<Boolean>? {
-        val deleting = session.delete(model.detail?.cap ?: return null) ?: return null
-        return scope.async { deleting.await().also { if (it) isGone = true } }
-    }
-
     fun blockOwner(): Deferred<Boolean>? {
         val ownerId = model.detail?.cap?.ownerId ?: return null
         return scope.async {

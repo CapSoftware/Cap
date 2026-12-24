@@ -1,4 +1,4 @@
-package so.cap.mobile.features.auth
+package so.cap.mobile.app
 
 import android.content.Context
 import android.net.ConnectivityManager

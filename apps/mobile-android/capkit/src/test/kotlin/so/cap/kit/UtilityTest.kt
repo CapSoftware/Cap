@@ -145,7 +145,7 @@ class FormattingTest {
     }
 
     @Test
-    fun relativeDatesMatchIOS() {
+    fun relativeDatesMatchTheDatesOfIOSWithoutFullStops() {
         val lines = javaClass.getResource("/relative-dates.txt")!!.readText().lines()
         var zone = ZoneId.of("UTC")
         var firstDay = DayOfWeek.MONDAY
@@ -180,19 +180,19 @@ class FormattingTest {
             CapFormat.relative(now.minusMillis(59_999), now, utc, DayOfWeek.MONDAY),
         )
         assertEquals(
-            "1 min. ago",
+            "1 min ago",
             CapFormat.relative(now.minusSeconds(60), now, utc, DayOfWeek.MONDAY),
         )
         assertEquals(
-            "in 1 min.",
+            "in 1 min",
             CapFormat.relative(now.plusSeconds(60), now, utc, DayOfWeek.MONDAY),
         )
         assertEquals(
-            "1 min. ago",
+            "1 min ago",
             CapFormat.relative(now.minusMillis(89_400), now, utc, DayOfWeek.MONDAY),
         )
         assertEquals(
-            "2 min. ago",
+            "2 min ago",
             CapFormat.relative(now.minusMillis(89_500), now, utc, DayOfWeek.MONDAY),
         )
     }

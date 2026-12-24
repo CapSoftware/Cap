@@ -38,6 +38,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.withResumed
@@ -60,6 +61,8 @@ import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.app.LibraryScope
+import so.cap.mobile.app.OnThisPhone
+import so.cap.mobile.app.PhoneItem
 import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.RecorderSurfaceCenter
@@ -94,7 +97,9 @@ import so.cap.mobile.features.home.AddAction
 import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
 import so.cap.mobile.features.home.LibraryDisplay
+import so.cap.mobile.features.home.LibraryPhone
 import so.cap.mobile.features.home.LoomImportSheet
+import so.cap.mobile.features.home.OnThisPhoneScreen
 import so.cap.mobile.features.home.OpenLinkSheet
 import so.cap.mobile.features.home.closeLibrary
 import so.cap.mobile.features.home.isLargeWindow
@@ -105,6 +110,7 @@ import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
 import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.record.AfterScreen
+import so.cap.mobile.features.record.RecordFolder
 import so.cap.mobile.features.record.RecordScreen
 import so.cap.mobile.features.record.RecorderLaunchRequests
 import so.cap.mobile.features.screenshot.ScreenshotAhead
@@ -126,9 +132,12 @@ import so.cap.mobile.services.StudioRecordingState
 sealed interface Route : NavKey {
     @Serializable data object Main : Route
 
-    @Serializable data class Record(val folderId: String?) : Route
+    @Serializable
+    data class Record(val folderId: String? = null, val folderName: String? = null) : Route
 
     @Serializable data object Caps : Route
+
+    @Serializable data object Phone : Route
 
     @Serializable
     data class Cap(val id: String, val startTime: Double? = null, val commentId: String? = null) :
@@ -213,6 +222,10 @@ fun MainShell(
         backStack.openEditor(Route.Screenshot(captured.id))
     }
     val scope = rememberCoroutineScope()
+    val phone =
+        remember(studioProjects, screenshotProjects, session) {
+            OnThisPhone(studioProjects, screenshotProjects, session.scope)
+        }
     fun openScreenshot(id: String) {
         val from = backStack.lastOrNull()
         scope.launch {
@@ -225,8 +238,19 @@ fun MainShell(
         scope.launch {
             withContext(Dispatchers.IO) { StudioAssembly.finishUnfinished(studioProjects) }
                 ?.let { StudioRecordingService.finished(it.id) }
+            phone.refresh()
         }
         onStopOrDispose {}
+    }
+
+    val openKept: (PhoneItem) -> Unit = {
+        if (it.screenshot != null) openScreenshot(it.id)
+        else backStack.openEditor(Route.Studio(it.id))
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        session.deletions.finish()
+        phone.finish()
     }
 
     LaunchedEffect(uploads, session) { uploads.attach(session) }
@@ -333,15 +357,15 @@ fun MainShell(
                 askForNotifications()
             }
         }
-    val addIn: (String?) -> (AddAction) -> Unit = { folderId ->
+    val addIn: (Route.Folder?) -> (AddAction) -> Unit = { folder ->
         { action ->
             when (action) {
                 AddAction.Record -> {
-                    backStack.openRecorder(folderId)
+                    backStack.openRecorder(folder)
                 }
                 AddAction.OpenLink -> linkSheetOpen = true
                 AddAction.UploadPhotos -> {
-                    uploadFolderId = folderId
+                    uploadFolderId = folder?.id
                     photos.launch(
                         PickVisualMediaRequest(
                             ActivityResultContracts.PickVisualMedia.ImageAndVideo
@@ -349,7 +373,7 @@ fun MainShell(
                     )
                 }
                 AddAction.UploadFiles -> {
-                    uploadFolderId = folderId
+                    uploadFolderId = folder?.id
                     files.launch(arrayOf("video/*", "image/*"))
                 }
                 AddAction.ImportLoom -> loomSheetOpen = true
@@ -401,7 +425,14 @@ fun MainShell(
                         RecordScreen(
                             session = session,
                             coordinator = recordings,
-                            folderId = (route as? Route.Record)?.folderId,
+                            folder =
+                                (route as? Route.Record)?.let { record ->
+                                    record.folderId?.let { RecordFolder(it, record.folderName) }
+                                },
+                            onClearFolder = {
+                                val at = backStack.lastIndexOf(route)
+                                if (at >= 0) backStack[at] = Route.Record()
+                            },
                             settings = settings,
                             firstRun = firstRun,
                             launches = recorderLaunches.takeIf { current },
@@ -430,8 +461,10 @@ fun MainShell(
                             onCloseResult = dismissAfter,
                         )
                     }
-                    entry<Route.Main> { recorder(it) }
-                    entry<Route.Record> { recorder(it) }
+                    // One Home, wherever it was opened from: with one key and one content, the two
+                    // share what it remembers.
+                    entry<Route.Main>(clazzContentKey = { HOME }, content = recorder)
+                    entry<Route.Record>(clazzContentKey = { HOME }, content = recorder)
                     entry<Route.Caps> {
                         HomeScreen(
                             session = session,
@@ -450,7 +483,28 @@ fun MainShell(
                                 }
                             },
                             onAdd = add,
+                            onOpenUnsent = recordings::openAfter,
+                            phone =
+                                LibraryPhone(
+                                    here = phone,
+                                    onOpenAll = {
+                                        backStack.openFromLibrary(
+                                            Route.Caps,
+                                            Route.Phone,
+                                            twoPane,
+                                        )
+                                    },
+                                    onOpen = openKept,
+                                ),
                             onClose = { backStack.closeLibrary() },
+                        )
+                    }
+                    entry<Route.Phone> {
+                        OnThisPhoneScreen(
+                            phone = phone,
+                            toasts = session.toasts,
+                            onBack = { backStack.remove(Route.Phone) },
+                            onOpen = openKept,
                         )
                     }
                     entry<Route.Folder> { route ->
@@ -468,7 +522,8 @@ fun MainShell(
                                     backStack.add(Route.Cap(id.rawValue))
                                 }
                             },
-                            onAdd = addIn(route.id),
+                            onAdd = addIn(route),
+                            onOpenUnsent = recordings::openAfter,
                         )
                     }
                     entry<Route.Cap>(metadata = CapNavMotion.open) { route ->
@@ -663,6 +718,8 @@ private fun navigationBarIsAtTheSide(): Boolean {
     return bars.getLeft(density, direction) + bars.getRight(density, direction) > 0
 }
 
+private const val HOME = "home"
+
 internal fun ShareTarget.toCapRoute() = Route.Cap(id.rawValue, startTime, commentId)
 
 private fun MutableList<NavKey>.popCurrent(route: Route) {
@@ -713,12 +770,12 @@ internal fun MutableList<NavKey>.openEdit(route: Route.Edit) {
     if (open >= 0) subList(open + 1, size).clear() else add(route)
 }
 
-internal fun MutableList<NavKey>.openRecorder(folderId: String? = null) {
+internal fun MutableList<NavKey>.openRecorder(folder: Route.Folder? = null) {
     val recorder = indexOfLast { it is Route.Record }
     val editor = lastEditor()
     when {
         recorder > editor -> subList(recorder + 1, size).clear()
-        editor >= 0 || Route.Caps in this -> add(Route.Record(folderId))
+        editor >= 0 || Route.Caps in this -> add(Route.Record(folder?.id, folder?.name))
         else -> subList(1, size).clear()
     }
 }
