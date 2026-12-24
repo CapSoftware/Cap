@@ -934,6 +934,7 @@ export function HLSVideoPlayer({
 			) : (
 				<VideoPreviewGif
 					videoId={videoId}
+					videoRef={videoRef}
 					preload={
 						!hasActiveUpload &&
 						!hasPlayedOnce &&

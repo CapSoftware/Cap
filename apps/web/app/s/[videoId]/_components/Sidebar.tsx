@@ -10,6 +10,7 @@ import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data"
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { VideoData } from "../types";
 import { entering } from "./MotionFeatures";
+import type { RenderedSummary } from "./SummaryText";
 import { Activity } from "./tabs/Activity";
 import type { SummaryEditingState } from "./tabs/SummaryEditor";
 
@@ -63,6 +64,7 @@ interface SidebarProps {
 		chapters?: { title: string; start: number }[] | null;
 		aiGenerationStatus?: AiGenerationStatus | null;
 	} | null;
+	renderedSummary?: RenderedSummary | null;
 	aiGenerationEnabled?: boolean;
 	isScreenshot?: boolean;
 	/** The owner just stopped this recording and landed here from the desktop
@@ -113,6 +115,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			videoSettings,
 			onSeek,
 			aiData,
+			renderedSummary,
 			aiGenerationEnabled = false,
 			isScreenshot = false,
 			recordingStopped = false,
@@ -239,6 +242,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								data.orgSettings?.disableChapters
 							}
 							initialAiData={aiData || undefined}
+							renderedSummary={renderedSummary}
 							aiGenerationEnabled={aiGenerationEnabled}
 						/>
 					);

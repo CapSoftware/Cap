@@ -39,6 +39,7 @@ import { RelativeTime } from "./_components/RelativeTime";
 import { ShareVideo } from "./_components/ShareVideo";
 import { type ShareView, ShareViewToggle } from "./_components/ShareViewToggle";
 import { Sidebar } from "./_components/Sidebar";
+import type { RenderedSummary } from "./_components/SummaryText";
 import { Toolbar } from "./_components/Toolbar";
 import { formatTimeAgo } from "./_components/tabs/Activity/utils";
 import { TimelineSkeleton } from "./_components/timeline/TimelineSkeleton";
@@ -48,9 +49,8 @@ import type { VideoData } from "./types";
 const importTimelineView = () => import("./_components/timeline/TimelineView");
 const TimelineView = dynamic(importTimelineView, { ssr: false });
 
-// Carries react-markdown; split out and only rendered once AI data actually
-// exists, so videos without a summary never download it. SSR still renders
-// the summary into the initial HTML when the data is already there.
+// Only rendered once AI data exists, so videos without any never download it.
+// SSR still renders it into the initial HTML when the data is already there.
 const SummaryChapters = dynamic(() => import("./_components/SummaryChapters"));
 
 /**
@@ -210,6 +210,7 @@ interface ShareProps {
 		chapters?: { title: string; start: number }[] | null;
 		aiGenerationStatus?: AiGenerationStatus | null;
 	} | null;
+	renderedSummary?: RenderedSummary | null;
 	aiGenerationAvailable: boolean;
 	transcriptionGenerationAvailable: boolean;
 	/** Server-resolved `?view=` so the first paint already has the right layout. */
@@ -333,6 +334,7 @@ export const Share = ({
 	views,
 	screenshotImageUrl,
 	initialAiData,
+	renderedSummary,
 	videoSettings,
 	viewerId,
 	isEditProcessing,
@@ -1159,6 +1161,7 @@ export const Share = ({
 															handleSeek={handleSeek}
 															aiData={aiData}
 															aiLoading={aiLoading}
+															renderedSummary={renderedSummary}
 														/>
 													)}
 											</motion.div>
@@ -1207,6 +1210,7 @@ export const Share = ({
 									isScreenshot={isScreenshot}
 									videoId={data.id}
 									aiData={aiData}
+									renderedSummary={renderedSummary}
 									aiGenerationEnabled={aiGenerationAvailable}
 									recordingStopped={recordingStopped}
 									canRecordMedia={canRecordMedia}
