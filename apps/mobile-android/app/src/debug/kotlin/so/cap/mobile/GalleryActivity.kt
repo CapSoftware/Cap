@@ -531,10 +531,10 @@ private fun ImageSamples() {
         verticalArrangement = Arrangement.spacedBy(12.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar(name = "Richie McIlroy", imageUrl = null)
+        Avatar(name = "Maya Chen", imageUrl = null)
         Avatar(name = "", imageUrl = null)
-        Avatar(name = "Richie McIlroy", imageUrl = null, size = 56.dp)
-        Avatar(name = "Richie McIlroy", imageUrl = image, size = 56.dp)
+        Avatar(name = "Maya Chen", imageUrl = null, size = 56.dp)
+        Avatar(name = "Maya Chen", imageUrl = image, size = 56.dp)
         OrganizationIcon(name = "Cap", iconUrl = null)
         OrganizationIcon(name = "Cap", iconUrl = null, size = 56.dp)
         OrganizationIcon(name = "Cap", iconUrl = image, size = 56.dp)

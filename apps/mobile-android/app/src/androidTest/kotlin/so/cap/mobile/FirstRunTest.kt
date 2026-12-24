@@ -23,6 +23,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -87,7 +88,7 @@ class FirstRunTest {
 
         compose.onNode(hasText("Record your voice?")).assertIsDisplayed()
         compose
-            .onNode(hasText("Your voice is recorded along with your screen."))
+            .onNode(hasText("Without it Android records no sound at all, not even an app's own."))
             .assertIsDisplayed()
         compose.onNode(hasText("Allow microphone")).assertIsEnabled()
         compose.onNode(hasText("Not now")).assertIsEnabled()
@@ -135,12 +136,7 @@ class FirstRunTest {
 
     @Test
     fun theFirstRecordingGoesStraightToAndroidsOwnQuestion() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            instrumentation.uiAutomation.grantRuntimePermission(
-                app.packageName,
-                Manifest.permission.POST_NOTIFICATIONS,
-            )
-        }
+        allowNotifications()
         launchBeforeTheFirstRecording()
         compose.onNode(record).performClick()
 
@@ -150,6 +146,36 @@ class FirstRunTest {
         assertNotNull(device.wait(Until.findObject(By.text(CONSENT)), WAIT_MILLIS))
         compose.onNode(hasText("Keep Cap on top while you record")).assertDoesNotExist()
         assertEquals(ScreenRecordingState.Idle, ScreenRecordingService.current.value)
+    }
+
+    @Test
+    fun aRefusedMicrophoneIsNotAskedForAgainAndSaysThereIsNoSound() {
+        allowNotifications()
+        launchBeforeTheFirstRecording()
+        compose.onNode(record).performClick()
+        compose.onNode(hasText("Not now")).performClick()
+        compose.waitForIdle()
+        assertNotNull(device.wait(Until.findObject(By.text(CONSENT)), WAIT_MILLIS))
+        device.pressBack()
+        assertTrue(device.wait(Until.gone(By.text(CONSENT)), WAIT_MILLIS))
+
+        compose.onNode(hasText("No sound")).assertIsDisplayed()
+        compose.onNode(record).performClick()
+
+        compose.onNode(hasText("Record your voice?")).assertDoesNotExist()
+        assertNotNull(device.wait(Until.findObject(By.text(CONSENT)), WAIT_MILLIS))
+        device.pressBack()
+        assertTrue(device.wait(Until.gone(By.text(CONSENT)), WAIT_MILLIS))
+        compose.onNode(hasContentDescription("Microphone")).performClick()
+        compose.onNode(hasText("Record your voice?")).assertIsDisplayed()
+    }
+
+    private fun allowNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        instrumentation.uiAutomation.grantRuntimePermission(
+            app.packageName,
+            Manifest.permission.POST_NOTIFICATIONS,
+        )
     }
 
     private companion object {

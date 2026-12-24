@@ -53,14 +53,15 @@ private constructor(private val areas: List<HiddenArea>, private val samples: Sa
     companion object {
         fun of(project: StudioProject, samples: SampleTimes): HiddenPictures? {
             if (project.hidden.isEmpty()) return null
-            val whole =
-                project.hidden.onWholeFrames { time ->
-                    samples.times[samples.showing((time * 1_000_000).roundToLong())] / 1_000_000.0
-                }
-            return HiddenPictures(whole, samples)
+            return HiddenPictures(project.hidden.onWholeFrames(samples), samples)
         }
     }
 }
+
+internal fun List<HiddenArea>.onWholeFrames(samples: SampleTimes): List<HiddenArea> =
+    onWholeFrames { time ->
+        samples.times[samples.showing((time * 1_000_000).roundToLong())] / 1_000_000.0
+    }
 
 /** The recorded frames each area has to cover, down to the one already on show when it starts. */
 internal fun List<HiddenArea>.onWholeFrames(screen: File): List<HiddenArea> =

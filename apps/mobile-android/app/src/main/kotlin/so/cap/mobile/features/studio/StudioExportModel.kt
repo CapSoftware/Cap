@@ -9,10 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import so.cap.kit.ExportSize
 import so.cap.kit.SocialAspect
-import so.cap.kit.StudioLayout
-import so.cap.kit.leavesPictureAlone
-import so.cap.kit.reframed
-import so.cap.media.VideoFormat
 import so.cap.mobile.R
 import so.cap.mobile.app.UploadJob
 
@@ -37,7 +33,7 @@ enum class ExportDestination {
 
 class StudioExportModel(
     private val editor: StudioEditorModel,
-    private val recordedBytes: Long = 0,
+    private val sizeOf: suspend (SocialAspect?, ExportQuality) -> ExportSize? = { _, _ -> null },
     private val saveFile: (File) -> Boolean = { true },
 ) {
     enum class Stage {
@@ -59,6 +55,13 @@ class StudioExportModel(
 
     val motionBlur
         get() = editor.motionBlur
+
+    val project
+        get() = editor.project
+
+    /** How large the chosen shape gets, for each quality that can be told of. */
+    var sizes by mutableStateOf<Map<ExportQuality, ExportSize>>(emptyMap())
+        private set
 
     var stage by mutableStateOf(Stage.CHOOSING)
         private set
@@ -112,33 +115,16 @@ class StudioExportModel(
         editor.showReframe(format.aspects.first())
     }
 
-    /** About how many bytes the chosen shape takes at [quality], or null if that can't be told. */
-    fun size(quality: ExportQuality): Long? {
-        val project = editor.project
-        val screen = project.recording.screen
-        val recorded = VideoFormat.studioBitrate(screen.width, screen.height)
-        return format.aspects
-            .map { aspect ->
-                val shape = project.reframed(aspect)
-                val (width, height) =
-                    StudioLayout.exportSize(
-                        StudioLayout.baseSize(shape),
-                        quality.longEdge,
-                        quality.shortEdge,
-                    )
-                val copied =
-                    shape.leavesPictureAlone &&
-                        !shape.captions.enabled &&
-                        minOf(screen.width, screen.height) <= quality.shortEdge
-                ExportSize.bytes(
-                    editor.timeline,
-                    recordedBytes,
-                    recorded,
-                    if (copied) recorded else drawnBitrate(width, height),
-                    project.recording.microphone,
-                ) ?: return null
-            }
-            .sum()
+    /** Works out [sizes] for the chosen shape. Run again when the shape or the edit changes. */
+    suspend fun measure() {
+        val aspects = format.aspects
+        sizes =
+            ExportQuality.entries
+                .mapNotNull { quality ->
+                    val each = aspects.map { sizeOf(it, quality) ?: return@mapNotNull null }
+                    quality to ExportSize(each.sumOf { it.bytes }, each.all { it.exact })
+                }
+                .toMap()
     }
 
     fun choose(next: ExportFormat) {

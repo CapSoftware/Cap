@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
@@ -54,11 +56,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import so.cap.kit.CaptionTrack
+import so.cap.kit.ExportSize
 import so.cap.kit.SafeUrl
+import so.cap.kit.SocialAspect
 import so.cap.kit.SpokenWord
 import so.cap.kit.StudioProject
 import so.cap.kit.ZoomSegment
 import so.cap.kit.fixedWith
+import so.cap.kit.reframed
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.ContentMark
@@ -89,10 +94,26 @@ private class StudioEdit(
         private set
 
     val model = StudioEditorModel(opened, scope, ::save)
+
+    /** The words to show, once they are known and wanted. */
+    var captions: CaptionTrack? = null
+
     val exports =
-        StudioExportModel(model, projects.screen(opened.id).length()) {
+        StudioExportModel(model, ::sizeOf) {
             saveToMovies(app, it) != null
         }
+
+    private suspend fun sizeOf(aspect: SocialAspect?, quality: ExportQuality): ExportSize? {
+        val work =
+            ExportWork(
+                model.project.reframed(aspect),
+                quality,
+                captions,
+                projects.screen(opened.id),
+                projects.camera(opened.id),
+            )
+        return withContext(Dispatchers.IO) { work.size() }
+    }
 
     fun saveExports() {
         scope.launch { exports.save(exports.unsaved.ifEmpty { exports.files }) }
@@ -275,6 +296,8 @@ private fun StudioSession(
     }
     val suggest = { model.suggestZooms(find) }
     LaunchedEffect(Unit) { model.suggestZoomsOnOpen(find) }
+    val captions = captionTrack?.takeIf { model.project.captions.enabled }
+    SideEffect { edit.captions = captions }
     val exports = edit.exports
     val studioExports = remember {
         (context.applicationContext as CapApplication).services.studioExports
@@ -312,32 +335,32 @@ private fun StudioSession(
     val beginExport: (ExportDestination) -> Unit = { destination ->
         exportFailure = null
         exports.start(destination) { aspects ->
-            var begun: StudioExportHandle? = null
-            val beginning = scope.launch {
-                hide.followed()
-                begun =
-                    studioExports.start(
-                        StudioExportRequest(
-                            model.project,
-                            aspects,
-                            exports.quality,
-                            exports.motionBlur,
-                            destination,
-                        ),
-                        captionTrack?.takeIf { model.project.captions.enabled },
-                    )
-            }
-            beginning.invokeOnCompletion { if (begun == null) exports.failed() }
-            StudioExportHandle {
-                beginning.cancel()
-                begun?.cancel()
-            }
+            studioExports.start(
+                StudioExportRequest(
+                    model.project,
+                    aspects,
+                    exports.quality,
+                    exports.motionBlur,
+                    destination,
+                ),
+                captions,
+                scope.async {
+                    hide.followed()
+                    model.project
+                },
+            )
         }
     }
     val sendLink = {
         exports.files.singleOrNull()?.let { file ->
             exports.uploading(
-                uploads.enqueue(Uri.fromFile(file), UploadSource.Files, null, copyShareLink = true)
+                uploads.enqueue(
+                    Uri.fromFile(file),
+                    UploadSource.Files,
+                    null,
+                    copyShareLink = true,
+                    title = model.project.title,
+                )
             )
             if (exports.upload == null)
                 toasts.show(
@@ -465,7 +488,9 @@ private fun StudioSession(
             ),
         onClose = {
             val first = (context.applicationContext as CapApplication).services.firstRun
-            if (model.canUndo && first.first(EDITS_KEPT))
+            if (exports.stage == StudioExportModel.Stage.EXPORTING)
+                toasts.show(resources.getString(R.string.export_goes_on), CapIcons.Film)
+            else if (model.canUndo && first.first(EDITS_KEPT))
                 toasts.show(resources.getString(R.string.studio_edits_kept), CapIcons.Check)
             onClose()
         },

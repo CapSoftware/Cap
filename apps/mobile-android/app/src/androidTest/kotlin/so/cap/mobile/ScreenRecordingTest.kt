@@ -364,12 +364,9 @@ class ScreenRecordingTest {
         }
         ScreenRecordingService.stop(app)
         compose.waitUntil(WAIT_MILLIS) {
-            compose
-                .onAllNodes(hasContentDescription("Record another"))
-                .fetchSemanticsNodes()
-                .isNotEmpty()
+            compose.onAllNodes(hasTestTag("afterClose")).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNode(hasContentDescription("Record another")).performClick()
+        compose.onNode(hasTestTag("afterClose")).performClick()
         compose.onNode(hasContentDescription("Open the library")).performClick()
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertIsDisplayed()
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }

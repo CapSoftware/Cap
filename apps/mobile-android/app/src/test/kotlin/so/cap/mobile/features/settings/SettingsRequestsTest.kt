@@ -84,7 +84,7 @@ class SettingsRequestsTest {
 
     @Test
     fun aNameSavedWhileThePhotoChangesIsNotUndoneByThePhotoAnswer() = runBlocking {
-        val photo = HeldReply(json(user("Richie")))
+        val photo = HeldReply(json(user("Maya")))
         val answered = CopyOnWriteArrayList<String>()
         val session = session { request ->
             when (request.path) {
@@ -110,7 +110,7 @@ class SettingsRequestsTest {
 
     @Test
     fun aPhotoChangeFromAnEarlierVisitCannotUndoANameSavedOnTheNext() = runBlocking {
-        val photo = HeldReply(json(user("Richie")))
+        val photo = HeldReply(json(user("Maya")))
         val answered = CopyOnWriteArrayList<String>()
         val session = session { request ->
             when (request.path) {
@@ -148,7 +148,7 @@ class SettingsRequestsTest {
         refusal.release.complete(Unit)
         work.join()
 
-        assertEquals("Richie McIlroy", session.bootstrap?.user?.displayName)
+        assertEquals("Maya Chen", session.bootstrap?.user?.displayName)
         assertEquals(Toast.Style.Error, session.toasts.current.value?.style)
         assertFalse(session.profile.isSaving)
     }
@@ -166,9 +166,9 @@ class SettingsRequestsTest {
         }
         session.start()?.join()
 
-        val first = checkNotNull(session.profile.save("Ricardo", "McIlroy", "Saved"))
+        val first = checkNotNull(session.profile.save("Ricardo", "Chen", "Saved"))
         refusal.arrived.await()
-        val second = checkNotNull(session.profile.save("Rick", "McIlroy", "Saved"))
+        val second = checkNotNull(session.profile.save("Rick", "Chen", "Saved"))
         refusal.release.complete(Unit)
         first.join()
         assertEquals("Rick", session.bootstrap?.user?.name)
@@ -183,11 +183,11 @@ class SettingsRequestsTest {
         val session = session { null }
         session.start()?.join()
 
-        assertNull(session.profile.save(" Richie ", "McIlroy", "Saved"))
-        assertNull(session.profile.save("  ", "McIlroy", "Saved"))
+        assertNull(session.profile.save(" Maya ", "Chen", "Saved"))
+        assertNull(session.profile.save("  ", "Chen", "Saved"))
         assertNull(session.profile.save("R".repeat(256), "", "Saved"))
 
-        assertEquals("Richie", session.bootstrap?.user?.name)
+        assertEquals("Maya", session.bootstrap?.user?.name)
         assertEquals(0, checkNotNull(server).count("PATCH", "/api/mobile/user/profile"))
     }
 

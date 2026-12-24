@@ -328,7 +328,11 @@ private fun crosses(
 internal fun CapPlayer.progress(duration: Double): Float =
     if (duration <= 0) 0f else (drawnMillis / 1000.0 / duration).coerceIn(0.0, 1.0).toFloat()
 
-private fun DrawScope.trackY() = size.height * 0.62f
+/** How far down the timeline its line runs, and how tall a full bar of reactions stands on it. */
+internal const val TRACK_LINE = 0.62f
+internal val REACTION_BAR = 8.dp
+
+private fun DrawScope.trackY() = size.height * TRACK_LINE
 
 private fun DrawScope.drawTrack(
     player: CapPlayer,
@@ -349,7 +353,7 @@ private fun DrawScope.drawTrack(
     val floor = y - thickness / 2 - 2.dp.toPx()
     for (index in levels.indices) {
         if (levels[index] == 0f) continue
-        val tall = levels[index] * (8 + 3 * grow).dp.toPx()
+        val tall = levels[index] * (REACTION_BAR + 3.dp * grow).toPx()
         drawRoundRect(
             Color.White.copy(alpha = if ((index + 0.5f) / levels.size <= played) 0.6f else 0.3f),
             topLeft = Offset(index * slot + slot * 0.2f, floor - tall),
