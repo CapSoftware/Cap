@@ -454,11 +454,11 @@ class LibraryTest {
         launch()
         openSearch()
         compose.onNode(hasText("Searches your library and its", substring = true)).assertExists()
-        await { sent("folderId=folder_launch") }
+        await { sent("folderId=folder_internal") }
         val title = relay.capTitles.first()
         field().performTextInput(title)
 
-        compose.onNode(card(title) and hasText("· Launch", substring = true)).assertIsDisplayed()
+        compose.onNode(card(title) and hasText("· Internal", substring = true)).assertIsDisplayed()
     }
 
     @Test
