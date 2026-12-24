@@ -213,4 +213,33 @@ class PictureMapTest {
             }
         )
     }
+
+    @Test
+    fun aThumbnailShowsTheWholeShotWithRoomAroundIt() {
+        val mark = Annotation("m", AnnotationType.ARROW, 0.0, 0.0, 10.0, 10.0)
+        val shot = ScreenshotProject("s", 1080, 2400, annotations = listOf(mark))
+        val looks = ScreenshotLooks.all(shot.visibleTrack, emptyList(), DeviceStyle())
+
+        for (look in looks) {
+            val sample = ScreenshotLooks.sample(shot, look.background)
+            assertTrue(sample.annotations.isEmpty())
+            assertEquals(shot.whole, sample.visible)
+            if (look.kind == LookKind.PLAIN) continue
+            assertEquals(AspectRatio.TALL, sample.aspectRatio)
+            assertTrue(sample.background.padding > look.background.padding)
+        }
+        val page = shot.copy(height = 30_000)
+        val top = ScreenshotLooks.sample(page, looks.first().background).visible
+        assertEquals(0.0, top.y, 0.0)
+        assertEquals(1080 * 2.4, top.height, 1.0)
+    }
+
+    @Test
+    fun aFrameOnItsWayBelongsToTheOneItIsGoingTo() {
+        val from = BackgroundConfiguration(BackgroundSource.None, 0.0, 0.0, 0.0)
+        val to = BackgroundConfiguration(Studio.INK_WALLPAPER, 20.0, 10.0, 40.0)
+
+        assertEquals(to.copy(padding = 5.0, rounding = 2.5, shadow = 10.0), from.towards(to, 0.25))
+        assertEquals(to, from.towards(to, 1.0))
+    }
 }
