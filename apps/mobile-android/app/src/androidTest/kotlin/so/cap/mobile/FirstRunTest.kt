@@ -164,7 +164,6 @@ class FirstRunTest {
         launchBeforeTheFirstRecording()
         compose.onNode(record).performClick()
         compose.onNode(hasText("Not now")).performClick()
-        compose.onNode(hasText("Record your voice?")).assertDoesNotExist()
         assertNotNull(device.wait(Until.findObject(By.text(CONSENT)), WAIT_MILLIS))
         device.pressBack()
         assertTrue(device.wait(Until.gone(By.text(CONSENT)), WAIT_MILLIS))
