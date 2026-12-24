@@ -155,6 +155,10 @@ class ScreenshotEditorModel(
     val active: String?
         get() = gesture?.id ?: editingText ?: selected
 
+    /** The mark a finger is drawing or moving. */
+    val held: String?
+        get() = gesture?.id
+
     val busy: Boolean
         get() = gesture != null
 

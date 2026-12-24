@@ -125,7 +125,7 @@ fun ScreenshotStage(
     val parting = remember(model.departed) { Animatable(presence.value) }
     LaunchedEffect(parting) { parting.animateTo(0f, CapMotion.fade()) }
 
-    val margin = with(density) { (if (cropping) CROP_MARGIN else MARGIN).toPx() }
+    val margin = with(density) { (if (cropping) CROP_MARGIN else STAGE_MARGIN).toPx() }
     val typing = model.editingText != null
     LaunchedEffect(content, size, margin, typing) {
         if (size != Size.Zero) viewport.show(content, size, margin, typing, scope)
@@ -168,6 +168,7 @@ fun ScreenshotStage(
                 val faint = model.active
                 sheets.show(
                     now.pieces(shown.annotations).filter { it.id != model.editingText },
+                    model.held,
                     faint,
                     presence.value,
                 )
@@ -197,6 +198,7 @@ fun ScreenshotStage(
                         }
                     }
                 }
+                drawHeld(sheets, viewport, now, solid = false)
                 with(sheets.top) {
                     drawSheet(made) {
                         drawShot(viewport, now) {
@@ -207,6 +209,7 @@ fun ScreenshotStage(
                         }
                     }
                 }
+                drawHeld(sheets, viewport, now, solid = true)
             }
             model.departed?.let { gone ->
                 Canvas(Modifier.fillMaxSize()) {
@@ -239,7 +242,9 @@ fun ScreenshotStage(
                         drawBase(seen)
                         onCard {
                             with(sheets.ground) { drawMarks() }
+                            with(sheets) { drawHeld(solid = false) }
                             with(sheets.top) { drawMarks() }
+                            with(sheets) { drawHeld(solid = true) }
                         }
                         drawHole()
                         hanging(model, around) { parting.value }
@@ -293,6 +298,21 @@ private fun Overhang(
                 with(around) { offCard { with(hanging) { draw() } } }
             }
         if (hanging.free) shot() else clipRect { shot() }
+    }
+}
+
+private fun DrawScope.drawHeld(
+    sheets: ScreenshotSheets,
+    viewport: ScreenshotViewport,
+    scene: ScreenshotScene,
+    solid: Boolean,
+) {
+    if (!sheets.holds(solid)) return
+    drawShot(viewport, scene) {
+        with(scene) {
+            onCard { with(sheets) { drawHeld(solid) } }
+            if (solid) drawHole()
+        }
     }
 }
 
@@ -489,7 +509,7 @@ private suspend fun PointerInputScope.followHand(
     }
 }
 
-private val MARGIN = 12.dp
+val STAGE_MARGIN = 12.dp
 private val CROP_MARGIN = 26.dp
 private const val HOLD = 24f
 private const val TAP = 16f
