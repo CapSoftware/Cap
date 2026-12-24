@@ -172,7 +172,14 @@ async function getMultipartContext(
 		};
 	}
 
-	return { bucket, fenced, loom };
+	return {
+		bucket,
+		fenced,
+		loom,
+		separateImporter:
+			loom &&
+			video.metadata?.loomImportRun?.mediaDispatch?.worker === "importer",
+	};
 }
 
 async function readJson(request: NextRequest) {
@@ -226,10 +233,9 @@ export async function POST(
 			const { multipart } = multipartContext.bucket;
 			// A separate Loom importer can run outside the network that the
 			// internal storage address belongs to.
-			const signPart =
-				multipartContext.loom && serverEnv().LOOM_IMPORTER_URL
-					? multipart.getPresignedUploadPartUrl
-					: multipart.getInternalPresignedUploadPartUrl;
+			const signPart = multipartContext.separateImporter
+				? multipart.getPresignedUploadPartUrl
+				: multipart.getInternalPresignedUploadPartUrl;
 			const url = await (multipartContext.loom
 				? signPart(...partArguments, {
 						ContentLength: payload.data.contentLength,

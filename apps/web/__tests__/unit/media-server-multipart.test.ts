@@ -5,7 +5,6 @@ import type { DesktopRecordingJob } from "@/lib/desktop-recording-jobs";
 
 const mocks = vi.hoisted(() => ({
 	secret: "media-secret" as string | undefined,
-	importerUrl: undefined as string | undefined,
 	rows: [] as unknown[],
 	getState: vi.fn(),
 	storage: vi.fn(),
@@ -29,10 +28,7 @@ vi.mock("@cap/database/schema", () => ({
 	videoUploads: { videoId: "uploads.videoId" },
 }));
 vi.mock("@cap/env", () => ({
-	serverEnv: () => ({
-		MEDIA_SERVER_WEBHOOK_SECRET: mocks.secret,
-		LOOM_IMPORTER_URL: mocks.importerUrl,
-	}),
+	serverEnv: () => ({ MEDIA_SERVER_WEBHOOK_SECRET: mocks.secret }),
 }));
 vi.mock("@cap/web-backend", () => ({
 	Storage: { getAccessForVideo: mocks.storage },
@@ -157,7 +153,6 @@ function useStorage(provider = "s3") {
 describe("media-server multipart fencing", () => {
 	beforeEach(() => {
 		mocks.secret = "media-secret";
-		mocks.importerUrl = undefined;
 		mocks.rows = [
 			{ id: videoId, ownerId, source: { type: "desktopSegments" } },
 		];
@@ -487,25 +482,30 @@ describe("media-server multipart fencing", () => {
 		},
 	);
 
-	it("keeps the public address only for Loom uploads by a separate importer", async () => {
-		mocks.importerUrl = "https://importer.test/loom-importer";
-		expect(await (await request("sign-part")).json()).toEqual({
-			url: "https://storage.test/part",
-		});
-		expect(mocks.signPublicPart).not.toHaveBeenCalled();
-
-		mocks.signPart.mockClear();
-		const { body } = loomUpload();
-		expect(await (await request("sign-part", body)).json()).toEqual({
-			url: "https://public.test/part",
-		});
-		expect(mocks.signPublicPart).toHaveBeenCalledWith(
-			body.key,
-			body.uploadId,
-			1,
-			{ ContentLength: body.contentLength },
-		);
-		expect(mocks.signPart).not.toHaveBeenCalled();
+	it.each([
+		["importer", "https://public.test/part"],
+		["media", "https://storage.test/part"],
+	])("signs parts for the %s worker at %s", async (worker, url) => {
+		const { row, body } = loomUpload();
+		mocks.rows = [
+			{
+				...row,
+				metadata: {
+					...row.metadata,
+					loomImportRun: {
+						runId: "loom-run",
+						dispatch: "accepted",
+						mediaDispatch: {
+							attemptId: "loom-run:0",
+							videoId,
+							state: "uncertain",
+							worker,
+						},
+					},
+				},
+			},
+		];
+		expect(await (await request("sign-part", body)).json()).toEqual({ url });
 	});
 
 	it.each([
