@@ -15,6 +15,7 @@ import {
 	type ReactNode,
 	useEffect,
 	useMemo,
+	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
@@ -215,21 +216,36 @@ export const Caps = ({
 	useEffect(() => {
 		if (!isOverview) return;
 		setSelectedCaps((current) => {
-			const shown = current.filter(
-				(id) => pageIds.includes(id) || leavingCaps.leaving.has(id),
-			);
+			const shown = current.filter((id) => pageIds.includes(id));
 			return shown.length === current.length ? current : shown;
 		});
-	}, [isOverview, pageIds, leavingCaps.leaving, setSelectedCaps]);
+	}, [isOverview, pageIds, setSelectedCaps]);
 	useCapsMoved((ids) =>
 		setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),
 	);
 
+	// Caps on their way out are not selected, so Delete and Move cannot reach
+	// them. The ones that were selected are again if the archive fails.
+	const selectedOnLeave = useRef(new Set<Video.VideoId>());
 	const archiveCaps = useArchiveCaps({
-		onDone: (ids) =>
-			setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),
-		onLeave: leavingCaps.leave,
-		onReturn: leavingCaps.restore,
+		onDone: (ids) => {
+			for (const id of ids) selectedOnLeave.current.delete(id);
+		},
+		onLeave: (ids) => {
+			for (const id of ids)
+				if (selectedCaps.includes(id)) selectedOnLeave.current.add(id);
+			setSelectedCaps((current) => current.filter((id) => !ids.includes(id)));
+			leavingCaps.leave(ids);
+		},
+		onReturn: (ids) => {
+			leavingCaps.restore(ids);
+			const again = ids.filter((id) => selectedOnLeave.current.delete(id));
+			if (again.length > 0)
+				setSelectedCaps((current) => [
+					...current,
+					...again.filter((id) => !current.includes(id)),
+				]);
+		},
 	});
 	const shownCount = count - leavingCaps.leavingCount;
 	const shownKindCounts = useMemo(() => {

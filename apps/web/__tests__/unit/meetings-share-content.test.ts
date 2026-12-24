@@ -59,6 +59,18 @@ describe("note excerpt", () => {
 		expect(noteExcerpt(markdown)).toBe("Before");
 	});
 
+	it.each([
+		["four backticks around three", "````md\n```ts\nsecret()\n```\n````"],
+		["tildes", "~~~\nsecret()\n~~~"],
+		["a quote", "> ```\n> secret()\n> ```"],
+		["a list item", "- ```ts\n  secret()\n  ```"],
+		["an indented end", "```\nsecret()\n  ```"],
+	])("leaves out a code block with %s", (_name, block) => {
+		expect(noteExcerpt(`Before\n${block}\nCall Juno.`)).toBe(
+			"Before Call Juno.",
+		);
+	});
+
 	it("keeps the text after backticks inside a line", () => {
 		expect(noteExcerpt("Use ``` to open a block.\nCall Juno.")).toBe(
 			"Use to open a block. Call Juno.",
