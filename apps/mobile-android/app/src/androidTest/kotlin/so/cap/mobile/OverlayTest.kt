@@ -417,7 +417,6 @@ class OverlayTest {
         waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
         assertNull(device.findObject(By.desc(HANDLE)))
 
-        app.services.settings.setRecordingCountdownSeconds(3)
         startFromTheTile()
         assertNotNull(device.wait(Until.findObject(By.text(starts)), WAIT_MILLIS))
         waitFor {
