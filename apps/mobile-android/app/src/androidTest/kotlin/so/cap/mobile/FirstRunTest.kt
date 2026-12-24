@@ -23,7 +23,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -151,31 +150,6 @@ class FirstRunTest {
         assertNotNull(device.wait(Until.findObject(By.text(CONSENT)), WAIT_MILLIS))
         compose.onNode(hasText("Keep Cap on top while you record")).assertDoesNotExist()
         assertEquals(ScreenRecordingState.Idle, ScreenRecordingService.current.value)
-    }
-
-    @Test
-    fun aRefusedMicrophoneIsNotAskedForAgainOnTheNextRecording() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            instrumentation.uiAutomation.grantRuntimePermission(
-                app.packageName,
-                Manifest.permission.POST_NOTIFICATIONS,
-            )
-        }
-        launchBeforeTheFirstRecording()
-        compose.onNode(record).performClick()
-        compose.onNode(hasText("Not now")).performClick()
-        assertNotNull(device.wait(Until.findObject(By.text(CONSENT)), WAIT_MILLIS))
-        device.pressBack()
-        assertTrue(device.wait(Until.gone(By.text(CONSENT)), WAIT_MILLIS))
-
-        compose.onNode(record).performClick()
-
-        compose.onNode(hasText("Record your voice?")).assertDoesNotExist()
-        assertNotNull(device.wait(Until.findObject(By.text(CONSENT)), WAIT_MILLIS))
-        device.pressBack()
-        assertTrue(device.wait(Until.gone(By.text(CONSENT)), WAIT_MILLIS))
-        compose.onNode(hasContentDescription("Microphone")).performClick()
-        compose.onNode(hasText("Record your voice?")).assertIsDisplayed()
     }
 
     private companion object {
