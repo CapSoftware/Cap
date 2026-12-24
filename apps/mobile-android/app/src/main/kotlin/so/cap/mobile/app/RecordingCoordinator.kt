@@ -385,7 +385,16 @@ class RecordingCoordinator(
                     completions[event.job.id] =
                         CompletedUpload(event.job.durationSeconds, event.job.cut)
                 if (recovered?.id == event.job.id) recovered = event.job
-                update(event.job.id) { it.copy(status = RecentStatus.Ready) }
+                update(event.job.id) {
+                    // A short upload can be over before the finished page has read its job.
+                    it.copy(
+                        status = RecentStatus.Ready,
+                        durationSeconds = it.durationSeconds ?: event.job.durationSeconds,
+                        createdAt = it.createdAt ?: event.job.createdAt,
+                        title = it.title ?: event.job.title,
+                        cut = it.cut ?: event.job.cut,
+                    )
+                }
                 publish(event.job, LivePhase.Done)
                 session?.refreshLibraries()
             }

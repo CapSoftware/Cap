@@ -290,7 +290,11 @@ class RecordingEngineTest {
             shell("rm -f $FILLER")
         }
         val coordinator = app.services.recordingCoordinator
-        val item = within { snapshotFlow { coordinator.afterItem() }.filterNotNull().first() }
+        val item = within {
+            snapshotFlow { coordinator.afterItem()?.takeIf { it.cut != null } }
+                .filterNotNull()
+                .first()
+        }
         assertEquals(RecordingCut.NO_SPACE, item.cut)
         val seconds = checkNotNull(item.durationSeconds)
         assertTrue(seconds >= 1.0)

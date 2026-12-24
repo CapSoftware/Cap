@@ -21,6 +21,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import android.view.KeyEvent
 import android.view.Surface
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -236,7 +237,8 @@ class StudioTest {
         awaitServiceCountdown()
         awaitCountdownCancelButton()
 
-        device.pressBack()
+        // UiDevice waits for a still screen before it presses, and a countdown never is one.
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitCountdownCancelled()
 
         val started = runBlocking {
