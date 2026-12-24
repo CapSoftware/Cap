@@ -28,18 +28,43 @@ pub(crate) enum Paced<F> {
     End,
 }
 
-pub(crate) enum PacedPixels<F> {
-    New(F),
-    Repeat,
+pub(crate) enum PacedPixels<F, P> {
+    Pending(Option<F>),
+    Ready(P),
 }
 
-pub(crate) fn frame_to_encode<F>(carried: &mut Option<F>, step: PacedPixels<F>) -> Option<&F> {
-    match step {
-        PacedPixels::New(frame) => {
-            *carried = Some(frame);
-            carried.as_ref()
+impl<F, P> PacedPixels<F, P> {
+    pub(crate) fn new(frame: Option<F>, read: impl FnOnce(&F) -> Option<P>) -> Self {
+        match frame.as_ref().and_then(read) {
+            Some(pixels) => Self::Ready(pixels),
+            None => Self::Pending(frame),
         }
-        PacedPixels::Repeat => carried.as_ref(),
+    }
+
+    pub(crate) fn frame_to_encode(
+        &mut self,
+        new_frame: Option<F>,
+        read: impl FnOnce(&F) -> Option<P>,
+    ) -> Option<&P> {
+        let pixels = match (new_frame, &mut *self) {
+            (Some(frame), Self::Pending(retained)) => {
+                let pixels = read(&frame);
+                if pixels.is_none() {
+                    *retained = Some(frame);
+                }
+                pixels
+            }
+            (Some(frame), Self::Ready(_)) => read(&frame),
+            (None, Self::Pending(retained)) => retained.as_ref().and_then(read),
+            (None, Self::Ready(_)) => None,
+        };
+        if let Some(pixels) = pixels {
+            *self = Self::Ready(pixels);
+        }
+        match self {
+            Self::Ready(pixels) => Some(pixels),
+            Self::Pending(_) => None,
+        }
     }
 }
 
@@ -152,7 +177,10 @@ impl FramePacer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, mpsc::sync_channel};
+    use std::{
+        rc::Rc,
+        sync::{Arc, mpsc::sync_channel},
+    };
 
     // Long intervals so a loaded runner's oversleep (tens of ms) never
     // reaches the three-interval stall in the jitter test.
@@ -318,55 +346,38 @@ mod tests {
     }
 
     fn record(
-        carried: &mut Option<u8>,
+        carried: &mut PacedPixels<u8, u8>,
         emitted: &mut Vec<Duration>,
-        step: super::PacedPixels<u8>,
+        frame: Option<u8>,
         stamp: Duration,
     ) {
-        if super::frame_to_encode(carried, step).is_some() {
+        if carried
+            .frame_to_encode(frame, |pixels| Some(*pixels))
+            .is_some()
+        {
             emitted.push(stamp);
         }
     }
 
     fn static_switch_timestamps(keep_carried_frame: bool) -> Vec<Duration> {
         let interval = Duration::from_secs(1) / 30;
-        let mut carried = None;
+        let mut carried = PacedPixels::Pending(None);
         let mut emitted = Vec::new();
         let mut stamp = Duration::ZERO;
-        record(
-            &mut carried,
-            &mut emitted,
-            super::PacedPixels::New(1),
-            stamp,
-        );
+        record(&mut carried, &mut emitted, Some(1), stamp);
         for _ in 0..30 {
             stamp += interval;
-            record(
-                &mut carried,
-                &mut emitted,
-                super::PacedPixels::Repeat,
-                stamp,
-            );
+            record(&mut carried, &mut emitted, None, stamp);
         }
         if !keep_carried_frame {
-            carried = None;
+            carried = PacedPixels::Pending(None);
         }
         for _ in 0..90 {
             stamp += interval;
-            record(
-                &mut carried,
-                &mut emitted,
-                super::PacedPixels::Repeat,
-                stamp,
-            );
+            record(&mut carried, &mut emitted, None, stamp);
         }
         stamp += interval;
-        record(
-            &mut carried,
-            &mut emitted,
-            super::PacedPixels::New(2),
-            stamp,
-        );
+        record(&mut carried, &mut emitted, Some(2), stamp);
         emitted
     }
 
@@ -395,6 +406,39 @@ mod tests {
             dropped_gap > interval * 2,
             "clearing the carried frame should open the static-screen gap"
         );
+    }
+
+    #[test]
+    fn a_failed_screen_read_at_the_switch_is_retried_on_repeat() {
+        let mut pixels = PacedPixels::new(Some(7), |_| None);
+
+        assert_eq!(pixels.frame_to_encode(None, |frame| Some(*frame)), Some(&7));
+        assert_eq!(
+            pixels.frame_to_encode(None, |_| panic!("pixels already held")),
+            Some(&7)
+        );
+    }
+
+    #[test]
+    fn a_newer_unreadable_frame_replaces_the_retained_frame() {
+        let mut pixels = PacedPixels::new(Some(7), |_| None);
+
+        assert_eq!(pixels.frame_to_encode(Some(8), |_| None), None);
+        assert_eq!(pixels.frame_to_encode(None, |frame| Some(*frame)), Some(&8));
+    }
+
+    #[test]
+    fn a_successful_read_releases_the_retained_frame() {
+        let frame = Rc::new(7);
+        let retained = Rc::downgrade(&frame);
+        let mut pixels = PacedPixels::new(Some(frame), |_| None);
+        assert!(retained.upgrade().is_some());
+
+        assert_eq!(
+            pixels.frame_to_encode(None, |frame| Some(**frame)),
+            Some(&7)
+        );
+        assert!(retained.upgrade().is_none());
     }
 
     #[test]

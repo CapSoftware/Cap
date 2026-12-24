@@ -2,7 +2,7 @@ use crate::{
     AudioFrame, AudioMuxer, Muxer, TaskPool, VideoFrame, VideoMuxer,
     output_pipeline::{
         HealthSender, PipelineHealthEvent, SharedHealthSender, emit_health,
-        frame_pacing::{FramePacer, Paced, PacedPixels, frame_to_encode},
+        frame_pacing::{FramePacer, Paced, PacedPixels},
         mjpeg::MjpegDecoder,
     },
     screen_capture,
@@ -466,18 +466,16 @@ impl Muxer for WindowsMuxer {
                             }
                             Err(e) if e.should_fallback() => {
                                 encoder_preferences.force_software_only();
-                                let carried_frame =
-                                    last_screen_frame.as_ref().and_then(|frame| {
-                                        match frame.as_ffmpeg() {
-                                            Ok(ffmpeg_frame) => Some(ffmpeg_frame),
-                                            Err(err) => {
-                                                warn!(
-                                                    "Could not read the last screen frame for libx264: {err}"
-                                                );
-                                                None
-                                            }
-                                        }
-                                    });
+                                let mut pixels = PacedPixels::new(last_screen_frame, |frame| {
+                                    frame
+                                        .as_ffmpeg()
+                                        .inspect_err(|err| {
+                                            warn!(
+                                                "Could not read the last screen frame for libx264: {err}"
+                                            );
+                                        })
+                                        .ok()
+                                });
                                 let (last_dts, stream_index) = {
                                     let last_dts = muxer.last_written_pts();
                                     let stream_index = muxer.stream_index();
@@ -520,25 +518,23 @@ impl Muxer for WindowsMuxer {
                                     backend: "libx264".to_string(),
                                     attempt: 1,
                                 });
-                                let mut last_ffmpeg_frame = carried_frame;
                                 loop {
-                                    let next = pacer.next(&video_rx, &pause_flag);
-                                    let (step, ts) = match next {
-                                        Paced::Frame(frame, timestamp) => match frame.as_ffmpeg() {
-                                            Ok(frame) => (PacedPixels::New(frame), timestamp),
-                                            Err(err) => {
-                                                warn!("Failed to convert frame: {err:?}");
-                                                (PacedPixels::Repeat, timestamp)
-                                            }
-                                        },
-                                        Paced::Repeat(timestamp) => {
-                                            (PacedPixels::Repeat, timestamp)
-                                        }
+                                    let (frame, ts) = match pacer.next(&video_rx, &pause_flag) {
+                                        Paced::Frame(frame, timestamp) => (Some(frame), timestamp),
+                                        Paced::Repeat(timestamp) => (None, timestamp),
                                         Paced::End => break,
                                     };
-                                    let Some(stored) =
-                                        frame_to_encode(&mut last_ffmpeg_frame, step)
-                                    else {
+                                    let is_new = frame.is_some();
+                                    let Some(stored) = pixels.frame_to_encode(frame, |frame| {
+                                        frame
+                                            .as_ffmpeg()
+                                            .inspect_err(|err| {
+                                                if is_new {
+                                                    warn!("Failed to convert frame: {err:?}");
+                                                }
+                                            })
+                                            .ok()
+                                    }) else {
                                         continue;
                                     };
                                     let Some(ffmpeg_frame) = reference_video_frame(stored) else {
