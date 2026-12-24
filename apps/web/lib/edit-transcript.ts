@@ -274,6 +274,29 @@ export function parseEditTranscript(value: string): EditTranscript | null {
 	};
 }
 
+function findKeepRangeIndex(
+	keepRanges: readonly VideoEditRange[],
+	timeSeconds: number,
+) {
+	let low = 0;
+	let high = keepRanges.length - 1;
+
+	while (low <= high) {
+		const middle = Math.floor((low + high) / 2);
+		const range = keepRanges[middle];
+		if (!range) break;
+		if (timeSeconds < range.start) {
+			high = middle - 1;
+		} else if (timeSeconds > range.end) {
+			low = middle + 1;
+		} else {
+			return middle;
+		}
+	}
+
+	return -1;
+}
+
 /**
  * Projects a transcript stored in the ORIGINAL media timeline onto the output
  * timeline produced by `editSpec`. Words whose midpoint falls inside a cut are
@@ -297,23 +320,12 @@ export function remapEditTranscriptThroughSpec(
 		outputOffset += range.end - range.start;
 	}
 	const words: EditTranscriptWord[] = [];
-	let rangeIndex = 0;
 
 	for (const word of transcript.words) {
 		const midpointSeconds = (word.startMs + word.endMs) / 2000;
-		while (
-			rangeIndex < keepRanges.length &&
-			(keepRanges[rangeIndex]?.end ?? 0) < midpointSeconds
-		) {
-			rangeIndex++;
-		}
-
-		const range = keepRanges[rangeIndex];
-		if (
-			!range ||
-			midpointSeconds < range.start ||
-			midpointSeconds > range.end
-		) {
+		const rangeIndex = findKeepRangeIndex(keepRanges, midpointSeconds);
+		const range = rangeIndex >= 0 ? keepRanges[rangeIndex] : undefined;
+		if (!range) {
 			continue;
 		}
 
@@ -664,23 +676,10 @@ export function getDeletedTranscriptWordIds(
 	keepRanges: readonly VideoEditRange[],
 ) {
 	const deletedIds = new Set<string>();
-	let rangeIndex = 0;
 
 	for (const word of words) {
 		const midpointSeconds = (word.startMs + word.endMs) / 2000;
-		while (
-			rangeIndex < keepRanges.length &&
-			(keepRanges[rangeIndex]?.end ?? 0) < midpointSeconds
-		) {
-			rangeIndex++;
-		}
-
-		const range = keepRanges[rangeIndex];
-		if (
-			!range ||
-			midpointSeconds < range.start ||
-			midpointSeconds > range.end
-		) {
+		if (findKeepRangeIndex(keepRanges, midpointSeconds) < 0) {
 			deletedIds.add(word.id);
 		}
 	}
