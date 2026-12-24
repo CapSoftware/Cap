@@ -19,18 +19,22 @@ class WidgetPreview(
 
     suspend fun keepUp() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        // Launchers build every widget of an app again when its preview changes, and those on
+        // screen go blank meanwhile. Whoever has one already needs no preview.
+        val widgets = AppWidgetManager.getInstance(context)
+        val provider = ComponentName(context, RecorderWidgetProvider::class.java)
+        if (widgets.getAppWidgetIds(provider).isNotEmpty()) return
         val caps = latest.pictured(ROWS)
         val now = caps.map { "${it.cap.id} ${it.cap.title} ${it.picture != null}" }
         if (caps.size < ROWS || now == published) return
         val views =
             RecorderWidget(context, idle(), caps, signedIn = true).views(widgetShape(WIDTH, HEIGHT))
         val accepted =
-            AppWidgetManager.getInstance(context)
-                .setWidgetPreview(
-                    ComponentName(context, RecorderWidgetProvider::class.java),
-                    AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN,
-                    views,
-                )
+            widgets.setWidgetPreview(
+                provider,
+                AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN,
+                views,
+            )
         if (accepted) published = now
     }
 
