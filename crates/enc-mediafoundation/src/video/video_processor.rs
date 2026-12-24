@@ -58,8 +58,9 @@ impl<V: Clone> InputViewCache<V> {
     {
         self.frame_counter = self.frame_counter.wrapping_add(1);
         let now = self.frame_counter;
-        self.entries
-            .retain(|entry| now.wrapping_sub(entry.last_used_frame) < INPUT_VIEW_CACHE_MAX_IDLE_FRAMES);
+        self.entries.retain(|entry| {
+            now.wrapping_sub(entry.last_used_frame) < INPUT_VIEW_CACHE_MAX_IDLE_FRAMES
+        });
 
         if let Some(pos) = self
             .entries
@@ -884,7 +885,10 @@ mod tests {
         cache.entries.clear();
 
         for key in 2..16 {
-            assert_eq!(cache.get_or_try_insert(key, || Some(key + 100)), Some(key + 100));
+            assert_eq!(
+                cache.get_or_try_insert(key, || Some(key + 100)),
+                Some(key + 100)
+            );
             assert!(cache.entries.is_empty());
         }
     }
