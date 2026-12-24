@@ -1,8 +1,13 @@
 package so.cap.mobile.features.cap
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +45,11 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.collectLatest
@@ -198,8 +208,7 @@ internal fun ConversationFeed(
                 }
             },
         )
-    val showsReactions = model.reactions.isNotEmpty() && model.reactionsEnabled
-    val lead = 1 + listOf(showsReactions, current != null).count { it }
+    val lead = if (current == null) 1 else 2
     LaunchedEffect(current) { if (current == Section.Transcript) model.loadTranscript() }
     LaunchedEffect(model.sectionRevealRequests, reading.query) {
         if (
@@ -229,19 +238,10 @@ internal fun ConversationFeed(
         LazyColumn(
             modifier = Modifier.fillMaxSize().marginHand(hand, list, SECTIONS_KEY),
             state = list,
-            contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(top = FEED_TOP, bottom = 24.dp),
         ) {
             item(key = HEADER_KEY, contentType = HEADER_KEY) {
-                CapHeader(detail, model.isOwner, Modifier.padding(horizontal = MARGIN))
-            }
-            if (showsReactions) {
-                item(key = REACTIONS_KEY, contentType = REACTIONS_KEY) {
-                    ReactionSummary(
-                        model,
-                        player,
-                        Modifier.padding(start = MARGIN - 4.dp, end = 12.dp),
-                    )
-                }
+                CapHeader(model, player, detail, Modifier.padding(horizontal = MARGIN))
             }
             val searches = current == Section.Transcript && text != null
             if (current != null) {
@@ -324,9 +324,10 @@ private fun SectionPicker(
 ) {
     val ordered = sections.sortedBy { it == Section.Summary }
     val count = model.threadedCommentCount
+    val counts = count > 0 && LocalDensity.current.fontScale < LARGE_TEXT
     CapTabs(
         ordered.map { section ->
-            if (section == Section.Comments && count > 0) {
+            if (section == Section.Comments && counts) {
                 stringResource(R.string.cap_section_comments_count, CapFormat.count(count))
             } else stringResource(section.title)
         },
@@ -338,8 +339,83 @@ private fun SectionPicker(
 }
 
 @Composable
-private fun CapHeader(detail: CapDetail, owned: Boolean, modifier: Modifier) {
+internal fun CapTitle(title: String) {
+    var open by rememberSaveable(title) { mutableStateOf(false) }
+    var isCut by remember(title) { mutableStateOf(false) }
+    val expand = stringResource(R.string.cap_title_expand)
+    Text(
+        title,
+        modifier =
+            Modifier.then(
+                    if (isCut)
+                        Modifier.clickable(
+                            interactionSource = null,
+                            indication = null,
+                            onClickLabel = expand,
+                        ) {
+                            open = true
+                        }
+                    else Modifier
+                )
+                .semantics { heading() },
+        color = CapTheme.colors.onCanvas,
+        style = CapType.panelHeading,
+        maxLines = if (open) Int.MAX_VALUE else TITLE_LINES,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { isCut = it.hasVisualOverflow },
+    )
+}
+
+/** Android scales large text less than small, and a line keeps its proportion to the letters. */
+internal fun Density.lineOf(style: TextStyle): Float =
+    style.fontSize.toPx() * style.lineHeight.value / style.fontSize.value
+
+/**
+ * How much of the page the conversation needs under an open video: the title, the details, whole
+ * tabs, the first line of the first comment and the closed comment box. Known before the Cap has
+ * loaded, and the same whatever is said or selected, so the video never changes size for it.
+ */
+@Composable
+internal fun rememberConversationRoom(title: String?): Density.(width: Int) -> Float {
+    val measurer = rememberTextMeasurer(cacheSize = 2)
+    return remember(measurer, title) {
+        { width ->
+            val lines =
+                if (title.isNullOrEmpty()) lineOf(CapType.panelHeading)
+                else
+                    measurer
+                        .measure(
+                            title,
+                            CapType.panelHeading,
+                            overflow = TextOverflow.Ellipsis,
+                            maxLines = TITLE_LINES,
+                            constraints =
+                                Constraints(
+                                    maxWidth = (width - 2 * MARGIN.roundToPx()).coerceAtLeast(0)
+                                ),
+                        )
+                        .size
+                        .height
+                        .toFloat()
+            FEED_TOP.toPx() +
+                lines +
+                lineOf(CapType.secondary) +
+                (HEADER_GAP * 2 + CapTheme.touchTarget).toPx() +
+                firstComment() +
+                composerHeight()
+        }
+    }
+}
+
+@Composable
+private fun CapHeader(
+    model: CapDetailModel,
+    player: CapPlayer?,
+    detail: CapDetail,
+    modifier: Modifier,
+) {
     val cap = detail.cap
+    val owned = model.isOwner
     val colors = CapTheme.colors
     val owner =
         if (owned) stringResource(R.string.viewer_you)
@@ -355,15 +431,11 @@ private fun CapHeader(detail: CapDetail, owned: Boolean, modifier: Modifier) {
             cap.viewCount,
             CapFormat.count(cap.viewCount),
         )
-    Column(modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SelectionContainer {
-            Text(
-                cap.title.ifEmpty { stringResource(R.string.cap_untitled) },
-                modifier = Modifier.semantics { heading() },
-                color = colors.onCanvas,
-                style = CapType.panelHeading,
-            )
-        }
+    Column(
+        modifier.padding(bottom = HEADER_GAP),
+        verticalArrangement = Arrangement.spacedBy(HEADER_GAP),
+    ) {
+        SelectionContainer { CapTitle(cap.title.ifEmpty { stringResource(R.string.cap_untitled) }) }
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -376,20 +448,48 @@ private fun CapHeader(detail: CapDetail, owned: Boolean, modifier: Modifier) {
                     modifier = Modifier.size(15.dp),
                 )
             }
-            Text(
-                "$owner · ${CapFormat.relative(cap.createdAt)} · $views",
-                color = colors.onCanvasSecondary,
-                style = CapType.secondary,
-            )
-        }
-        val upload = cap.upload
-        if (upload != null && cap.isProcessing) {
-            Text(upload.statusText, color = colors.onCanvasSecondary, style = CapType.secondary)
+            val seen = "${CapFormat.relative(cap.createdAt)} · $views"
+            if (LocalDensity.current.fontScale < LARGE_TEXT) {
+                Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                    Text(
+                        owner,
+                        modifier = Modifier.weight(1f, fill = false),
+                        color = colors.onCanvasSecondary,
+                        style = CapType.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        " · $seen",
+                        color = colors.onCanvasSecondary,
+                        style = CapType.secondary,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Text(
+                    "$owner · $seen",
+                    modifier = Modifier.weight(1f),
+                    color = colors.onCanvasSecondary,
+                    style = CapType.secondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            AnimatedVisibility(
+                visible = model.reactionsEnabled && model.reactions.isNotEmpty(),
+                enter = scaleIn(CapMotion.bouncy(), 0.6f) + fadeIn(CapMotion.snappy()),
+                exit = ExitTransition.None,
+            ) {
+                ReactionSummary(model, player)
+            }
         }
     }
 }
 
 private const val HEADER_KEY = "header"
-private const val REACTIONS_KEY = "reactions"
 internal const val SECTIONS_KEY = "sections"
+internal val FEED_TOP = 16.dp
+private val HEADER_GAP = 4.dp
+private const val TITLE_LINES = 2
 private val HIGHLIGHT_DURATION = 3.seconds

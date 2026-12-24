@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -251,7 +252,7 @@ private fun CommentRow(
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         FlowRow(
-                            Modifier.weight(1f).heightIn(min = if (reply) 24.dp else 32.dp),
+                            Modifier.weight(1f).heightIn(min = if (reply) 24.dp else NAME_HEIGHT),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             itemVerticalAlignment = Alignment.CenterVertically,
                             verticalArrangement = Arrangement.Center,
@@ -355,7 +356,7 @@ private fun MomentLink(time: Double, player: CapPlayer?) {
             Modifier.clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button) { player.seek(time) }
                 .clearAndSetSemantics { contentDescription = label }
-                .padding(horizontal = 4.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = LINK_INSET),
         color = colors.link,
         style = style,
     )
@@ -534,21 +535,11 @@ private fun EmptyDiscussion(
         }
     val moment = if (player != null) model.feedbackTimestamp(second) else null
     Column(
-        modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 28.dp),
+        modifier.fillMaxWidth().padding(start = 32.dp, top = 16.dp, end = 32.dp, bottom = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val user = session.bootstrap?.user
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Avatar(
-                user?.displayName.orEmpty().ifBlank { stringResource(R.string.viewer_you) },
-                user?.imageUrl,
-                size = 44.dp,
-            )
-            if (player != null) RulerSketch()
-        }
         Text(
             stringResource(R.string.comments_empty_title),
-            modifier = Modifier.padding(top = 18.dp),
             color = colors.onCanvas,
             style = CapType.panelHeading.copy(fontSize = 22.sp, lineHeight = 28.sp),
             textAlign = TextAlign.Center,
@@ -563,6 +554,15 @@ private fun EmptyDiscussion(
             style = CapType.bodyText,
             textAlign = TextAlign.Center,
         )
+        val user = session.bootstrap?.user
+        Column(Modifier.padding(top = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Avatar(
+                user?.displayName.orEmpty().ifBlank { stringResource(R.string.viewer_you) },
+                user?.imageUrl,
+                size = 44.dp,
+            )
+            if (player != null) RulerSketch()
+        }
         CapButton(
             if (moment == null) stringResource(R.string.comments_empty_action)
             else stringResource(R.string.comments_empty_action_at, CapFormat.timestamp(moment)),
@@ -706,6 +706,15 @@ internal fun copyPlainText(context: Context, @StringRes label: Int, text: String
 internal val MARGIN = 20.dp
 internal val ROOT_AVATAR = 32.dp
 internal val ROOT_TOP = 8.dp
+private val NAME_HEIGHT = 32.dp
+private val LINK_INSET = 6.dp
+
+/** The name and the first line of a comment, with a little air under it. */
+internal fun Density.firstComment(): Float =
+    (ROOT_TOP + 6.dp).toPx() +
+        maxOf(NAME_HEIGHT.toPx(), lineOf(CapType.secondary) + (LINK_INSET * 2).toPx()) +
+        lineOf(CapType.bodyText)
+
 private val GAP = 12.dp
 private val REPLY_AVATAR = 24.dp
 private val REPLY_INSET = 44.dp

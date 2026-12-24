@@ -171,7 +171,7 @@ class CapMenuTest {
 
     private val passwordFooter =
         "Viewers will need this password to watch. " +
-            "You and your organization can still open it in Cap."
+            "You and your organisation can still open it in Cap."
 
     private val CapDetailModel.cap
         get() = checkNotNull(detail).cap

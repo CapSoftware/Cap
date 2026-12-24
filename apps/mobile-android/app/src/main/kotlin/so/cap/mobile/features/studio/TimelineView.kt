@@ -6,6 +6,7 @@ import androidx.compose.animation.core.DecayAnimationSpec
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
+import androidx.compose.runtime.MutableDoubleState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -57,6 +58,7 @@ internal class TimelineView(
     val density: Float,
     /** The widest a picture on the film gets, for a film [REFERENCE_FILM] high. */
     val tile: Float,
+    zoom: MutableDoubleState,
 ) {
     sealed interface Hit {
         data object Ruler : Hit
@@ -73,7 +75,7 @@ internal class TimelineView(
     var time by mutableDoubleStateOf(model.outputTime)
         private set
 
-    var scale by mutableDoubleStateOf(0.0)
+    var scale by zoom
         private set
 
     /** [time] once nothing moves any more; what TalkBack's targets are placed by. */

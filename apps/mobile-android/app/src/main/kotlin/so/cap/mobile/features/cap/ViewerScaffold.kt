@@ -43,7 +43,6 @@ internal object ViewerSizes {
     val stripInset = 52.dp
     val stripPictureWidth = 80.dp
     val stripPictureHeight = 46.dp
-    val room = 208.dp
     val smallestStage = 132.dp
     val fullTimelineInset = 20.dp
 }
@@ -59,6 +58,7 @@ internal fun ViewerScaffold(
     aspect: () -> Float,
     inPane: Boolean,
     hasTimeline: Boolean,
+    room: Density.(width: Int) -> Float,
     bar: @Composable () -> Unit,
     stage: @Composable () -> Unit,
     timeline: @Composable () -> Unit,
@@ -106,6 +106,7 @@ internal fun ViewerScaffold(
                 ratio,
                 feedWidth,
                 hasTimeline,
+                room(width),
             )
         viewer.range = geometry.range
         viewer.openWidth = geometry.openPicture().width
@@ -235,6 +236,7 @@ private fun Density.geometry(
     aspect: Float,
     feedWidth: Float,
     hasTimeline: Boolean,
+    room: Float,
 ) =
     ViewerGeometry(
         width = width.toFloat(),
@@ -248,7 +250,7 @@ private fun Density.geometry(
         stripInset = ViewerSizes.stripInset.toPx(),
         stripPictureWidth = ViewerSizes.stripPictureWidth.toPx(),
         stripPictureHeight = ViewerSizes.stripPictureHeight.toPx(),
-        room = ViewerSizes.room.toPx(),
+        room = room,
         smallestStage = ViewerSizes.smallestStage.toPx(),
         feedWidth = feedWidth,
     )

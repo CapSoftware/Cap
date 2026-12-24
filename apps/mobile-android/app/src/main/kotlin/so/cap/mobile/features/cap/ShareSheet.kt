@@ -96,7 +96,7 @@ internal fun ShareSheet(
         if (manages) {
             CapListGroup(
                 Modifier.padding(top = 24.dp),
-                title = stringResource(R.string.cap_share_who_can_watch),
+                title = stringResource(R.string.cap_share_who_can_open),
             ) {
                 Audience(cap, management)
             }
@@ -200,7 +200,7 @@ private fun LinkBlock(
                 }
             }
         }
-        val send = stringResource(R.string.cap_action_share_link)
+        val send = stringResource(R.string.cap_action_share)
         Box(
             Modifier.size(56.dp)
                 .clickable(role = Role.Button) {
@@ -277,9 +277,7 @@ private fun DownloadRow(management: CapManagement, enabled: Boolean, onDownload:
     val saving = management.isSaving
     val fill = CapTheme.colors.link.copy(alpha = 0.14f)
     CapListRow(
-        stringResource(
-            if (saving) R.string.cap_downloading else R.string.cap_action_download_to_phone
-        ),
+        stringResource(if (saving) R.string.cap_downloading else R.string.cap_action_save_to_phone),
         modifier =
             Modifier.drawBehind {
                 if (!management.isSaving) return@drawBehind

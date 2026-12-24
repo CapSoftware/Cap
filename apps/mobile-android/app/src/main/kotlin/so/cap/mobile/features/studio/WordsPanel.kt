@@ -216,27 +216,33 @@ internal fun WordsPanel(
                 }
                 var bar by remember { mutableIntStateOf(0) }
                 val ready = page
-                if (ready != null && ready.view.flows.isNotEmpty()) {
-                    ready.margin = margin
-                    WordsPage(
-                        ready,
-                        editor,
-                        PaddingValues(
-                            top = 8.dp,
-                            bottom = with(density) { bar.toDp() } + 28.dp,
-                        ),
-                        { bar },
-                        Modifier.fillMaxSize(),
-                    )
-                } else if (notice != null) {
-                    Text(
-                        stringResource(notice),
-                        Modifier.padding(horizontal = SIDE, vertical = 12.dp).semantics {
-                            liveRegion = LiveRegionMode.Polite
-                        },
-                        color = CapTheme.colors.onCanvasSecondary,
-                        style = CapType.bodyText,
-                    )
+                Column(Modifier.fillMaxSize()) {
+                    if (notice != null)
+                        Text(
+                            stringResource(notice),
+                            Modifier.padding(horizontal = SIDE, vertical = 12.dp).semantics {
+                                liveRegion = LiveRegionMode.Polite
+                            },
+                            color = CapTheme.colors.onCanvasSecondary,
+                            style = CapType.bodyText,
+                        )
+                    if (
+                        ready != null &&
+                            ready.view.flows.isNotEmpty() &&
+                            (notice == null || !shown.isSilent)
+                    ) {
+                        ready.margin = margin
+                        WordsPage(
+                            ready,
+                            editor,
+                            PaddingValues(
+                                top = 8.dp,
+                                bottom = with(density) { bar.toDp() } + 28.dp,
+                            ),
+                            { bar },
+                            Modifier.fillMaxWidth().weight(1f),
+                        )
+                    }
                 }
                 WordsBar(
                     words,

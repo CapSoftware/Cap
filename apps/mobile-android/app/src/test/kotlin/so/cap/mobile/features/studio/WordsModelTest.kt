@@ -66,6 +66,19 @@ class WordsModelTest {
     }
 
     @Test
+    fun cuttingEverythingIsNeverOffered() {
+        val words = WordsModel(editor)
+        words.show(SpokenPage.build(emptyList(), listOf(EditRange(0.0, 12.0)), 12.0))
+        assertTrue(words.page.isSilent)
+        assertTrue(words.pauses.isEmpty())
+
+        words.show(SpokenPage.build(emptyList(), listOf(EditRange(0.0, 9.0)), 12.0))
+        assertEquals(1, words.pauses.size)
+        words.pick(WordsModel.Suggestion.PAUSES)
+        assertTrue(words.seconds > 0)
+    }
+
+    @Test
     fun aTapLeavesAFillerIn() {
         val words = words()
         words.pick(WordsModel.Suggestion.FILLERS)

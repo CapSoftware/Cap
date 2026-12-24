@@ -339,6 +339,14 @@ private constructor(
     fun applying(next: EditTimeline): EditHistory =
         EditHistory(next, undoStack + timeline, emptyList())
 
+    /** The same steps on a video that turned out to have another length. */
+    fun fitting(length: Double): EditHistory =
+        EditHistory(
+            timeline.fitting(length),
+            undoStack.map { it.fitting(length) },
+            redoStack.map { it.fitting(length) },
+        )
+
     fun undone(): EditHistory? {
         val previous = undoStack.lastOrNull() ?: return null
         return EditHistory(previous, undoStack.dropLast(1), redoStack + timeline)
