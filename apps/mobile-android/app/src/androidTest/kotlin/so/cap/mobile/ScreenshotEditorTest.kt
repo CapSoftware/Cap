@@ -72,7 +72,6 @@ import so.cap.kit.LookKind
 import so.cap.kit.MaskType
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
-import so.cap.kit.solid
 import so.cap.mobile.features.screenshot.MarkKind
 import so.cap.mobile.features.screenshot.STAGE_MARGIN
 import so.cap.mobile.features.screenshot.ScreenshotEditorModel
@@ -513,14 +512,56 @@ class ScreenshotEditorTest {
         val sheets = ScreenshotSheets(images)
         val marks = everyMark()
         fun alone(held: String, among: List<Annotation>): Boolean {
-            sheets.show(scene.pieces(among), held, null, 1f)
-            return sheets.holds(solid = true) || sheets.holds(solid = false)
+            sheets.show(scene.pieces(among), held, null, busy = true, faint = null, alpha = 1f)
+            val alone = sheets.apart.isNotEmpty()
+            sheets.show(scene.pieces(among), null, null, busy = false, faint = null, alpha = 1f)
+            return alone
         }
 
         // A highlight lies over the spotlight, and the spotlight over everything covered.
         assertEquals(listOf("spot", "mask"), marks.map { it.id }.filterNot { alone(it, marks) })
         assertTrue(alone("mask", marks.filter { it.type != AnnotationType.SPOTLIGHT }))
         assertFalse(alone("gone", marks))
+        sheets.release()
+    }
+
+    @Test
+    fun aMarkStaysApartFromTheMomentItIsChosenUntilTheHandRests() {
+        val images = busy(400)
+        val scene =
+            ScreenshotScene(
+                ScreenshotProject("shot", 400, 400),
+                images,
+                null,
+                exportTextMeasurer(app),
+            )
+        val sheets = ScreenshotSheets(images)
+        fun arrow(id: String, y: Double) =
+            Annotation(
+                id = id,
+                type = AnnotationType.ARROW,
+                x = 40.0,
+                y = y,
+                width = 300.0,
+                height = 60.0,
+            )
+        val below = arrow("below", 100.0)
+        val above = arrow("above", 120.0)
+        fun apart(marks: List<Annotation>, held: String?, chosen: String?, busy: Boolean) =
+            sheets.run {
+                show(scene.pieces(marks), held, chosen, busy, faint = null, alpha = 1f)
+                apart
+            }
+
+        val two = listOf(below, above)
+        assertEquals(listOf("above"), apart(two, null, "above", false))
+        assertEquals(emptyList<String>(), apart(two, null, "below", false))
+        assertEquals(listOf("below"), apart(two, "below", "below", true))
+        apart(two, null, "above", false)
+        val three = two + arrow("new", 140.0)
+        assertEquals(listOf("above", "new"), apart(three, "new", "new", true))
+        assertEquals(listOf("above", "new"), apart(three, null, "new", true))
+        assertEquals(listOf("new"), apart(three, null, "new", false))
         sheets.release()
     }
 

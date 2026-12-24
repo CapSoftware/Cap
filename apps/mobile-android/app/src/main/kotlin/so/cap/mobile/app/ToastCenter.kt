@@ -49,7 +49,7 @@ class ToastCenter(private val scope: CoroutineScope) {
             delay(
                 when {
                     action != null -> ACTION_DURATION
-                    style == Toast.Style.Error -> ERROR_DURATION
+                    style == Toast.Style.Error || message.length > ONE_LINE -> LONG_DURATION
                     else -> DEFAULT_DURATION
                 }
             )
@@ -68,7 +68,8 @@ class ToastCenter(private val scope: CoroutineScope) {
 
     companion object {
         val DEFAULT_DURATION = 2400.milliseconds
-        val ERROR_DURATION = 4000.milliseconds
+        val LONG_DURATION = 4000.milliseconds
         val ACTION_DURATION = 6000.milliseconds
+        private const val ONE_LINE = 45
     }
 }
