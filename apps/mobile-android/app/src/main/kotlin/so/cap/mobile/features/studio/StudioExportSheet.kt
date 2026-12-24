@@ -236,17 +236,21 @@ private fun Shapes(
 @Composable
 @StringRes
 internal fun headerSizes(width: Dp): Int? {
+    val resources = LocalResources.current
     val size = Formatter.formatShortFileSize(LocalContext.current, WIDEST_SIZE)
     val measurer = rememberTextMeasurer()
     val style = CapType.secondary.copy(fontWeight = CapType.control.fontWeight)
     val each = (width - BESIDE_SIZES) / ExportQuality.entries.size - BESIDE_SIZE
     val room = with(LocalDensity.current) { each.toPx() }
-    return listOf(R.string.export_quality_size, R.string.export_quality_size_short).firstOrNull {
-        val names =
-            ExportQuality.entries.map { quality ->
-                stringResource(it, stringResource(quality.label), size)
-            }
-        names.all { name -> measurer.measure(name, style, maxLines = 1).size.width <= room }
+    fun fits(@StringRes guessed: Int) =
+        ExportQuality.entries.all { quality ->
+            val name = resources.getString(guessed, resources.getString(quality.label), size)
+            measurer.measure(name, style, maxLines = 1).size.width <= room
+        }
+    return when {
+        fits(R.string.export_quality_size) -> R.string.export_quality_size
+        fits(R.string.export_quality_size_short) -> R.string.export_quality_size_short
+        else -> null
     }
 }
 
