@@ -1713,6 +1713,31 @@ async function probeH264PixelFormat(
 	return stdout?.split(/\s+/)[0] || null;
 }
 
+// Whether browsers and phones play this H.264 as it is. A level that cannot
+// be read counts as too high. Above 1080p the level is not held against the
+// source: at 60 frames a second an encode of that size needs a high one too.
+export async function isBrowserPlayableH264(
+	inputPath: string,
+	metadata: VideoMetadata,
+	abortSignal?: AbortSignal,
+): Promise<boolean> {
+	if (metadata.videoCodec !== "h264") return false;
+	const [level, pixelFormat] = await Promise.all([
+		probeH264Level(inputPath, abortSignal),
+		probeH264PixelFormat(inputPath, abortSignal),
+	]);
+	abortSignal?.throwIfAborted();
+	const above1080p =
+		metadata.width > DEFAULT_OPTIONS.maxWidth ||
+		metadata.height > DEFAULT_OPTIONS.maxHeight;
+	return (
+		pixelFormat !== null &&
+		BROWSER_H264_PIXEL_FORMATS.has(pixelFormat) &&
+		(above1080p ||
+			(level !== null && level <= pickMobileSafeH264Level(metadata).value))
+	);
+}
+
 export async function probeVideoRotation(
 	inputPath: string,
 	abortSignal?: AbortSignal,

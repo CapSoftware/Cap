@@ -94,6 +94,7 @@ import {
 	generatePreviewGif,
 	generateThumbnail,
 	getProcessTimeoutMs,
+	isBrowserPlayableH264,
 	LOOM_IMPORT_MAX_BYTES,
 	muxMediaTracksToMp4,
 	processVideo,
@@ -1579,6 +1580,7 @@ async function canCopyEditSource(
 	path: string,
 	metadata: VideoMetadata,
 	keepRanges: z.infer<typeof editSchema>["keepRanges"],
+	abortSignal: AbortSignal,
 ): Promise<boolean> {
 	const [range] = keepRanges;
 	return (
@@ -1589,9 +1591,9 @@ async function canCopyEditSource(
 		metadata.width > 0 &&
 		metadata.height > 0 &&
 		metadata.fps > 0 &&
-		metadata.videoCodec === "h264" &&
 		(metadata.audioCodec === "aac" || !sourceHasAudio(metadata)) &&
-		(await isMp4File(path))
+		(await isMp4File(path)) &&
+		(await isBrowserPlayableH264(path, metadata, abortSignal))
 	);
 }
 
@@ -1849,7 +1851,12 @@ async function editVideoAsync(
 
 		const output =
 			options.copySource &&
-			(await canCopyEditSource(input.path, sourceMetadata, options.keepRanges))
+			(await canCopyEditSource(
+				input.path,
+				sourceMetadata,
+				options.keepRanges,
+				signal,
+			))
 				? input
 				: await withJobHeartbeat(jobId, () =>
 						renderEditedVideo({

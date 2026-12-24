@@ -77,6 +77,10 @@ function fixtureUrl(name = "test-with-audio.mp4") {
 	return `${baseUrl}/fixtures/${name}`;
 }
 
+function restoreSourcePath(name: string) {
+	return join(name.startsWith("test-") ? FIXTURES_DIR : tempDir, name);
+}
+
 function uploadUrl(name: string) {
 	return `${baseUrl}/uploads/${name}`;
 }
@@ -245,6 +249,39 @@ beforeAll(async () => {
 			"restore-opus.mp4",
 			TEST_VIDEO_WITH_AUDIO,
 			["-c:v", "copy", "-c:a", "libopus"],
+		],
+		[
+			"restore-10-bit.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			["-c:v", "libx264", "-pix_fmt", "yuv420p10le", "-c:a", "copy"],
+		],
+		[
+			"restore-422.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			["-c:v", "libx264", "-pix_fmt", "yuv422p", "-c:a", "copy"],
+		],
+		[
+			"restore-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			["-c", "copy", "-bsf:v", "h264_metadata=level=5.2"],
+		],
+		[
+			"restore-1440p-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			[
+				"-vf",
+				"scale=2560:1440",
+				"-c:v",
+				"libx264",
+				"-preset",
+				"ultrafast",
+				"-pix_fmt",
+				"yuv420p",
+				"-level",
+				"5.2",
+				"-c:a",
+				"copy",
+			],
 		],
 	] as const) {
 		execFileSync("ffmpeg", [
@@ -1936,12 +1973,13 @@ describe("media routes real-world integration tests", () => {
 	}, 90000);
 
 	test.each([
-		["with sound", TEST_VIDEO_WITH_AUDIO],
-		["without sound", TEST_VIDEO_NO_AUDIO],
+		["with sound", "test-with-audio.mp4"],
+		["without sound", "test-no-audio.mp4"],
+		["above 1080p", "restore-1440p-level-5.2.mp4"],
 	])(
 		"hands back the source %s unchanged when asked to copy it",
-		async (_label, path) => {
-			const name = basename(path);
+		async (_label, name) => {
+			const path = restoreSourcePath(name);
 			const { duration } = await probeVideoFile(path);
 			const response = await app.fetch(
 				mediaPostRequest("/video/edit", {
@@ -1995,10 +2033,15 @@ describe("media routes real-world integration tests", () => {
 		["is for a QuickTime file", "restore-quicktime.mov", [[0, 1]]],
 		["is for an MP4 without H.264", "restore-vp9.mp4", [[0, 1]]],
 		["is for an MP4 without AAC", "restore-opus.mp4", [[0, 1]]],
+		["is for 10-bit H.264", "restore-10-bit.mp4", [[0, 1]]],
+		["is for 4:2:2 H.264", "restore-422.mp4", [[0, 1]]],
+		[
+			"is for H.264 above the level phones play",
+			"restore-level-5.2.mp4",
+			[[0, 1]],
+		],
 	])("still renders a copy request that %s", async (_label, name, ranges) => {
-		const sourcePath = name.startsWith("test-")
-			? join(FIXTURES_DIR, name)
-			: join(tempDir, name);
+		const sourcePath = restoreSourcePath(name);
 		const hasAudio = (await probeVideoFile(sourcePath)).audioChannels !== null;
 		const response = await app.fetch(
 			mediaPostRequest("/video/edit", {
