@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "bun";
@@ -13,7 +13,12 @@ describe("joinClips", () => {
 		if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 		return result.stdout.toString();
 	};
-	const make = (name: string, start: number) => {
+	const make = (
+		name: string,
+		start: number,
+		seconds = { v: 2, a: 2 },
+		mux = ["-muxdelay", "0", "-muxpreload", "0"],
+	) => {
 		for (const [kind, source, codec] of [
 			["v", "testsrc2=size=160x120:rate=30", "libx264"],
 			["a", "sine=frequency=440:sample_rate=48000", "aac"],
@@ -27,13 +32,10 @@ describe("joinClips", () => {
 				"-i",
 				source,
 				"-t",
-				"2",
+				String(seconds[kind]),
 				"-c",
 				codec,
-				"-muxdelay",
-				"0",
-				"-muxpreload",
-				"0",
+				...mux,
 				"-output_ts_offset",
 				String(start),
 				"-f",
@@ -88,6 +90,8 @@ describe("joinClips", () => {
 		make("zero", 0);
 		make("two", 2);
 		make("wrapping", 95_443);
+		make("intro", 0, { v: 0.3, a: 0.3 });
+		make("long-sound", 0, { v: 2, a: 2.5 }, []);
 	});
 	afterAll(async () => {
 		if (root) await rm(root, { recursive: true, force: true });
@@ -144,5 +148,94 @@ describe("joinClips", () => {
 			segments[1] = { ...(segments[1] as ClipSegment), missing: true };
 		expect(await joinClips(lists)).toBe(true);
 		expect(Math.abs((starts(lists[0])[2] ?? 0) - 4)).toBeLessThan(0.1);
+	});
+
+	// The clock reference of the first packet that carries one, in seconds.
+	const clock = async (path: string) => {
+		const bytes = await readFile(path);
+		for (let packet = 0; packet < bytes.length; packet += 188)
+			if (
+				(bytes[packet + 3] ?? 0) & 0x20 &&
+				(bytes[packet + 4] ?? 0) > 6 &&
+				(bytes[packet + 5] ?? 0) & 0x10
+			)
+				return bytes.readUInt32BE(packet + 6) / 45_000;
+		throw new Error("The segment has no clock reference");
+	};
+
+	test("moves the clock reference with the packets", async () => {
+		const lists = await playlists(["zero", "two", "zero"], [0, 0, 1]);
+		const path = lists[0]?.[2]?.path ?? "";
+		const before = [await clock(path), starts(lists[0])[2] ?? 0];
+		expect(await joinClips(lists)).toBe(true);
+		const moved = (starts(lists[0])[2] ?? 0) - (before[1] ?? 0);
+		expect(moved).toBeGreaterThan(3.9);
+		expect((await clock(path)) - (before[0] ?? 0)).toBeCloseTo(moved, 3);
+	});
+
+	test("does not trust a wrong length in the playlist", async () => {
+		for (const seconds of [0, 7]) {
+			const lists = await playlists(["zero", "zero"], [0, 1]);
+			for (const one of lists.flat()) one.seconds = seconds;
+			expect(await joinClips(lists)).toBe(true);
+			for (const segments of lists)
+				expect(Math.abs((starts(segments)[1] ?? 0) - 2)).toBeLessThan(0.1);
+		}
+	});
+
+	test("starts a clip after sound that outlasts its picture", async () => {
+		const lists = await playlists(["long-sound", "long-sound"], [0, 1]);
+		const end = Number(
+			run([
+				"ffprobe",
+				"-v",
+				"error",
+				"-show_entries",
+				"packet=dts_time",
+				"-of",
+				"csv=p=0",
+				lists[1]?.[0]?.path ?? "",
+			])
+				.trim()
+				.split("\n")
+				.at(-1)
+				?.replace(",", ""),
+		);
+		expect(await joinClips(lists)).toBe(true);
+		expect(starts(lists[1])[1]).toBeGreaterThan(end - 0.1);
+	});
+
+	test("joins a very short intro", async () => {
+		const lists = await playlists(["intro", "zero", "zero"], [0, 1, 2]);
+		expect(await joinClips(lists)).toBe(true);
+		for (const segments of lists) {
+			const [, second = 0, third = 0] = starts(segments);
+			expect(Math.abs(second - 0.3)).toBeLessThan(0.1);
+			expect(Math.abs(third - 2.3)).toBeLessThan(0.15);
+		}
+	});
+
+	test("writes nothing when track ids change inside a segment", async () => {
+		const lists = await playlists(["zero", "zero"], [0, 1]);
+		const path = lists[0]?.[1]?.path ?? "";
+		const other = join(root, "other-id.ts");
+		run([
+			"ffmpeg",
+			"-v",
+			"error",
+			"-y",
+			"-i",
+			path,
+			"-c",
+			"copy",
+			"-mpegts_start_pid",
+			"0x101",
+			other,
+		]);
+		await writeFile(
+			path,
+			Buffer.concat([await readFile(path), await readFile(other)]),
+		);
+		await untouched(lists);
 	});
 });

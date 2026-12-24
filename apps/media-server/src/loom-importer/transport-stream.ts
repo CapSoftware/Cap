@@ -110,6 +110,15 @@ function crc32(bytes: Uint8Array): number {
 const sameTracks = (a: Map<number, number>, b: Map<number, number>) =>
 	a.size === b.size && [...a].every(([type, pid]) => b.get(type) === pid);
 
+export function hasSameTracks(
+	bytes: Uint8Array,
+	packet: number,
+	segment: Segment,
+): boolean {
+	const pmt = readPmt(bytes, packet);
+	return pmt !== null && sameTracks(pmt.tracks, segment.tracks);
+}
+
 // Returns false, with the bytes partly changed, when anything in the segment
 // is not what its first packets said. The caller then keeps the file as it is.
 function renameTracks(

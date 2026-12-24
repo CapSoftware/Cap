@@ -1,10 +1,12 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { packets, readSegment } from "./transport-stream";
+import { readFile, stat, writeFile } from "node:fs/promises";
+import { hasSameTracks, packets, readSegment } from "./transport-stream";
 
 const TICKS = 90_000;
 const CLOCK = 2 ** 33;
 const RESTART_TICKS = TICKS / 10;
 const OVERLAP_TICKS = TICKS / 20;
+const FRAME_TICKS = TICKS / 30;
+const LONGEST_FRAME_TICKS = TICKS / 10;
 const MAX_SEGMENT_BYTES = 256 * 1024 * 1024;
 
 export interface ClipSegment {
@@ -14,11 +16,17 @@ export interface ClipSegment {
 	missing: boolean;
 }
 
-interface Clip {
+interface Span {
 	start: number;
-	end: number;
 	firstDts: number;
-	lastDts: number;
+	lastPts: number;
+	// Where the last packet ends, as far as the packets before it tell.
+	end: number;
+}
+
+interface Clip extends Span {
+	// Where the playlist says the clip ends.
+	listed: number;
 }
 
 const wrap = (ticks: number) => ((ticks % CLOCK) + CLOCK) % CLOCK;
@@ -62,6 +70,8 @@ function readStamps(bytes: Uint8Array): Stamps[] | null {
 	for (const packet of packets(bytes)) {
 		if (bytes[packet] !== 0x47) return null;
 		const pid = ((at(bytes, packet + 1) & 0x1f) << 8) | at(bytes, packet + 2);
+		if (pid === segment.pmtPid && !hasSameTracks(bytes, packet, segment))
+			return null;
 		const flags = at(bytes, packet + 3);
 		const adaptation = flags & 0x20 ? 1 + at(bytes, packet + 4) : 0;
 		const stamps: Stamps = { clock: null, pts: null, dts: null };
@@ -90,28 +100,41 @@ function readStamps(bytes: Uint8Array): Stamps[] | null {
 	return found;
 }
 
-async function readSpan(path: string) {
+async function readSpan(path: string): Promise<Span | null> {
+	if ((await stat(path)).size > MAX_SEGMENT_BYTES) return null;
 	const bytes = await readFile(path);
-	const stamps = bytes.length <= MAX_SEGMENT_BYTES ? readStamps(bytes) : null;
+	const stamps = readStamps(bytes);
 	if (!stamps) return null;
-	let span: { start: number; firstDts: number; lastDts: number } | null = null;
+	let span: Span | null = null;
+	let lastDts = 0;
+	let step = 0;
 	for (const { pts, dts } of stamps) {
 		if (pts === null) continue;
 		const shown = readStamp(bytes, pts);
 		const decoded = dts === null ? shown : readStamp(bytes, dts);
 		if (!span) {
-			span = { start: shown, firstDts: decoded, lastDts: decoded };
+			span = { start: shown, firstDts: decoded, lastPts: shown, end: 0 };
+			lastDts = decoded;
 			continue;
 		}
 		if (after(shown, span.start) < 0) span.start = shown;
-		if (after(decoded, span.lastDts) > 0) span.lastDts = decoded;
+		if (after(shown, span.lastPts) > 0) span.lastPts = shown;
+		const passed = after(decoded, lastDts);
+		if (passed > 0) {
+			step = passed;
+			lastDts = decoded;
+		}
 	}
-	return span;
+	if (!span) return null;
+	// A sound packet can hold many frames, so its length is the step before it.
+	return { ...span, end: wrap(lastDts + (step || FRAME_TICKS)) };
 }
 
 async function shiftSegment(path: string, ticks: number) {
 	const bytes = await readFile(path);
-	for (const { clock, pts, dts } of readStamps(bytes) ?? []) {
+	const stamps = readStamps(bytes);
+	if (!stamps) throw new Error("A Loom segment changed while it was joined");
+	for (const { clock, pts, dts } of stamps) {
 		if (clock !== null) {
 			const last = at(bytes, clock + 4);
 			const base = wrap(
@@ -136,31 +159,56 @@ async function shiftSegment(path: string, ticks: number) {
 	await writeFile(path, bytes);
 }
 
-async function readClips(segments: ClipSegment[]): Promise<Clip[] | null> {
-	const clips: Clip[] = [];
+async function readClips(
+	segments: ClipSegment[],
+): Promise<Array<Clip | null> | null> {
+	const clips: Array<Clip | null> = [];
 	const count = (segments.at(-1)?.clip ?? 0) + 1;
+	let latest: Clip | null = null;
 	for (let index = 0; index < count; index++) {
 		let clip: Clip | null = null;
-		let missingTicks = 0;
+		let missing = 0;
 		for (const segment of segments) {
 			if (segment.clip !== index) continue;
 			const ticks = Math.round(segment.seconds * TICKS);
 			if (segment.missing) {
-				if (clip) clip.end = wrap(clip.end + ticks);
-				else missingTicks += ticks;
+				if (clip) {
+					clip.listed = wrap(clip.listed + ticks);
+					clip.end = wrap(clip.end + ticks);
+				} else missing += ticks;
 				continue;
 			}
 			const span = await readSpan(segment.path);
 			if (!span) return null;
-			const end = wrap(span.start + ticks);
+			const listed = wrap(span.start + ticks);
 			clip = clip
-				? { ...clip, end, lastDts: span.lastDts }
-				: { ...span, start: wrap(span.start - missingTicks), end };
+				? { ...clip, end: span.end, lastPts: span.lastPts, listed }
+				: { ...span, start: wrap(span.start - missing), listed };
 		}
-		if (!clip) return null;
 		clips.push(clip);
+		if (clip) latest = clip;
+		else if (latest) {
+			// Nothing is left of this clip, so the one before it holds its place.
+			latest.listed = wrap(latest.listed + missing);
+			latest.end = wrap(latest.end + missing);
+		} else return null;
 	}
 	return clips;
+}
+
+// Where the next clip starts: where the playlist says, but not later than the
+// sound and the picture really last, and not before the last picture is shown.
+function clipEnd(picture: Clip, tracks: Clip[]): number {
+	const ends = tracks.map((track) => after(track.end, picture.start));
+	const shown = after(picture.lastPts, picture.start);
+	const frame = Math.min(
+		LONGEST_FRAME_TICKS,
+		Math.max(0, after(picture.end, picture.lastPts)) || FRAME_TICKS,
+	);
+	return Math.max(
+		shown + frame,
+		Math.min(after(picture.listed, picture.start), Math.max(...ends)),
+	);
 }
 
 // Loom joins clips, such as an intro and a recording, by starting the clock
@@ -168,36 +216,36 @@ async function readClips(segments: ClipSegment[]): Promise<Clip[] | null> {
 // other, which counts a clip twice and leaves a freeze. Every later clip is
 // moved to where the one before it ends, sound and picture by the same amount.
 // The first playlist is the picture. Nothing is written unless every segment
-// can be read and all playlists restart at the same joins.
+// can be read. A join where sound and picture disagree is left to ffmpeg.
 export async function joinClips(playlists: ClipSegment[][]): Promise<boolean> {
 	const counts = playlists.map((segments) => (segments.at(-1)?.clip ?? 0) + 1);
 	if ((counts[0] ?? 0) < 2 || counts.some((count) => count !== counts[0]))
 		return false;
-	const tracks: Clip[][] = [];
+	const tracks: Array<Array<Clip | null>> = [];
 	for (const segments of playlists) {
 		const clips = await readClips(segments);
 		if (!clips) return false;
 		tracks.push(clips);
 	}
-	const picture = tracks[0] ?? [];
+	const latest = tracks.map((clips) => clips[0] ?? null);
 	const shifts = [0];
-	for (let index = 1; index < picture.length; index++) {
+	for (let index = 1; index < (counts[0] ?? 0); index++) {
 		const previous = shifts[index - 1] ?? 0;
-		const joins = tracks.map((clips) => {
-			const before = clips[index - 1];
+		const picture = latest[0];
+		const next = tracks[0]?.[index];
+		const before = latest.filter((clip) => clip !== null);
+		const joins = tracks.flatMap((clips, track) => {
+			const last = latest[track];
 			const clip = clips[index];
-			return before && clip ? after(clip.firstDts, before.lastDts) : 0;
+			return last && clip ? [after(clip.firstDts, last.end)] : [];
 		});
-		const restarts = joins.filter((ticks) => ticks < -RESTART_TICKS).length;
-		if (restarts === 0) {
+		for (const [track, clips] of tracks.entries())
+			latest[track] = clips[index] ?? latest[track] ?? null;
+		if (!picture || !next || !joins.every((ticks) => ticks < -RESTART_TICKS)) {
 			shifts.push(previous);
 			continue;
 		}
-		if (restarts !== tracks.length) return false;
-		const before = picture[index - 1];
-		const clip = picture[index];
-		if (!before || !clip) return false;
-		const move = after(before.end, clip.start);
+		const move = after(picture.start, next.start) + clipEnd(picture, before);
 		const overlap = Math.max(
 			0,
 			...joins.map((ticks) => -OVERLAP_TICKS - (ticks + move)),
