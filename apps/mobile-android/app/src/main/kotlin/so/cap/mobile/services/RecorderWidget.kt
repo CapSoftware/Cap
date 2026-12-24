@@ -54,6 +54,9 @@ internal class RecorderWidget(
         val stop = stop()
         return layout(R.layout.widget_button_live).apply {
             clock(this)
+            if (state.status == RecorderSurfaceStatus.Paused) {
+                setTextViewText(R.id.widget_clock, context.getString(R.string.widget_paused))
+            }
             shown(R.id.widget_stop, seconds == null)
             shown(R.id.widget_counting, seconds != null && stop == null)
             shown(R.id.widget_seconds, seconds != null && stop != null)

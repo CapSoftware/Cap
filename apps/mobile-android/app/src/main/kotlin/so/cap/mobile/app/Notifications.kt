@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.text.format.DateUtils
 import androidx.core.net.toUri
 import kotlin.math.roundToInt
@@ -140,25 +141,18 @@ class Notifications(
             .build()
 
     /** Opens the video that was [saved], or the recording it was made from. */
-    fun exported(projectId: String, title: String, saved: Uri?, onPhone: Boolean): Notification =
-        builder(
-                EXPORTS,
-                context.getString(if (onPhone) R.string.export_saved else R.string.export_ready),
-                null,
-            )
+    fun exported(projectId: String, title: String, saved: Uri?, onPhone: Boolean): Notification {
+        val line = context.getString(if (onPhone) R.string.export_saved else R.string.export_ready)
+        val name = title.ifEmpty { context.getString(R.string.studio_recording_name) }
+        return builder(EXPORTS, name, null)
             .setContentIntent(saved?.let(::watch) ?: openStudio(projectId))
             .setSmallIcon(CapIcons.CheckCircle)
-            .setContentText(title)
-            .setPublicVersion(
-                discreet(
-                    EXPORTS,
-                    context.getString(
-                        if (onPhone) R.string.export_saved else R.string.export_ready
-                    ),
-                )
-            )
+            .setContentText(line)
+            .setPublicVersion(discreet(EXPORTS, line))
             .setAutoCancel(true)
+            .ready()
             .build()
+    }
 
     private fun watch(video: Uri): PendingIntent =
         PendingIntent.getActivity(
@@ -325,7 +319,8 @@ class Notifications(
             .setAutoCancel(true)
             .illustrated(picture, whole = ending == null)
             .also {
-                if (ending != null) it.setStyle(Notification.BigTextStyle().bigText(ending))
+                if (ending == null) it.ready()
+                else it.setStyle(Notification.BigTextStyle().bigText(ending))
             }
             .build()
     }
@@ -423,6 +418,7 @@ class Notifications(
                         .setContentText(line)
                         .build()
                 )
+        if (done && ending == null) builder.ready()
         if (ending != null) {
             val whole = if (done) ending else "$line\n$ending"
             builder.setStyle(Notification.BigTextStyle().bigText(whole))
@@ -585,6 +581,7 @@ class Notifications(
     fun cancel(id: Int) {
         if (id == CAPTURE) upload = null
         manager.cancel(id)
+        gatherSoon()
     }
 
     private fun finished(): Map<Key, Notification> =
@@ -622,10 +619,16 @@ class Notifications(
         return sumUp(finished.values) && wrong.isEmpty()
     }
 
+    private val Notification.isReady: Boolean
+        get() = extras.getBoolean(READY)
+
+    private fun Notification.Builder.ready(): Notification.Builder =
+        addExtras(Bundle().apply { putBoolean(READY, true) })
+
     // Folded together, each is one line with its name and its words. The line above already says
     // that they are ready, so the words wait in the heading until someone unfolds them.
     private fun Notification.folded(): Notification {
-        if (channelId != UPLOADS) return regrouped(FINISHED)
+        if (!isReady) return regrouped(FINISHED)
         return Notification.Builder.recoverBuilder(context, this)
             .setSubText(extras.getCharSequence(Notification.EXTRA_TEXT))
             .setContentText(null)
@@ -634,7 +637,7 @@ class Notifications(
     }
 
     private fun Notification.unfolded(): Notification {
-        if (channelId != UPLOADS) return regrouped(ALONE)
+        if (!isReady) return regrouped(ALONE)
         return Notification.Builder.recoverBuilder(context, this)
             .setContentText(extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             .setSubText(null)
@@ -654,7 +657,7 @@ class Notifications(
             return there == null
         }
         val count = finished.size
-        val ready = finished.all { it.channelId == UPLOADS }
+        val ready = finished.all { it.isReady }
         val title =
             context.resources.getQuantityString(
                 if (ready) R.plurals.notice_caps_ready else R.plurals.notice_updates,
@@ -744,6 +747,7 @@ class Notifications(
         const val SCREENSHOTS = "screenshots"
         internal const val FINISHED = "finished"
         private const val ALONE = "alone"
+        private const val READY = "so.cap.mobile.ready"
         internal const val SUMMARY = 10
 
         const val UPLOADS = "uploads"

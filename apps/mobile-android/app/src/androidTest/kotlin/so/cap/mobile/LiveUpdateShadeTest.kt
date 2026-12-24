@@ -290,6 +290,38 @@ class LiveUpdateShadeTest {
     }
 
     @Test
+    fun aStudioRecordingCountsAsReadyBesideAFinishedUpload() {
+        val notifications = app.services.notifications
+        notifications.post(
+            "Berlin",
+            notifications.upload(
+                "Berlin",
+                LiveKind.Video,
+                LiveState(LivePhase.Done),
+                stale = false,
+            ),
+        )
+        notifications.post(
+            "Lisbon",
+            notifications.studioSaved("project", "Lisbon", picture = null, loud = false),
+        )
+
+        val manager = app.getSystemService(NotificationManager::class.java)
+        await {
+            manager.activeNotifications.any {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 &&
+                    it.notification.extras.getString(Notification.EXTRA_TITLE) == "2 Caps ready"
+            }
+        }
+        await {
+            manager.activeNotifications.any {
+                it.tag == "Lisbon" &&
+                    it.notification.extras.getString(Notification.EXTRA_SUB_TEXT) == "Ready to edit"
+            }
+        }
+    }
+
+    @Test
     fun aLoomImportOffersShareButNoCancelItCannotKeep() {
         val capId = "cap_importing"
         val notification =
