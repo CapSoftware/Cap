@@ -14,7 +14,7 @@ export const whereToFindTeamsRecordingsContent = {
 	gradientColors: ["#dbeafe", "#bfdbfe", "#93c5fd"],
 
 	heroTLDR:
-		"Teams saves most meeting recordings to the organizer's OneDrive, even if the organizer didn't attend. Channel meeting recordings go to the channel team's SharePoint site. To open one, look in the meeting chat, or in the channel conversation for a channel meeting, or open the past meeting in your Teams calendar. To keep your own copy, record the meeting with Cap: Studio recordings save to your computer, and Instant recordings have a share link ready the moment you stop.",
+		"Teams saves most meeting recordings to the organizer's OneDrive, even if the organizer didn't attend. Channel meeting recordings go to the channel team's SharePoint site. To open one, look in the meeting chat, or in the channel conversation for a channel meeting, or open the past meeting in your Teams calendar. To keep your own copy, record the meeting with Cap: Studio recordings save to your computer, and Instant recordings upload while you record so you get a shareable link when you stop.",
 
 	comparisonTable: {
 		title: "Where Teams saves each recording",
@@ -83,14 +83,14 @@ export const whereToFindTeamsRecordingsContent = {
 				{
 					title: "Step 1: Install Cap and allow access",
 					content: `
-            <p>Download Cap from <a href="/download">cap.so/download</a>. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs, and on 64-bit Windows 10 version 1903 or later, including Windows 11. Recording system audio on a Mac needs macOS 13 or later. On a Mac, Cap asks for microphone access the first time you pick a microphone.</p>
+            <p>Download Cap from <a href="/download">cap.so/download</a>. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs, and on 64-bit Windows 10 version 1903 or later, including Windows 11. Recording system audio on a Mac needs macOS 13 or later. On a Mac, click <strong>Allow screen recording</strong> during setup so Cap can capture windows and system audio; if you skipped it, turn Cap on under Screen Recording permissions in macOS System Settings (or System Preferences on macOS 12). Cap asks for microphone access the first time you pick a microphone.</p>
           `,
 				},
 				{
 					title: "Step 2: Pick the Teams window and your audio",
 					content: `
             <ol>
-              <li>Choose <strong>Studio</strong> to record the full meeting to your computer. On Cap Pro, which has no limit on the length of shareable links, you can also choose <strong>Instant</strong> to upload while you record so the share link is ready the moment you stop.</li>
+              <li>Choose <strong>Studio</strong> to record the full meeting to your computer without signing in. You can also sign in to a Cap account and choose <strong>Instant</strong> to upload while you record and get a shareable link when you stop: the free plan includes 25 shareable links a month, each up to 5 minutes long at up to 720p, and Cap Pro removes the link and length limits and records at up to 4K.</li>
               <li>Under <strong>Choose a capture source</strong>, click <strong>Window</strong> and choose the Teams meeting window. If you joined in a browser, choose that browser window.</li>
               <li>Click the microphone, which reads <strong>No microphone</strong> until you pick one, and choose the headset or microphone you use for calls.</li>
               <li>Turn on the <strong>System audio</strong> switch to record the sound your computer plays as well as your microphone.</li>
@@ -103,9 +103,9 @@ export const whereToFindTeamsRecordingsContent = {
 					title: "Step 3: Know where the recording is when you stop",
 					content: `
             <ul>
-              <li>A Studio recording is saved on your computer. In the editor, click <strong>Export</strong> and choose <strong>Export to file</strong> for an MP4 at up to 4K and 60 frames per second, <strong>Export to clipboard</strong>, or <strong>Create shareable link</strong>, which on Cap Pro works for a meeting of any length.</li>
-              <li>An Instant recording uploads while you record, so the link is ready to paste into the meeting chat as soon as you click <strong>Stop recording</strong>.</li>
-              <li>Recordings can live in Cap Cloud or stay on your computer, and Cap Pro organizations can also store them in their own S3-compatible bucket or Google Drive.</li>
+              <li>A Studio recording is saved on your computer. In the editor, click <strong>Export</strong>, pick a destination and click <strong>Export to file</strong> for an MP4 at up to 4K and 60 frames per second, <strong>Export to clipboard</strong>, or (once signed in) <strong>Create shareable link</strong>, which on Cap Pro works for a meeting of any length.</li>
+              <li>An Instant recording uploads while you record, so Cap gives you a shareable link to paste into the meeting chat when the recording finishes.</li>
+              <li>Recordings can live in Cap Cloud or stay on your computer, and Cap Pro accounts (individually under <strong>Settings > Integrations</strong> in Cap Desktop, or centrally for an organization) can also store uploads in their own S3-compatible bucket or Google Drive.</li>
             </ul>
             <p>Each shared recording can be public, private to signed-in viewers with access, or, on Cap Pro, password protected, and you can invite specific viewers by email without adding them to your organization or using a Pro seat. Cap transcribes uploaded recordings automatically, so the share page can show captions and a transcript, along with timestamped comments and replies from viewers.</p>
           `,
@@ -156,7 +156,7 @@ export const whereToFindTeamsRecordingsContent = {
 		{
 			question: "Where does Cap save a recording of a Teams meeting?",
 			answer:
-				"Studio Mode records to your computer, and from the editor you can export an MP4, copy it to the clipboard or create a shareable link. Instant Mode uploads while you record, so the share link is ready the moment you stop. Recordings can live in Cap Cloud or stay on your computer, and Cap Pro organizations can also store them in their own S3-compatible bucket or Google Drive.",
+				"Studio Mode records to your computer, and from the editor you can export an MP4, copy it to the clipboard or (once signed in) create a shareable link. Instant Mode uploads while you record so you get a shareable link when the recording finishes. Recordings can live in Cap Cloud or stay on your computer, and Cap Pro accounts (individually under Settings > Integrations in Cap Desktop, or centrally for an organization) can also store uploads in their own S3-compatible bucket or Google Drive.",
 		},
 		{
 			question: "How can my team keep meeting recordings in one place?",

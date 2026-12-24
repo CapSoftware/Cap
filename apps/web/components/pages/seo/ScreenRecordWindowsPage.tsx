@@ -144,11 +144,6 @@ export const screenRecordWindowsContent: SeoPageContent = {
 				"Absolutely. Cap records system audio (everything you hear through your speakers or headphones) and microphone input simultaneously. You can toggle each source independently before or during recording. This makes Cap ideal for tutorials, gameplay, and presentations where both audio tracks matter. If Windows 11 removed your Stereo Mix device, our <a href='/blog/windows-11-record-screen-system-audio-no-stereo-mix'>guide to recording Windows system audio</a> walks through it step by step.",
 		},
 		{
-			question: "Where do I find a Teams meeting recording?",
-			answer:
-				"Microsoft says most non-channel meeting recordings are stored in the meeting organizer's OneDrive, and channel meeting recordings are stored in the channel team's SharePoint site. For where to look in Teams, read our guide to <a href='/blog/where-to-find-teams-recordings'>where to find Teams recordings</a>.",
-		},
-		{
 			question: "Can I record a specific window or region on Windows?",
 			answer:
 				"Yes. Cap supports three capture modes on Windows: full screen, single window, and custom region. Select your mode before recording, and Cap captures exactly what you need — nothing more, nothing less.",
