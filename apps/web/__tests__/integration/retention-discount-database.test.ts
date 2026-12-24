@@ -1,6 +1,6 @@
 import { nanoId } from "@cap/database/helpers";
 import * as Db from "@cap/database/schema";
-import { User } from "@cap/web-domain";
+import { Organisation, User } from "@cap/web-domain";
 import { inArray } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import { expect, it, vi } from "vitest";
@@ -62,6 +62,7 @@ it.runIf(hasTestDatabase)(
 				ids.map((id) => ({
 					id,
 					email: `${id}@example.com`,
+					activeOrganizationId: Organisation.OrganisationId.make(nanoId()),
 					stripeSubscriptionId: `sub_${id}`,
 					stripeCustomerId: id === mismatched ? `cus_${nanoId()}` : `cus_${id}`,
 				})),
