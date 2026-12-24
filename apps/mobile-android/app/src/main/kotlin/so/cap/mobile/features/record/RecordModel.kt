@@ -426,9 +426,10 @@ class RecordModel(
     }
 
     fun toggleScreenMicrophone() {
-        if (!hasMicrophone || screen != ScreenRecordingState.Idle || cameraMicrophoneOn == null)
-            return
-        screenMicrophone = !screenMicrophone
+        val turningOn = !screenMicrophone
+        if (turningOn && !hasMicrophone) return
+        if (screen != ScreenRecordingState.Idle || cameraMicrophoneOn == null) return
+        screenMicrophone = turningOn
         if (isRecording) send(RecorderCommand.SetMicrophone(screenMicrophone))
     }
 

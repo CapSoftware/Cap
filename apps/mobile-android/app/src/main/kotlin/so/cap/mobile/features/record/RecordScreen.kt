@@ -549,12 +549,28 @@ internal fun RecordScreen(
     }
     BackHandler(enabled = countingDown || model.isRecording, onBack = close)
 
+    // The widget, tile and shortcuts record with what was chosen here last.
+    val chooseMicrophone = { on: Boolean ->
+        studioMicrophone = on
+        model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
+        if (model.screenMicrophone != on) model.toggleScreenMicrophone()
+        settings.setRecordingMicrophoneOn(on)
+    }
+    // A refusal is an answer: the next recording doesn't ask again, and the microphone's own button
+    // does.
+    val microphoneAnswered = {
+        val granted = RuntimeAppPermission.Microphone.granted(context)
+        model.updateMicrophonePermission(granted)
+        if (!granted) chooseMicrophone(false)
+    }
     val startCameraRecording = {
         val begin: () -> Unit = { countdown.start(delaySeconds) { model.record() } }
         if (model.screenMicrophone && !model.hasMicrophone) {
             permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
-                model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
-                if (outcome != PermissionOutcome.Cancelled) begin()
+                if (outcome != PermissionOutcome.Cancelled) {
+                    microphoneAnswered()
+                    begin()
+                }
             }
         } else {
             begin()
@@ -575,8 +591,10 @@ internal fun RecordScreen(
         }
         if (model.screenMicrophone && !model.hasMicrophone) {
             permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
-                model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
-                if (outcome != PermissionOutcome.Cancelled) askCamera()
+                if (outcome != PermissionOutcome.Cancelled) {
+                    microphoneAnswered()
+                    askCamera()
+                }
             }
         } else {
             askCamera()
@@ -602,9 +620,7 @@ internal fun RecordScreen(
         if (studioMicrophone && !RuntimeAppPermission.Microphone.granted(context)) {
             permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
                 if (outcome != PermissionOutcome.Cancelled) {
-                    if (!RuntimeAppPermission.Microphone.granted(context)) {
-                        studioMicrophone = false
-                    }
+                    microphoneAnswered()
                     askCamera()
                 }
             }
@@ -617,12 +633,6 @@ internal fun RecordScreen(
         studioCamera = on
         screenCamera = on
         settings.setRecordingCameraOn(on)
-    }
-    val chooseMicrophone = { on: Boolean ->
-        studioMicrophone = on
-        model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
-        if (model.screenMicrophone != on) model.toggleScreenMicrophone()
-        settings.setRecordingMicrophoneOn(on)
     }
     val toggleStudioCamera = camera@{
         if (studio is StudioRecordingState.Recording) return@camera
