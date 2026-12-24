@@ -15,11 +15,11 @@ import { whenPlayable } from "./when-playable";
 
 let loaded = false;
 
+const loadEngine = () => import("./motion-features");
+
 const loadFeatures = async () => {
 	await whenPlayable();
-	const { default: features } = await untilLoaded(
-		() => import("./motion-features"),
-	);
+	const { default: features } = await untilLoaded(loadEngine);
 	loaded = true;
 	return features;
 };

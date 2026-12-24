@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { retryVideoProcessing } from "@/actions/video/retry-processing";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
+import { untilLoaded } from "@/lib/until-loaded";
 import CommentStamp from "./CommentStamp";
 import { bindCaptionTrackCueText } from "./caption-tracks";
 import { resolveInitialPlaybackUrl } from "./initial-playback-url";
@@ -81,12 +82,9 @@ const UploadProgressTracker = dynamic(() => import("./UploadProgressTracker"), {
 	ssr: false,
 });
 // Only for videos that have a call to action; the player works without it.
+const loadCallToAction = () => import("./call-to-action/CallToActionOverlay");
 const CallToActionOverlay = dynamic(
-	() =>
-		import("./call-to-action/CallToActionOverlay").then(
-			(m) => m.CallToActionOverlay,
-			() => () => null,
-		),
+	() => untilLoaded(loadCallToAction).then((m) => m.CallToActionOverlay),
 	{ ssr: false },
 );
 
