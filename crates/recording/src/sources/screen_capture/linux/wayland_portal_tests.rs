@@ -65,7 +65,8 @@ enum Behavior {
     /// A start with a restore token is cancelled, as when the dialog the
     /// refused token brings up is dismissed.
     CancelToken,
-    /// The desktop closes the session, as GNOME's "Stop sharing" does.
+    /// The desktop closes the session, as GNOME's "Stop sharing" does, once
+    /// and before the capture begins.
     EndShare,
     /// Offers the cursor as metadata (cursor modes hidden, embedded, metadata).
     CursorMetadata,
@@ -300,7 +301,7 @@ impl Portal {
         }
         respond(connection, &header, handle_token, body).await
     }
-    fn open_pipe_wire_remote(
+    async fn open_pipe_wire_remote(
         &self,
         session: OwnedObjectPath,
         _options: HashMap<String, OwnedValue>,
@@ -312,22 +313,15 @@ impl Portal {
             ));
         }
         if self.behavior == Behavior::EndShare {
-            let connection = connection.clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                    let details = HashMap::<&str, Value<'_>>::new();
-                    let _ = connection
-                        .emit_signal(
-                            None::<&str>,
-                            &session,
-                            "org.freedesktop.portal.Session",
-                            "Closed",
-                            &details,
-                        )
-                        .await;
-                }
-            });
+            connection
+                .emit_signal(
+                    None::<&str>,
+                    &session,
+                    "org.freedesktop.portal.Session",
+                    "Closed",
+                    &HashMap::<&str, Value<'_>>::new(),
+                )
+                .await?;
         }
         let (fd, peer) = UnixStream::pair().unwrap();
         self.peers.lock().unwrap().push(peer);
@@ -490,7 +484,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         } else {
             parent.clone()
         };
-        let capture = tokio::time::timeout(
+        let mut capture = tokio::time::timeout(
             Duration::from_secs(3),
             scope.run(open_wayland_portal_with(
                 proxy,
@@ -519,7 +513,10 @@ async fn probe(case: &str) -> anyhow::Result<()> {
             let stop_token = CancellationToken::new();
             tokio::time::timeout(
                 Duration::from_secs(3),
-                stop_when_share_ends(capture.portal_session.session.clone(), stop_token.clone()),
+                stop_when_share_ends(
+                    capture.portal_session.closed.take().unwrap(),
+                    stop_token.clone(),
+                ),
             )
             .await
             .expect("the desktop ending the share must be noticed")?;

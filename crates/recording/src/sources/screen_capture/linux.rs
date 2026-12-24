@@ -121,16 +121,24 @@ struct WaylandInputConfig {
     cursor: Option<WaylandCursorSender>,
 }
 
+/// What a dropped session still holds on the bus. Letting go of it needs the
+/// runtime, which the thread that drops the session may not have.
+type PortalSessionLeftovers = (
+    Option<ashpd::zbus::Proxy<'static>>,
+    Option<ashpd::zbus::proxy::SignalStream<'static>>,
+);
+
 struct WaylandPortalSession {
     session: Arc<Session<'static, Screencast<'static>>>,
+    closed: Option<ashpd::zbus::proxy::SignalStream<'static>>,
     pending_start: Option<ashpd::zbus::Proxy<'static>>,
-    close_on_drop: Option<tokio::sync::oneshot::Sender<Option<ashpd::zbus::Proxy<'static>>>>,
+    close_on_drop: Option<tokio::sync::oneshot::Sender<PortalSessionLeftovers>>,
 }
 
 impl Drop for WaylandPortalSession {
     fn drop(&mut self) {
         if let Some(close) = self.close_on_drop.take() {
-            let _ = close.send(self.pending_start.take());
+            let _ = close.send((self.pending_start.take(), self.closed.take()));
         }
     }
 }
@@ -138,14 +146,13 @@ impl Drop for WaylandPortalSession {
 impl WaylandPortalSession {
     fn new(session: Session<'static, Screencast<'static>>) -> Self {
         let session = Arc::new(session);
-        let (close_on_drop, dropped) =
-            tokio::sync::oneshot::channel::<Option<ashpd::zbus::Proxy<'static>>>();
+        let (close_on_drop, dropped) = tokio::sync::oneshot::channel::<PortalSessionLeftovers>();
         let close = {
             let session = session.clone();
             async move {
                 // GNOME can leave the chooser alive and crash on the next Start
                 // if its session disappears before the outstanding request.
-                if let Ok(Some(request)) = dropped.await {
+                if let Ok((Some(request), _)) = dropped.await {
                     let close = request.call::<_, _, ()>("Close", &());
                     if !matches!(
                         tokio::time::timeout(Duration::from_secs(3), close).await,
@@ -199,6 +206,7 @@ impl WaylandPortalSession {
         }
         Self {
             session,
+            closed: None,
             pending_start: None,
             close_on_drop: Some(close_on_drop),
         }
@@ -637,27 +645,17 @@ impl OutputVideoSource for VideoSource {
                     move || capture_x11(info, input, video_tx, stop_token, health_tx)
                 });
             }
-            LinuxInputConfig::Wayland(input) => {
-                ctx.tasks().spawn(
-                    "wayland-share-ended",
-                    stop_when_share_ends(input.portal_session.session.clone(), stop_token.clone()),
-                );
+            LinuxInputConfig::Wayland(mut input) => {
+                if let Some(closed) = input.portal_session.closed.take() {
+                    ctx.tasks().spawn(
+                        "wayland-share-ended",
+                        stop_when_share_ends(closed, stop_token.clone()),
+                    );
+                }
                 ctx.tasks()
                     .spawn_thread("wayland-pipewire-capture-thread", {
                         let stop_token = stop_token.clone();
-                        move || {
-                            let captured = capture_wayland(
-                                info,
-                                input,
-                                video_tx,
-                                stop_token.clone(),
-                                health_tx,
-                            );
-                            // The pipeline runs until it is told to stop, so a
-                            // share that ended on its own has to say so.
-                            stop_token.cancel();
-                            captured
-                        }
+                        move || capture_wayland(info, input, video_tx, stop_token, health_tx)
                     });
             }
         }
@@ -678,12 +676,12 @@ impl OutputVideoSource for VideoSource {
 /// ashpd's `Session::receive_closed` decodes the signal as empty and so drops
 /// the real one, which carries a map.
 async fn portal_session_closed(
+    proxy: &Screencast<'static>,
     session: &Session<'static, Screencast<'static>>,
 ) -> anyhow::Result<ashpd::zbus::proxy::SignalStream<'static>> {
     let path: String = serde_json::from_value(serde_json::to_value(session)?)?;
-    let screencast = Screencast::new().await?;
     let session = ashpd::zbus::Proxy::new(
-        screencast.connection(),
+        proxy.connection(),
         "org.freedesktop.portal.Desktop",
         path,
         "org.freedesktop.portal.Session",
@@ -695,16 +693,9 @@ async fn portal_session_closed(
 /// The desktop's own "Stop sharing" closes the portal session. PipeWire need
 /// not report that: the stream can stay up with no frames.
 async fn stop_when_share_ends(
-    session: Arc<Session<'static, Screencast<'static>>>,
+    mut closed: ashpd::zbus::proxy::SignalStream<'static>,
     stop_token: CancellationToken,
 ) -> anyhow::Result<()> {
-    let mut closed = match portal_session_closed(&session).await {
-        Ok(closed) => closed,
-        Err(error) => {
-            tracing::warn!(%error, "Could not watch for the end of the screen share");
-            return Ok(());
-        }
-    };
     tokio::select! {
         _ = stop_token.cancelled() => {}
         Some(_) = closed.next() => {
@@ -984,6 +975,14 @@ async fn request_wayland_portal(
         .await
         .context("create XDG Desktop Portal ScreenCast session")?;
     let mut portal_session = WaylandPortalSession::new(session);
+    // Before the share starts, so an end that comes before the capture does is
+    // not missed.
+    portal_session.closed = portal_session_closed(proxy, &portal_session.session)
+        .await
+        .inspect_err(
+            |error| tracing::warn!(%error, "Could not watch for the end of the screen share"),
+        )
+        .ok();
 
     proxy
         .select_sources(
@@ -1577,6 +1576,11 @@ fn capture_pipewire_node(
     thread_loop.stop();
 
     let error = fatal_error.lock().take();
+    if error.is_none() {
+        // A share that ended on its own has to stop the pipeline, and before
+        // the frame channel closes, or the last still screen is cut short.
+        stop_token.cancel();
+    }
     tracing::info!(
         sent = sent.load(Ordering::Relaxed),
         dropped = dropped.load(Ordering::Relaxed),
@@ -6655,6 +6659,11 @@ mod pipewire_frame_tests {
 
         drop(screen);
         let after = capture.frames(usize::MAX, std::time::Duration::from_secs(5));
+        let told_to_stop = capture.stop.is_cancelled();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !capture.thread.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let ended = capture.thread.is_finished();
         capture.stop.cancel();
         let result = capture.thread.join().unwrap();
@@ -6664,6 +6673,10 @@ mod pipewire_frame_tests {
             "another video source was recorded as the screen"
         );
         assert!(ended, "the capture outlived its share");
+        assert!(
+            told_to_stop,
+            "the frames ended before the pipeline was told to stop"
+        );
         result.unwrap();
     }
 
