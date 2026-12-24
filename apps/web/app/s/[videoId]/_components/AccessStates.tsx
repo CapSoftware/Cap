@@ -27,10 +27,12 @@ function SwitchAccountButton({ loginUrl }: { loginUrl: string }) {
 		<button
 			type="button"
 			className={styles.cta}
-			onClick={async () => {
-				const { signOut } = await import("next-auth/react");
-				await signOut({ callbackUrl: loginUrl });
-			}}
+			onClick={() =>
+				import("next-auth/react").then(
+					({ signOut }) => signOut({ callbackUrl: loginUrl }),
+					() => window.location.assign("/api/auth/signout"),
+				)
+			}
 		>
 			Switch account
 		</button>

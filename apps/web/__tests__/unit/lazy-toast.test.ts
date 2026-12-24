@@ -15,11 +15,11 @@ describe("lazy toast", () => {
 		root = createRoot(container);
 		await act(async () => root.render(createElement(SonnerToaster)));
 	};
-	const settle = () =>
-		act(async () => {
-			await vi.dynamicImportSettled();
-			await new Promise((resolve) => setTimeout(resolve, 50));
-		});
+	const settle = () => act(async () => void (await vi.dynamicImportSettled()));
+	const shows = (message: string) =>
+		vi.waitFor(() =>
+			act(async () => expect(document.body.textContent).toContain(message)),
+		);
 
 	beforeEach(() => {
 		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -43,8 +43,7 @@ describe("lazy toast", () => {
 		await settle();
 		expect(document.body.textContent).not.toContain("Sent early");
 		await mount();
-		await settle();
-		expect(document.body.textContent).toContain("Sent early");
+		await shows("Sent early");
 	});
 
 	it("waits again after a page change took the toaster away", async () => {
@@ -53,7 +52,6 @@ describe("lazy toast", () => {
 		toast.success("Sent between pages");
 		await settle();
 		await mount();
-		await settle();
-		expect(document.body.textContent).toContain("Sent between pages");
+		await shows("Sent between pages");
 	});
 });

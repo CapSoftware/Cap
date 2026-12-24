@@ -1,4 +1,5 @@
 import type { toast as sonnerToast } from "sonner";
+import { untilLoaded } from "@/lib/until-loaded";
 
 // sonner drops anything sent while no toaster is on the page.
 let toasters = 0;
@@ -11,7 +12,6 @@ const expectToaster = () => {
 };
 expectToaster();
 
-/** An effect for the toaster itself. */
 export function toasterEffect() {
 	toasters++;
 	announce();
@@ -24,7 +24,10 @@ export function toasterEffect() {
 const lazily =
 	<Kind extends "error" | "success" | "info" | "promise">(kind: Kind) =>
 	(...args: Parameters<(typeof sonnerToast)[Kind]>) => {
-		void Promise.all([import("sonner"), toasterMounted]).then(([{ toast }]) => {
+		void Promise.all([
+			untilLoaded(() => import("sonner")),
+			toasterMounted,
+		]).then(([{ toast }]) => {
 			(toast[kind] as (...args: unknown[]) => unknown)(...args);
 		});
 	};

@@ -2,6 +2,7 @@
 
 import { type ComponentType, useEffect, useState } from "react";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { untilLoaded } from "@/lib/until-loaded";
 import { whenPlayable } from "./when-playable";
 
 const PARTS = {
@@ -23,14 +24,10 @@ export function AfterPlayable() {
 	useEffect(() => {
 		let active = true;
 		const load = () => {
-			// The page works without either, so a failed download stays quiet
-			// instead of reaching the error page.
 			for (const [name, importPart] of Object.entries(PARTS))
-				importPart().then(
-					(Part) =>
-						active && setParts((loaded) => ({ ...loaded, [name]: Part })),
-					() => {},
-				);
+				void untilLoaded(importPart).then((Part) => {
+					if (active) setParts((loaded) => ({ ...loaded, [name]: Part }));
+				});
 		};
 		if (isMember) load();
 		else void whenPlayable().then(() => active && load());
