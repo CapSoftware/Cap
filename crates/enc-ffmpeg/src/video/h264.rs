@@ -494,9 +494,6 @@ impl H264EncoderBuilder {
         })
     }
 
-    /// Opens libx264 on a stream another encoder already added.
-    /// Frame timestamps are capture time since the start of the take.
-    /// `last_stream_dts` is the last dts already written, in that stream's time base.
     pub fn build_software_on_stream(
         self,
         stream_index: usize,

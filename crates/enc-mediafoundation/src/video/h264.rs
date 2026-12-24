@@ -71,6 +71,9 @@ pub enum EncoderFailureReason {
 }
 
 pub fn injected_failure_after_frames() -> Option<u64> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     let Ok(value) = std::env::var("CAP_MF_FAIL_AFTER_FRAMES") else {
         return None;
     };

@@ -469,9 +469,7 @@ impl Muxer for WindowsMuxer {
                                 let carried_frame =
                                     last_screen_frame.as_ref().and_then(|frame| {
                                         match frame.as_ffmpeg() {
-                                            Ok(ffmpeg_frame) => {
-                                                Some(reference_video_frame(&ffmpeg_frame))
-                                            }
+                                            Ok(ffmpeg_frame) => Some(ffmpeg_frame),
                                             Err(err) => {
                                                 warn!(
                                                     "Could not read the last screen frame for libx264: {err}"
@@ -527,10 +525,7 @@ impl Muxer for WindowsMuxer {
                                     let next = pacer.next(&video_rx, &pause_flag);
                                     let (step, ts) = match next {
                                         Paced::Frame(frame, timestamp) => match frame.as_ffmpeg() {
-                                            Ok(frame) => (
-                                                PacedPixels::New(reference_video_frame(&frame)),
-                                                timestamp,
-                                            ),
+                                            Ok(frame) => (PacedPixels::New(frame), timestamp),
                                             Err(err) => {
                                                 warn!("Failed to convert frame: {err:?}");
                                                 (PacedPixels::Repeat, timestamp)
@@ -546,7 +541,9 @@ impl Muxer for WindowsMuxer {
                                     else {
                                         continue;
                                     };
-                                    let ffmpeg_frame = reference_video_frame(stored);
+                                    let Some(ffmpeg_frame) = reference_video_frame(stored) else {
+                                        continue;
+                                    };
                                     let normalized_ts =
                                         normalize_timestamp(ts, &mut first_timestamp);
                                     let Ok(mut output_guard) = output.lock() else {
