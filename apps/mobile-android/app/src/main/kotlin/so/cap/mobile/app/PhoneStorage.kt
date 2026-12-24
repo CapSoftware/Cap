@@ -1,6 +1,7 @@
 package so.cap.mobile.app
 
 import java.io.File
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,8 +17,18 @@ data class StoredProject(
     val screen: File,
 )
 
+data class StoredScreenshot(
+    val id: String,
+    val takenAt: Instant,
+    val bytes: Long,
+    val picture: File,
+    val uploaded: Boolean,
+)
+
+/** Projects have the largest first, screenshots the newest. */
 data class StorageUse(
     val projects: List<StoredProject>,
+    val screenshots: List<StoredScreenshot>,
     val unfinishedBytes: Long,
     val unsentCount: Int,
     val unsentBytes: Long,
@@ -25,20 +36,17 @@ data class StorageUse(
     val speechBytes: Long,
     val temporaryBytes: Long,
     val freeBytes: Long,
-    val lastScreenshot: File?,
 ) {
-    val lastScreenshotId: String?
-        get() = lastScreenshot?.parentFile?.name
-
     /** The newest thing captured on this phone, a recording or a screenshot. */
     val lastPicture: File?
         get() {
             val recording = projects.maxByOrNull { it.createdAt }
+            val screenshot = screenshots.firstOrNull()
             return when {
-                recording == null -> lastScreenshot
-                lastScreenshot == null || lastScreenshot.lastModified() < recording.createdAt ->
+                recording == null -> screenshot?.picture
+                screenshot == null || screenshot.takenAt.toEpochMilli() < recording.createdAt ->
                     recording.screen
-                else -> lastScreenshot
+                else -> screenshot.picture
             }
         }
 
@@ -52,6 +60,7 @@ data class StorageUse(
 class PhoneStorage(
     private val folders: Folders,
     private val projects: StudioProjects,
+    private val screenshots: ScreenshotProjects,
     private val unsentCount: () -> Int,
     private val clearImages: () -> Unit,
     private val freeBytes: () -> Long,
@@ -90,6 +99,16 @@ class PhoneStorage(
             val unsent = folders.unsent.sumOf { it.size() }
             StorageUse(
                     projects = finished,
+                    screenshots =
+                        screenshots.all().map {
+                            StoredScreenshot(
+                                it.id,
+                                it.takenAt,
+                                folders.screenshots.resolve(it.id).size(),
+                                it.picture,
+                                it.uploaded,
+                            )
+                        },
                     unfinishedBytes = folders.studio.size() - finished.sumOf { it.bytes },
                     unsentCount = unsentCount(),
                     unsentBytes = unsent,
@@ -97,7 +116,6 @@ class PhoneStorage(
                     speechBytes = folders.speech.size(),
                     temporaryBytes = folders.images.size() + stale().sumOf { it.length() },
                     freeBytes = freeBytes(),
-                    lastScreenshot = lastScreenshot(),
                 )
                 .also { measured.value = it }
         }
@@ -115,11 +133,11 @@ class PhoneStorage(
             !projects.directory(id).exists()
         }
 
-    private fun lastScreenshot(): File? =
-        folders.screenshots
-            .walkTopDown()
-            .filter { it.name == ScreenshotProjects.SOURCE }
-            .maxByOrNull { it.lastModified() }
+    suspend fun deleteScreenshot(id: String): Boolean =
+        withContext(Dispatchers.IO) {
+            screenshots.delete(id)
+            !folders.screenshots.resolve(id).exists()
+        }
 
     // A file that is still being written, shared or read for an upload was touched recently.
     private fun stale(): List<File> {
