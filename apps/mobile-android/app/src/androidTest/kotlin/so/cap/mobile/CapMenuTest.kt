@@ -214,7 +214,7 @@ class CapMenuTest {
 
         assertTrue(model.cap.isPublic)
         assertEquals(emptyList<String>(), shownToasts.toList())
-        compose.onNode(hasText("Organisation")).assertIsDisplayed()
+        compose.onNode(hasText("Organisation · ", substring = true)).assertIsDisplayed()
     }
 
     @Test

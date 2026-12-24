@@ -24,6 +24,7 @@ internal class PageTurn(private var shown: GraphicsLayer, private var left: Grap
     fun leave(edge: Float) {
         this.edge = edge
         shown = left.also { left = shown }
+        shown.alpha = 1f
     }
 
     /** A picture keeps every row that was on it. */

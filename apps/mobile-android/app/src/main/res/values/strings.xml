@@ -189,7 +189,7 @@
     <string name="transcript_loading">Loading transcript</string>
     <string name="transcript_missing">There\'s no transcript for this Cap.</string>
     <string name="transcript_no_audio">No audio track was detected in this Cap.</string>
-    <string name="transcript_no_results">No Results for “%1$s”</string>
+    <string name="transcript_no_results">No results for “%1$s”</string>
     <string name="transcript_no_results_hint">Check the spelling or try a new search.</string>
     <string name="transcript_none">No transcript</string>
     <string name="transcript_play_from">play from %1$s</string>

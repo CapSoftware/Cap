@@ -535,11 +535,13 @@ private fun CapHeader(
                     else R.string.cap_kind_instant
                 )
     val views =
-        pluralStringResource(
-            R.plurals.cap_view_count,
-            cap.viewCount,
-            CapFormat.count(cap.viewCount),
-        )
+        if (cap.viewCount == 0) null
+        else
+            pluralStringResource(
+                R.plurals.cap_view_count,
+                cap.viewCount,
+                CapFormat.count(cap.viewCount),
+            )
     Column(
         modifier.padding(bottom = HEADER_GAP),
         verticalArrangement = Arrangement.spacedBy(HEADER_GAP),
