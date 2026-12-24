@@ -285,6 +285,8 @@ class ScreenRecordingService : Service() {
                         granted(Manifest.permission.RECORD_AUDIO),
                         opened.feed,
                     )
+                delay(countdown.untilOverlayClears())
+                overlay?.clear()
                 val readyNs = CaptureClock.nowNs()
                 delay(countdown.left())
                 prepared = null
