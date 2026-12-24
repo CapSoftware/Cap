@@ -11,7 +11,7 @@
     <string name="toast_undo">Undo</string>
     <string name="comments_off">Comments are off for this Cap.</string>
     <string name="comment_edit">Edit</string>
-    <string name="comment_edit_detail">Posted again as a new comment</string>
+    <string name="comment_edit_detail">Posts as a new comment</string>
     <string name="comment_not_sent">Not sent</string>
     <string name="comment_show_all">Show more</string>
     <string name="comment_show_less">Show less</string>

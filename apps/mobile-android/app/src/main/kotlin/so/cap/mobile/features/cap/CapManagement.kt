@@ -253,7 +253,8 @@ class CapManagement(
                 } finally {
                     isSaving = false
                 }
-            if (saved) saved() else notSaved("The video couldn't be saved. Try again.")
+            if (saved) saved(videos.savedMessage)
+            else notSaved("The video couldn't be saved. Try again.")
         }
     }
 
@@ -269,7 +270,7 @@ class CapManagement(
                     SafeUrl.media(cap.thumbnailUrl, api.environment)
                         ?: throw IOException("The Cap has no picture")
                 pictures.add(cap, url)
-                saved()
+                saved(pictures.savedMessage)
             } catch (_: IOException) {
                 notSaved("The picture couldn't be saved. Try again.")
             } finally {
@@ -278,9 +279,9 @@ class CapManagement(
         }
     }
 
-    private fun saved() {
+    private fun saved(message: String) {
         if (shareNotes != null) note { it.copy(isSaved = true) }
-        else session.toasts.show("Saved to your phone", CapIcons.CheckCircle)
+        else session.toasts.show(message, CapIcons.CheckCircle)
     }
 
     private fun notSaved(message: String) {

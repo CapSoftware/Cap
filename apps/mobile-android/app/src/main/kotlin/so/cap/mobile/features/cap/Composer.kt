@@ -3,6 +3,7 @@ package so.cap.mobile.features.cap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -50,6 +51,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -65,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
@@ -94,8 +97,16 @@ internal fun ConversationComposer(
     modifier: Modifier = Modifier,
 ) {
     if (model.commentsEnabled) {
-        if (model.currentSection == CapDetailModel.Section.Comments) {
-            CommentComposer(model, player, modifier)
+        val shows = model.currentSection == CapDetailModel.Section.Comments
+        val focus = LocalFocusManager.current
+        LaunchedEffect(shows) { if (!shows) focus.clearFocus() }
+        AnimatedVisibility(
+            shows,
+            modifier,
+            enter = expandVertically(CapMotion.smooth(), Alignment.Top) + fadeIn(CapMotion.fade()),
+            exit = shrinkVertically(CapMotion.smooth(), Alignment.Top) + fadeOut(CapMotion.fade()),
+        ) {
+            CommentComposer(model, player)
         }
     } else if (model.reactionsEnabled) {
         Row(
@@ -198,13 +209,7 @@ internal fun CommentComposer(
                 .background(colors.panel)
                 .border(if (focused) 2.dp else 1.dp, ring, shape)
         ) {
-            AnimatedVisibility(
-                visible = answers,
-                enter = expandVertically(CapMotion.smooth()) + fadeIn(CapMotion.snappy()),
-                exit = shrinkVertically(CapMotion.smooth()) + fadeOut(CapMotion.snappy()),
-            ) {
-                ComposerContext(model)
-            }
+            RoomAbove(answers) { ComposerContext(model) }
             if (pinAbove) pin()
             Row(verticalAlignment = Alignment.Bottom) {
                 if (pinBeside) pin()
@@ -297,6 +302,28 @@ internal fun CommentComposer(
                 )
             }
         }
+    }
+}
+
+/** Grows upwards, and says what it says only once there is room for all of it. */
+@Composable
+private fun RoomAbove(open: Boolean, content: @Composable () -> Unit) {
+    val room = remember { Animatable(if (open) 1f else 0f) }
+    LaunchedEffect(open) { room.animateTo(if (open) 1f else 0f, CapMotion.snappy()) }
+    val shows by remember { derivedStateOf { room.value > 0f } }
+    if (!open && !shows) return
+    Box(
+        Modifier.layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            val height = (placeable.height * room.value.coerceAtLeast(0f)).roundToInt()
+            layout(placeable.width, height) {
+                placeable.placeWithLayer(0, 0) {
+                    alpha = ((room.value - WHOLE) / (1f - WHOLE)).coerceIn(0f, 1f)
+                }
+            }
+        }
+    ) {
+        content()
     }
 }
 
@@ -468,4 +495,5 @@ private val CommentLimit = InputTransformation {
 }
 
 private const val MAX_LINES = 5
+private const val WHOLE = 0.9f
 private const val COUNTDOWN = 100

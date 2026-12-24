@@ -38,7 +38,6 @@ import so.cap.mobile.features.home.deleteCaps
 
 private enum class DetailDialog {
     Rename,
-    Password,
     Report,
     Block,
 }
@@ -73,16 +72,7 @@ internal fun CapMoreActions(
     // The buttons sit on the video's dark bar. What they open belongs to the page.
     CapTheme {
         if (sharing) {
-            ShareSheet(
-                model,
-                player,
-                detail,
-                onPassword = {
-                    management.forgetPasswordOutcome()
-                    dialog = DetailDialog.Password
-                },
-                onDismiss = { sharing = false },
-            )
+            ShareSheet(model, player, detail, onDismiss = { sharing = false })
         }
         if (dialog == DetailDialog.Rename && player != null) PausedMeanwhile(player)
         val reported = stringResource(R.string.cap_reported)
@@ -220,15 +210,6 @@ private fun DetailDialogs(
             RenameSheet(
                 title = cap.title,
                 onSave = { management.rename(it)?.await() },
-                onDismiss = onDone,
-            )
-        DetailDialog.Password ->
-            PasswordSheet(
-                isProtected = cap.isProtected,
-                isSaving = management.savingPassword,
-                isSaved = management.passwordSaved,
-                problem = management.passwordProblem,
-                onSave = { management.setPassword(it) },
                 onDismiss = onDone,
             )
         DetailDialog.Report ->
