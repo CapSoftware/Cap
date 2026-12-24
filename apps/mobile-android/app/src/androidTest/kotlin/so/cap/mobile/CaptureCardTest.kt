@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
@@ -82,7 +83,7 @@ class CaptureCardTest {
     @Test
     fun aScreenshotLeavesACardThatSavesThePicture() {
         overlay(allowed = true)
-        val before = publicImages()
+        val before = publicImages().size
         takeScreenshot()
 
         card("Share")
@@ -90,7 +91,9 @@ class CaptureCardTest {
         card("Save").click()
 
         gone(By.desc(EDIT))
-        assertEquals(before + 1, publicImages())
+        assertEquals(before + 1, publicImages().size)
+        val name = publicImages().last()
+        assertTrue(name, name.matches(Regex("""Screenshot_\d{8}-\d{6}( \(\d+\))?\.png""")))
         assertEquals(ScreenshotState.Idle, ScreenshotService.current.value)
     }
 
@@ -112,7 +115,7 @@ class CaptureCardTest {
         takeScreenshot()
 
         val share = card("Share").visibleCenter
-        device.swipe(share.x, share.y, device.displayWidth - 1, share.y + 20, 20)
+        device.swipe(share.x, share.y, device.displayWidth - 1, share.y + 20, 100)
 
         gone(By.desc(EDIT))
         awaiting { ScreenshotService.current.first { it == ScreenshotState.Idle } }
@@ -121,7 +124,7 @@ class CaptureCardTest {
     @Test
     fun aScreenshotIsANotificationWithTheSameActionsWithoutTheOverlay() {
         overlay(allowed = false)
-        val before = publicImages()
+        val before = publicImages().size
         takeScreenshot()
 
         val notice = posted("Your screenshot is ready")
@@ -133,7 +136,7 @@ class CaptureCardTest {
 
         notice.actions.last().actionIntent.send()
         posted("Saved to Pictures/Cap")
-        assertEquals(before + 1, publicImages())
+        assertEquals(before + 1, publicImages().size)
     }
 
     @Test
@@ -158,7 +161,32 @@ class CaptureCardTest {
         assertEquals(listOf("Open", "Share"), notice.actions.map { it.title.toString() })
     }
 
-    private fun card(text: String) = shown(By.text(text))
+    @Test
+    fun aLinkThatComesLateIsSaidOnTheCard() {
+        overlay(allowed = true)
+        val link = FixtureRelay.Hold().also { relay.recordingHold = it }
+        record()
+        card("Saved on this phone")
+
+        link.release()
+
+        card("Link copied")
+        card("Share")
+    }
+
+    @Test
+    fun aLinkThatComesLateIsSaidInTheNotification() {
+        recordWithoutTheOverlay(app)
+        val link = FixtureRelay.Hold().also { relay.recordingHold = it }
+        record()
+        assertEquals(1, posted("Saved on this phone").actions.size)
+
+        link.release()
+
+        assertEquals(2, posted("Link copied").actions.size)
+    }
+
+    private fun card(text: String) = shown(By.pkg(app.packageName).text(text))
 
     /** The compose rule's clock drives the card too, so it has to be what waits for it. */
     private fun shown(what: BySelector): UiObject2 {
@@ -206,7 +234,7 @@ class CaptureCardTest {
     private fun record() {
         launchCap()
         compose.onNode(hasTestTag("recording-source")).performClick()
-        compose.onNode(hasTestTag("source-SCREEN")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         awaiting { ScreenRecordingService.current.first { it is ScreenRecordingState.Recording } }
@@ -218,17 +246,22 @@ class CaptureCardTest {
         awaiting { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
     }
 
-    private fun publicImages(): Int =
+    private fun publicImages(): List<String> =
         checkNotNull(
                 app.contentResolver.query(
                     MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
-                    arrayOf(MediaStore.MediaColumns._ID),
+                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
                     "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?",
                     arrayOf(app.packageName),
-                    null,
+                    MediaStore.MediaColumns._ID,
                 )
             )
-            .use { it.count }
+            .use { rows ->
+                List(rows.count) {
+                    rows.moveToPosition(it)
+                    rows.getString(0)
+                }
+            }
 
     private fun overlay(allowed: Boolean) {
         val mode = if (allowed) "allow" else "deny"
