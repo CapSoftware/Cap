@@ -77,6 +77,7 @@ import so.cap.kit.StudioTrack
 import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.screenshot.MarkSize
 import so.cap.mobile.features.screenshot.ScreenshotGeometry
 import so.cap.mobile.features.screenshot.ScreenshotImages
@@ -189,6 +190,20 @@ class ScreenshotTest {
                 ?.text
                 ?.startsWith("https://cap.so/s/cap_up") == true
         }
+    }
+
+    @Test
+    fun capsOwnIconsLeaveTheStatusBarBeforeThePictureIsTaken() {
+        val manager = app.getSystemService(NotificationManager::class.java)
+        fun icons() = manager.activeNotifications.map { it.notification.smallIcon.resId }
+        app.services.captureNotices.said(R.string.screenshot_copied)
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
+        acceptCaptureConsent()
+        compose.waitUntil(WAIT_MILLIS) { CapIcons.Timer in icons() }
+
+        compose.waitUntil(WAIT_MILLIS) { icons() == listOf(R.drawable.ic_blank) }
+
+        assertTrue(ScreenshotService.current.value is ScreenshotState.Counting)
     }
 
     @Test
