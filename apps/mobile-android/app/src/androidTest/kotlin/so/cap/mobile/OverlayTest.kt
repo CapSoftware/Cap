@@ -28,7 +28,6 @@ import android.provider.Settings
 import android.view.Choreographer
 import android.view.InputDevice
 import android.view.MotionEvent
-import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -1088,6 +1087,7 @@ class OverlayTest {
             save("overlay-reverse-landscape")
         } finally {
             device.setOrientationNatural()
+            await { displaySize().let { (width, height) -> width < height } }
             device.pressBack()
             assertTrue(device.wait(Until.gone(By.pkg(browser)), WAIT_MILLIS))
         }
@@ -1465,19 +1465,7 @@ class OverlayTest {
         start.click()
     }
 
-    private fun await(signal: () -> Boolean) {
-        val resource =
-            object : IdlingResource {
-                override val isIdleNow: Boolean
-                    get() = signal()
-            }
-        compose.registerIdlingResource(resource)
-        try {
-            compose.waitForIdle()
-        } finally {
-            compose.unregisterIdlingResource(resource)
-        }
-    }
+    private fun await(signal: () -> Boolean) = compose.waitUntil(SETUP_MILLIS, signal)
 
     private companion object {
         private var tallCutout = false
