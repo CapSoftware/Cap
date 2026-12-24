@@ -48,7 +48,10 @@ pub fn on_disk(name: &str) -> io::Result<PathBuf> {
 
 pub fn temp_tmpfs_size(path: &Path, temp: &Path, audio: &[PathBuf]) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt as _;
-    let device = |path: &Path| std::fs::metadata(path).ok().map(|meta| meta.dev());
+    let device = |path: &Path| {
+        let mut made = path.ancestors().filter_map(|dir| std::fs::metadata(dir).ok());
+        made.next().map(|meta| meta.dev())
+    };
     let own = device(path)?;
     if device(temp)? != own || audio.iter().any(|dir| device(dir).is_none_or(|dev| dev == own)) {
         return None;
@@ -227,9 +230,10 @@ mod tests {
         let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap();
         if mounts.contains(" /dev/shm tmpfs ") {
             assert!(temp_tmpfs_size(shm, shm, &[proc.into()]).is_some());
+            assert!(temp_tmpfs_size(shm, shm, &["/proc/not/made".into()]).is_some());
         }
         assert_eq!(temp_tmpfs_size(shm, shm, &[proc.into(), shm.into()]), None);
-        assert_eq!(temp_tmpfs_size(shm, shm, &["/missing".into()]), None);
+        assert_eq!(temp_tmpfs_size(shm, shm, &[shm.join("not/made")]), None);
         assert_eq!(temp_tmpfs_size(shm, proc, &[proc.into()]), None);
         assert_eq!(temp_tmpfs_size(proc, proc, &[shm.into()]), None);
     }
