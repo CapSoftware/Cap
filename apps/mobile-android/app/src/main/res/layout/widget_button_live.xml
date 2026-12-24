@@ -3,29 +3,54 @@
     android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_filled_whole"
+    android:background="@drawable/widget_stop_whole"
     android:gravity="center"
     android:orientation="vertical">
 
     <ImageView
-        android:layout_width="28dp"
-        android:layout_height="28dp"
+        android:id="@+id/widget_stop"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="6dp"
         android:contentDescription="@null"
-        android:src="@drawable/ic_stop" />
+        android:src="@drawable/widget_stop_square" />
 
     <Chronometer
         android:id="@+id/widget_chronometer"
         style="@style/Widget.Cap.Label"
-        android:layout_marginTop="4dp"
         android:fontFeatureSettings="tnum"
         android:gravity="center"
-        android:textColor="@color/widget_on_primary" />
+        android:textColor="@color/widget_action" />
 
     <TextView
         android:id="@+id/widget_clock"
         style="@style/Widget.Cap.Label"
-        android:layout_marginTop="4dp"
         android:fontFeatureSettings="tnum"
         android:gravity="center"
-        android:textColor="@color/widget_on_primary" />
+        android:textColor="@color/widget_action" />
+
+    <TextView
+        android:id="@+id/widget_counting"
+        style="@style/Widget.Cap.Label"
+        android:gravity="center"
+        android:maxLines="2"
+        android:textColor="@color/widget_action"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_seconds"
+        style="@style/Widget.Cap.Label"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:textColor="@color/widget_action"
+        android:textSize="22sp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_cancel"
+        style="@style/Widget.Cap.Label"
+        android:gravity="center"
+        android:text="@string/action_cancel"
+        android:textColor="@color/widget_action"
+        android:visibility="gone" />
 </LinearLayout>

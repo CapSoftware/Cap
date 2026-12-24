@@ -21,6 +21,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -30,6 +31,7 @@ import so.cap.kit.RecorderLaunchMode
 import so.cap.mobile.app.LatestCap
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.record.ActiveCapture
+import so.cap.mobile.features.record.RecorderStart
 import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.recorderSurfaceState
 import so.cap.mobile.services.ModeChoice
@@ -123,6 +125,53 @@ class RecorderSurfaceUiTest {
             widget(idle).reapply(context, root)
             assertEquals(View.VISIBLE, starts.visibility)
             assertEquals(View.GONE, live.visibility)
+        }
+    }
+
+    @Test
+    fun theWidgetCountsWithACancelOnlyWhenNothingElseHasOne() {
+        compose.runOnIdle {
+            val context = compose.activity
+            fun widget(floats: Boolean, inMillis: Long, layout: WidgetLayout) =
+                RecorderWidget(
+                        context,
+                        recorderSurfaceState(
+                            emptyList(),
+                            null,
+                            RecorderStart(
+                                RecorderLaunchMode.STUDIO,
+                                System.currentTimeMillis() + inMillis,
+                                floats,
+                            ),
+                        ),
+                        emptyList(),
+                        signedIn = true,
+                    )
+                    .views(WidgetShape(layout, starts = 2))
+            for (layout in listOf(WidgetLayout.Row, WidgetLayout.Column)) {
+                val root = widget(false, 60_000, layout).apply(context, FrameLayout(context))
+                fun said() = root.requireViewById<TextView>(R.id.widget_counting)
+                fun shown(id: Int) = root.requireViewById<View>(id).visibility == View.VISIBLE
+                assertEquals("Starting in 60", said().text.toString())
+                assertTrue(shown(R.id.widget_cancel))
+                assertTrue(root.requireViewById<View>(R.id.widget_cancel).hasOnClickListeners())
+                assertFalse(shown(R.id.widget_stop))
+                assertFalse(shown(R.id.widget_clocks))
+
+                widget(true, 60_000, layout).reapply(context, root)
+                assertTrue(shown(R.id.widget_counting))
+                assertFalse(shown(R.id.widget_cancel))
+                assertFalse(shown(R.id.widget_stop))
+                assertFalse(shown(R.id.widget_pause))
+
+                widget(true, 0, layout).reapply(context, root)
+                assertFalse(shown(R.id.widget_counting))
+                assertTrue(shown(R.id.widget_clocks))
+                assertEquals(
+                    "00:00",
+                    root.requireViewById<TextView>(R.id.widget_clock).text.toString(),
+                )
+            }
         }
     }
 

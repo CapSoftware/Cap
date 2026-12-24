@@ -9,37 +9,52 @@
     android:paddingEnd="0dp"
     android:visibility="gone">
 
-    <ImageView
-        android:id="@+id/widget_hand"
-        android:layout_width="8dp"
-        android:layout_height="32dp"
-        android:layout_marginEnd="10dp"
-        android:contentDescription="@null"
-        android:scaleType="fitXY"
-        android:src="@drawable/ic_cap_time_marker" />
-
     <LinearLayout
+        android:id="@+id/widget_clocks"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:orientation="vertical">
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
-        <Chronometer
-            android:id="@+id/widget_chronometer"
-            style="@style/Widget.Cap.Label"
-            android:fontFeatureSettings="tnum"
-            android:textSize="22sp" />
+        <ImageView
+            android:id="@+id/widget_hand"
+            android:layout_width="8dp"
+            android:layout_height="32dp"
+            android:layout_marginEnd="10dp"
+            android:contentDescription="@null"
+            android:scaleType="fitXY"
+            android:src="@drawable/ic_cap_time_marker" />
 
-        <TextView
-            android:id="@+id/widget_clock"
-            style="@style/Widget.Cap.Label"
-            android:fontFeatureSettings="tnum"
-            android:textSize="22sp" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/widget_state"
-            style="@style/Widget.Cap.Detail" />
+            <Chronometer
+                android:id="@+id/widget_chronometer"
+                style="@style/Widget.Cap.Label"
+                android:fontFeatureSettings="tnum"
+                android:textSize="22sp" />
+
+            <TextView
+                android:id="@+id/widget_clock"
+                style="@style/Widget.Cap.Label"
+                android:fontFeatureSettings="tnum"
+                android:textSize="22sp" />
+
+            <TextView
+                android:id="@+id/widget_state"
+                style="@style/Widget.Cap.Detail" />
+        </LinearLayout>
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/widget_counting"
+        style="@style/Widget.Cap.Label.Counting"
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/widget_pause"
@@ -47,11 +62,31 @@
         android:layout_marginStart="8dp"
         android:text="@string/notice_pause" />
 
-    <TextView
+    <LinearLayout
         android:id="@+id/widget_stop"
         style="@style/Widget.Cap.Action"
         android:layout_marginStart="8dp"
-        android:background="@drawable/widget_filled"
-        android:text="@string/notice_stop"
-        android:textColor="@color/widget_on_primary" />
+        android:background="@drawable/widget_stop"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:contentDescription="@null"
+            android:src="@drawable/widget_stop_square" />
+
+        <TextView
+            style="@style/Widget.Cap.Label"
+            android:layout_width="wrap_content"
+            android:text="@string/notice_stop"
+            android:textColor="@color/widget_action" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/widget_cancel"
+        style="@style/Widget.Cap.Action"
+        android:layout_marginStart="8dp"
+        android:text="@string/action_cancel"
+        android:visibility="gone" />
 </LinearLayout>
