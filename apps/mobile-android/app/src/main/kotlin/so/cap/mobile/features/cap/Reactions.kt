@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +62,7 @@ import so.cap.mobile.designsystem.Avatar
 import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.fadingTop
 import so.cap.mobile.designsystem.monospacedDigit
 
 /**
@@ -188,7 +190,8 @@ private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: 
                     }
                 }
             }
-            LazyColumn(Modifier.fillMaxWidth()) {
+            val list = rememberLazyListState()
+            LazyColumn(Modifier.fillMaxWidth().fadingTop(list), list) {
                 items(reactions, key = { model.rowKey(it.id) }, contentType = { "reaction" }) {
                     ReactionRow(
                         model,

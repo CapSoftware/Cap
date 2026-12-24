@@ -1,7 +1,6 @@
 package so.cap.mobile
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +46,7 @@ import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapListGroup
 import so.cap.mobile.designsystem.CapListRow
+import so.cap.mobile.designsystem.CapLockup
 import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuDivider
@@ -69,7 +69,7 @@ import so.cap.mobile.designsystem.drawCapHand
 @Composable
 fun FoundationSamples() {
     val colors = CapTheme.colors
-    Image(painterResource(CapTheme.lockup), "Cap", Modifier.height(28.dp))
+    CapLockup()
     Text(capTime("0:00"), style = CapType.idleClock)
     Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
         Text(capTime("10:08"), Modifier.alignByBaseline(), style = CapType.metric)

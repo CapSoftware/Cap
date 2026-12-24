@@ -26,6 +26,8 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -92,7 +94,8 @@ fun CapSheet(
             confirmValueChange = { it != SheetValue.Hidden || canDismiss },
         )
     val scope = rememberCoroutineScope()
-    val lightStatusBar = statusBarBehindIsLight()
+    val behind = LocalStatusBarGround.current
+    val behindIsLight = behind?.isLight ?: windowSetsLightStatusBar()
     val statusBar = WindowInsets.statusBars.getTop(LocalDensity.current)
     val underStatusBar by
         remember(state, statusBar) {
@@ -100,6 +103,9 @@ fun CapSheet(
         }
     CapRaisedTheme {
         val colors = CapTheme.colors
+        val lightStatusBar = if (underStatusBar) !colors.isDark else behindIsLight
+        val ground = remember { StatusBarGround() }
+        SideEffect { ground.isLight = lightStatusBar }
         ModalBottomSheet(
             onDismissRequest = { if (canDismiss) onDismiss() },
             modifier = modifier,
@@ -116,8 +122,7 @@ fun CapSheet(
             contentWindowInsets = { BottomSheetDefaults.modalWindowInsets },
             properties =
                 ModalBottomSheetProperties(
-                    isAppearanceLightStatusBars =
-                        if (underStatusBar) !colors.isDark else lightStatusBar,
+                    isAppearanceLightStatusBars = lightStatusBar,
                     isAppearanceLightNavigationBars = !colors.isDark,
                     shouldDismissOnBackPress = dismissible,
                 ),
@@ -152,19 +157,20 @@ fun CapSheet(
                     }
                 }
             }
+            val scroll = rememberScrollState()
             Column(
                 modifier =
                     Modifier.fillMaxWidth()
                         .weight(1f, fill = false)
                         .then(
-                            if (scrollable) Modifier.verticalScroll(rememberScrollState())
+                            if (scrollable) Modifier.fadingTop(scroll).verticalScroll(scroll)
                             else Modifier
                         )
                         .padding(contentPadding)
                         .padding(top = 8.dp, bottom = 20.dp)
             ) {
                 val body = remember(this, state) { CapSheetScope(this, state, scope, onDismiss) }
-                body.content()
+                CompositionLocalProvider(LocalStatusBarGround provides ground) { body.content() }
             }
         }
     }
@@ -179,10 +185,8 @@ private fun SheetState.top(): Float? =
         null
     }
 
-// A sheet has a window of its own, whose icons replace the page's. The page is still what shows
-// behind the status bar, so its choice stands.
 @Composable
-private fun statusBarBehindIsLight(): Boolean {
+private fun windowSetsLightStatusBar(): Boolean {
     val window = LocalActivity.current?.window ?: return !CapTheme.isDark
     return WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars
 }

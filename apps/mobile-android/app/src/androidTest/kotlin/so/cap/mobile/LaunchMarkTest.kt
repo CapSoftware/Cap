@@ -38,7 +38,7 @@ class LaunchMarkTest {
                 .putExtra(LaunchArguments.DEBUG_SESSION, session)
         ActivityScenario.launch<MainActivity>(launch).use { scenario ->
             compose.waitForIdle()
-            scenario.onActivity { assertNotNull(it.launchMark.lockup) }
+            scenario.onActivity { assertNotNull(it.launchMark.ring) }
         }
     }
 }
