@@ -21,6 +21,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.drawCapHand
@@ -62,19 +65,26 @@ internal fun rememberMarginHand(
             MarginHandState(list, first) { at, size -> placed(at, size) }
         }
         val now by remember { derivedStateOf { spotted() } }
+        // Read only in here: read while composing, each new spot would compose the whole page
+        // again.
         LaunchedEffect(state) {
             snapshotFlow { now }
-                .collect { next ->
+                .collectLatest { next ->
                     val before = state.y()?.plus(state.slide.value)
                     state.spot = next
                     val after = state.y()
-                    if (before != null && after != null) state.slide.snapTo(before - after)
-                    else state.slide.snapTo(0f)
+                    val apart = if (before != null && after != null) before - after else 0f
+                    state.slide.snapTo(apart)
+                    coroutineScope {
+                        launch {
+                            state.presence.animateTo(
+                                if (next != null) 1f else 0f,
+                                CapMotion.snappy(),
+                            )
+                        }
+                        state.slide.animateTo(0f, CapMotion.smooth())
+                    }
                 }
-        }
-        LaunchedEffect(state, state.spot) { state.slide.animateTo(0f, CapMotion.smooth()) }
-        LaunchedEffect(state, state.spot != null) {
-            state.presence.animateTo(if (state.spot != null) 1f else 0f, CapMotion.snappy())
         }
         state
     }
