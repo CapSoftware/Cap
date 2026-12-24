@@ -2,9 +2,6 @@ package so.cap.mobile.features.record
 
 import android.content.Context
 import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
@@ -35,10 +32,10 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +83,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.RecordingCoordinator
+import so.cap.mobile.app.network
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
@@ -511,28 +509,8 @@ private const val TITLE_LINES = 3
 
 @Composable
 internal fun rememberOnline(): State<Boolean> {
-    val context = LocalContext.current.applicationContext
-    val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
-    val online = remember(manager) { mutableStateOf(manager.connected()) }
-    DisposableEffect(manager) {
-        val callback =
-            object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    online.value = true
-                }
-
-                override fun onLost(network: Network) {
-                    online.value = false
-                }
-            }
-        manager.registerDefaultNetworkCallback(callback)
-        onDispose { manager.unregisterNetworkCallback(callback) }
-    }
-    return online
+    val network = LocalContext.current.network.collectAsState()
+    return remember(network) { derivedStateOf { network.value.online } }
 }
-
-private fun ConnectivityManager.connected(): Boolean =
-    getNetworkCapabilities(activeNetwork)
-        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
 internal fun formatDuration(seconds: Double): String = recordingClock(seconds.toLong())

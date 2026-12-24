@@ -1623,13 +1623,17 @@ class RecordingUploadTest {
             try {
                 val uploads = world.uploads(threads)
                 val recording = recording(hasAudio = true)
+                val completed =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        uploads.events.first { it is RecordingUploadEvent.Completed }
+                    }
                 uploads.begin(recording)
                 for (index in 0..40) {
                     write(uploads, recording.id, video(index))
                     write(uploads, recording.id, audio(index))
                 }
                 uploads.finish(recording.id, durationSeconds = 80.0)
-                uploads.events.first { it is RecordingUploadEvent.Completed }
+                completed.await()
                 val completion: RecordingCompletion =
                     CapJson.json.decodeFromJsonElement(world.completed.single())
                 assertEquals((1..40).toList(), completion.videoSegments.map { it.index })

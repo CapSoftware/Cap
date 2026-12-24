@@ -17,9 +17,9 @@ import so.cap.kit.CapSummary
 
 /** Deletions that are kept outside the app, so that they happen even if it never opens again. */
 interface DeletionWork {
-    fun schedule(id: CapId)
+    fun schedule(ids: Collection<CapId>)
 
-    fun cancel(id: CapId)
+    fun cancel(ids: Collection<CapId>)
 
     suspend fun scheduled(): Set<CapId>
 }
@@ -50,7 +50,7 @@ class CapDeletions(
                 .toMap()
         if (ids.isEmpty()) return false
         hide(ids.keys)
-        ids.values.forEach { work?.schedule(it) }
+        work?.schedule(ids.values)
         val batch = Batch(ids)
         waiting = batch
         batch.countdown = scope.launch {
@@ -67,7 +67,7 @@ class CapDeletions(
         val batch = waiting ?: return
         waiting = null
         batch.countdown?.cancel()
-        batch.ids.values.forEach { work?.cancel(it) }
+        work?.cancel(batch.ids.values)
         restore(batch.ids.keys)
     }
 
@@ -109,7 +109,7 @@ class CapDeletions(
             libraries().forEach { it.remove(id) }
         }
         val waiting = postponed.mapTo(mutableSetOf()) { it.first }
-        batch.ids.filterKeys { it !in waiting }.values.forEach { work?.cancel(it) }
+        work?.cancel(batch.ids.filterKeys { it !in waiting }.values)
         if (kept.isNotEmpty()) restore(kept)
         libraries().toList().forEach { it.saveSnapshot() }
         if (refused.isNotEmpty()) {
