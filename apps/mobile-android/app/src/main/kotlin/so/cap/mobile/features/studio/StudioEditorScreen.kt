@@ -487,10 +487,15 @@ private fun Bench(
             if (export.isOpen) null to true else over to false,
             Modifier.fillMaxSize(),
             transitionSpec = {
+                // The bench makes room for Words and takes it with it. A slide of its own on top
+                // would cut its last line in two at the foot of the screen.
+                val carried =
+                    StudioEditorModel.Tool.WORDS in listOf(initialState.first, targetState.first)
+                val below = { height: Int -> if (carried) 0 else height / 8 }
                 (fadeIn(tween(COMES, LEAVES)) +
-                    slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 8 }) togetherWith
+                    slideInVertically(CapMotion.smooth(IntOffset(1, 1)), below)) togetherWith
                     (fadeOut(tween(LEAVES)) +
-                        slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 8 })
+                        slideOutVertically(CapMotion.smooth(IntOffset(1, 1)), below))
             },
             label = "studio tray",
         ) { (shown, exports) ->

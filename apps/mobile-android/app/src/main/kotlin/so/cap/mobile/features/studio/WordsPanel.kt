@@ -189,7 +189,8 @@ internal fun WordsPanel(
             AnimatedVisibility(
                 words.fixing == null,
                 enter =
-                    expandVertically(CapMotion.smooth(IntSize(1, 1))) + fadeIn(CapMotion.fade()),
+                    expandVertically(CapMotion.smooth(IntSize(1, 1))) +
+                        fadeIn(tween(BAR_IN, BAR_OUT)),
                 exit =
                     shrinkVertically(CapMotion.smooth(IntSize(1, 1))) + fadeOut(CapMotion.fade()),
             ) {
