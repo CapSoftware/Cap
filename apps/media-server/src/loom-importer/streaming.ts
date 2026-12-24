@@ -282,6 +282,24 @@ function removeSegmentLines(lines: string[], lineIndex: number) {
 	}
 }
 
+async function anyVariantHasSegments(master: string): Promise<boolean> {
+	const variants = master
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line && !line.startsWith("#"));
+	const playlists = await Promise.all(
+		variants.map((path) => readFile(path, "utf8")),
+	);
+	return playlists.some((playlist) => {
+		try {
+			return listMediaPlaylistResources(playlist).length > 0;
+		} catch (error) {
+			if (error instanceof EmptyHlsPlaylistError) return false;
+			throw error;
+		}
+	});
+}
+
 export async function prefetchMaterializedHls(
 	masterPath: string,
 	workDir: string,
@@ -304,8 +322,7 @@ export async function prefetchMaterializedHls(
 			try {
 				resources = listMediaPlaylistResources(content);
 			} catch (error) {
-				if (track.name === "audio" && error instanceof EmptyHlsPlaylistError)
-					return null;
+				if (error instanceof EmptyHlsPlaylistError) return null;
 				throw error;
 			}
 			const lines = content.split(/\r?\n/);
@@ -325,7 +342,13 @@ export async function prefetchMaterializedHls(
 		}),
 	);
 	const playlists = loaded.filter((playlist) => playlist !== null);
-	if (playlists.length < loaded.length)
+	const hasVideo = playlists.some((playlist) => playlist.name === "video");
+	if (
+		playlists.length === 0 ||
+		(!hasVideo && (await anyVariantHasSegments(master)))
+	)
+		throw new EmptyHlsPlaylistError("HLS playlist has no media segments");
+	if (hasVideo && playlists.length < loaded.length)
 		selection = withoutAudioRendition(selection);
 	const downloads = playlists.flatMap((playlist) => {
 		let segment = 0;
