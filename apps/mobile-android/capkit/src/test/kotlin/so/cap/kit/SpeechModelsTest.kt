@@ -205,6 +205,15 @@ class SpeechModelsTest {
     }
 
     @Test
+    fun aDownloadThatCannotBeKeptIsNotCalledABrokenConnection() {
+        val server = serve { it.sendRange(content) }
+        assertTrue(part.mkdir())
+
+        assertEquals(ModelFailure.STORAGE, failure { store.download(model(server)) })
+        assertNull(store.installed(model(server)))
+    }
+
+    @Test
     fun aServerErrorInstallsNothing() {
         val server = serve { it.send(404, "missing".encodeToByteArray()) }
 

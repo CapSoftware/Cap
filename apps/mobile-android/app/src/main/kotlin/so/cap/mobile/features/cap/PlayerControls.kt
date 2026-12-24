@@ -24,10 +24,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
@@ -49,9 +52,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -146,7 +154,9 @@ internal fun PlayerOverlay(
     player: CapPlayer,
     viewer: ViewerState,
     title: String,
+    aspect: Float,
     hasCaptions: Boolean,
+    presence: () -> Float,
     onReply: (() -> Unit)?,
 ) {
     val full = viewer.isFull
@@ -164,25 +174,23 @@ internal fun PlayerOverlay(
             .collect { viewer.controlsAlpha = it }
     }
     var options by remember { mutableStateOf(false) }
-    Box(
-        Modifier.fillMaxSize().graphicsLayer {
-            this.alpha =
-                (1f - viewer.shrunk * 4f).coerceIn(0f, 1f) * if (viewer.isSettled) 1f else 0f
-        }
-    ) {
-        if (viewer.isStrip) return@Box
-        val shows by remember { derivedStateOf { alpha > 0.01f } }
+    if (options) PlaybackOptions(player, hasCaptions) { options = false }
+    if (viewer.isStrip) return
+    val shows by remember { derivedStateOf { alpha > 0.01f } }
+    val open = { (1f - viewer.shrunk * 4f).coerceIn(0f, 1f) }
+    // The shade rides along to full screen and back. Without it the picture would flash bright.
+    if (shows) Box(Modifier.fillMaxSize().shade(viewer, aspect) { alpha * open() })
+    Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = open() * presence() }) {
         if (shows) {
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { this.alpha = alpha }
-                    .background(Shade)
                     .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})
             ) {
                 PlayButton(player, Modifier.align(Alignment.Center), enabled = visible)
-                if (full) FullscreenBar(player, title)
+                if (full) FullscreenBar(title) { player.isFullscreen = false }
                 Row(
-                    Modifier.align(Alignment.BottomCenter)
+                    Modifier.align(if (full) Alignment.BottomCenter else Alignment.TopCenter)
                         .fillMaxWidth()
                         .then(if (full) Modifier.fullInsets() else Modifier)
                         .padding(horizontal = 4.dp)
@@ -214,10 +222,70 @@ internal fun PlayerOverlay(
             Waiting(Modifier.align(Alignment.Center))
         }
         HoldBadge(player, Modifier.align(Alignment.TopCenter))
-        if (player.hasEnded && !player.isScrubbing) EndScreen(player, onReply)
+        if (player.hasEnded && !player.isScrubbing)
+            EndScreen(
+                player,
+                onReply,
+                if (full) Modifier.background(EndShade)
+                else Modifier.shadePicture(aspect, EndShade),
+            )
         ResumedChip(player, Modifier.align(Alignment.TopStart))
     }
-    if (options) PlaybackOptions(player, hasCaptions) { options = false }
+}
+
+@Composable
+internal fun PictureBar(picture: PictureView, viewer: ViewerState, title: String) {
+    val pinned = rememberTouchExploration()
+    val visible = viewer.isFull && (picture.showsBar || pinned)
+    val alpha =
+        animateFloatAsState(
+            if (visible) 1f else 0f,
+            if (visible) CapMotion.snappy() else CapMotion.fade(),
+        )
+    val shows by remember { derivedStateOf { alpha.value > 0.01f } }
+    if (!shows || !viewer.isFull) return
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer { this.alpha = alpha.value * viewer.fullness }
+            .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})
+    ) {
+        Box(Modifier.fillMaxWidth().background(BarShade)) {
+            FullscreenBar(title) { viewer.isReading = false }
+        }
+    }
+}
+
+private fun Modifier.shade(viewer: ViewerState, aspect: Float, alpha: () -> Float): Modifier =
+    drawBehind {
+        val shown = alpha()
+        val full = viewer.fullness
+        if (full < 1f) {
+            val picture = ViewerGeometry.fitted(aspect, size.width, size.height)
+            val corner =
+                if (viewer.openBeside) viewer.corner(picture.width, STAGE_CORNER.toPx()) else 0f
+            translate(picture.left, picture.top) {
+                drawRoundRect(
+                    Shade,
+                    size = picture.size,
+                    cornerRadius = CornerRadius(corner),
+                    alpha = shown * (1f - full),
+                )
+            }
+            clipRect(picture.left, picture.top, picture.right, picture.bottom) {
+                drawRect(FullShade, alpha = shown * full)
+            }
+        } else {
+            drawRect(FullShade, alpha = shown)
+        }
+    }
+
+// Shades the video and not the page beside a tall one.
+private fun Modifier.shadePicture(aspect: Float, shade: Brush): Modifier = drawBehind {
+    val picture = ViewerGeometry.fitted(aspect, size.width, size.height)
+    val corner = if (picture.width < size.width - 1f) STAGE_CORNER.toPx() else 0f
+    translate(picture.left, picture.top) {
+        drawRoundRect(shade, size = picture.size, cornerRadius = CornerRadius(corner))
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -232,7 +300,7 @@ private fun PlayButton(player: CapPlayer, modifier: Modifier, enabled: Boolean) 
     Box(modifier.size(72.dp), contentAlignment = Alignment.Center) {
         if (player.isBuffering) Waiting(Modifier.fillMaxSize())
         Box(
-            Modifier.size(64.dp)
+            Modifier.size(PLAY_BUTTON)
                 .clickable(enabled = enabled, role = Role.Button) {
                     haptics.tick()
                     player.togglePlay()
@@ -279,16 +347,25 @@ internal fun Waiting(modifier: Modifier) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BoxScope.FullscreenBar(player: CapPlayer, title: String) {
+private fun BoxScope.FullscreenBar(title: String, onClose: () -> Unit) {
     Row(
-        Modifier.align(Alignment.TopStart).fillMaxWidth().fullInsets().padding(4.dp),
+        Modifier.align(Alignment.TopStart)
+            .fillMaxWidth()
+            .windowInsetsPadding(
+                WindowInsets.systemBarsIgnoringVisibility
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
+            )
+            .height(ViewerSizes.bar)
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CapIconButton(
             CapIcons.Back,
             stringResource(R.string.player_close_fullscreen),
-            onClick = { player.isFullscreen = false },
+            onClick = onClose,
             tint = Color.White,
         )
         Text(
@@ -426,11 +503,8 @@ private fun HoldBadge(player: CapPlayer, modifier: Modifier) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EndScreen(player: CapPlayer, onReply: (() -> Unit)?) {
-    Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)),
-        contentAlignment = Alignment.Center,
-    ) {
+private fun EndScreen(player: CapPlayer, onReply: (() -> Unit)?, modifier: Modifier) {
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -566,11 +640,24 @@ internal fun rememberTouchExploration(): Boolean {
     return enabled
 }
 
+internal val PLAY_BUTTON = 64.dp
 private val Shade =
     Brush.verticalGradient(
-        0f to Color.Black.copy(alpha = 0.34f),
+        0f to Color.Black.copy(alpha = 0.6f),
         0.5f to Color.Black.copy(alpha = 0.16f),
-        1f to Color.Black.copy(alpha = 0.6f),
+        1f to Color.Black.copy(alpha = 0.16f),
+    )
+private val BarShade = Color.Black.copy(alpha = 0.86f)
+private val EndShade = SolidColor(Color.Black.copy(alpha = 0.5f))
+// Heavy where the title and the timeline are, so they read over the words of a recording.
+private val FullShade =
+    Brush.verticalGradient(
+        0f to Color.Black.copy(alpha = 0.84f),
+        0.1f to Color.Black.copy(alpha = 0.7f),
+        0.24f to Color.Black.copy(alpha = 0.16f),
+        0.7f to Color.Black.copy(alpha = 0.16f),
+        0.86f to Color.Black.copy(alpha = 0.66f),
+        1f to Color.Black.copy(alpha = 0.84f),
     )
 private val WAIT_BEFORE_SPINNER = 400.milliseconds
 private val SKIP_SHOWN = 520.milliseconds

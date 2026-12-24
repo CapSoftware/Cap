@@ -126,19 +126,16 @@ private fun FadingFoot(
     Box(modifier) {
         content()
         Box(
-            Modifier.align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(bottom + 16.dp)
-                .drawBehind {
-                    drawRect(
-                        Brush.verticalGradient(
-                            0f to canvas.copy(alpha = 0f),
-                            0.55f to canvas.copy(alpha = 0.72f),
-                            1f to canvas,
-                            endY = 40.dp.toPx(),
-                        )
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(bottom).drawBehind {
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to canvas.copy(alpha = 0f),
+                        0.55f to canvas.copy(alpha = 0.72f),
+                        1f to canvas,
+                        endY = 40.dp.toPx(),
                     )
-                }
+                )
+            }
         )
     }
 }
@@ -187,7 +184,7 @@ private fun AnalyticsBody(
             start = padding.calculateLeftPadding(direction) + CapTheme.compactMargin,
             end = padding.calculateRightPadding(direction) + CapTheme.compactMargin,
         )
-    val bottom = padding.calculateBottomPadding()
+    val bottom = padding.calculateBottomPadding() + 16.dp
     val failure = model.state as? State.Failed
     if (failure != null || model.state == State.ProRequired) {
         FadingFoot(bottom) {
@@ -238,7 +235,11 @@ private fun AnalyticsBody(
         return
     }
     Row(Modifier.fillMaxSize().then(edges), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
-        Column(Modifier.weight(1.15f).fillMaxHeight().padding(bottom = bottom)) {
+        Column(
+            Modifier.weight(1.15f)
+                .fillMaxHeight()
+                .padding(bottom = padding.calculateBottomPadding())
+        ) {
             CapSubject(model, session)
             MetricTabs(model)
             Lead(

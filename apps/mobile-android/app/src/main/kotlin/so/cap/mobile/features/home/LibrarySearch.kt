@@ -30,11 +30,12 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.joinAll
 import so.cap.kit.CapApiError
 import so.cap.kit.Folder
 import so.cap.kit.ShareLinkParser
 import so.cap.mobile.R
-import so.cap.mobile.app.LibraryModel
+import so.cap.mobile.app.PhoneItem
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapTheme
@@ -45,7 +46,8 @@ internal fun LazyGridScope.searchItems(
     query: String,
     rows: LibraryRows,
     entries: List<LibraryEntry>,
-    library: LibraryModel,
+    reach: SearchReach,
+    covers: String?,
     recent: List<String>,
     scopeName: String,
     onRecent: (String) -> Unit,
@@ -53,12 +55,24 @@ internal fun LazyGridScope.searchItems(
     onOpenFolder: (Folder) -> Unit,
     onOpenLink: (String) -> Unit,
     onClear: () -> Unit,
+    isFolder: Boolean,
+    phoneItem: @Composable (PhoneItem) -> Unit,
     cap: @Composable (LibraryEntry) -> Unit,
 ) {
     fun whole(key: String, content: @Composable () -> Unit) =
         item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = key) { content() }
 
     val blank = query.isBlank()
+    if (blank && covers != null) {
+        whole("covers") {
+            Text(
+                covers,
+                Modifier.padding(bottom = 8.dp),
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.secondary,
+            )
+        }
+    }
     if (blank && recent.isNotEmpty()) {
         whole("recent") {
             SearchHeading(stringResource(R.string.library_recent_searches)) {
@@ -91,6 +105,17 @@ internal fun LazyGridScope.searchItems(
             LibraryFolderRow(folder, onOpenFolder, marks = rows.marks(folder))
         }
     }
+    if (rows.onPhone.isNotEmpty()) {
+        whole("phone") { SearchHeading(stringResource(R.string.library_on_phone)) }
+        items(
+            rows.onPhone,
+            key = { "phone:${it.id}" },
+            span = { GridItemSpan(maxLineSpan) },
+            contentType = { "phone" },
+        ) {
+            phoneItem(it)
+        }
+    }
     if (entries.isNotEmpty()) {
         whole("caps") {
             SearchHeading(
@@ -100,12 +125,13 @@ internal fun LazyGridScope.searchItems(
         }
         items(entries, key = { it.key }, contentType = { "cap" }) { cap(it) }
     }
-    val finding = library.hasMore && library.loadMoreError == null && library.refreshError == null
+    val finding =
+        reach.isRefreshing || (reach.hasMore && reach.loadMoreError == null && !reach.isOffline)
     if (!blank && rows.count == 0 && !finding) {
-        whole("none") { NothingFound(library, query, scopeName, onClear) }
+        whole("none") { NothingFound(reach, query, scopeName.takeIf { isFolder }, onClear) }
     }
-    if (!blank && library.hasMore) {
-        whole("older") { OlderCaps(library, query) }
+    if (!blank && (reach.hasMore || reach.isRefreshing)) {
+        whole("older") { OlderCaps(reach, query) }
     }
 }
 
@@ -157,27 +183,27 @@ private fun RecentSearch(text: String, onClick: () -> Unit) {
 
 @Composable
 private fun NothingFound(
-    library: LibraryModel,
+    reach: SearchReach,
     query: String,
-    scopeName: String,
+    folderName: String?,
     onClear: () -> Unit,
 ) {
-    val error = library.refreshError ?: library.loadMoreError
+    val error = reach.loadMoreError
     LibraryMessage(
         title = stringResource(R.string.library_search_none, query.trim()),
         message =
             when {
-                error == CapApiError.Offline -> stringResource(R.string.library_search_offline)
+                reach.isOffline || error == CapApiError.Offline ->
+                    stringResource(R.string.library_search_offline)
                 error != null -> error.description
-                library.key.folderId != null ->
-                    stringResource(R.string.library_search_other_folder, scopeName)
+                folderName != null ->
+                    stringResource(R.string.library_search_other_folder, folderName)
                 else -> stringResource(R.string.library_search_other_title)
             },
         modifier = Modifier.padding(top = 48.dp),
         action =
             when {
-                library.loadMoreError != null ->
-                    stringResource(R.string.home_try_again) to { library.loadMoreForSearch() }
+                error != null -> stringResource(R.string.home_try_again) to { reach.loadMore() }
                 else -> stringResource(R.string.library_clear_search) to onClear
             },
     )
@@ -186,30 +212,32 @@ private fun NothingFound(
 // Older Caps are fetched while the end of the matches is on screen, a few pages for each search,
 // so that one rare word does not walk through years of recordings unasked.
 @Composable
-private fun OlderCaps(library: LibraryModel, query: String) {
+private fun OlderCaps(reach: SearchReach, query: String) {
     var pages by remember(query) { mutableIntStateOf(0) }
-    val idle = !library.isLoadingMore && !library.refreshing && library.refreshError == null
-    val stopped = pages >= PAGES_PER_SEARCH || library.loadMoreError != null
-    LaunchedEffect(idle, stopped, library.caps.size, query) {
-        if (idle && !stopped && library.loadMoreForSearch() != null) pages += 1
+    val idle = !reach.isLoadingMore && !reach.isRefreshing && !reach.isOffline
+    val stopped = pages >= PAGES_PER_SEARCH || reach.loadMoreError != null
+    LaunchedEffect(idle, stopped, reach, query) {
+        while (idle && !stopped) {
+            val more = reach.loadMore()
+            if (more.isEmpty()) break
+            pages += 1
+            more.joinAll()
+        }
     }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 64.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (library.isLoadingMore) {
+        if (reach.isLoadingMore || reach.isRefreshing) {
             CapSpinner()
             Text(
                 stringResource(R.string.library_search_older),
                 color = CapTheme.colors.onCanvasSecondary,
                 style = CapType.secondary,
             )
-        } else if (library.loadMoreError != null) {
-            LibraryTextButton(
-                stringResource(R.string.home_load_more_failed),
-                { library.loadMoreForSearch() },
-            )
+        } else if (reach.loadMoreError != null) {
+            LibraryTextButton(stringResource(R.string.home_load_more_failed), { reach.loadMore() })
         } else if (pages >= PAGES_PER_SEARCH) {
             LibraryTextButton(stringResource(R.string.library_search_more), { pages = 0 })
         }

@@ -123,18 +123,23 @@ data class PictureZoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 
 
     fun within(frame: PictureFrame): PictureZoom {
         val limitX = max(0f, (frame.pictureWidth * scale - frame.width) / 2f)
-        val limitY = max(0f, (frame.pictureHeight * scale - frame.height) / 2f)
-        return copy(x = x.coerceIn(-limitX, limitX), y = y.coerceIn(-limitY, limitY))
+        val spareY = frame.spare(scale)
+        val lowest = if (frame.isPage) -spareY else -spareY / 2f
+        return copy(x = x.coerceIn(-limitX, limitX), y = y.coerceIn(lowest, lowest + spareY))
     }
 
     fun settled(frame: PictureFrame): PictureZoom {
         val fill = frame.fill
         return when {
-            scale < 1f + (min(fill, 1.3f) - 1f) * 0.4f || scale < 1.06f -> PictureZoom()
+            scale < 1f + (min(fill, 1.3f) - 1f) * 0.4f || scale < 1.06f -> whole(frame)
             abs(scale - fill) < fill * 0.12f -> copy(scale = fill).within(frame)
             else -> within(frame)
         }
     }
+
+    /** At its own size again, with the same part of a page at the top. */
+    fun whole(frame: PictureFrame): PictureZoom =
+        if (frame.isPage) PictureZoom(y = y / scale).within(frame) else PictureZoom()
 
     companion object {
         const val MIN = 0.85f
@@ -142,8 +147,22 @@ data class PictureZoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 
     }
 }
 
-data class PictureFrame(val width: Float, val height: Float, val aspect: Float) {
-    private val wide = width > height * aspect
+/**
+ * The room a picture has. A page is as wide as its room and runs on below it, so it is placed from
+ * its top, [inset] below the top of the room, and runs under that as it moves up. Any other picture
+ * is shown whole and placed from the middle.
+ */
+data class PictureFrame(
+    val width: Float,
+    val height: Float,
+    val aspect: Float,
+    val isPage: Boolean = false,
+    val inset: Float = 0f,
+) {
+    private val wide = !isPage && width > height * aspect
+
+    val anchor: Float
+        get() = if (isPage) inset else height / 2f
 
     val pictureWidth: Float
         get() = if (wide) height * aspect else width
@@ -155,4 +174,13 @@ data class PictureFrame(val width: Float, val height: Float, val aspect: Float) 
         get() =
             if (pictureWidth <= 0f || pictureHeight <= 0f) 1f
             else max(width / pictureWidth, height / pictureHeight).coerceIn(1f, PictureZoom.MAX)
+
+    /** How far the picture can move from one end to the other. */
+    fun spare(scale: Float): Float =
+        max(0f, pictureHeight * scale - height + if (isPage) inset else 0f)
+
+    companion object {
+        /** Thinner than any phone's screen, so it can only be read from the top down. */
+        fun isPage(aspect: Float): Boolean = aspect < 0.4f
+    }
 }

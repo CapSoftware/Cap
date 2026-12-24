@@ -15,6 +15,8 @@ import so.cap.mobile.app.Toast
 class ProfileModel(private val session: SessionModel) {
     private data class Names(val first: String, val last: String)
 
+    class Refusal(val first: String, val last: String)
+
     var isSaving: Boolean by mutableStateOf(false)
         private set
 
@@ -23,6 +25,10 @@ class ProfileModel(private val session: SessionModel) {
 
     // The photo as it was cropped here, so it never waits for the server's copy to load.
     var photo: ImageBitmap? by mutableStateOf(null)
+        private set
+
+    /** The last names the server turned down. A field that still shows one has to let go of it. */
+    var refusal: Refusal? by mutableStateOf(null)
         private set
 
     private var saved: Names? = null
@@ -57,6 +63,7 @@ class ProfileModel(private val session: SessionModel) {
                 } catch (failure: CapApiException) {
                     if (save == saves) {
                         saved?.let(::show)
+                        refusal = Refusal(first, last)
                         session.toasts.show(failure.error)
                     }
                 } finally {
