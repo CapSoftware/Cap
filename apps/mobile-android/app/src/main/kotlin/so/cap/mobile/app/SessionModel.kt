@@ -52,6 +52,8 @@ class SessionModel(
 ) {
     val toasts = ToastCenter(scope)
 
+    val foldered = FolderedCaps(api, cache)
+
     val editSaves = EditSaves(api, scope, toasts, ::capChanged)
     internal val commentDrafts = CommentDrafts(cache, credentials.userId)
 
