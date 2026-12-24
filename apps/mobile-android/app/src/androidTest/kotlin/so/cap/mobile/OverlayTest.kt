@@ -1059,14 +1059,14 @@ class OverlayTest {
     private fun takeCamera(handler: Handler): CameraDevice {
         val manager = app.getSystemService(CameraManager::class.java)
         val facing =
-            if (BubbleCamera.available(app) == CameraCapture.Facing.FRONT)
+            if (BubbleCamera.facing.value == CameraCapture.Facing.FRONT)
                 CameraCharacteristics.LENS_FACING_FRONT
             else CameraCharacteristics.LENS_FACING_BACK
         val id =
-            manager.cameraIdList.first {
+            manager.cameraIdList.firstOrNull {
                 manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
                     facing
-            }
+            } ?: manager.cameraIdList.first()
         val opened = CompletableDeferred<CameraDevice>()
         manager.openCamera(
             id,

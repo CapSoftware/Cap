@@ -519,7 +519,7 @@ class StudioRecordingService : Service() {
                 targetFrameRate = format.fps,
             ) {}
         renderer.encodeInto(writer, format.width, format.height)
-        capture.open(BubbleCamera.available(this))
+        capture.open(BubbleCamera.facing.value)
         return CameraTrack(renderer, capture, writer, format.width, format.height)
     }
 
