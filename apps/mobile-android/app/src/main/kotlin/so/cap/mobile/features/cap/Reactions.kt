@@ -107,8 +107,9 @@ internal fun ReactionSummary(model: CapDetailModel, player: CapPlayer?) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val faces = if (LocalDensity.current.fontScale < LARGE_TEXT) MAX_SHOWN_PEOPLE else 0
             Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
-                for (person in people.take(MAX_SHOWN_PEOPLE)) {
+                for (person in people.take(faces)) {
                     Avatar(
                         person.author.name.orEmpty().ifBlank { personName(model, person) },
                         person.author.imageUrl,

@@ -2,7 +2,6 @@ package so.cap.mobile.features.launch
 
 import android.animation.ValueAnimator
 import android.app.Activity
-import android.graphics.drawable.Drawable
 import android.os.Build
 import android.view.Choreographer
 import android.view.Gravity
@@ -23,6 +22,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import so.cap.mobile.R
 
@@ -67,6 +67,7 @@ class LaunchMark {
             }
         }
         root.onFirstFrame {
+            root.post { (curtain.background as LaunchGround).letThePageDraw() }
             val handover =
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) LONGEST_HANDOVER else 0
             root.postDelayed(handedOver, handover)
@@ -94,14 +95,18 @@ class LaunchMark {
 
     private fun curtain(activity: Activity) =
         FrameLayout(activity).apply {
-            setBackgroundResource(R.color.window_background)
-            val side = (ICON_DP * resources.displayMetrics.density).roundToInt()
+            val density = resources.displayMetrics.density
+            background =
+                LaunchGround(activity.getColor(R.color.window_background), SOFTNESS_DP * density)
+            val side = (ICON_DP * density).roundToInt()
             addView(
                 ImageView(activity).apply { setImageResource(R.drawable.launch_ring) },
                 FrameLayout.LayoutParams(side, side, Gravity.CENTER),
             )
         }
 
+    // The ring swings out to the margin before it climbs, so it passes beside the words, not over
+    // them.
     private fun flyTo(cover: View, icon: View, done: () -> Unit) {
         val target = ring
         if (!ValueAnimator.areAnimatorsEnabled()) {
@@ -112,7 +117,7 @@ class LaunchMark {
             play({ cover.alpha = 1f - it }, done)
             return
         }
-        val ground: Drawable? = cover.background?.mutate()
+        val ground = cover.background as LaunchGround
         val place = IntArray(2)
         icon.getLocationInWindow(place)
         val dx = target.center.x - (place[0] + icon.width / 2f)
@@ -122,11 +127,20 @@ class LaunchMark {
         play(
             { at ->
                 val moved = TRAVEL.getInterpolation(at)
-                icon.translationX = dx * moved
+                val across = 1f - (1f - moved).pow(3)
+                icon.translationX = dx * across
                 icon.translationY = dy * moved
-                icon.scaleX = 1f + shrink * moved
+                icon.scaleX = 1f + shrink * across
                 icon.scaleY = icon.scaleX
-                ground?.alpha = ((1f - at / REVEALED_BY).coerceAtLeast(0f) * 255).roundToInt()
+                val belowTheRing =
+                    place[1] +
+                        icon.height / 2f +
+                        icon.translationY +
+                        icon.height * RING_IN_ICON / 2f * icon.scaleY
+                ground.raise(
+                    maxOf(cover.height * (1f - moved), belowTheRing),
+                    shown = 1f - (at - CLEARS_FROM).coerceAtLeast(0f) / CLEARS_IN,
+                )
                 ringShown = after(LANDS_FROM, at)
             },
             done,
@@ -160,7 +174,9 @@ class LaunchMark {
         const val RING_IN_ICON = 1f / 3f
         const val FLIGHT = 260_000_000f
         const val LONGEST_STEP = 34_000_000L
-        const val REVEALED_BY = 0.6f
+        const val SOFTNESS_DP = 96
+        const val CLEARS_FROM = 0.3f
+        const val CLEARS_IN = 0.2f
         const val LANDS_FROM = 0.75f
         const val LONGEST_WAIT = 600L
         const val LONGEST_HANDOVER = 500L

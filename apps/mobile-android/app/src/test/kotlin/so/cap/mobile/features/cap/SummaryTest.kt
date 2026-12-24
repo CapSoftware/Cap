@@ -24,8 +24,8 @@ class SummaryTest {
 
     @Test
     fun summariesRenderBoldAndItalicMarkdown() {
-        val text = summaryText("**Overview.** Richie shows *new* zoom handles.")
-        assertEquals("Overview. Richie shows new zoom handles.", text.text)
+        val text = summaryText("**Overview.** Maya shows *new* zoom handles.")
+        assertEquals("Overview. Maya shows new zoom handles.", text.text)
         val bold = text.spanStyles.single { it.item.fontWeight == FontWeight.Medium }
         assertEquals("Overview.", text.text.substring(bold.start, bold.end))
         val italic = text.spanStyles.single { it.item.fontStyle == FontStyle.Italic }

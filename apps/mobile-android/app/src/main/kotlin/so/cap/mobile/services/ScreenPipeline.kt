@@ -79,6 +79,10 @@ internal class RecordingCountdown(private val length: Duration) {
     // Android takes its time to slide a notice away, and the first pictures would show it.
     fun untilNoticeGoes(): Duration = left() - NOTICE_LEAD
 
+    // The countdown over other apps goes a little early. Recording waits for it, however long it
+    // takes a busy phone.
+    fun untilOverlayClears(): Duration = left() - OVERLAY_LEAD
+
     fun left(): Duration = (zeroNs - CaptureClock.nowNs()).nanoseconds
 
     // Prepared late, or not counted down at all: recording begins now. Otherwise it begins at
@@ -89,9 +93,10 @@ internal class RecordingCountdown(private val length: Duration) {
     private companion object {
         val MICROPHONE_LEAD = 700.milliseconds
         val NOTICE_LEAD = 1_300.milliseconds
-        // When recording begins the countdown is taken down, or Android's question is still fading.
-        // Either takes a few frames. Until then the first clean picture stands in, stamped at
-        // zero, so no time and no sound is lost.
+        val OVERLAY_LEAD = 600.milliseconds
+        // When recording begins Cap's own page may still be changing from its countdown, or
+        // Android's question is still fading. Either takes a few frames. Until then the first clean
+        // picture stands in, stamped at zero, so no time and no sound is lost.
         const val SCREEN_CLEARS_NS = 250_000_000L
     }
 }

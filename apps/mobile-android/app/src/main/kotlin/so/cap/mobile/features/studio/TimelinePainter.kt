@@ -103,10 +103,19 @@ internal class TimelinePainter(
     private var pickedClip: EditRange? = null
     private var leftClip: EditRange? = null
 
+    /** Whether the handles were already there, round the clip this one was just cut from. */
+    private var kept = false
+
     /** Moves the handles to [clip], or takes them away. False when it is the clip that had them. */
     fun pick(clip: Int): Boolean {
         val source = view.spans.getOrNull(clip)?.source
-        val same = source != null && source == pickedClip
+        val before = pickedClip
+        kept =
+            source != null &&
+                before != null &&
+                source.start > before.start &&
+                source.end == before.end
+        val same = source != null && source == before || kept
         if (!same) leftClip = pickedClip
         pickedClip = source
         picked = clip
@@ -131,7 +140,8 @@ internal class TimelinePainter(
         view.shifted
         val spans = view.spans
         val lift = view.lift
-        view.spans.getOrNull(picked)?.let { pickedClip = it.source }
+        if (view.model.activeClip == picked)
+            view.spans.getOrNull(picked)?.let { pickedClip = it.source }
         val top = view.ruler
         val bottom = top + view.filmHeight
         placeHeads()
@@ -326,13 +336,18 @@ internal class TimelinePainter(
             val others =
                 (if (picked >= 0) emphasis() else 0f) + if (leftClip != null) 1 - emphasis() else 0f
             if (others > held) {
+                val freed = if (kept && span.index == picked - 1) opensRight else 1f
                 fill.color = ground
-                fill.alpha = (FADED * (others - held) * (1 - lift)).toInt()
+                fill.alpha = (FADED * (others - held) * (1 - lift) * freed).toInt()
                 canvas.drawRect(left, high, right, low, fill)
             }
             if (span.rate != 1.0) drawSpeed(canvas, span, left, right, high)
         }
-        if (picks > 0) drawFrame(canvas, left, right, high, low, picks)
+        if (picks > 0) {
+            val whole = if (kept && span.index == picked) view.spans.getOrNull(picked - 1) else null
+            val from = if (whole == null) left else view.position(whole.start)
+            drawFrame(canvas, from + (left - from) * opensLeft, right, high, low, picks)
+        }
         if (span.index == view.lifted && lift > 0) {
             line.color = WHITE
             line.alpha = (255 * lift).toInt()
@@ -531,6 +546,11 @@ internal class TimelinePainter(
         val right = left + 2 * half
         var room = NAME_GAP * d
         for (block in lane.blocks) {
+            if (block.label == lane.name) {
+                val from = max(0f, view.position(block.start))
+                val to = min(view.width.toFloat(), view.position(block.end))
+                if (to - from > 2 * half + 15 * d) return
+            }
             val apart = max(view.position(block.start) - right, left - view.position(block.end))
             room = min(room, apart)
         }
