@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import androidx.core.net.toUri
 import kotlin.math.roundToInt
@@ -17,12 +18,16 @@ import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import so.cap.kit.CapId
+import so.cap.kit.DeepLink
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.UploadActions
+
+/** A recording that didn't upload, and whether asking again can help. */
+class FailedRecording(val jobId: String, val canRetry: Boolean)
 
 class Notifications(
     private val context: Context,
@@ -48,6 +53,14 @@ class Notifications(
                 context.getString(R.string.notification_channel_recording),
                 NotificationManager.IMPORTANCE_LOW,
             )
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                    CAPTURES,
+                    context.getString(R.string.notification_channel_captures),
+                    NotificationManager.IMPORTANCE_HIGH,
+                )
+                .apply { setSound(null, null) }
         )
         manager.createNotificationChannel(
             NotificationChannel(
@@ -80,6 +93,7 @@ class Notifications(
             .setSmallIcon(CapIcons.Captions)
             .setContentText(timeLeft)
             .setOngoing(true)
+            .setGroup(LIVE)
             .setProgress(100, percent ?: 0, percent == null)
             .addAction(
                 Notification.Action.Builder(
@@ -116,21 +130,51 @@ class Notifications(
             }
             .build()
 
-    fun exported(title: String, saved: Boolean): Notification =
+    /** Opens the video that was [saved], or the recording it was made from. */
+    fun exported(projectId: String, title: String, saved: Uri?, onPhone: Boolean): Notification =
         builder(
                 EXPORTS,
-                context.getString(if (saved) R.string.export_saved else R.string.export_ready),
+                context.getString(if (onPhone) R.string.export_saved else R.string.export_ready),
                 null,
             )
+            .setContentIntent(saved?.let(::watch) ?: openStudio(projectId))
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(title)
+            .setPublicVersion(
+                discreet(
+                    EXPORTS,
+                    context.getString(
+                        if (onPhone) R.string.export_saved else R.string.export_ready
+                    ),
+                )
+            )
             .setAutoCancel(true)
             .build()
 
-    fun exportFailed(message: String): Notification =
+    private fun watch(video: Uri): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            0,
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(video, "video/mp4")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun openStudio(projectId: String): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            projectId.hashCode(),
+            studioIntent(context, projectId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+    fun exportFailed(projectId: String, message: String): Notification =
         builder(EXPORTS, context.getString(R.string.export_stopped), null)
+            .setContentIntent(openStudio(projectId))
             .setSmallIcon(CapIcons.Error)
             .setContentText(message)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setStyle(Notification.BigTextStyle().bigText(message))
             .setAutoCancel(true)
             .build()
@@ -152,7 +196,13 @@ class Notifications(
                 PendingIntent.getActivity(
                     context,
                     0,
-                    Intent().setClassName(context, MainActivity.STOP_SCREEN_RECORDING),
+                    Intent(
+                            Intent.ACTION_VIEW,
+                            DeepLink.recorderUrl(mode = null, start = false).toUri(),
+                            context,
+                            MainActivity::class.java,
+                        )
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
                     PendingIntent.FLAG_IMMUTABLE,
                 )
             )
@@ -220,8 +270,17 @@ class Notifications(
             else -> this
         }
 
-    fun recordingCountdown(recordingAtMillis: Long, cancel: PendingIntent): Notification =
-        builder(RECORDING, context.getString(R.string.screen_recording_countdown), null)
+    /** Comes up over other apps by itself when nothing else on the screen counts down. */
+    fun recordingCountdown(
+        recordingAtMillis: Long,
+        cancel: PendingIntent,
+        seen: Boolean,
+    ): Notification =
+        builder(
+                if (seen) RECORDING else CAPTURES,
+                context.getString(R.string.screen_recording_countdown),
+                null,
+            )
             .setGroup(LIVE)
             .setSmallIcon(CapIcons.Clock)
             .setContentText(context.getString(R.string.screen_recording_countdown_detail))
@@ -235,35 +294,15 @@ class Notifications(
             .keptOnTop()
             .build()
 
-    fun recordingSaved(capId: String?, text: String): Notification =
-        builder(
-                RECORDING,
-                context.getString(R.string.screen_recording_saved),
-                capId?.let(CapId::parse)?.let(::capLink),
-            )
-            .setSmallIcon(CapIcons.CheckCircle)
-            .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
-            .setAutoCancel(true)
-            .build()
-
     fun studioSaved(
         projectId: String,
         detail: String = context.getString(R.string.studio_recording_saved_detail),
     ): Notification =
         builder(RECORDING, context.getString(R.string.studio_recording_saved), null)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    context,
-                    0,
-                    Intent(context, MainActivity::class.java)
-                        .setAction(MainActivity.OPEN_STUDIO)
-                        .putExtra(MainActivity.OPEN_STUDIO, projectId),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-            )
+            .setContentIntent(openStudio(projectId))
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(detail)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .build()
 
@@ -281,9 +320,11 @@ class Notifications(
 
     fun screenshotReady(id: String): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_ready), null)
-            .setGroup(RECORDING)
+            // Folded in with finished uploads, a tap would only unfold them.
+            .setGroup(SCREENSHOTS)
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(context.getString(R.string.screenshot_ready_detail))
+            .setPublicVersion(discreet(RECORDING, context.getString(R.string.screenshot_ready)))
             .setContentIntent(
                 PendingIntent.getActivity(
                     context,
@@ -300,18 +341,23 @@ class Notifications(
             .build()
 
     fun recordingFailed(message: String): Notification =
-        builder(PROBLEMS, message, null).setSmallIcon(CapIcons.Error).setAutoCancel(true).build()
+        builder(PROBLEMS, message, null)
+            .setSmallIcon(CapIcons.Error)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .build()
 
     fun upload(
         title: String,
         kind: LiveKind,
         state: LiveState,
         stale: Boolean,
-        retryJobId: String? = null,
-    ): Notification = uploadBuilder(title, kind, state, stale, retryJobId).build()
+        failed: FailedRecording? = null,
+        ending: String? = null,
+    ): Notification = uploadBuilder(title, kind, state, stale, failed, ending).build()
 
     internal fun temporaryPreparation(title: String, kind: LiveKind): Notification =
-        uploadBuilder(title, kind, LiveState(LivePhase.Preparing), stale = false, retryJobId = null)
+        uploadBuilder(title, kind, LiveState(LivePhase.Preparing), stale = false)
             .setTimeoutAfter(PREPARATION_TIMEOUT.inWholeMilliseconds)
             .build()
 
@@ -320,10 +366,13 @@ class Notifications(
         kind: LiveKind,
         state: LiveState,
         stale: Boolean,
-        retryJobId: String?,
+        failed: FailedRecording? = null,
+        ending: String? = null,
     ): Notification.Builder {
         val line = LiveCopy.line(kind, state, stale)
-        val channel = if (state.phase == LivePhase.Failed) PROBLEMS else UPLOADS
+        val done = state.phase == LivePhase.Done
+        val channel =
+            if (state.phase == LivePhase.Failed || (done && ending != null)) PROBLEMS else UPLOADS
         val icon =
             when (state.phase) {
                 LivePhase.Done -> CapIcons.CheckCircle
@@ -331,7 +380,6 @@ class Notifications(
                 else -> CapIcons.Upload
             }
         val name = title.ifEmpty { context.getString(R.string.app_name) }
-        val done = state.phase == LivePhase.Done
         val builder =
             builder(
                     channel,
@@ -339,7 +387,13 @@ class Notifications(
                     state.capId?.let(CapId::parse)?.let(::capLink),
                 )
                 .setSmallIcon(icon)
-                .setContentText(if (done) name else line)
+                .setContentText(
+                    when {
+                        state.phase == LivePhase.Failed -> line
+                        ending != null -> ending
+                        else -> if (done) name else line
+                    }
+                )
                 .setCategory(
                     if (state.isActive) Notification.CATEGORY_PROGRESS
                     else Notification.CATEGORY_STATUS
@@ -350,6 +404,10 @@ class Notifications(
                         .setContentText(line)
                         .build()
                 )
+        if (ending != null) {
+            val whole = if (done) ending else "$line\n$ending"
+            builder.setStyle(Notification.BigTextStyle().bigText(whole))
+        }
         val capId = state.capId
         val link = state.shareUrl
         when {
@@ -392,15 +450,16 @@ class Notifications(
                 }
                 builder
                     .setAutoCancel(true)
-                    .illustrated(state.artKey?.let(art::of))
+                    .illustrated(state.artKey?.let(art::of), whole = ending == null)
                     .setTimeoutAfter(READY_TIMEOUT.inWholeMilliseconds)
             }
             else -> {
-                if (retryJobId != null) {
+                if (failed != null) builder.setContentIntent(review(failed.jobId))
+                if (failed?.canRetry == true) {
                     builder.addAction(
                         action(
                             R.string.notice_try_again,
-                            UploadActions.retryRecording(context, retryJobId, capId),
+                            UploadActions.retryRecording(context, failed.jobId, capId),
                         )
                     )
                 }
@@ -459,8 +518,13 @@ class Notifications(
             }
             .build()
 
-    private fun Notification.Builder.illustrated(picture: Bitmap?): Notification.Builder {
+    private fun Notification.Builder.illustrated(
+        picture: Bitmap?,
+        whole: Boolean = true,
+    ): Notification.Builder {
         if (picture == null) return this
+        // Opened up, a notice shows either a picture or all of its words.
+        if (!whole) return setLargeIcon(picture.top(1f))
         return setLargeIcon(picture.top(1f))
             .setStyle(
                 Notification.BigPictureStyle()
@@ -472,21 +536,66 @@ class Notifications(
     internal fun isPosted(tag: String): Boolean =
         manager.activeNotifications.any { it.id == ID && it.tag == tag }
 
-    fun post(tag: String, notification: Notification) {
-        if (canPost) manager.notify(tag, ID, notification)
-    }
+    fun post(tag: String, notification: Notification) = post(tag, ID, notification)
 
     fun post(id: Int, notification: Notification) {
         if (id == CAPTURE) upload = notification.takeIf { it.channelId == UPLOADS }
-        if (canPost) manager.notify(id, notification)
+        post(null, id, notification)
     }
 
-    fun cancel(tag: String) = manager.cancel(tag, ID)
+    private fun post(tag: String?, id: Int, notification: Notification) {
+        if (!canPost) return
+        manager.notify(tag, id, notification)
+        if (notification.group == FINISHED) sumUp(finished(except = tag to id) + notification)
+    }
+
+    fun cancel(tag: String) {
+        val counted =
+            manager.activeNotifications.any {
+                it.tag == tag && it.id == ID && it.notification.group == FINISHED
+            }
+        manager.cancel(tag, ID)
+        if (counted) sumUp(finished(except = tag to ID))
+    }
 
     fun cancel(id: Int) {
         if (id == CAPTURE) upload = null
         manager.cancel(id)
     }
+
+    // Android is told about a notice, and only later lists it or stops listing it.
+    private fun finished(except: Pair<String?, Int>): List<Notification> =
+        manager.activeNotifications
+            .filter { it.id != SUMMARY && (it.tag to it.id) != except }
+            .sortedBy { it.postTime }
+            .map { it.notification }
+            .filter { it.group == FINISHED }
+
+    // Left to itself Android bundles these under a row that says nothing but Cap, and while the
+    // screen is recorded it hides everything a notice doesn't call public.
+    private fun sumUp(finished: List<Notification>) {
+        if (finished.size < 2) return manager.cancel(SUMMARY)
+        val newest = finished.last().extras
+        val count = finished.size
+        val updates = context.resources.getQuantityString(R.plurals.notice_updates, count, count)
+        val title = newest.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: updates
+        val summary =
+            builder(UPLOADS, title, null)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentText(newest.getCharSequence(Notification.EXTRA_TEXT))
+                .setPublicVersion(discreet(UPLOADS, updates))
+                .setGroupSummary(true)
+                .setAutoCancel(true)
+        // Android takes the others down when their time is up, and would leave this one behind.
+        if (finished.all { it.timeoutAfter > 0 }) {
+            summary.setTimeoutAfter(finished.maxOf { it.timeoutAfter })
+        }
+        manager.notify(SUMMARY, summary.build())
+    }
+
+    /** What others may read on a locked phone, or in a recording of its screen. */
+    internal fun discreet(channel: String, title: String): Notification =
+        builder(channel, title, null).setSmallIcon(R.drawable.ic_notification).build()
 
     private val canPost: Boolean
         get() =
@@ -497,6 +606,7 @@ class Notifications(
     private fun builder(channel: String, title: String, link: String?): Notification.Builder =
         Notification.Builder(context, channel)
             .setContentTitle(title)
+            .setGroup(FINISHED)
             .setColor(context.getColor(R.color.widget_primary))
             .setOnlyAlertOnce(true)
             .setContentIntent(
@@ -509,6 +619,17 @@ class Notifications(
                 }
             )
 
+    private fun review(jobId: String): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java)
+                .setAction(MainActivity.OPEN_RECORDING)
+                .setIdentifier(jobId)
+                .putExtra(MainActivity.OPEN_RECORDING, jobId),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+
     private fun open(link: String): PendingIntent =
         PendingIntent.getActivity(
             context,
@@ -520,14 +641,17 @@ class Notifications(
     companion object {
         const val CAPTURE = 3
 
-        // Android bundles ungrouped notices. Pause and Stop would fold away under old uploads, and
-        // a tap would open the bundle instead of stopping the recording.
+        // Android bundles ungrouped notices, and Pause and Stop would fold away under old uploads.
         internal const val LIVE = "live"
+        const val SCREENSHOTS = "screenshots"
+        internal const val FINISHED = "finished"
+        internal const val SUMMARY = 10
 
         const val UPLOADS = "uploads"
         const val RECORDING = "recording"
         const val TRANSCRIPTION = "transcription"
         const val EXPORTS = "exports"
+        const val CAPTURES = "captures"
         private const val PROBLEMS = "problems"
         private const val ID = 1
         private val READY_TIMEOUT = 60.minutes
@@ -539,6 +663,11 @@ class Notifications(
         fun uploadId(capId: String): Int = capId.hashCode()
     }
 }
+
+fun studioIntent(context: Context, projectId: String): Intent =
+    Intent(context, MainActivity::class.java)
+        .setAction(MainActivity.OPEN_STUDIO)
+        .putExtra(MainActivity.OPEN_STUDIO, projectId)
 
 private fun Bitmap.top(shape: Float): Bitmap {
     val most = (width / shape).roundToInt()

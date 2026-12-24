@@ -3,7 +3,7 @@ package so.cap.mobile
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
-import android.app.PendingIntent
+import android.content.ContentUris
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.media.MediaMetadataRetriever
@@ -11,14 +11,17 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.view.Display
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -55,6 +58,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.DeepLink
 import so.cap.kit.RecordingJob
+import so.cap.kit.RecordingProblem
 import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploadEvent
 import so.cap.kit.RecordingUploads
@@ -127,6 +131,25 @@ class ScreenRecordingTest {
     }
 
     @Test
+    fun whatIsTurnedOffOnHomeIsOffInStudioAndFromOutsideCapToo() {
+        val cameraOff = app.getString(R.string.recorder_camera_preview_off)
+        compose.onNode(hasContentDescription(cameraOff)).performClick()
+        compose.onNode(hasContentDescription("Microphone")).performClick()
+
+        val saved = runBlocking {
+            withTimeoutOrNull(5_000) {
+                app.services.settings.recordingDefaults.first { !it.cameraOn && !it.microphoneOn }
+            }
+        }
+        assertNotNull(saved)
+        compose.onNode(hasText("Studio")).performClick()
+        compose
+            .onNode(hasContentDescription(app.getString(R.string.recorder_camera_preview_on)))
+            .assertIsDisplayed()
+        compose.onNode(hasContentDescription("Microphone")).assertIsOff()
+    }
+
+    @Test
     fun leavingCapDuringTheScreenCountdownStartsScreenRecording() {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
@@ -187,6 +210,79 @@ class ScreenRecordingTest {
         compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).performClick()
         failAnActiveRecording(screen = false)
+    }
+
+    @Test
+    fun aRecordingWhoseCapWasDeletedIsSavedToThePhoneAndUploadedAsANewCap() {
+        relay.createsRecordings = true
+        val uploads = app.services.recordingUploads
+        val existing = uploads.jobs.map { it.id }.toSet()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        compose.waitUntil(LONG_MILLIS) {
+            uploads.jobs.any { it.id !in existing && (it.recordedDuration ?: 0.0) >= 3.0 }
+        }
+        relay.deletedCap = relay.createdCap
+        ScreenRecordingService.stop(app)
+        compose.waitUntil(LONG_MILLIS) {
+            compose.onAllNodes(hasTestTag("afterNewCap")).fetchSemanticsNodes().isNotEmpty()
+        }
+        val job = uploads.jobs.single { it.id !in existing }
+        assertEquals(RecordingProblem.CAP_GONE, job.problem)
+        compose.onNode(hasTestTag("afterRetry")).assertDoesNotExist()
+
+        compose.onNode(hasTestTag("afterSave")).performScrollTo().performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasText("Saved to phone")).fetchSemanticsNodes().isNotEmpty()
+        }
+        val movies = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val video =
+            checkNotNull(
+                    app.contentResolver
+                        .query(
+                            movies,
+                            arrayOf(MediaStore.Video.Media._ID),
+                            "${MediaStore.Video.Media.OWNER_PACKAGE_NAME} = ?",
+                            arrayOf(app.packageName),
+                            "${MediaStore.Video.Media._ID} DESC",
+                        )
+                        ?.use { if (it.moveToFirst()) it.getLong(0) else null }
+                )
+                .let { ContentUris.withAppendedId(movies, it) }
+        try {
+            val retriever = MediaMetadataRetriever().apply { setDataSource(app, video) }
+            fun read(key: Int) = retriever.extractMetadata(key)
+            val seconds =
+                checkNotNull(read(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong() / 1_000.0
+            assertEquals(checkNotNull(job.durationSeconds), seconds, 0.3)
+            assertEquals(
+                if (job.segments.any { it.track == RecordingTrack.AUDIO }) "yes" else null,
+                read(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO),
+            )
+            assertNotNull(
+                "its last moment can be watched",
+                retriever.getFrameAtTime(
+                    ((seconds - 0.1) * 1_000_000).toLong(),
+                    MediaMetadataRetriever.OPTION_CLOSEST,
+                ),
+            )
+            retriever.release()
+        } finally {
+            app.contentResolver.delete(video, null, null)
+        }
+
+        relay.createdCap = "cap_again"
+        compose.onNode(hasTestTag("afterNewCap")).performClick()
+        compose.waitUntil(LONG_MILLIS) {
+            compose.onAllNodes(live).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals("cap_again", app.services.recordingCoordinator.afterItem()?.capId)
+        assertNull(uploads.job(job.id))
+        val sent = JSONObject(runBlocking { relay.completed.await() })
+        assertEquals(
+            job.segments.count { it.track == RecordingTrack.VIDEO && !it.isInitialization },
+            sent.getJSONArray("videoSegments").length(),
+        )
     }
 
     private fun failAnActiveRecording(screen: Boolean) {
@@ -338,38 +434,28 @@ class ScreenRecordingTest {
     }
 
     @Test
-    fun tappingTheNotificationStopsTheRecordingAndOpensCap() {
+    fun tappingTheNotificationOpensCapAndTheRecordingGoesOn() {
         relay.createsRecordings = true
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         runBlocking {
             ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
         }
-        val privateStop =
-            PendingIntent.getActivity(
-                app,
-                0,
-                Intent().setClassName(app, MainActivity.STOP_SCREEN_RECORDING),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
-            )
-        assertNotNull(privateStop)
-        compose.waitUntil(WAIT_MILLIS) {
-            app.getSystemService(NotificationManager::class.java).activeNotifications.any {
-                it.notification.contentIntent == privateStop
-            }
-        }
         device.pressHome()
         device.openNotification()
         val notification = device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS)
         assertNotNull(notification)
         notification.click()
-        runBlocking { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
 
         assertTrue(device.wait(Until.hasObject(By.pkg(app.packageName).depth(0)), WAIT_MILLIS))
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasContentDescription("Stop recording")).fetchSemanticsNodes().any()
+        }
+        assertTrue(ScreenRecordingService.current.value is ScreenRecordingState.Recording)
     }
 
     @Test
-    fun tappingTheNotificationStopsTheRecordingWhileOtherCapNotificationsShow() {
+    fun stopOnTheNotificationIsInReachWhileOtherCapNotificationsShow() {
         val others = listOf("other-1", "other-2", "other-3")
         for (tag in others) {
             app.services.notifications.post(
@@ -391,9 +477,10 @@ class ScreenRecordingTest {
             }
             device.pressHome()
             device.openNotification()
-            val notification = device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS)
-            assertNotNull(notification)
-            notification.click()
+            assertNotNull(device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS))
+            val stop = device.wait(Until.findObject(By.text(STOP)), WAIT_MILLIS)
+            assertNotNull(stop)
+            stop.click()
 
             assertNotNull(
                 runBlocking {
@@ -701,6 +788,7 @@ class ScreenRecordingTest {
 
     private companion object {
         const val WAIT_MILLIS = 10_000L
+        const val LONG_MILLIS = 30_000L
         const val CHOICE_MILLIS = 3_000L
         const val TALL_CUTOUT = "com.android.internal.display.cutout.emulation.tall"
         val LINK_READY: Pattern = Pattern.compile("Link copied|Ready to share")

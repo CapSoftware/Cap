@@ -15,14 +15,25 @@ import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.kit.CapSummary
 
+/** Deletions that are kept outside the app, so that they happen even if it never opens again. */
+interface DeletionWork {
+    fun schedule(id: CapId)
+
+    fun cancel(id: CapId)
+
+    suspend fun scheduled(): Set<CapId>
+}
+
 // Deleting on the server is for good, so the server only hears about it once the chance to undo
-// has passed. If the app stops before then, nothing is lost and the Caps are back at next launch.
+// has passed. The same deletion waits as background work a little longer: it only runs if the app
+// stopped, or the server couldn't be reached, before this could send it.
 class CapDeletions(
     private val api: CapApi,
     private val edits: CapEdits,
     private val scope: CoroutineScope,
     private val libraries: () -> Collection<LibraryModel>,
-    private val report: (String) -> Unit,
+    private val work: DeletionWork?,
+    private val report: (message: String, style: Toast.Style) -> Unit,
 ) {
     private class Batch(val ids: Map<String, CapId>) {
         var countdown: Job? = null
@@ -38,8 +49,8 @@ class CapDeletions(
                 .filterNot { (id, _) -> edits.isHidden(id) }
                 .toMap()
         if (ids.isEmpty()) return false
-        edits.hide(ids.keys)
-        libraries().forEach { it.hide(ids.keys) }
+        hide(ids.keys)
+        ids.values.forEach { work?.schedule(it) }
         val batch = Batch(ids)
         waiting = batch
         batch.countdown = scope.launch {
@@ -56,7 +67,22 @@ class CapDeletions(
         val batch = waiting ?: return
         waiting = null
         batch.countdown?.cancel()
+        batch.ids.values.forEach { work?.cancel(it) }
         restore(batch.ids.keys)
+    }
+
+    suspend fun resume() {
+        val left =
+            work
+                ?.scheduled()
+                .orEmpty()
+                .filterNot { edits.isHidden(it.rawValue) }
+                .associateBy {
+                    it.rawValue
+                }
+        if (left.isEmpty()) return
+        hide(left.keys)
+        send(Batch(left))
     }
 
     fun finish(): Job? {
@@ -75,22 +101,31 @@ class CapDeletions(
                 }
                 .awaitAll()
                 .filterNotNull()
-        val refused = failures.mapTo(mutableSetOf()) { it.first }
-        (batch.ids.keys - refused).forEach { id ->
+        val (postponed, refused) =
+            failures.partition { (_, error) -> work != null && error.isRetryable }
+        val kept = refused.mapTo(mutableSetOf()) { it.first }
+        (batch.ids.keys - kept).forEach { id ->
             edits.deleted(id)
             libraries().forEach { it.remove(id) }
         }
+        val waiting = postponed.mapTo(mutableSetOf()) { it.first }
+        batch.ids.filterKeys { it !in waiting }.values.forEach { work?.cancel(it) }
+        if (kept.isNotEmpty()) restore(kept)
         libraries().toList().forEach { it.saveSnapshot() }
-        if (refused.isEmpty()) return
-        restore(refused)
-        val reason = failures.first().second.description
-        report(
-            when {
-                batch.ids.size == 1 -> reason
-                refused.size == 1 -> "1 Cap wasn't deleted. $reason"
-                else -> "${refused.size} Caps weren't deleted. $reason"
-            }
-        )
+        if (refused.isNotEmpty()) {
+            val reason = refused.first().second.description
+            report(
+                when {
+                    batch.ids.size == 1 -> reason
+                    kept.size == 1 -> "1 Cap wasn't deleted. $reason"
+                    else -> "${kept.size} Caps weren't deleted. $reason"
+                },
+                Toast.Style.Error,
+            )
+        } else if (postponed.isNotEmpty()) {
+            val links = if (postponed.size == 1) "Its link stops" else "Their links stop"
+            report("$links working when Cap can be reached again.", Toast.Style.Info)
+        }
     }
 
     private suspend fun deleteNow(id: CapId): CapApiError? =
@@ -100,6 +135,11 @@ class CapDeletions(
         } catch (failure: CapApiException) {
             failure.error.takeIf { it != CapApiError.NotFound }
         }
+
+    private fun hide(ids: Set<String>) {
+        edits.hide(ids)
+        libraries().forEach { it.hide(ids) }
+    }
 
     private fun restore(ids: Set<String>) {
         edits.show(ids)

@@ -77,6 +77,7 @@ internal suspend fun Context.startScreenAudio(
     warning?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
     when {
         audio?.microphone != null -> feed.microphone(on = true)
+        audio != null -> feed.live.appSound = true
         microphone -> feed.live.microphone = MicrophoneStatus.UNAVAILABLE
     }
     return audio

@@ -151,10 +151,6 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/recorder_widget" />
         </receiver>
-        <activity-alias
-            android:name=".StopScreenRecording"
-            android:exported="false"
-            android:targetActivity=".MainActivity" />
         <service
             android:name=".features.cap.PlaybackService"
             android:exported="false"

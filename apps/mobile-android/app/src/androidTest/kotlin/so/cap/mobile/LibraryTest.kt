@@ -3,6 +3,7 @@ package so.cap.mobile
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -446,6 +447,50 @@ class LibraryTest {
         folder = null
         compose.onNode(hasContentDescription("Back")).performClick()
         assertPlace("My Caps")
+    }
+
+    @Test
+    fun aSearchFindsACapInAFolderAndSaysWhereItIs() {
+        launch()
+        openSearch()
+        compose.onNode(hasText("Searches your library and its", substring = true)).assertExists()
+        await { sent("folderId=folder_internal") }
+        val title = relay.capTitles.first()
+        field().performTextInput(title)
+
+        compose.onNode(card(title) and hasText("· Internal", substring = true)).assertIsDisplayed()
+    }
+
+    @Test
+    fun aScreenshotKeptOnThisPhoneIsInTheLibraryAndOnlyGoesOnceTheOfferHasGone() {
+        val screenshots = app.services.screenshotProjects
+        screenshots.removeAll()
+        app.services.studioProjects.removeAll()
+        val picture = Bitmap.createBitmap(90, 200, Bitmap.Config.ARGB_8888)
+        val kept =
+            screenshots.create(picture.width, picture.height) {
+                picture.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        launch()
+
+        compose.onNode(hasContentDescription("On this phone, 1 screenshot")).performClick()
+        heading("On this phone").assertIsDisplayed()
+        compose.onNode(card("Screenshot")).performTouchInput { longClick() }
+        compose.onNode(hasText("Delete")).performClick()
+        awaitToast("Screenshot deleted")
+        compose.onNode(card("Screenshot")).assertDoesNotExist()
+        assertEquals(listOf(kept.id), screenshots.all().map { it.id })
+        compose.onNode(hasText("Undo")).performClick()
+        await { screenshots.all().isNotEmpty() }
+        compose.onNode(card("Screenshot")).assertIsDisplayed()
+
+        compose.onNode(card("Screenshot")).performTouchInput { longClick() }
+        compose.onNode(hasText("Delete")).performClick()
+        awaitToast("Screenshot deleted")
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        await { screenshots.all().isEmpty() }
+        compose.onNode(hasText("Nothing kept here")).assertIsDisplayed()
     }
 
     @Test
