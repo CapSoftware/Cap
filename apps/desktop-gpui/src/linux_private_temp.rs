@@ -46,6 +46,21 @@ pub fn on_disk(name: &str) -> io::Result<PathBuf> {
     cache_subdir(&cache, name)
 }
 
+/// The size of the tmpfs holding `path`, None on a disk or when `other` is on
+/// that tmpfs too.
+pub fn own_tmpfs_size(path: &Path, other: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt as _;
+    if std::fs::metadata(path).ok()?.dev() == std::fs::metadata(other).ok()?.dev() {
+        return None;
+    }
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut stat) } != 0 || stat.f_type != libc::TMPFS_MAGIC {
+        return None;
+    }
+    Some((stat.f_blocks as u64).saturating_mul(stat.f_bsize as u64))
+}
+
 fn cache_subdir(cache: &Path, name: &str) -> io::Result<PathBuf> {
     let parent = cache.join("so.cap.desktop");
     DirBuilder::new()
@@ -204,6 +219,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         dir
+    }
+
+    #[test]
+    fn only_a_tmpfs_of_its_own_has_a_size() {
+        let (shm, proc) = (Path::new("/dev/shm"), Path::new("/proc"));
+        assert!(own_tmpfs_size(shm, proc).is_some_and(|size| size > 0));
+        assert_eq!(own_tmpfs_size(shm, shm), None);
+        assert_eq!(own_tmpfs_size(proc, shm), None);
     }
 
     #[test]

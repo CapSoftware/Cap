@@ -411,6 +411,19 @@ fn a_meetings_speech_waits_for_nemotron_in_the_cache_folder() {
     assert!(waiting.exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_small_temp_folder_in_memory_takes_speech_up_to_half_its_size() {
+    const MIB: u64 = 1024 * 1024;
+    assert!(leaves_enough(256 * MIB, || Some(256 * MIB)));
+    assert!(leaves_enough(129 * MIB, || Some(256 * MIB)));
+    assert!(!leaves_enough(128 * MIB, || Some(256 * MIB)));
+    assert!(!leaves_enough(499 * MIB, || Some(8192 * MIB)), "a large one keeps what a disk does");
+    assert!(!leaves_enough(0, || Some(0)), "one without a limit reports no size");
+    assert!(!leaves_enough(499 * MIB, || None), "a disk is left for the audio");
+    assert!(leaves_enough(500 * MIB, || None));
+}
+
 #[test]
 fn the_farm_standing_in_means_no_after_stop_pass() {
     let mut v = voices(0, None).with_nemotron(Box::new(Alternate { step: 0 }), cap_diarize::nemotron::Schedule::AfterStop);

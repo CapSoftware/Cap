@@ -144,14 +144,34 @@ pub fn spool_dir() -> Option<std::path::PathBuf> {
     None
 }
 
-/// The speech grows some twenty times faster than the meeting's saved audio,
-/// so what a disk low on space has left is kept for the audio.
 fn spool() -> Option<cap_diarize::nemotron::SpoolDir> {
-    use super::health::{LOW_DISK_BYTES, free_bytes};
-    cfg!(target_os = "linux").then(|| cap_diarize::nemotron::SpoolDir {
+    #[cfg(target_os = "linux")]
+    return Some(cap_diarize::nemotron::SpoolDir {
         path: spool_dir().unwrap_or_else(std::env::temp_dir),
-        has_room: |path| free_bytes(path).is_none_or(|free| free >= LOW_DISK_BYTES),
+        has_room,
+    });
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn has_room(path: &std::path::Path) -> bool {
+    super::health::free_bytes(path).is_none_or(|free| {
+        leaves_enough(free, || {
+            path.starts_with(std::env::temp_dir())
+                .then(|| crate::linux_private_temp::own_tmpfs_size(path, &super::persist::documents_dir()))
+                .flatten()
+        })
     })
+}
+
+/// The speech grows some twenty times faster than the meeting's saved audio,
+/// so what a disk low on space has left is kept for the audio. A temp folder
+/// in memory holds none of it and may be smaller than that altogether, so
+/// there the speech takes up to half.
+#[cfg(target_os = "linux")]
+fn leaves_enough(free: u64, tmpfs_size: impl FnOnce() -> Option<u64>) -> bool {
+    free >= super::health::LOW_DISK_BYTES || tmpfs_size().is_some_and(|size| free > size / 2)
 }
 
 enum State {
