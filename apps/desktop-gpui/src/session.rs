@@ -497,6 +497,8 @@ pub struct RecordingSession {
     /// Taken by the phase observer to honour `postStudioRecordingBehaviour`
     /// (`openEditor` by default) the way the Tauri app does.
     pub finished_studio: Option<std::path::PathBuf>,
+    /// The studio recording whose stop ended with an error, and that error.
+    pub unfinished_studio: Option<(std::path::PathBuf, String)>,
     pub studio_behaviour: Option<crate::store::PostStudioBehaviour>,
     /// An instant recording stopped cleanly and its share link was handed
     /// out. Taken by the phase observer, which brings the main window back
@@ -593,6 +595,7 @@ impl RecordingSession {
             controls_open: false,
             mic_muted: false,
             finished_studio: None,
+            unfinished_studio: None,
             studio_behaviour: None,
             finished_instant: false,
             deleted_recording: false,
@@ -1949,6 +1952,7 @@ impl RecordingSession {
         #[cfg(any(target_os = "macos", windows))]
         let original_failure = recording_failed.then(|| self.error.clone()).flatten();
         let studio_project_path = active.project_dir.clone();
+        let unfinished_studio = studio_project_path.clone();
         let camera_snapshot = self.last_config.as_ref().and_then(|config| {
             (config.mode == recording::RecordingMode::Studio
                 && (config.camera.is_some() || config.camera_picture.is_some()))
@@ -2209,7 +2213,13 @@ impl RecordingSession {
                         tracing::error!("recording failed to stop cleanly: {error:#}");
                         this.capture_source_lost = false;
                         this.storage_notice = low_storage.then(|| tr::dialog::storage::stopped_kept().into());
-                        this.error = Some(format!("{error:#}"));
+                        let studio = this.mode() == Some(crate::recording::RecordingMode::Studio);
+                        this.error = Some(if studio && !recording_failed {
+                            this.unfinished_studio = Some((unfinished_studio, format!("{error:#}")));
+                            crate::recording::failed_stop_message(&error)
+                        } else {
+                            format!("{error:#}")
+                        });
                     }
                     Err(join_error) => {
                         tracing::error!("recording stop task died: {join_error}");

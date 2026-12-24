@@ -1072,3 +1072,178 @@ fn a_recording_is_finished_when_every_file_it_names_is_there() {
     }
     assert!(!is_finished(&recovered));
 }
+
+#[test]
+fn a_refused_read_is_told_from_a_damaged_recording() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "words", 4);
+    let display = project.join(DISPLAY);
+    let second = display.join(&fragment_names(&display)[1]);
+    let Some(held) = hold(&second) else {
+        return;
+    };
+    let error = RecoveryManager::remux_if_needed(&project).unwrap_err();
+    assert!(error.is_refused_read(), "{error}");
+    drop(held);
+
+    fs::write(&second, &fs::read(&second).unwrap()[..200]).unwrap();
+    let error = RecoveryManager::remux_if_needed(&project).unwrap_err();
+    assert!(!error.is_refused_read(), "{error}");
+}
+
+#[test]
+fn a_held_sound_is_told_from_a_damaged_one() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "sound", 4);
+    let sound = project.join("content/segments/segment-0/audio-input.m4a");
+    fs::write(&sound, b"not a sound").unwrap();
+    let Some(held) = hold(&sound) else {
+        return;
+    };
+    let error = RecoveryManager::remux_if_needed(&project).unwrap_err();
+    assert!(error.is_refused_read(), "{error}");
+    drop(held);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let held = fs::OpenOptions::new()
+            .access_mode(0x0001_0000)
+            .share_mode(0x7)
+            .open(&sound)
+            .unwrap();
+        let error = RecoveryManager::remux_if_needed(&project).unwrap_err();
+        assert!(error.is_refused_read(), "{error}");
+        drop(held);
+    }
+
+    let error = RecoveryManager::remux_if_needed(&project).unwrap_err();
+    assert!(!error.is_refused_read(), "{error}");
+}
+
+#[test]
+fn a_camera_let_go_before_the_check_is_told_as_refused() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "let-go", 4);
+    let camera = project.join("content/segments/segment-0/camera");
+    encode_display(&camera, 1);
+    let Some(held) = hold(&camera.join(&fragment_names(&camera)[0])) else {
+        return;
+    };
+    let recording = RecoveryManager::inspect_recording(&project).unwrap();
+    drop(held);
+    let error = RecoveryManager::require_recoverable_tracks(&recording).unwrap_err();
+    assert!(error.is_refused_read(), "{error}");
+}
+
+#[test]
+fn the_name_of_a_recording_does_not_make_damage_a_refusal() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "Permission denied (os error 5)", 4);
+    let film = project.join("film.mp4");
+    fs::write(&film, b"not a film").unwrap();
+    for error in [
+        validate_recovered_track(&film, ffmpeg::media::Type::Video).unwrap_err(),
+        RecoveryManager::ensure_video_decodes(&film, "display").unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("os error 5"), "{error}");
+        assert!(!error.is_refused_read(), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_written_is_no_refused_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "read-only", 4);
+    let diagnostics = br#"{"version":2,"segments":[{"trackFailures":[]}]}"#;
+    fs::write(project.join("recording-diagnostics.json"), diagnostics).unwrap();
+    let found = RecoveryManager::inspect_recording(&project).unwrap();
+    let lock = project.join(".recovery.lock");
+    fs::remove_file(&lock).unwrap();
+    let allow = |mode| fs::set_permissions(&project, fs::Permissions::from_mode(mode)).unwrap();
+    // The lock, then behind it the first folder of a stop and the first rename of Recover.
+    for is_locked in [false, true] {
+        if is_locked {
+            drop(open_private(&lock));
+        }
+        allow(0o500);
+        let results = [
+            RecoveryManager::remux_if_needed(&project).map(drop),
+            RecoveryManager::salvage(&found).map(drop),
+        ];
+        let is_writable = fs::write(project.join("probe"), b"").is_ok();
+        allow(0o700);
+        if is_writable {
+            return;
+        }
+        for result in results {
+            let error = result.unwrap_err();
+            assert!(!error.is_refused_read(), "{error}");
+            assert!(error.to_string().contains("Permission denied"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_file_that_stays_read_only_is_no_refused_read() {
+    let temporary = tempfile::tempdir().unwrap();
+    let staged = temporary.path().join("staged");
+    fs::create_dir(&staged).unwrap();
+    let file = staged.join("display.mp4");
+    fs::write(&file, b"film").unwrap();
+    let writable = fs::metadata(&file).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only).unwrap();
+    let is_writable = fs::OpenOptions::new().write(true).open(&file).is_ok();
+    let result = sync_recovery_input(&staged);
+    fs::set_permissions(&file, writable).unwrap();
+    if is_writable {
+        return;
+    }
+    let error = result.unwrap_err();
+    assert!(!error.is_refused_read(), "{error}");
+    sync_recovery_input(&staged).unwrap();
+}
+
+#[test]
+fn what_kept_cap_from_looking_is_told_from_nothing_to_find() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "folder", 4);
+    let why = || RecoveryManager::why_nothing_was_found(&project);
+    let lock = RecoveryLock::acquire(&project).unwrap();
+    assert!(why().unwrap().is_refused_read());
+    drop(lock);
+    assert!(why().is_none());
+
+    let segments = project.join("content/segments");
+    let workspace = project.join(format!(".recovery-{}", uuid::Uuid::new_v4()));
+    create_private_recovery_dir(&workspace).unwrap();
+    let originals = workspace.join("original-segments");
+    fs::rename(&segments, &originals).unwrap();
+    assert!(why().is_some());
+    // The note of a finish that a full disk cut.
+    let journal = project.join(RECOVERY_PUBLICATION);
+    drop(open_private(&journal));
+    assert!(why().is_some());
+    fs::remove_file(&journal).unwrap();
+
+    fs::rename(&originals, &segments).unwrap();
+    fs::remove_dir_all(project.join(DISPLAY)).unwrap();
+    assert!(why().is_none());
+}
+
+fn open_private(path: &Path) -> fs::File {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).unwrap()
+}

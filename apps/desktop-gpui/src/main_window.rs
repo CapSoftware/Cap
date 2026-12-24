@@ -1708,6 +1708,8 @@ pub struct MainWindow {
     recovery_error: Option<String>,
     recovery_pending: bool,
     recovery_scan_task: Option<Task<()>>,
+    /// The unfinished recording the last scan knew of.
+    recovery_scanned: Option<std::path::PathBuf>,
     recovery_action_task: Option<Task<()>>,
     plan: PlanBadge,
     /// Display/window thumbnails and app icons for the target cards. See
@@ -2115,6 +2117,7 @@ impl MainWindow {
             recovery_error: None,
             recovery_pending: false,
             recovery_scan_task: None,
+            recovery_scanned: None,
             recovery_action_task: None,
             plan: PlanBadge::current(),
             thumbnails: target_thumbnails::ThumbnailCache::default(),
@@ -2688,12 +2691,16 @@ impl MainWindow {
                 cx.background_executor().timer(delay).await;
             }
 
-            let idle = this
-                .update_in(cx, |this, _, cx| this.session.read(cx).phase == Phase::Idle)
-                .unwrap_or(false);
-            if !idle {
+            let idle = this.update_in(cx, |this, _, cx| {
+                let session = this.session.read(cx);
+                (session.phase == Phase::Idle).then(|| {
+                    let unfinished = session.unfinished_studio.as_ref();
+                    unfinished.map(|(path, _)| path.clone())
+                })
+            });
+            let Ok(Some(unfinished)) = idle else {
                 return;
-            }
+            };
 
             let incomplete = cx
                 .background_executor()
@@ -2705,6 +2712,7 @@ impl MainWindow {
                     return;
                 }
                 this.incomplete_recording = incomplete.into_iter().next();
+                this.recovery_scanned = unfinished;
                 if this.incomplete_recording.is_none() {
                     this.recovery_error = None;
                 } else if std::env::var("CAP_GPUI_AUTO_RECOVER").is_ok_and(|value| value == "1") {
@@ -4913,6 +4921,7 @@ impl MainWindow {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(15.))
                                     .line_height(px(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -5427,13 +5436,19 @@ impl MainWindow {
                                     .child(segments),
                             )
                             .when_some(self.recovery_error.clone(), |this, error| {
+                                let mut text = crate::i18n::messages::localize(&error);
+                                if error == crate::recording::RECORDING_NOT_FINISHED {
+                                    let path = recording.project_path.display().to_string();
+                                    text =
+                                        format!("{text}\n{}", crate::streaming_mode::text(&path));
+                                }
                                 this.child(
                                     div()
                                         .mt(px(4.))
                                         .text_size(px(11.))
                                         .line_height(px(15.))
                                         .text_color(theme.red_11)
-                                        .child(error),
+                                        .child(text),
                                 )
                             }),
                     )
@@ -6320,13 +6335,32 @@ impl MainWindow {
     fn render_idle_error(&self, error: String, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let copied = self.copied_error.as_deref() == Some(error.as_str());
+        let unfinished = (error == crate::recording::RECORDING_NOT_FINISHED)
+            .then(|| self.session.read(cx).unfinished_studio.as_ref())
+            .flatten();
+        let recover = unfinished.is_some_and(|(path, _)| {
+            self.incomplete_recording
+                .as_ref()
+                .is_some_and(|shown| shown.project_path == *path)
+        });
+        let is_scanning =
+            unfinished.is_some_and(|(path, _)| self.recovery_scanned.as_ref() != Some(path));
         let title = if error == crate::recording::MICROPHONE_UNAVAILABLE {
             tr::message::recording::startup_failed()
+        } else if unfinished.is_some() {
+            tr::main::recovery::not_finished()
         } else {
             tr::main::error::title()
         };
-        let shown = crate::i18n::messages::localize(&error);
-        let copy_text = shown.clone();
+        let shown = if unfinished.is_some() && !is_scanning && !recover {
+            tr::main::recovery::not_finished_restart().to_string()
+        } else {
+            crate::i18n::messages::localize(&error)
+        };
+        let copy_text = match unfinished {
+            Some((path, reason)) => format!("{shown}\n\n{reason}\n{}", path.display()),
+            None => shown.clone(),
+        };
 
         let body = div()
             .flex()
@@ -6342,12 +6376,31 @@ impl MainWindow {
                     .line_height(px(18.))
                     .text_color(theme.gray_12),
             )
+            // It has its place while the scan runs, so that nothing moves under the pointer.
+            .when(is_scanning || recover, |body| {
+                body.child(
+                    ui::Button::plain(
+                        &theme,
+                        "recover-recording-error",
+                        ui::ButtonVariant::Blue,
+                        ui::ButtonSize::Lg,
+                    )
+                    .label(tr::main::recovery::recover())
+                    .disabled(is_scanning || self.recovery_pending)
+                    .full_width()
+                    .exposed()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.dismiss_idle_error(cx);
+                        this.process_incomplete_recording(true, window, cx);
+                    })),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .gap(px(8.))
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w_0().child(
                             ui::Button::plain(
                                 &theme,
                                 "copy-recording-error",
@@ -6378,11 +6431,15 @@ impl MainWindow {
                         ),
                     )
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w_0().child(
                             ui::Button::plain(
                                 &theme,
                                 "dismiss-recording-error",
-                                ui::ButtonVariant::Blue,
+                                if is_scanning || recover {
+                                    ui::ButtonVariant::Gray
+                                } else {
+                                    ui::ButtonVariant::Blue
+                                },
                                 ui::ButtonSize::Lg,
                             )
                             .label(tr::common::dismiss())

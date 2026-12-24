@@ -1089,6 +1089,19 @@ impl StudioFinalization {
     }
 }
 
+/// What a failed stop says. The session keeps the reason for a refused file for Copy.
+pub(crate) fn failed_stop_message(error: &anyhow::Error) -> String {
+    let refused = error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<cap_recording::recovery::RecoveryError>())
+        .any(|cause| cause.is_refused_read());
+    if refused {
+        RECORDING_NOT_FINISHED.into()
+    } else {
+        format!("{error:#}")
+    }
+}
+
 impl StudioFinalizationPublisher {
     pub(crate) fn set_camera_snapshot(&self, snapshot: Option<StudioCameraSnapshot>) {
         self.state
@@ -1137,12 +1150,7 @@ impl StudioFinalizationPublisher {
             if state.result.is_some() && result.is_ok() {
                 return false;
             }
-            state.result = Some(
-                result
-                    .as_ref()
-                    .map(|_| ())
-                    .map_err(|error| format!("{error:#}")),
-            );
+            state.result = Some(result.as_ref().map(|_| ()).map_err(failed_stop_message));
             true
         });
     }
@@ -3481,6 +3489,8 @@ fn records_desktop(
 
 pub(crate) const RECORDING_FOLDER_UNAVAILABLE: &str =
     "Cap can't safely save recordings here. Choose a local folder in Settings → General → Storage.";
+pub(crate) const RECORDING_NOT_FINISHED: &str = "Cap couldn't read one of the recording's files, maybe because another app was using it. Nothing was deleted. Press Recover to try again.";
+pub(crate) const RECORDING_NOT_OPENED: &str = "Cap couldn't read one of the recording's files, maybe because another app was using it. Nothing was deleted. Close this window, then open the recording again.";
 pub(crate) const MICROPHONE_UNAVAILABLE: &str = "Cap couldn't open the selected microphone. Check your sound settings or choose another microphone.";
 
 pub(crate) fn is_missing_microphone(error: &str) -> bool {
@@ -6023,6 +6033,27 @@ mod studio_finalization_tests {
         assert_eq!(
             finalization.wait().await.unwrap_err(),
             "media validation failed"
+        );
+    }
+
+    #[test]
+    fn a_stop_that_was_refused_a_file_says_that_recover_finishes_it() {
+        use cap_recording::recovery::RecoveryError;
+        let stopped = |error: RecoveryError| {
+            failed_stop_message(&anyhow::Error::from(error).context("studio finalize"))
+        };
+        #[cfg(unix)]
+        let refused = std::io::Error::from_raw_os_error(13);
+        #[cfg(windows)]
+        let refused = std::io::Error::from_raw_os_error(32);
+        assert_eq!(stopped(RecoveryError::Io(refused)), RECORDING_NOT_FINISHED);
+        assert_eq!(
+            stopped(RecoveryError::Unread("Part of it".into())),
+            RECORDING_NOT_FINISHED
+        );
+        assert_eq!(
+            stopped(RecoveryError::NoRecoverableSegments),
+            "studio finalize: No recoverable segments found"
         );
     }
 

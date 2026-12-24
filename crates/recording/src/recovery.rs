@@ -9,9 +9,9 @@ use cap_enc_ffmpeg::fragmented_mp4::{read_fragment_prefix, tail_is_complete};
 use cap_enc_ffmpeg::remux::{
     concatenate_audio_to_ogg, concatenate_m4s_segments_with_init,
     concatenate_m4s_segments_with_init_validated, concatenate_video_fragments,
-    concatenate_video_fragments_on_timeline, get_media_duration, get_video_base_fps,
+    concatenate_video_fragments_on_timeline, get_media_duration, get_video_base_fps, is_refusal,
     merge_video_audio, probe_media_valid, probe_video_can_decode, probe_video_seek_points,
-    remux_file, require_opens_in_ffmpeg,
+    remux_file, require_opens_in_ffmpeg, says_refusal,
 };
 use cap_project::{
     AudioMeta, Cursors, MultipleSegment, MultipleSegments, ProjectConfiguration, RecordingMeta,
@@ -271,6 +271,8 @@ pub enum RecoveryError {
     RequiredTrackFailure(String),
     #[error("Recovery validation failed; original recording preserved: {0}")]
     Validation(String),
+    #[error("Recovery validation failed; original recording preserved: {0}")]
+    Unread(String),
     #[error("Recovered video is not playable: {0}")]
     UnplayableVideo(String),
     #[error("This recording is still being recorded by another Cap process")]
@@ -278,6 +280,35 @@ pub enum RecoveryError {
 }
 
 impl RecoveryError {
+    /// Whether a file was refused, by the disk or because another program holds it. Then another
+    /// try can succeed.
+    pub fn is_refused_read(&self) -> bool {
+        match self {
+            Self::Unread(_) => true,
+            Self::Io(error) => is_refusal(error),
+            Self::VideoConcat(error) | Self::AudioConcat(error) | Self::MediaMerge(error) => {
+                is_refusal(error)
+            }
+            _ => false,
+        }
+    }
+
+    fn unloaded(error: Box<dyn std::error::Error>) -> Self {
+        if is_refusal(error.as_ref()) {
+            Self::Unread(error.to_string())
+        } else {
+            Self::Validation(error.to_string())
+        }
+    }
+
+    fn unplayable(probed: &str, message: String) -> Self {
+        if says_refusal(probed) {
+            Self::Unread(message)
+        } else {
+            Self::UnplayableVideo(message)
+        }
+    }
+
     fn meta_save(
         project_path: &Path,
         error: either::Either<serde_json::Error, std::io::Error>,
@@ -347,6 +378,20 @@ impl RecoveryManager {
             ));
         }
         Ok(())
+    }
+
+    /// What kept Cap from looking when it found nothing to recover. `None` when it looked at every
+    /// file and there is nothing.
+    pub fn why_nothing_was_found(project_path: &Path) -> Option<RecoveryError> {
+        let _lock = match RecoveryLock::acquire(project_path) {
+            Ok(lock) => lock,
+            Err(error) => return Some(error),
+        };
+        let segments = project_path.join("content/segments");
+        has_unlisted_media(&segments, false, &Default::default())
+            .err()
+            .filter(|error| error.kind() != std::io::ErrorKind::NotFound)
+            .map(RecoveryError::from)
     }
 
     pub fn inspect_recording(project_path: &Path) -> Option<IncompleteRecording> {
@@ -1832,8 +1877,7 @@ impl RecoveryManager {
             elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
             "Studio finalization source snapshot ready"
         );
-        let current = RecordingMeta::load_for_project(project)
-            .map_err(|error| RecoveryError::Validation(error.to_string()))?;
+        let current = RecordingMeta::load_for_project(project).map_err(RecoveryError::unloaded)?;
         if serde_json::to_value(&current)? != serde_json::to_value(&recording.meta)? {
             return Err(RecoveryError::Validation(
                 "Recording metadata changed".into(),
@@ -1885,8 +1929,8 @@ impl RecoveryManager {
                 "Studio finalization staging snapshot ready"
             );
             finalizing.start_pass(if full_validation { 4 } else { 3 });
-            let staged_meta = RecordingMeta::load_for_project(&staged)
-                .map_err(|error| RecoveryError::Validation(error.to_string()))?;
+            let staged_meta =
+                RecordingMeta::load_for_project(&staged).map_err(RecoveryError::unloaded)?;
             for (index, track) in legacy_omitted_tracks(&staged_meta, &staged)? {
                 let segment = staged.join(format!("content/segments/segment-{index}"));
                 for suffix in ["", ".mp4", ".m4a", ".ogg", ".mp3"] {
@@ -1990,8 +2034,8 @@ impl RecoveryManager {
             config
                 .validate()
                 .map_err(|error| RecoveryError::Validation(error.to_string()))?;
-            let persisted = RecordingMeta::load_for_project(&staged)
-                .map_err(|error| RecoveryError::Validation(error.to_string()))?;
+            let persisted =
+                RecordingMeta::load_for_project(&staged).map_err(RecoveryError::unloaded)?;
             if serde_json::to_value(persisted.studio_meta())?
                 != serde_json::to_value(&recovered.meta)?
             {
@@ -2237,10 +2281,25 @@ impl RecoveryManager {
                 let legacy_discarded = legacy_omitted.contains(&(segment.index as usize, name));
                 if (known || (present && !legacy_discarded)) && fragments.is_none_or(Vec::is_empty)
                 {
-                    return Err(RecoveryError::Validation(format!(
-                        "Missing or invalid {name} in segment {}",
-                        segment.index
-                    )));
+                    let message = format!("Missing or invalid {name} in segment {}", segment.index);
+                    // Held when it was listed, or still held.
+                    let is_there = if name == "camera" {
+                        !Self::segment_track_fragments(&dir, name, false)
+                            .fragments
+                            .is_empty()
+                    } else {
+                        Self::find_audio_fragments(&dir.join(name)).is_some_and(|fragments| {
+                            !segment.display_fragments.is_empty()
+                                || Self::estimate_fragments_duration(&fragments).is_some()
+                        })
+                    };
+                    let is_unread =
+                        is_there || has_unlisted_media(&dir, false, &Default::default()).is_err();
+                    return Err(if is_unread {
+                        RecoveryError::Unread(message)
+                    } else {
+                        RecoveryError::Validation(message)
+                    });
                 }
             }
         }
@@ -2701,12 +2760,12 @@ impl RecoveryManager {
         let recording = &*recording;
         let meta = Self::build_recovered_meta(recording, stand_ins)?;
         require_named_files(&recording.project_path, &meta).map_err(|error| {
-            RecoveryError::Validation(format!("The finished recording could not be read: {error}"))
+            RecoveryError::Unread(format!("The finished recording could not be read: {error}"))
         })?;
         if serde_json::to_value(Self::build_recovered_meta(recording, stand_ins)?)?
             != serde_json::to_value(&meta)?
         {
-            return Err(RecoveryError::Validation(
+            return Err(RecoveryError::Unread(
                 "The finished recording could not be read".into(),
             ));
         }
@@ -3602,9 +3661,10 @@ impl RecoveryManager {
             Ok(false) => Err(RecoveryError::UnplayableVideo(format!(
                 "{label} video has no decodable frames: {path:?}"
             ))),
-            Err(e) => Err(RecoveryError::UnplayableVideo(format!(
-                "{label} video validation failed for {path:?}: {e}"
-            ))),
+            Err(e) => Err(RecoveryError::unplayable(
+                &e,
+                format!("{label} video validation failed for {path:?}: {e}"),
+            )),
         }
     }
 
@@ -3628,9 +3688,10 @@ impl RecoveryManager {
         Self::ensure_video_decodes(path, label)?;
 
         probe_video_seek_points(path, EXPORT_SEEK_PROBE_SAMPLE_COUNT).map_err(|e| {
-            RecoveryError::UnplayableVideo(format!(
-                "{label} video seek validation failed for {path:?}: {e}"
-            ))
+            RecoveryError::unplayable(
+                &e,
+                format!("{label} video seek validation failed for {path:?}: {e}"),
+            )
         })?;
 
         finalization_info!(
@@ -4145,6 +4206,12 @@ impl RecoveryManager {
     }
 }
 
+/// The error of a refused write, with its kind and its words but without its number: a folder that
+/// cannot be written is no file that can be read on another try.
+fn unwritten(error: std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), error.to_string())
+}
+
 fn create_private_recovery_dir(path: &Path) -> std::io::Result<()> {
     let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -4154,7 +4221,7 @@ fn create_private_recovery_dir(path: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
         builder
     };
-    builder.create(path)
+    builder.create(path).map_err(unwritten)
 }
 
 fn recovery_child_path(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -4512,7 +4579,7 @@ impl RetiredDiagnostics {
         ) {
             Ok(()) => Ok(Self(Some(project.to_path_buf()))),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self(None)),
-            Err(error) => Err(error.into()),
+            Err(error) => Err(unwritten(error).into()),
         }
     }
 
@@ -4805,6 +4872,9 @@ impl RecoveryLock {
                     result => result?,
                 }
             }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(unwritten(error).into());
+            }
             result => result?,
         };
         let metadata = file.metadata()?;
@@ -4966,11 +5036,11 @@ fn require_all_listed(
         return Ok(());
     }
     match has_unlisted_media(dir, rescued, &listed.iter().collect()) {
-        Ok(true) if list_again() != listed => Err(RecoveryError::Validation(
+        Ok(true) if list_again() != listed => Err(RecoveryError::Unread(
             "Part of the recording could not be read".into(),
         )),
         Ok(_) => Ok(()),
-        Err(error) => Err(RecoveryError::Validation(format!(
+        Err(error) => Err(RecoveryError::Unread(format!(
             "Part of the recording could not be read: {error}"
         ))),
     }
@@ -5543,7 +5613,8 @@ fn sync_recovery_input(path: &Path) -> Result<(), RecoveryError> {
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(path)?;
+            .open(path)
+            .map_err(unwritten)?;
         file.sync_all()?;
         // The staged folder holds the copy and the joined output, about twice
         // the recording, so its sync pass counts half of each file.
@@ -5946,7 +6017,7 @@ fn finish_recovery_publication(
             "Publication receipt changed; evidence retained".into(),
         ));
     }
-    std::fs::remove_file(project.join(RECOVERY_PUBLICATION))?;
+    std::fs::remove_file(project.join(RECOVERY_PUBLICATION)).map_err(unwritten)?;
     Ok(())
 }
 
@@ -6022,13 +6093,31 @@ fn reconcile_recovery_publication(project: &Path) -> Result<(), RecoveryError> {
                     .is_some_and(|meta| meta.studio_meta().is_some())
             {
                 // The receipt in the workspace says what the journal said.
+                let mut refused = None;
                 for entry in std::fs::read_dir(project)? {
-                    let receipt = entry?.path().join(RECOVERY_PUBLICATION_RECEIPT);
-                    if let Ok(bytes) = read_recovery_publication(&receipt)
-                        && reconcile_publication(project, &bytes).is_ok()
-                    {
-                        return Ok(());
+                    let entry = entry?;
+                    if !is_recovery_workspace(&entry.file_name()) {
+                        continue;
                     }
+                    match read_recovery_publication(
+                        &entry.path().join(RECOVERY_PUBLICATION_RECEIPT),
+                    )
+                    .map_err(RecoveryError::from)
+                    .and_then(|bytes| reconcile_publication(project, &bytes))
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(error)
+                            if error.is_refused_read()
+                                || matches!(&error, RecoveryError::Io(error)
+                                    if error.kind() == std::io::ErrorKind::PermissionDenied) =>
+                        {
+                            refused.get_or_insert(error);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                if let Some(error) = refused {
+                    return Err(error);
                 }
                 for entry in std::fs::read_dir(project)? {
                     if entry?
@@ -6050,7 +6139,7 @@ fn reconcile_recovery_publication(project: &Path) -> Result<(), RecoveryError> {
     if serde_json::from_slice::<RecoveryPublication>(&bytes).is_err_and(|error| error.is_eof())
         && project.join("content/segments").try_exists()?
     {
-        std::fs::remove_file(project.join(RECOVERY_PUBLICATION))?;
+        std::fs::remove_file(project.join(RECOVERY_PUBLICATION)).map_err(unwritten)?;
         return reconcile_recovery_publication(project);
     }
     reconcile_publication(project, &bytes)
@@ -6283,7 +6372,8 @@ fn restore_unpublished_originals(project: &Path) -> Result<bool, RecoveryError> 
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&temporary)?;
+                .open(&temporary)
+                .map_err(unwritten)?;
             file.write_all(&original_meta)?;
             file.sync_all()?;
         }
@@ -6306,7 +6396,7 @@ fn restore_unpublished_originals(project: &Path) -> Result<bool, RecoveryError> 
             .ok_or_else(|| RecoveryError::Validation("No free displaced segments name".into()))?;
         rename_recovery_path(&segments, &displaced)?;
     }
-    std::fs::create_dir_all(project.join("content"))?;
+    std::fs::create_dir_all(project.join("content")).map_err(unwritten)?;
     rename_recovery_path(&backup, &segments)?;
     Ok(true)
 }
@@ -6467,7 +6557,7 @@ fn rename_recovery_path(source: &Path, destination: &Path) -> std::io::Result<()
         }
     }
     #[cfg(not(windows))]
-    std::fs::rename(source, destination)
+    std::fs::rename(source, destination).map_err(unwritten)
 }
 
 fn publish_recovery_with(
@@ -6522,16 +6612,24 @@ fn publish_recovery_with(
             Ok::<_, std::io::Error>(())
         })();
         if let Err(rollback_error) = rollback {
-            return Err(RecoveryError::Validation(format!(
+            let message = format!(
                 "Publication failed: {error}; rollback failed: {rollback_error}; original media and metadata retained at {}",
                 workspace.display()
-            )));
+            );
+            return Err(if is_refusal(&error) || is_refusal(&rollback_error) {
+                RecoveryError::Unread(message)
+            } else {
+                RecoveryError::Validation(message)
+            });
         }
         finish_recovery_publication(project, workspace, &publication)?;
         return Err(error.into());
     }
-    finish_recovery_publication(project, workspace, &publication)?;
-    Ok(())
+    // Everything has moved, so another try has nothing left to finish.
+    finish_recovery_publication(project, workspace, &publication).map_err(|error| match error {
+        RecoveryError::Io(error) => RecoveryError::Validation(error.to_string()),
+        error => error,
+    })
 }
 
 fn finalized_audio_name(segment_dir: &Path, stem: &str, fragments: &[PathBuf]) -> String {
@@ -6646,16 +6744,14 @@ fn validate_recovery_track(
     kind: ffmpeg::media::Type,
     video_validation: VideoValidation,
 ) -> Result<(), RecoveryError> {
-    let validate = || -> Result<(), String> {
-        let mut input = cap_enc_ffmpeg::remux::open_input_without_rate_analysis(path)
-            .map_err(|error| error.to_string())?;
+    let validate = || -> Result<(), Box<dyn std::error::Error>> {
+        let mut input = cap_enc_ffmpeg::remux::open_input_without_rate_analysis(path)?;
         let stream = input
             .streams()
             .best(kind)
             .ok_or_else(|| format!("Missing {kind:?} stream"))?;
         let index = stream.index();
-        let mut context = ffmpeg::codec::Context::from_parameters(stream.parameters())
-            .map_err(|error| error.to_string())?;
+        let mut context = ffmpeg::codec::Context::from_parameters(stream.parameters())?;
         if kind == ffmpeg::media::Type::Video && video_validation == VideoValidation::Full {
             context.set_threading(ffmpeg::threading::Config {
                 kind: ffmpeg::threading::Type::Frame,
@@ -6666,7 +6762,7 @@ fn validate_recovery_track(
             ffmpeg::decoder::find(context.id()).ok_or_else(|| "Decoder unavailable".to_string())?;
         let mut decoder = context.decoder();
         decoder.check(ffmpeg::codec::decoder::Check::EXPLODE | ffmpeg::codec::decoder::Check::CRC);
-        let mut decoder = decoder.open_as(codec).map_err(|error| error.to_string())?;
+        let mut decoder = decoder.open_as(codec)?;
         let mut frame = unsafe { ffmpeg::Frame::empty() };
         let mut decoded = false;
         loop {
@@ -6674,7 +6770,7 @@ fn validate_recovery_track(
             match packet.read(&mut input) {
                 Ok(()) => {}
                 Err(ffmpeg::Error::Eof) => break,
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(error.into()),
             }
             if packet.stream() != index {
                 continue;
@@ -6688,25 +6784,23 @@ fn validate_recovery_track(
             {
                 continue;
             }
-            decoder
-                .send_packet(&packet)
-                .map_err(|error| error.to_string())?;
+            decoder.send_packet(&packet)?;
             loop {
                 match decoder.receive_frame(&mut frame) {
                     Ok(()) if !frame.is_corrupt() => decoded = true,
                     Ok(()) => return Err("Corrupt decoded frame".into()),
                     Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
-                    Err(error) => return Err(error.to_string()),
+                    Err(error) => return Err(error.into()),
                 }
             }
         }
-        decoder.send_eof().map_err(|error| error.to_string())?;
+        decoder.send_eof()?;
         loop {
             match decoder.receive_frame(&mut frame) {
                 Ok(()) if !frame.is_corrupt() => decoded = true,
                 Ok(()) => return Err("Corrupt decoded frame".into()),
                 Err(ffmpeg::Error::Eof) => break,
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(error.into()),
             }
         }
         if !decoded {
@@ -6714,7 +6808,14 @@ fn validate_recovery_track(
         }
         Ok(())
     };
-    validate().map_err(|error| RecoveryError::Validation(format!("{}: {error}", path.display())))
+    validate().map_err(|error| {
+        let message = format!("{}: {error}", path.display());
+        if is_refusal(error.as_ref()) {
+            RecoveryError::Unread(message)
+        } else {
+            RecoveryError::Validation(message)
+        }
+    })
 }
 
 fn start_time_or_display_fallback(
@@ -10744,6 +10845,41 @@ mod sound_without_picture_tests {
     }
 
     #[test]
+    fn an_audio_only_recording_without_any_sound_was_not_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path();
+        let segment = sound_only_segment(project, 0, None);
+        std::fs::write(segment.join("audio-input.ogg"), []).unwrap();
+        std::fs::write(segment.join("system_audio.ogg"), []).unwrap();
+        crate::sources::standin_for_span(&segment.join("display.mp4"), Duration::from_secs(3))
+            .unwrap();
+        let error = "system audio".into();
+        audio_only_project(project, StudioRecordingStatus::Failed { error });
+        let inspected = RecoveryManager::inspect_recording(project).unwrap();
+        assert!(matches!(
+            RecoveryManager::salvage(&inspected),
+            Err(RecoveryError::NoRecoverableSegments)
+        ));
+        assert!(RecoveryManager::why_nothing_was_found(project).is_none());
+    }
+
+    #[test]
+    fn a_sound_without_a_sample_is_no_refused_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path();
+        let segment = sound_only_segment(project, 0, None);
+        finished_ogg(&segment.join("audio-input.ogg"), 3.0);
+        let silent = segment.join("system_audio.m4a");
+        drop(FragmentedAudioFile::init(silent.clone(), mono()).unwrap());
+        assert!(probe_media_valid(&silent));
+        audio_only_project(project, StudioRecordingStatus::InProgress);
+        let inspected = RecoveryManager::inspect_recording(project).unwrap();
+        let error = RecoveryManager::salvage(&inspected).unwrap_err();
+        assert!(error.to_string().contains("system_audio"), "{error}");
+        assert!(!error.is_refused_read(), "{error}");
+    }
+
+    #[test]
     fn a_saved_audio_clip_follows_its_source_past_an_empty_segment() {
         check_saved_audio_clip(Some(0.25), true);
         check_saved_audio_clip(None, true);
@@ -11270,6 +11406,65 @@ mod transactional_recovery_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_refused_step_back_is_told_as_a_refused_file() {
+        let (_temporary, project, workspace) = scannable_publication_fixture();
+        let meta = project.join("recording-meta.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&meta).unwrap()).unwrap();
+        value["segments"] = serde_json::json!([{
+            "display": { "path": "content/segments/segment-0/display.mp4", "fps": 30 }
+        }]);
+        std::fs::write(&meta, serde_json::to_vec(&value).unwrap()).unwrap();
+        interrupt_publication(&project, &workspace, 1);
+        std::fs::remove_file(project.join(RECOVERY_PUBLICATION)).unwrap();
+
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(workspace.join("original-segments/raw.m4s"))
+                .unwrap()
+        };
+        #[cfg(unix)]
+        let allow = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                project.join("content"),
+                std::fs::Permissions::from_mode(mode),
+            )
+            .unwrap();
+        };
+        #[cfg(unix)]
+        allow(0o500);
+        let answer = RecoveryLock::acquire(&project).map(drop);
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        {
+            let nothing_is_refused = std::fs::create_dir(project.join("content/probe")).is_ok();
+            allow(0o700);
+            if nothing_is_refused {
+                return;
+            }
+        }
+
+        let error = answer.unwrap_err();
+        #[cfg(windows)]
+        assert!(error.is_refused_read(), "{error}");
+        #[cfg(unix)]
+        assert!(
+            !error.is_refused_read() && error.to_string().contains("Permission denied"),
+            "{error}"
+        );
+        assert!(workspace.join("original-segments/raw.m4s").is_file());
+
+        drop(RecoveryLock::acquire(&project).unwrap());
+        assert!(project.join("content/segments/raw.m4s").is_file());
     }
 
     #[test]

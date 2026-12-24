@@ -1140,14 +1140,10 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                 return;
             }
             let message = RecordingSession::global(cx).update(cx, |session, cx| {
-                let message = match session.error.as_deref() {
-                    Some(error) => {
-                        tr::dialog::quit::canceled(crate::i18n::messages::localize(error))
-                    }
-                    None if action == QuitAction::TimedOut => tr::dialog::quit::pending().into(),
-                    None => tr::dialog::quit::unconfirmed().into(),
-                };
-                session.error = Some(message.clone());
+                let message = quit_canceled_message(session.error.as_deref(), action);
+                if session.error.as_deref() != Some(crate::recording::RECORDING_NOT_FINISHED) {
+                    session.error = Some(message.clone());
+                }
                 cx.notify();
                 message
             });
@@ -1167,6 +1163,18 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
             })
             .detach();
         }
+    }
+}
+
+fn quit_canceled_message(error: Option<&str>, action: QuitAction) -> String {
+    match error {
+        // The window behind the dialog has the Recover button.
+        Some(crate::recording::RECORDING_NOT_FINISHED) => {
+            tr::main::recovery::not_read().to_string()
+        }
+        Some(error) => tr::dialog::quit::canceled(crate::i18n::messages::localize(error)),
+        None if action == QuitAction::TimedOut => tr::dialog::quit::pending().into(),
+        None => tr::dialog::quit::unconfirmed().into(),
     }
 }
 
@@ -1333,6 +1341,16 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quitting_beside_an_unfinished_recording_names_no_button_it_has_not() {
+        use crate::recording::RECORDING_NOT_FINISHED;
+        let message = quit_canceled_message(Some(RECORDING_NOT_FINISHED), QuitAction::Failed);
+        assert!(RECORDING_NOT_FINISHED.starts_with(&message), "{message}");
+        assert!(!message.contains("Recover"), "{message}");
+        let message = quit_canceled_message(Some("Stop task failed."), QuitAction::Failed);
+        assert!(message.contains("Stop task failed."), "{message}");
+    }
 
     #[gpui::test]
     fn dashboard_menu_uses_the_current_server(cx: &mut gpui::TestAppContext) {

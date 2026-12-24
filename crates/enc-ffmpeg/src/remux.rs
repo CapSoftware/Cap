@@ -542,9 +542,7 @@ fn require_whole_list(concat_list_path: &Path, read: [usize; 3]) -> Result<(), R
     let mut packets = Packets::of(&mut input);
     packets.by_ref().for_each(drop);
     if packets.finish()? != read {
-        return Err(RemuxError::Io(std::io::Error::other(
-            "A fragment could not be read to its end",
-        )));
+        return Err(ffmpeg::Error::from(ffmpeg::ffi::AVERROR(ffmpeg::ffi::EIO)).into());
     }
     Ok(())
 }
@@ -625,6 +623,58 @@ fn transcode_audio_to_ogg(concat_list_path: &Path, output: &Path) -> Result<(), 
     octx.write_trailer()?;
 
     require_whole_list(concat_list_path, read)
+}
+
+/// Whether the system refused a file, so that another try can succeed: no permission, held by
+/// another program, or a disk that did not answer. The error is asked for its number, because its
+/// text can hold the name of a folder.
+pub fn is_refusal(error: &(dyn std::error::Error + 'static)) -> bool {
+    #[cfg(unix)]
+    const REFUSALS: [i32; 4] = [
+        ffmpeg::error::EPERM,
+        ffmpeg::error::EIO,
+        ffmpeg::error::EACCES,
+        ffmpeg::error::EBUSY,
+    ];
+    #[cfg(windows)]
+    const REFUSALS: [i32; 5] = [5, 23, 32, 33, 1117];
+    let mut next = Some(error);
+    while let Some(error) = next {
+        if let Some(error) = error.downcast_ref::<std::io::Error>() {
+            if error.kind() == std::io::ErrorKind::WouldBlock
+                || error
+                    .raw_os_error()
+                    .is_some_and(|code| REFUSALS.contains(&code))
+            {
+                return true;
+            }
+            next = error
+                .get_ref()
+                .map(|inner| inner as &(dyn std::error::Error + 'static));
+            continue;
+        }
+        if let Some(ffmpeg::Error::Other { errno }) = error.downcast_ref()
+            && FFMPEG_REFUSALS.contains(errno)
+        {
+            return true;
+        }
+        next = error.source();
+    }
+    false
+}
+
+/// Without `EPERM`: some decoders answer damage with -1, which is its number.
+const FFMPEG_REFUSALS: [i32; 3] = [
+    ffmpeg::error::EIO,
+    ffmpeg::error::EACCES,
+    ffmpeg::error::EBUSY,
+];
+
+/// The same for what a probe says. It holds FFmpeg's words and no name of a file.
+pub fn says_refusal(probed: &str) -> bool {
+    FFMPEG_REFUSALS
+        .iter()
+        .any(|&errno| probed.contains(&ffmpeg::Error::Other { errno }.to_string()))
 }
 
 pub fn stream_copy_fragments(fragments: &[PathBuf], output: &Path) -> Result<(), RemuxError> {
@@ -2307,6 +2357,40 @@ mod tests {
         super::require_whole_list(&list, read).unwrap();
         std::fs::remove_file(&files[1]).unwrap();
         assert!(super::require_whole_list(&list, read).is_err());
+    }
+
+    #[test]
+    fn a_refusal_is_known_by_its_number_and_not_by_its_text() {
+        use std::io::{Error, ErrorKind};
+
+        #[cfg(unix)]
+        let refused = [1, 5, 13, 16];
+        #[cfg(windows)]
+        let refused = [5, 23, 32, 33, 1117];
+        for code in refused {
+            let error = Error::from_raw_os_error(code);
+            assert!(super::is_refusal(&super::RemuxError::Io(error)), "{code}");
+        }
+        let ffmpeg_error = || ffmpeg::Error::Other {
+            errno: ffmpeg::error::EACCES,
+        };
+        assert!(super::is_refusal(&Error::other(ffmpeg_error())));
+        assert!(super::says_refusal(&format!(
+            "Failed to open file: {}",
+            ffmpeg_error()
+        )));
+        assert!(!super::says_refusal(
+            &ffmpeg::Error::InvalidData.to_string()
+        ));
+
+        for error in [
+            Error::other("Permission denied (os error 5)"),
+            Error::from(ErrorKind::NotFound),
+            Error::other(ffmpeg::Error::InvalidData),
+            Error::other(ffmpeg::Error::from(-1)),
+        ] {
+            assert!(!super::is_refusal(&error), "{error}");
+        }
     }
 
     fn assert_concat_roundtrip(parent_name: &str) {
