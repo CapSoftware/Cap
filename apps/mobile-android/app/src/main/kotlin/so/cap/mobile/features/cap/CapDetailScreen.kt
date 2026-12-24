@@ -7,6 +7,9 @@ import android.provider.Settings
 import android.view.OrientationEventListener
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,8 +36,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -42,6 +47,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -53,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import so.cap.kit.CapDetail
 import so.cap.kit.CapEditState
@@ -61,6 +68,7 @@ import so.cap.kit.CapSummary
 import so.cap.kit.PictureFrame
 import so.cap.kit.UploadPhase
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
@@ -69,6 +77,8 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapNotice
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.LocalCapSharedScope
+import so.cap.mobile.designsystem.LocalCapSharedVisibility
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.features.cap.CapDetailModel.Content
 import so.cap.mobile.features.home.LocalCapSelection
@@ -188,6 +198,12 @@ private fun Viewer(
     FullscreenEffect(viewer, playable, picture)
     var isWriting by remember { mutableStateOf(false) }
     KeyboardEffect(viewer, isWriting) { model.highlightedCommentId != null }
+    val landed = rememberLanded()
+    if (landed) ContentMark("cap-landed")
+    val rest = animateFloatAsState(if (landed) 1f else 0f, CapMotion.fade(), label = "rest")
+    val afterTheFlight: @Composable (@Composable () -> Unit) -> Unit = { content ->
+        if (landed) Box(Modifier.graphicsLayer { alpha = rest.value }) { content() }
+    }
     Box(Modifier.fillMaxSize()) {
         ViewerScaffold(
             viewer = viewer,
@@ -210,6 +226,7 @@ private fun Viewer(
                             picture,
                             aspect = { aspect.value },
                             canPull = !inPane,
+                            landed = landed,
                             onReply =
                                 if (model.commentsEnabled && detail != null) {
                                     {
@@ -224,14 +241,16 @@ private fun Viewer(
             timeline = {
                 val known = model.known
                 if (playable != null && known != null && !playable.isPictureInPicture) {
-                    CapMediaTheme {
-                        PlayerTimeline(
-                            playable,
-                            known.chaptersShown,
-                            model.timelineComments,
-                            onMarker = { model.markerSelected(it) },
-                            trackModifier = Modifier.reactionLanding(model),
-                        )
+                    afterTheFlight {
+                        CapMediaTheme {
+                            PlayerTimeline(
+                                playable,
+                                known.chaptersShown,
+                                model.timelineComments,
+                                onMarker = { model.markerSelected(it) },
+                                trackModifier = Modifier.reactionLanding(model),
+                            )
+                        }
                     }
                 }
             },
@@ -248,14 +267,25 @@ private fun Viewer(
                 }
             },
             feed = {
-                when {
-                    problem != null -> ProblemDetails(model, problem, onBack)
-                    detail == null -> LoadingDetails(model.knownCap?.title)
-                    else -> Talk(model, playable, detail, session, viewer)
+                val title = model.knownCap?.title
+                if (title != null && problem == null && rest.value < 1f) {
+                    Box(
+                        Modifier.clearAndSetSemantics {}
+                            .padding(horizontal = MARGIN, vertical = FEED_TOP)
+                    ) {
+                        CapTitle(title.ifEmpty { stringResource(R.string.cap_untitled) })
+                    }
+                }
+                afterTheFlight {
+                    when {
+                        problem != null -> ProblemDetails(model, problem, onBack)
+                        detail == null -> LoadingDetails(model.knownCap?.title)
+                        else -> Talk(model, playable, detail, session, viewer)
+                    }
                 }
             },
             composer = {
-                if (detail != null) ConversationComposer(model, playable)
+                if (detail != null) afterTheFlight { ConversationComposer(model, playable) }
             },
             // Only a field on this page: a dialog has the keyboard to itself.
             modifier = Modifier.fillMaxSize().onFocusChanged { isWriting = it.hasFocus },
@@ -264,7 +294,32 @@ private fun Viewer(
     }
 }
 
-/** Keeps the room for the times while there is none to show yet, as when an edit is applied. */
+/**
+ * False while the picture is still on its way here from the page before. Faces and many words take
+ * long to draw the first time, and the picture would jump, so what is under the title is made after
+ * that. A page that no picture flies to has nothing to wait for.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun rememberLanded(): Boolean {
+    val visibility = LocalCapSharedVisibility.current ?: return true
+    val shared = LocalCapSharedScope.current ?: return true
+    val page = visibility.transition
+    var landed by rememberSaveable { mutableStateOf(page.currentState == EnterExitState.Visible) }
+    if (landed) return true
+    val way =
+        page.animateFloat({ CapMotion.smooth(0.001f) }, label = "landing") {
+            if (it == EnterExitState.Visible) 1f else 0f
+        }
+    LaunchedEffect(shared, way) {
+        repeat(2) { withFrameNanos {} }
+        if (shared.isTransitionActive) snapshotFlow { way.value }.first { it > LANDED }
+        landed = true
+    }
+    return false
+}
+
+/** Keeps the room for the times while there is none to show, as when an edit is applied. */
 private val CapDetailModel.expectsVideo: Boolean
     get() =
         when (val content = content) {
@@ -273,7 +328,6 @@ private val CapDetailModel.expectsVideo: Boolean
                 content.detail.run {
                     !viewer.isScreenshot &&
                         !viewer.overShareLimit &&
-                        !playbackFailed &&
                         cap.upload?.phase != UploadPhase.ERROR
                 }
             else -> false
@@ -505,6 +559,7 @@ private fun TurnToFill(player: CapPlayer, activity: Activity?) {
 private fun Context.turnsByItself(): Boolean =
     Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
 
+private const val LANDED = 0.97f
 private const val WIDE = 16f / 9f
 private const val LANDSCAPE = 1.05f
 private const val PAGE = 0.8f

@@ -43,7 +43,7 @@ class LatestCaps(
     private val cache: SnapshotCache,
     private val images: ImageLoader,
     private val userId: () -> String?,
-    private val takenHere: (capId: String) -> Bitmap?,
+    private val takenHere: suspend (capId: String) -> Bitmap?,
     private val wanted: () -> Int,
 ) {
     private val foldered = FolderedCaps(api, cache)
