@@ -44,7 +44,7 @@ internal fun ImageBitmap.uploaded(): ImageBitmap =
  */
 @OptIn(UnstableApi::class)
 class HideStills(scope: CoroutineScope, first: StillFrame?, areas: List<HiddenArea>) {
-    var shown: ImageBitmap? by mutableStateOf(first?.takeIf { it.covers(areas).isEmpty() }?.image)
+    var shown: ImageBitmap? by mutableStateOf(first?.takeIf { it.covers(areas).isEmpty() }?.drawn)
         private set
 
     private class Request(val still: StillFrame, val covers: List<HideCover>)
