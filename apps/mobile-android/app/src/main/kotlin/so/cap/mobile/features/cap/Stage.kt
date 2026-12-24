@@ -149,7 +149,9 @@ internal fun Stage(
                 }
         )
         if (player == null) {
-            StageStatus(model, detail, poster.failed)
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = overlay() }, Alignment.Center) {
+                StageStatus(model, detail, poster.failed)
+            }
             if (picture != null) PictureBar(picture, viewer, title)
         } else if (!player.isPictureInPicture) {
             SkipRipple(touch)
