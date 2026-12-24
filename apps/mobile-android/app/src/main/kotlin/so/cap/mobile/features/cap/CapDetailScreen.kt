@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,7 +59,6 @@ import so.cap.kit.CapEditState
 import so.cap.kit.CapFormat
 import so.cap.kit.CapSummary
 import so.cap.kit.PictureFrame
-import so.cap.kit.alone
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapIconButton
@@ -97,8 +95,13 @@ fun CapDetailScreen(
                     tint = Color.White,
                     modifier = Modifier.padding(start = 2.dp),
                 )
-                Spacer(Modifier.weight(1f))
-                val detail = model.detail ?: model.preview?.takeIf { model.isOutOfReach }?.alone()
+                Box(
+                    Modifier.weight(1f).placedWhile { viewer?.isStrip != true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LeavingLine(model, Modifier.padding(horizontal = 8.dp))
+                }
+                val detail = model.known
                 if (detail != null) {
                     // Hidden, not removed: the sheets and dialogs these open belong to them.
                     Row(Modifier.placedWhile { viewer?.isStrip != true }) {
@@ -153,17 +156,20 @@ private fun Viewer(
     onBack: () -> Unit,
 ) {
     val viewer = rememberViewerState(player)
-    val poster = rememberPoster(model.id, model.knownCap)
+    val poster = rememberPoster(model.id, model.knownCap, model.ownPicture)
     val detail = model.detail
-    val problem = problemFor(model.content)
-    val showsPicture = problem == null || (model.isOutOfReach && poster.image != null)
+    val problem = problemFor(model)
+    RetryWhenOnline(model)
     val inPane = LocalCapSelection.current != null
     val playable = player?.takeUnless {
         model.playbackFailed ||
-            problem != null ||
+            (problem != null && !(model.isOutOfReach && model.playsOwnFilm)) ||
+            (model.mediaUrl == null && detail?.cap?.isProcessing == true) ||
             detail?.viewer?.isScreenshot == true ||
             detail?.viewer?.overShareLimit == true
     }
+    val showsPicture =
+        problem == null || playable != null || (model.isOutOfReach && poster.image != null)
     val shape =
         when {
             !showsPicture -> WIDE
@@ -215,11 +221,12 @@ private fun Viewer(
                 }
             },
             timeline = {
-                if (playable != null && detail != null && !playable.isPictureInPicture) {
+                val known = model.known
+                if (playable != null && known != null && !playable.isPictureInPicture) {
                     CapMediaTheme {
                         PlayerTimeline(
                             playable,
-                            detail.chaptersShown,
+                            known.chaptersShown,
                             model.timelineComments,
                             onMarker = { model.markerSelected(it) },
                             trackModifier = Modifier.reactionLanding(model),
