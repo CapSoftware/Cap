@@ -6,6 +6,7 @@ import {
 	LoomSegmentStatusError,
 	type Semaphore,
 } from "./fetch";
+import { keepTrackIds } from "./transport-stream";
 
 export class UnsupportedStreamError extends Error {}
 
@@ -473,6 +474,17 @@ export async function prefetchMaterializedHls(
 				`Loom is missing ${lost.length} of ${kept.length} ${playlist.name} segments`,
 			);
 	}
+	for (const playlist of playlists)
+		await keepTrackIds(
+			downloads
+				.filter(
+					(download) =>
+						download.playlist === playlist &&
+						!download.resource.attribute &&
+						!missing.has(download),
+				)
+				.map((download) => download.path),
+		);
 	for (const download of downloads) {
 		if (missing.has(download)) {
 			removeSegmentLines(download.playlist.lines, download.resource.lineIndex);
