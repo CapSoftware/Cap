@@ -253,11 +253,13 @@ jobs:
           node scripts/sync-desktop-versions.mjs
           ./scripts/prepare-gpui-dependency.sh
 
+      # The restored cache holds CI's `--target` build, so without the flag
+      # every dependency compiles again.
       - name: Build the app and its tests
         run: |
           set -euo pipefail
-          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui
-          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui --no-run --message-format=json \
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target x86_64-unknown-linux-gnu --bin cap-gpui
+          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target x86_64-unknown-linux-gnu --bin cap-gpui --no-run --message-format=json \
             | python3 -c 'import json, sys
           for line in sys.stdin:
               m = json.loads(line)
@@ -268,7 +270,7 @@ jobs:
       - name: Package the build for the camera job
         run: |
           mkdir -p "$RUNNER_TEMP/build/libs"
-          cp apps/desktop-gpui/target/debug/cap-gpui "$RUNNER_TEMP/build/cap-gpui"
+          cp apps/desktop-gpui/target/x86_64-unknown-linux-gnu/debug/cap-gpui "$RUNNER_TEMP/build/cap-gpui"
           cp "$(cat "$RUNNER_TEMP/test-binary")" "$RUNNER_TEMP/build/real-app-tests"
           strip --strip-debug "$RUNNER_TEMP/build/cap-gpui" "$RUNNER_TEMP/build/real-app-tests"
           cp -a target/native-deps/lib/. "$RUNNER_TEMP/build/libs/"
@@ -299,7 +301,7 @@ jobs:
           DISPLAY=:78 xmessage -geometry 640x360+200+200 "A window to record" >/dev/null 2>&1 &
           env -u WAYLAND_DISPLAY DISPLAY=:78 XDG_SESSION_TYPE=x11 \
             LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib" \
-            CAP_GPUI_REAL_APP_BIN="$GITHUB_WORKSPACE/apps/desktop-gpui/target/debug/cap-gpui" \
+            CAP_GPUI_REAL_APP_BIN="$GITHUB_WORKSPACE/apps/desktop-gpui/target/x86_64-unknown-linux-gnu/debug/cap-gpui" \
             CAP_GPUI_REAL_APP_ARTIFACTS="$RUNNER_TEMP/real-app" \
             CAP_GPUI_AUTO_OVERLAY=window CAP_GPUI_AUTO_WINDOW=xmessage \
             dbus-run-session -- "$(cat "$RUNNER_TEMP/test-binary")" --ignored --test-threads=1 --nocapture \
