@@ -26,12 +26,12 @@ const NON_INDEXABLE_PATHS = new Set([
 	"/login",
 	"/signup",
 	"/verify-otp",
+	"/unsubscribe",
 	"/onboarding",
 	"/checkout",
 	"/checkout/complete",
 	"/download/started",
 	"/redeem",
-	"/unsubscribe",
 	"/blackfriday/plan",
 ]);
 const NON_INDEXABLE_PREFIXES = ["/admin", "/cli", "/gift", "/mcp", "/lp"];
