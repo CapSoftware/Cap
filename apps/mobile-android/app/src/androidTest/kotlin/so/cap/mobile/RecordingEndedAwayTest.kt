@@ -1,6 +1,5 @@
 package so.cap.mobile
 
-import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
 import org.junit.After
@@ -14,7 +13,7 @@ import so.cap.mobile.services.RecordingEnd
 import so.cap.mobile.services.RecordingKind
 
 class RecordingEndedAwayTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
     private var live: LiveRecording? = null
     private var ended = 0

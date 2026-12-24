@@ -1,6 +1,5 @@
 package so.cap.mobile
 
-import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,7 +11,7 @@ import so.cap.mobile.features.record.studioIsLeaving
 import so.cap.mobile.services.StudioRecordingState
 
 class StudioLeavingHomeTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
     private var state by mutableStateOf<StudioRecordingState>(StudioRecordingState.Idle)
     private var current by mutableStateOf(true)
