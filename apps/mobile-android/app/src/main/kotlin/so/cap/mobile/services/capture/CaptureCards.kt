@@ -319,6 +319,7 @@ class CaptureCards(
         private var timer: Job? = null
         private var dragged = Offset.Zero
         private var closed = false
+        private var left = false
         private lateinit var haptics: CapHaptics
 
         private val card =
@@ -385,7 +386,7 @@ class CaptureCards(
 
         private fun run() {
             timer?.cancel()
-            if (state.kept || closed) return
+            if (state.kept || closed || left) return
             val manager = context.getSystemService(AccessibilityManager::class.java)
             // Someone exploring by touch needs time to find it, so it waits for them.
             if (manager.isTouchExplorationEnabled) return
@@ -427,9 +428,22 @@ class CaptureCards(
 
         /** Starts [intent] while the card is still there, which is what lets Android allow it. */
         fun leaveFor(intent: Intent) {
+            if (left) return
+            left = true
+            timer?.cancel()
             val cap = intent.component?.packageName == context.packageName
-            context.startActivity(intent, if (cap) growing().toBundle() else null)
-            leave()
+            scope.launch {
+                if (cap) {
+                    withTimeoutOrNull(COVERED_MILLIS) {
+                        context.nextDrawn {
+                            context.startActivity(intent, growing().toBundle())
+                        }
+                    }
+                } else {
+                    context.startActivity(intent)
+                }
+                leave()
+            }
         }
 
         private fun growing(): ActivityOptions {
@@ -578,6 +592,7 @@ class CaptureCards(
         const val DONE_MILLIS = 700L
         const val FAILED_MILLIS = 2_500L
         const val HIDDEN_AFTER_MILLIS = 1_000L
+        const val COVERED_MILLIS = 1_500L
         const val EDGE = 12f
         const val CLIPBOARD = 100f
         const val REACH = 72f
