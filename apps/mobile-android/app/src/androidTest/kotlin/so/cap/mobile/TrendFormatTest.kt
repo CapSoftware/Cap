@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -124,12 +125,46 @@ class TrendFormatTest {
 
         assertEquals(
             listOf("", "25% of the total", "The busiest", "So far"),
-            trend.points.indices.map { format.detail(AnalyticsRange.WEEK, trend, it) },
+            trend.points.indices.map { format.detail(AnalyticsRange.WEEK, trend, 20, it) },
         )
         val part = trend.copy(points = listOf(trend.points[1].copy(isCut = true)))
         assertEquals(
             listOf("Only part of the hour", "Only part of the day"),
-            listOf(AnalyticsRange.DAY, AnalyticsRange.MONTH).map { format.detail(it, part, 0) },
+            listOf(AnalyticsRange.DAY, AnalyticsRange.MONTH).map { format.detail(it, part, 5, 0) },
         )
+    }
+
+    @Test
+    fun aShortFirstPointOfAllTimeSaysHowShortItIs() {
+        val trend =
+            trend(
+                AnalyticsRange.LIFETIME,
+                "2026-12-14T00:00:00Z" to 6,
+                "2026-12-17T00:00:00Z" to 5,
+                "2026-12-20T00:00:00Z" to 13,
+                "2026-12-23T00:00:00Z" to 2,
+            )
+        fun detail(days: Long): String {
+            val first =
+                trend.points[0].let {
+                    it.copy(start = it.end.minus(Duration.ofDays(days)), isCut = true)
+                }
+            val short = trend.copy(points = listOf(first) + trend.points.drop(1))
+            return format().detail(AnalyticsRange.LIFETIME, short, 26, 0)
+        }
+
+        assertEquals("Only 1 day, the rest are 3", detail(1))
+        assertEquals("Only 2 days, the rest are 3", detail(2))
+    }
+
+    @Test
+    fun theDayStillGoingOnIsOnlyTodayWhileThePhoneIsOnTheSameDate() {
+        val today = trend(AnalyticsRange.WEEK, "2026-12-23T00:00:00Z" to 36).points[0]
+
+        assertEquals("36 more today", format().sinceThen(today, now))
+        assertEquals("Today included", format().alsoCounts(today, now))
+        assertEquals("36 more on Wed", format().sinceThen(today, now + Duration.ofDays(1)))
+        val auckland = format(zone = ZoneId.of("Pacific/Auckland"))
+        assertEquals("Wed included", auckland.alsoCounts(today, now))
     }
 }

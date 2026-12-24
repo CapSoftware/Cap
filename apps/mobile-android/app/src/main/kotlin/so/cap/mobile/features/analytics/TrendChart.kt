@@ -117,23 +117,9 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     private var isPinned = false
     private var morph: Job? = null
     private var settling: Job? = null
-    private var scaleBefore = 0
-    private var beganBefore = 0.0
-    private var finishedBefore = 0.0
 
     val settled: Float
         get() = progress.coerceIn(0f, 1f)
-
-    // Moves on the line's own clock, always as a whole number.
-    val scale: Int?
-        get() = frame?.scale?.let { (scaleBefore + (it - scaleBefore) * settled).roundToInt() }
-
-    val began: Double
-        get() = frame?.scene?.let { beganBefore + (it.began - beganBefore) * settled } ?: 0.0
-
-    val finished: Double
-        get() =
-            frame?.scene?.let { finishedBefore + (it.finished - finishedBefore) * settled } ?: 0.0
 
     fun show(next: TrendFrame) {
         val last = frame
@@ -144,9 +130,6 @@ internal class TrendChartState(private val scope: CoroutineScope) {
             return
         }
         release()
-        scaleBefore = scale ?: next.scale ?: 0
-        beganBefore = if (last == null) next.scene.began else began
-        finishedBefore = if (last == null) next.scene.finished else finished
         previous = last
         frame = next
         shape.retarget(next.scene)
@@ -281,7 +264,12 @@ internal fun TrendChart(
                                         point.value,
                                         format.moment(scene.range, point),
                                     ),
-                                format.detail(scene.range, scene.trend, state.held),
+                                format.detail(
+                                    scene.range,
+                                    scene.trend,
+                                    scene.window.total,
+                                    state.held,
+                                ),
                             )
                             .filter { it.isNotEmpty() }
                             .joinToString(". ")
@@ -518,8 +506,6 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
         ink.drawnSize = size
         ink.line.rewind()
         ink.rest.rewind()
-        val began = shape.position(state.began)
-        val finished = shape.position(state.finished)
         var isDown = false
         var isResting = false
         for (index in 0 until TrendShape.SAMPLES) {
@@ -531,7 +517,7 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
             }
             val x = left + plot * position
             val y = bottom - height * value
-            val rests = position < began - 1e-3f || position > finished + 1e-3f
+            val rests = position < shape.sureFrom - 1e-3f || position > shape.sureTo + 1e-3f
             if (rests != isResting && isDown) {
                 (if (isResting) ink.rest else ink.line).lineTo(x, y)
                 isDown = false
@@ -548,39 +534,46 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
     val stale = if (previous == null || keepsTime) 0f else (1f - settled / HANDOVER).part()
     val right = size.width - gutter
     val hairline = 1.dp.toPx()
-    val scale = state.scale ?: previous?.scale
-    if (scale != null || scene.isAwaited || previous?.scene?.isAwaited == true) {
+    if (
+        frame.scale != null ||
+            previous?.scale != null ||
+            scene.isAwaited ||
+            previous?.scene?.isAwaited == true
+    ) {
         fun part(of: TrendFrame) = if (of.scale != null || of.scene.isAwaited) 1f else 0f
         val shown = part(frame) + (part(previous ?: frame) - part(frame)) * (1f - settled)
         val centre = top + height / 2
         for (y in listOf(top, centre)) {
             drawLine(colors.hairline, Offset(0f, y), Offset(right, y), hairline, alpha = shown)
         }
-        if (scale != null) {
-            val before = if (previous == null || previous.scale != null) 1f else 0f
-            val after = if (frame.scale != null) 1f else 0f
-            val alpha = before + (after - before) * settled
+        fun drawScale(scale: Int?, alpha: Float) {
+            if (scale == null) return
             drawScale(ink.count(scale), top, alpha)
             drawScale(ink.count(scale / 2), centre, alpha)
+        }
+        // Only ever the round numbers of one line or the other, never a count between them.
+        if (previous == null || previous.scale == frame.scale) drawScale(frame.scale, 1f)
+        else {
+            drawScale(previous.scale, 1f - ((settled - 0.1f) / 0.3f).part())
+            drawScale(frame.scale, ((settled - 0.25f) / 0.3f).part())
         }
     }
 
     val ruler = bottom + 4.dp.toPx()
     drawLine(colors.hairline, Offset(0f, bottom), Offset(right, bottom), hairline)
     if (previous != null && !keepsTime) {
-        drawTicks(previous, shape, left, plot, ruler, 1f - settled, colors)
-        drawDates(previous, shape, left, plot, stale)
+        drawTicks(previous, shape::oldPosition, left, plot, ruler, 1f - settled, colors)
     }
     drawTicks(
         frame,
-        shape,
+        shape::position,
         left,
         plot,
         ruler,
         if (previous == null || keepsTime) 1f else settled,
         colors,
     )
-    drawDates(frame, shape, left, plot, fresh)
+    drawDates(frame, previous?.takeIf { !keepsTime }, shape, left, plot, settled)
 
     val awaited = if (scene.isAwaited) 1f else 0f
     val wasAwaited = if ((previous ?: frame).scene.isAwaited) 1f else 0f
@@ -607,9 +600,33 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
     }
 
     if (previous != null && !keepsTime) {
-        drawPoints(previous, shape, left, plot, bottom, height, stale, handX, 0f, colors)
+        drawPoints(
+            previous,
+            shape,
+            shape::oldPosition,
+            left,
+            plot,
+            bottom,
+            height,
+            stale,
+            handX,
+            0f,
+            colors,
+        )
     }
-    drawPoints(frame, shape, left, plot, bottom, height, fresh, handX, presence, colors)
+    drawPoints(
+        frame,
+        shape,
+        shape::position,
+        left,
+        plot,
+        bottom,
+        height,
+        fresh,
+        handX,
+        presence,
+        colors,
+    )
 
     if (presence > 0f) {
         val value = scene.heights.getOrNull(state.held) ?: shape.heightAt(state.hand)
@@ -634,6 +651,7 @@ private fun dimmed(presence: Float): Float = 1f - 0.68f * presence.part()
 private fun DrawScope.drawPoints(
     frame: TrendFrame,
     shape: TrendShape,
+    place: (Double) -> Float,
     left: Float,
     plot: Float,
     bottom: Float,
@@ -650,7 +668,7 @@ private fun DrawScope.drawPoints(
     for (index in points.indices) {
         val isAlone = scene.isAlone(index)
         if (!isAlone && !showsEvery) continue
-        val position = shape.position(scene.times[index])
+        val position = place(scene.times[index])
         val x = left + plot * position
         if (x < left - 1f || x > left + plot + 1f) continue
         val drawn = if (isAlone) Float.NaN else shape.heightAt(position)
@@ -673,7 +691,7 @@ private fun DrawScope.drawScale(text: TextLayoutResult, y: Float, alpha: Float) 
 
 private fun DrawScope.drawTicks(
     frame: TrendFrame,
-    shape: TrendShape,
+    place: (Double) -> Float,
     left: Float,
     plot: Float,
     top: Float,
@@ -687,7 +705,7 @@ private fun DrawScope.drawTicks(
     if (frame.scene.isAwaited && frame.scene.range == AnalyticsRange.LIFETIME) return
     val isCrowded = plot / times.size < 6.dp.toPx()
     for (index in times.indices) {
-        val position = shape.position(times[index])
+        val position = place(times[index])
         if (position < -0.001f || position > 1.001f) continue
         val x = left + plot * position
         val isLabelled = index in frame.labelled
@@ -702,39 +720,88 @@ private fun DrawScope.drawTicks(
     }
 }
 
-// A date travels with its day. It shows once it has room and goes when its day leaves the chart.
+private class PlacedDate(val text: TextLayoutResult, val start: Float, val alpha: Float) {
+    val end: Float
+        get() = start + text.size.width
+
+    fun roomTo(other: PlacedDate): Float = maxOf(other.start - end, start - other.end)
+}
+
+// The dates of both ranges at once, so the axis is never bare: a new date shows as soon as it has
+// room, and an old one stays until a new one needs its place or its day has left the chart.
 private fun DrawScope.drawDates(
     frame: TrendFrame,
+    previous: TrendFrame?,
     shape: TrendShape,
     left: Float,
     plot: Float,
-    alpha: Float,
+    settled: Float,
 ) {
-    if (alpha <= 0f) return
-    fun position(place: Int) = shape.position(frame.scene.times[frame.labelled[place]])
-    fun start(place: Int) =
-        TrendLabels.place(
-            left + plot * position(place),
-            frame.dates[place].size.width.toFloat(),
-            size.width,
-        )
-    var room = Float.POSITIVE_INFINITY
-    var end = Float.NEGATIVE_INFINITY
-    for (place in frame.dates.indices) {
-        if (position(place) !in -0.001f..1.001f) continue
-        room = minOf(room, start(place) - end)
-        end = start(place) + frame.dates[place].size.width
+    if (previous == null) {
+        placedDates(frame, shape::position, left, plot, 1f).forEach { draw(it, it.alpha) }
+        return
     }
-    val clear = (room / DateGap.toPx() * 1.01f).part()
-    for (place in frame.dates.indices) {
-        val outside = maxOf(-position(place), position(place) - 1f, 0f)
-        val shown = alpha * clear * clear * (1f - outside * 12f).part()
-        if (shown <= 0f) continue
-        val text = frame.dates[place]
-        drawText(
-            text,
-            topLeft = Offset(start(place), size.height - text.size.height),
-            alpha = shown,
-        )
+    val isNarrowing =
+        frame.scene.run { end - start } < previous.scene.run { end - start } && shape.travels
+    val arrived = (settled / 0.2f).part()
+    val gone = if (isNarrowing) (settled - 0.6f) / 0.25f else (settled - 0.15f) / 0.3f
+    val dates = placedDates(frame, shape::position, left, plot, arrived)
+    for (old in placedDates(previous, shape::oldPosition, left, plot, 1f - gone.part())) {
+        var alpha = old.alpha
+        for (date in dates) {
+            val clear = (old.roomTo(date) / DateGap.toPx()).part()
+            alpha *= 1f - date.alpha * (1f - clear)
+        }
+        draw(old, alpha)
+    }
+    dates.forEach { draw(it, it.alpha) }
+}
+
+private fun DrawScope.draw(date: PlacedDate, alpha: Float) {
+    if (alpha <= 0f) return
+    drawText(
+        date.text,
+        topLeft = Offset(date.start, size.height - date.text.size.height),
+        alpha = alpha,
+    )
+}
+
+// A date travels with its day. While the days are close together only every second, fourth or
+// eighth is named, counted from the last, and the others join as soon as there is room.
+private fun DrawScope.placedDates(
+    frame: TrendFrame,
+    place: (Double) -> Float,
+    left: Float,
+    plot: Float,
+    alpha: Float,
+): List<PlacedDate> {
+    val last = frame.dates.lastIndex
+    if (alpha <= 0f || last < 0) return emptyList()
+    val positions = FloatArray(last + 1) { place(frame.scene.times[frame.labelled[it]]) }
+    val starts =
+        FloatArray(last + 1) {
+            TrendLabels.place(
+                left + plot * positions[it],
+                frame.dates[it].size.width.toFloat(),
+                size.width,
+            )
+        }
+    fun clear(step: Int): Float {
+        var room = Float.POSITIVE_INFINITY
+        var end = Float.NEGATIVE_INFINITY
+        for (index in (last % step)..last step step) {
+            if (positions[index] !in -0.001f..1.001f) continue
+            room = minOf(room, starts[index] - end)
+            end = starts[index] + frame.dates[index].size.width
+        }
+        return (room / DateGap.toPx() * 1.01f).part()
+    }
+    return positions.indices.mapNotNull { index ->
+        val outside = maxOf(-positions[index], positions[index] - 1f, 0f)
+        val near = (1f - outside * 12f).part()
+        if (near <= 0f) return@mapNotNull null
+        val fromLast = last - index
+        val room = if (fromLast == 0) 1f else clear(fromLast.takeLowestOneBit())
+        PlacedDate(frame.dates[index], starts[index], alpha * near * room * room)
     }
 }

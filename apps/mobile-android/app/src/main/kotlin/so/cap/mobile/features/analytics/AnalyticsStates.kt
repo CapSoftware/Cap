@@ -31,6 +31,7 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.features.home.copyLink
+import so.cap.mobile.features.home.shareCap
 
 private val ReadingWidth = 520.dp
 
@@ -114,7 +115,8 @@ internal fun NothingWatched(
         stringResource(R.string.analytics_empty_share),
     )
     Spacer(Modifier.height(20.dp))
-    CapRows(recent.map { it.watched(null) }, null, format, onOpenCap)
+    val context = LocalContext.current
+    CapRows(recent.map { it.watched(null) }, null, format, onOpenCap) { shareCap(context, it) }
 }
 
 private fun CapSummary.watched(views: Int?) = WatchedCap(id, title, views, this)
