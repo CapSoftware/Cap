@@ -13,6 +13,8 @@
     <string name="storage_free">used by Cap. %1$s free on this device.</string>
     <string name="storage_projects_note">A Studio project is the original recording and your edits. It\'s only on this device.</string>
     <string name="storage_project_delete_detail">%1$s and its edits are only on this device, so they can\'t be brought back.</string>
+    <string name="storage_screenshots_note">Every screenshot stays on this device, with its marks, until you delete it.</string>
+    <string name="storage_screenshot_delete_detail">It\'s only on this device, so it can\'t be brought back.</string>
     <string name="delete_account_phone">Recordings on this device</string>
     <string name="delete_account_confirm_message">Cap will permanently delete %1$s, and you\'ll be signed out on this device.</string>
 </resources>

@@ -37,6 +37,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -582,20 +585,30 @@ class SettingsTest {
     }
 
     @Test
-    fun theLastScreenshotOpensFromStorageAndNothingWaitsWhenAllIsSent() {
+    fun aScreenshotOpensAndIsDeletedFromStorageAndNothingWaitsWhenAllIsSent() {
         val picture = Bitmap.createBitmap(200, 400, Bitmap.Config.ARGB_8888)
-        app.services.screenshotProjects.create(200, 400) {
-            picture.compress(Bitmap.CompressFormat.PNG, 100, it)
-        }
+        val projects = app.services.screenshotProjects
+        val id =
+            projects.create(200, 400) { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }.id
+        val taken =
+            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                .withZone(ZoneId.systemDefault())
+                .format(projects.takenAt(id))
         launch()
         openSettings()
         row("Storage").scrollToAndClick()
 
         compose.onNode(hasText("Waiting to upload")).assertDoesNotExist()
-        row("Last screenshot").scrollToAndClick()
-        compose.onNode(hasText("Last screenshot")).assertDoesNotExist()
+        compose.onNode(hasText(taken)).scrollToAndClick()
+        compose.onNode(hasText("Open")).performClick()
+        compose.onNode(hasText(taken)).assertDoesNotExist()
         Espresso.pressBack()
 
-        row("Last screenshot").performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(taken)).scrollToAndClick()
+        compose.onNode(hasText("Delete screenshot")).performClick()
+        compose.onNode(hasText("Delete this screenshot?")).assertIsDisplayed()
+        compose.onNode(hasText("Delete screenshot")).performClick()
+        await { projects.load(id) == null }
+        compose.onNode(hasText(taken)).assertDoesNotExist()
     }
 }

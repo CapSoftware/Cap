@@ -211,6 +211,7 @@ class AppServices(
                     kept = setOf(context.cacheDir.resolve("snapshots")),
                 ),
             projects = studioProjects,
+            screenshots = screenshotProjects,
             unsentCount = {
                 pendingUploads.records.count { it.state == PendingUpload.State.UPLOADING } +
                     recordingUploads.jobs.count { it.phase != RecordingJob.Phase.COMPLETED }
