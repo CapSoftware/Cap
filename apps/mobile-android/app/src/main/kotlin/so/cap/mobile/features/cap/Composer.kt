@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
@@ -80,13 +81,10 @@ internal const val LARGE_TEXT = 1.4f
 internal val COMMENT_PADDING = 8.dp
 
 /** The comment box at rest, with an empty field. */
-internal fun Density.composerHeight(): Float =
-    (COMMENT_PADDING * 2).toPx() +
-        maxOf(
-            COMMENT_FIELD_HEIGHT.toPx(),
-            lineOf(CapType.bodyText) + (FIELD_INSET * 2).toPx(),
-        ) +
-        if (fontScale >= LARGE_TEXT) CapTheme.touchTarget.toPx() else 0f
+internal fun Density.composerHeight(): Float = (COMMENT_PADDING * 2).toPx() + composerRow()
+
+private fun Density.composerRow(): Float =
+    maxOf(COMMENT_FIELD_HEIGHT.toPx(), lineOf(CapType.bodyText) + (FIELD_INSET * 2).toPx())
 
 @Composable
 internal fun ConversationComposer(
@@ -132,6 +130,7 @@ internal fun CommentComposer(
     val editing = model.editing
     val answers = reply != null || editing != null
     val largeText = LocalDensity.current.fontScale >= LARGE_TEXT
+    val row = with(LocalDensity.current) { composerRow().toDp() }
 
     fun reconcilePin() {
         val end = player?.mediaDuration ?: return
@@ -165,8 +164,11 @@ internal fun CommentComposer(
     val live = now.takeIf { model.pinsComments && !focused && model.draft.isEmpty() }
     val pinned = if (reply == null) model.composerTimestamp ?: live else null
     val showsPin = editing == null && (pinned != null || now != null)
+    // Large text leaves no room to write beside the pin, so writing moves it to a row of its own.
+    val pinAbove = showsPin && largeText && (focused || model.draft.isNotEmpty())
+    val pinBeside = showsPin && !pinAbove
     val pin: @Composable () -> Unit = {
-        PinToggle(pinned, now ?: pinned) { keeps ->
+        PinToggle(pinned, now ?: pinned, row) { keeps ->
             model.pinsComments = keeps
             haptics.detent()
             model.composerTimestamp =
@@ -202,9 +204,9 @@ internal fun CommentComposer(
             ) {
                 ComposerContext(model)
             }
-            if (showsPin && largeText) pin()
+            if (pinAbove) pin()
             Row(verticalAlignment = Alignment.Bottom) {
-                if (showsPin && !largeText) pin()
+                if (pinBeside) pin()
                 BasicTextField(
                     state = model.composerText,
                     modifier =
@@ -231,9 +233,9 @@ internal fun CommentComposer(
                     lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = MAX_LINES),
                     decorator = { inner ->
                         Box(
-                            Modifier.heightIn(min = COMMENT_FIELD_HEIGHT)
+                            Modifier.heightIn(min = row)
                                 .padding(
-                                    start = if (showsPin && !largeText) 4.dp else 18.dp,
+                                    start = if (pinBeside) 4.dp else 18.dp,
                                     end = 8.dp,
                                     top = FIELD_INSET,
                                     bottom = FIELD_INSET,
@@ -243,6 +245,7 @@ internal fun CommentComposer(
                             if (model.composerText.text.isEmpty()) {
                                 Text(
                                     composerPrompt(model),
+                                    modifier = Modifier.padding(start = CURSOR_ROOM),
                                     color = colors.onCanvasSecondary,
                                     style = CapType.bodyText,
                                     maxLines = 1,
@@ -257,7 +260,11 @@ internal fun CommentComposer(
                     model.draft.isNotBlank() || focused || answers || !model.reactionsEnabled
                 AnimatedContent(
                     sends,
-                    modifier = Modifier.padding(4.dp),
+                    modifier =
+                        Modifier.padding(
+                            horizontal = 4.dp,
+                            vertical = (row - CapTheme.touchTarget) / 2,
+                        ),
                     transitionSpec = {
                         (scaleIn(CapMotion.bouncy(), 0.6f) +
                             fadeIn(CapMotion.snappy())) togetherWith
@@ -395,7 +402,12 @@ private fun SendButton(model: CapDetailModel, edits: Boolean, onSend: () -> Unit
 }
 
 @Composable
-private fun PinToggle(pinned: Double?, now: Double?, onChange: (Boolean) -> Unit) {
+private fun PinToggle(
+    pinned: Double?,
+    now: Double?,
+    height: Dp,
+    onChange: (Boolean) -> Unit,
+) {
     val time = pinned ?: now ?: return
     val colors = CapTheme.colors
     val label =
@@ -405,7 +417,7 @@ private fun PinToggle(pinned: Double?, now: Double?, onChange: (Boolean) -> Unit
         )
     val unpin = stringResource(R.string.composer_unpin)
     Row(
-        Modifier.defaultMinSize(CapTheme.touchTarget, COMMENT_FIELD_HEIGHT)
+        Modifier.defaultMinSize(CapTheme.touchTarget, height)
             .clip(CircleShape)
             .clickable(
                 role = Role.Button,

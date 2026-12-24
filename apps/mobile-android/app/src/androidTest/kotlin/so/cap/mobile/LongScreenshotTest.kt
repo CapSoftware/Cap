@@ -9,7 +9,6 @@ import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
@@ -208,7 +207,8 @@ class LongScreenshotTest {
                     )
             )
         compose.onNode(hasContentDescription("Screenshot Mode")).performClick()
-        compose.onNode(hasText("Whole page")).performClick()
+        compose.onNode(hasTestTag("screenshot-extent")).performClick()
+        compose.onNode(hasTestTag("extent-page")).performClick()
         compose.onNode(hasContentDescription("Capture the whole page")).performClick()
         acceptCaptureConsent()
         awaiting { ScreenshotService.current.value != ScreenshotState.Idle }
