@@ -1100,9 +1100,30 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
     let address = linux_reopen_address(path, owner)?;
     let listener = std::os::unix::net::UnixListener::bind_addr(&address)?;
     let requests = linux_reopen_channel().0.clone();
+    let (connections, incoming) = flume::bounded::<std::os::unix::net::UnixStream>(16);
+    for index in 0..4 {
+        let incoming = incoming.clone();
+        let requests = requests.clone();
+        std::thread::Builder::new()
+            .name(format!("cap-gpui-activation-{index}"))
+            .spawn(move || {
+                while let Ok(mut stream) = incoming.recv() {
+                    if let Err(error) = receive_linux_reopen(
+                        &mut stream,
+                        owner,
+                        &requests,
+                        crate::auth::submit_deep_link,
+                    ) {
+                        tracing::warn!(%error, "Rejected a Cap GPUI activation request");
+                    }
+                }
+            })?;
+    }
+    drop(incoming);
     std::thread::Builder::new()
         .name("cap-gpui-activation".into())
         .spawn(move || {
+            use std::io::Write;
             for connection in listener.incoming() {
                 let mut stream = match connection {
                     Ok(stream) => stream,
@@ -1111,21 +1132,19 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
                         continue;
                     }
                 };
-                let requests = requests.clone();
-                if let Err(error) = std::thread::Builder::new()
-                    .name("cap-gpui-activation-request".into())
-                    .spawn(move || {
-                        if let Err(error) = receive_linux_reopen(
-                            &mut stream,
-                            owner,
-                            &requests,
-                            crate::auth::submit_deep_link,
-                        ) {
-                            tracing::warn!(%error, "Rejected a Cap GPUI activation request");
-                        }
-                    })
-                {
-                    tracing::warn!(%error, "Could not start a Cap GPUI activation handler");
+                if let Err(error) = linux_peer(&stream) {
+                    tracing::warn!(%error, "Rejected a Cap GPUI activation peer");
+                    continue;
+                }
+                match connections.try_send(stream) {
+                    Ok(()) => {}
+                    Err(flume::TrySendError::Full(mut stream)) => {
+                        let _ =
+                            stream.set_write_timeout(Some(std::time::Duration::from_millis(250)));
+                        let _ = stream.write_all(&[LINUX_REOPEN_BUSY]);
+                        tracing::warn!("Rejected a Cap GPUI activation request: handlers are busy");
+                    }
+                    Err(flume::TrySendError::Disconnected(_)) => return,
                 }
             }
         })?;
