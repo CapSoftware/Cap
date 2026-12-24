@@ -176,9 +176,9 @@ data class StudioProject(
 
     /** Once, before anything is edited. The end stays in the recording and can be pulled back. */
     fun leavingOutTheEnd(): StudioProject {
-        if (endConsidered) return this
+        val end = wayToStop
+        if (endConsidered || end == null) return this
         val considered = copy(endConsidered = true)
-        val end = wayToStop ?: return considered
         val untouched = clips == listOf(EditRange(0.0, recording.duration))
         return if (untouched) considered.cutting(listOf(end)) else considered
     }

@@ -408,7 +408,7 @@ class StudioTest {
 
     @Test
     fun theEndStaysWhenItIsMoreThanTheWayToStopOrTheEditHasBegun() {
-        assertEquals(project.clips, project.leavingOutTheEnd().clips)
+        assertEquals(project, project.leavingOutTheEnd())
         assertEquals(project.clips, stoppedFrom(6.0).leavingOutTheEnd().clips)
         val begun = stoppedFrom(18.4).cutting(listOf(EditRange(2.0, 3.0)))
         assertEquals(begun.clips, begun.leavingOutTheEnd().clips)
