@@ -33,9 +33,9 @@ internal data class HeroScene(
             val time = seconds.coerceIn(0f, DURATION)
             val pass = time % PASS
             return HeroScene(
-                recorded = LENGTH * (ease(pass, 0.7f, 4.6f) - ease(pass, 14.5f, 15.3f)),
+                recorded = LENGTH * (ease(pass, 0.3f, 4.4f) - ease(pass, 14.5f, 15.3f)),
                 hand =
-                    LENGTH * (ease(pass, 0.7f, 4.6f) - ease(pass, 6.4f, 7.2f)) +
+                    LENGTH * (ease(pass, 0.3f, 4.4f) - ease(pass, 6.4f, 7.2f)) +
                         REPLY_AT * ease(pass, 7.5f, 10.2f) +
                         (LENGTH - REPLY_AT) * ease(pass, 12.8f, 13.6f) -
                         LENGTH * ease(pass, 14.5f, 15.3f),

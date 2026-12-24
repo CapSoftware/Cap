@@ -56,6 +56,7 @@ class ScreenshotProjects(
     private val root: File,
     private val exports: File,
     saves: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private class Edit(val project: ScreenshotProject, val onFailure: () -> Unit)
 
@@ -64,6 +65,7 @@ class ScreenshotProjects(
 
     init {
         saves.launch {
+            removeOldExports()
             for (edit in edits) {
                 val project = edit.project
                 try {
@@ -169,10 +171,16 @@ class ScreenshotProjects(
                 it.nameWithoutExtension.substringAfter(COVER).toIntOrNull() ?: 0
             }
 
+    /** Call it once the server has it, because it changes what someone is told before deleting. */
     fun markUploaded(project: ScreenshotProject) {
         synchronized(WRITES) {
             val directory = directory(project.id)
-            if (directory.isDirectory) File(directory, UPLOADED).writeText(project.json())
+            if (!directory.isDirectory) return
+            try {
+                File(directory, UPLOADED).writeText(project.json())
+            } catch (_: IOException) {
+                return
+            }
         }
         counted.update { it + 1 }
     }
@@ -186,8 +194,35 @@ class ScreenshotProjects(
 
     fun source(id: String): File = File(directory(id), SOURCE)
 
+    /** A file to share or copy. Other apps read it when they like, so it stays for a day. */
     fun export(id: String, name: String = "Screenshot.png"): File =
-        File(File(File(exports, id), UUID.randomUUID().toString()).apply { mkdirs() }, name)
+        synchronized(WRITES) {
+            removeOldExports()
+            File(File(File(exports, id), UUID.randomUUID().toString()).apply { mkdirs() }, name)
+        }
+
+    // Android may empty the cache at any time, and walkTopDown fails on a folder that has just
+    // gone.
+    private fun filesIn(folder: File): List<File> =
+        folder.listFiles().orEmpty().flatMap {
+            if (it.isDirectory) filesIn(it) else listOf(it)
+        }
+
+    // The newest may still be what is on the clipboard.
+    private fun removeOldExports() =
+        synchronized(WRITES) {
+            val oldest = now() - EXPORT_MILLIS
+            filesIn(exports)
+                .sortedByDescending { it.lastModified() }
+                .drop(1)
+                .filter { it.lastModified() < oldest }
+                .forEach { file ->
+                    val copy = file.parentFile ?: return@forEach
+                    copy.deleteRecursively()
+                    // It only goes once no other copy is in it.
+                    copy.parentFile?.delete()
+                }
+        }
 
     fun load(id: String): ScreenshotProject? =
         pending[id]
@@ -236,6 +271,7 @@ class ScreenshotProjects(
         private const val PROJECT = "project.json"
         private const val COVER = "cover-"
         private const val COVER_QUALITY = 88
+        private const val EXPORT_MILLIS = 24 * 60 * 60 * 1000L
         private const val UPLOADED = "uploaded.json"
         private val WRITES = Any()
     }

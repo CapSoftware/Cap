@@ -31,6 +31,8 @@ class FreshAppState : ExternalResource() {
     override fun after() = reset()
 
     private fun reset() {
+        // A shade left open stays over whatever opens next, which then gets no touches or focus.
+        shell("cmd statusbar collapse")
         app.services.vault.clear()
         app.services.firstRun.reset()
         runBlocking {

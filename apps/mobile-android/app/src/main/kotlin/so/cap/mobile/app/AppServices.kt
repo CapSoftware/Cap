@@ -186,9 +186,6 @@ class AppServices(
                         )
                 },
                 startUploads = { RecordingUploadWorker.enqueue(context) },
-                stopScreenRecording = { jobId, message ->
-                    ScreenRecordingService.uploadFailed(context, jobId, message)
-                },
                 saveVideo = { title, tracks ->
                     withContext(Dispatchers.IO) {
                         saveRecordingInMovies(context, title, tracks) != null
@@ -247,6 +244,7 @@ class AppServices(
 
     suspend fun resumeUploads() =
         withContext(Dispatchers.IO) {
+            recordingUploads.recoverInterrupted()
             RecordingUploadWorker.enqueueIfUnfinished(context, recordingUploads)
         }
 

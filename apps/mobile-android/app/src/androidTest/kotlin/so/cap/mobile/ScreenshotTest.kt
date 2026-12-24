@@ -1,6 +1,7 @@
 package so.cap.mobile
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ClipData
@@ -188,6 +189,31 @@ class ScreenshotTest {
                 ?.text
                 ?.startsWith("https://cap.so/s/cap_up") == true
         }
+    }
+
+    @Test
+    fun cancelOnTheCountdownNoticeTakesNothing() {
+        compose.runOnIdle { app.services.settings.setRecordingCountdownSeconds(10) }
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
+        acceptCaptureConsent()
+        runBlocking { ScreenshotService.current.first { it is ScreenshotState.Counting } }
+        val manager = app.getSystemService(NotificationManager::class.java)
+        fun counting() =
+            manager.activeNotifications.firstOrNull {
+                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE) ==
+                    "Taking a screenshot"
+            }
+        compose.waitUntil(WAIT_MILLIS) { counting() != null }
+
+        val cancel = checkNotNull(counting()).notification.actions.single()
+        assertEquals("Cancel", cancel.title)
+        cancel.actionIntent.send()
+
+        compose.waitUntil(WAIT_MILLIS) {
+            ScreenshotService.current.value == ScreenshotState.Idle &&
+                manager.activeNotifications.isEmpty()
+        }
+        assertEquals(emptyList<File>(), shots.listFiles().orEmpty().toList())
     }
 
     @Test
@@ -540,7 +566,7 @@ class ScreenshotTest {
     }
 
     @Test
-    fun closingTheEditorStillCopiesTheUploadedLink() {
+    fun closingTheEditorStillCopiesTheLinkAndOnlyAFinishedUploadCounts() {
         compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
         awaitCapture()
@@ -555,12 +581,15 @@ class ScreenshotTest {
             compose.waitUntil(WAIT_MILLIS) { hold.arrived }
 
             closeEditor()
+            val kept = { app.services.screenshotProjects.all().single() }
+            assertFalse(kept().uploaded)
 
             hold.release()
             compose.waitUntil(UPLOAD_MILLIS) {
                 clipboard.primaryClip?.getItemAt(0)?.text?.startsWith("https://cap.so/s/cap_up") ==
                     true
             }
+            compose.waitUntil(UPLOAD_MILLIS) { kept().uploaded }
         } finally {
             hold.release()
             relay.uploadHold = null

@@ -1,8 +1,10 @@
 package so.cap.mobile.features.record
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
 import kotlinx.coroutines.delay
 
 /** What the dial is timing. The hand and the number both follow it, so they can never disagree. */
@@ -47,15 +49,18 @@ private fun DialClock.untilNextSecond(): Long? =
         else -> null
     }
 
+// Remembered by the clock, so the first frame of a recording already counts from zero.
 @Composable
-internal fun rememberDialSeconds(clock: DialClock): State<Long> =
-    produceState(initialValue = clock.seconds(), clock) {
-        value = clock.seconds()
+internal fun rememberDialSeconds(clock: DialClock): State<Long> {
+    val seconds = remember(clock) { mutableLongStateOf(clock.seconds()) }
+    LaunchedEffect(clock) {
         while (true) {
+            seconds.longValue = clock.seconds()
             delay(clock.untilNextSecond() ?: break)
-            value = clock.seconds()
         }
     }
+    return seconds
+}
 
 fun recordingClock(seconds: Long): String {
     val hours = seconds / 3_600

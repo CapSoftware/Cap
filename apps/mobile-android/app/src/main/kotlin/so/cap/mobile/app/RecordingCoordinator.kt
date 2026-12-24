@@ -20,7 +20,6 @@ import so.cap.kit.RecordingUploadEvent
 import so.cap.kit.RecordingUploads
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.record.CaptureMode
-import so.cap.mobile.features.record.RecordModel
 
 sealed interface RecentStatus {
     data class Uploading(val fraction: Double) : RecentStatus
@@ -55,7 +54,6 @@ data class RecentRecording(
     val durationSeconds: Double? = null,
     val createdAt: Instant? = null,
     val title: String? = null,
-    val recovered: Boolean = false,
     val rescue: RecordingRescue = RecordingRescue(),
     /** What ended it, if nobody did. */
     val cut: RecordingCut? = null,
@@ -67,7 +65,6 @@ class RecordingCoordinator(
     private val scope: CoroutineScope,
     private val clipboard: (String) -> Unit,
     private val startUploads: () -> Unit,
-    private val stopScreenRecording: (jobId: String, message: String) -> Unit,
     private val saveVideo: suspend (title: String, tracks: List<List<File>>) -> Boolean,
 ) : RecordingUploadFeed {
     var session: SessionModel? = null
@@ -85,7 +82,6 @@ class RecordingCoordinator(
             }
         }
 
-    var activeModel: RecordModel? = null
     var isRecorderVisible = false
     var pendingOverlayMode: CaptureMode? by mutableStateOf(null)
 
@@ -138,14 +134,15 @@ class RecordingCoordinator(
             insert(job.failedItem().copy(screen = screen))
             afterJobId = jobId
             refreshFailures()
+            publish(job, LivePhase.Failed, job.failure)
             return
         }
         insert(
             RecentRecording(
                 jobId,
                 if (completion != null) RecentStatus.Ready else RecentStatus.Uploading(0.0),
-                link?.first,
-                link?.second,
+                link?.first ?: job?.capId,
+                link?.second ?: job?.shareUrl,
                 durationSeconds = job?.durationSeconds ?: completion?.durationSeconds,
                 screen = screen,
                 createdAt = job?.createdAt,
@@ -181,7 +178,6 @@ class RecordingCoordinator(
                     durationSeconds = job.durationSeconds,
                     createdAt = job.createdAt,
                     title = job.title,
-                    recovered = true,
                     cut = RecordingCut.CAP_CLOSED,
                 )
         )
@@ -231,6 +227,15 @@ class RecordingCoordinator(
         afterJobId = jobId
     }
 
+    /** Recorded and not sent yet, newest first. */
+    fun waitingRecordings(): List<RecentRecording> {
+        val userId = session?.credentials?.userId
+        return recordings.jobs
+            .filter { it.userId == userId && !RecordingUploads.isActive(it.id) }
+            .mapNotNull { job -> recent.firstOrNull { it.jobId == job.id } ?: unsentItem(job.id) }
+            .asReversed()
+    }
+
     private fun unsentItem(jobId: String): RecentRecording? {
         val job =
             recordings.job(jobId)?.takeUnless {
@@ -248,8 +253,6 @@ class RecordingCoordinator(
             cut = job.cut,
         )
     }
-
-    fun recoveryExplained(jobId: String) = update(jobId) { it.copy(recovered = false) }
 
     fun dismissAfter() {
         afterJobId = null
@@ -424,12 +427,11 @@ class RecordingCoordinator(
                 val job = recordings.job(event.job.id) ?: return
                 if (job.phase != RecordingJob.Phase.FAILED) return
                 if (session != null && job.userId != session?.credentials?.userId) return
+                // The recording goes on. What to do with it is asked once it has ended.
+                if (RecordingUploads.isActive(job.id) && recent.none { it.jobId == job.id }) return
                 update(job.id) { job.failedItem() }
                 refreshFailures()
                 publish(event.job, LivePhase.Failed, event.message)
-                activeModel?.uploadFailed(event.job.id)
-                val capturing = RecordingUploads.isActive(event.job.id)
-                if (capturing) stopScreenRecording(event.job.id, event.message)
                 if (!isRecorderVisible) {
                     session?.toasts?.show(event.message, CapIcons.Warning, Toast.Style.Error)
                 }

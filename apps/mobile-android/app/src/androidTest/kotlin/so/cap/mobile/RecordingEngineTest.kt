@@ -44,6 +44,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.RecordingCut
 import so.cap.kit.RecordingSpace
+import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.services.AppStatusBar
 import so.cap.mobile.services.EndedRecording
 import so.cap.mobile.services.LiveRecording
@@ -58,6 +59,7 @@ import so.cap.mobile.services.RecordingStage
 import so.cap.mobile.services.ScreenCaptureConsent
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.SharedScreen
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 import so.cap.mobile.services.message
@@ -128,7 +130,7 @@ class RecordingEngineTest {
         scenario.onActivity { activity ->
             activity.activityResultRegistry
                 .register("recording-engine-test", ScreenCaptureConsent(), answer::complete)
-                .launch(Unit)
+                .launch(SharedScreen.WHOLE)
         }
         return checkNotNull(answer.get(WAIT_SECONDS, TimeUnit.SECONDS))
     }
@@ -146,7 +148,7 @@ class RecordingEngineTest {
             countdownSeconds = countdownSeconds,
         )
 
-    private fun startStudio(countdownSeconds: Int = 0) =
+    private fun startStudio(countdownSeconds: Int = 0, oneApp: Boolean = false) =
         StudioRecordingService.start(
             app,
             consent(),
@@ -157,6 +159,7 @@ class RecordingEngineTest {
             quality = 720,
             framesPerSecond = 30,
             countdownSeconds = countdownSeconds,
+            oneApp = oneApp,
         )
 
     private fun <T> within(block: suspend () -> T): T = runBlocking {
@@ -366,6 +369,45 @@ class RecordingEngineTest {
     }
 
     @Test
+    fun aRecordingCapRefusesGoesOnAndIsKeptOnThePhone() {
+        relay.refusesRecordings = true
+        startInstant()
+        val live = within { LiveRecordings.current.filterNotNull().first() }
+        within { live.reaches(RecordingStage.RECORDING) }
+        within { snapshotFlow { live.link }.first { it == RecordingLink.StaysOnPhone } }
+        val before = live.transfer.recordedBytes
+        within { snapshotFlow { live.transfer.recordedBytes }.first { it > before + A_FRAGMENT } }
+        ScreenRecordingService.stop(app)
+
+        val ended = within { LiveRecordings.ended.filterNotNull().first() }
+        assertEquals(EndedRecording(RecordingKind.INSTANT, RecordingEnd.STOPPED, true), ended)
+        val coordinator = app.services.recordingCoordinator
+        val item = within { snapshotFlow { coordinator.afterItem() }.filterNotNull().first() }
+        assertTrue(item.status is RecentStatus.Failed)
+        assertTrue(item.rescue.save)
+        assertTrue(checkNotNull(item.durationSeconds) >= 1.0)
+    }
+
+    @Test
+    fun onlyARecordingOfTheWholeScreenHasCapInItsPicture() {
+        for (oneApp in listOf(false, true)) {
+            startStudio(oneApp = oneApp)
+            val live = within { LiveRecordings.current.filterNotNull().first() }
+            within { live.reaches(RecordingStage.RECORDING) }
+            within { snapshotFlow { live.transfer.recordedBytes }.first { it > A_FRAGMENT } }
+            StudioRecordingService.stop(app)
+            within { StudioRecordingService.current.first { it is StudioRecordingState.Saved } }
+
+            val project = app.services.studioProjects.all().single()
+            assertEquals(oneApp, project.recording.cap.screens.isEmpty())
+            StudioRecordingService.opened(project.id)
+            app.services.studioProjects.delete(project.id)
+            within { StudioRecordingService.current.first { it == StudioRecordingState.Idle } }
+            within { LiveRecordings.current.first { it == null } }
+        }
+    }
+
+    @Test
     fun aScreenTakenAwayKeepsWhatWasRecorded() {
         startStudio()
         val live = within { LiveRecordings.current.filterNotNull().first() }
@@ -445,6 +487,7 @@ class RecordingEngineTest {
 
     @Test
     fun doNotDisturbIsOnOnlyWhileRecordingAndOnlyWhenAskedFor() {
+        shell("cmd notification set_dnd off")
         startStudio()
         val loud = within { LiveRecordings.current.filterNotNull().first() }
         within { loud.reaches(RecordingStage.RECORDING) }

@@ -3,7 +3,11 @@ package so.cap.mobile
 import android.Manifest
 import android.content.Intent
 import android.content.res.Configuration
+import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
@@ -12,6 +16,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.core.view.WindowCompat
@@ -22,6 +27,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -35,6 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.SessionHolder
+import so.cap.mobile.services.LiveRecordings
 
 @RunWith(AndroidJUnit4::class)
 class RecorderTest {
@@ -106,6 +113,46 @@ class RecorderTest {
             .onNode(hasContentDescription("Camera preview. Tap to turn the camera off"))
             .assertDoesNotExist()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
+    }
+
+    @Test
+    fun theMicrophoneOpensForARecordingAndNeverBefore() {
+        val audio = app.getSystemService(AudioManager::class.java)
+        val openings = AtomicInteger()
+        val callback =
+            object : AudioManager.AudioRecordingCallback() {
+                private var open = false
+
+                override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                    if (configs.isNotEmpty() && !open) openings.incrementAndGet()
+                    open = configs.isNotEmpty()
+                }
+            }
+        audio.registerAudioRecordingCallback(callback, Handler(Looper.getMainLooper()))
+        try {
+            compose.onNode(hasContentDescription("Studio Mode")).performClick()
+            compose.onNode(hasContentDescription("Instant Mode")).performClick()
+            compose.onNode(hasTestTag("recording-source")).performClick()
+            compose.onNode(hasTestTag("source-SCREEN")).performClick()
+            compose.onNode(hasContentDescription("Microphone")).assertIsOn()
+            compose.onNode(hasTestTag("recording-source")).performClick()
+            compose.onNode(hasTestTag("source-CAMERA")).performClick()
+            awaitCamera()
+            assertEquals(0, openings.get())
+
+            // Openings are told in order, so one on Home would be counted before the recording's.
+            compose.onNode(hasContentDescription("Start recording")).performClick()
+            compose.waitUntil(15_000) { openings.get() > 0 }
+            assertEquals(1, openings.get())
+        } finally {
+            audio.unregisterAudioRecordingCallback(callback)
+            // A recording that was left running is the page the next launch opens on.
+            if (LiveRecordings.current.value != null) {
+                compose.onNode(hasContentDescription("Stop recording")).performClick()
+                compose.waitUntil(15_000) { LiveRecordings.current.value == null }
+            }
+            scenario.onActivity { app.services.recordingCoordinator.dismissAfter() }
+        }
     }
 
     @Test
@@ -240,7 +287,7 @@ class RecorderTest {
     }
 
     @Test
-    fun recordAnotherOnAResultShownOverTheLibraryReturnsToTheRecorder() {
+    fun recordAgainOnAResultShownOverTheLibraryStartsTheCountdown() {
         compose.onNode(hasContentDescription("Open the library")).performClick()
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertIsDisplayed()
         scenario.onActivity {
@@ -249,8 +296,15 @@ class RecorderTest {
 
         compose.onNode(hasTestTag("afterRecordAnother")).performClick()
 
-        awaitCamera()
+        compose.waitUntil(15_000) {
+            compose
+                .onAllNodes(hasContentDescription("Cancel") and isEnabled())
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Cancel")).performClick()
+        awaitCamera()
     }
 
     @Test
