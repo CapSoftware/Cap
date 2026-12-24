@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.WindowInsets
@@ -78,6 +79,10 @@ class ScreenshotDoorActivity : ComponentActivity() {
             // The one kind of start for which Android leaves out Cap's own light first window.
             ActivityOptions.makeSceneTransitionAnimation(this).toBundle(),
         )
+        // Before Android 14 the start itself still slides, with the home screen in the gap.
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+            overridePendingTransition(0, 0)
     }
 
     private class Print(context: Context) : View(context) {

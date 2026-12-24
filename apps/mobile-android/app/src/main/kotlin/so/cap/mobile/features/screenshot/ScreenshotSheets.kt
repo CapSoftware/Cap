@@ -11,8 +11,9 @@ import kotlin.math.floor
 
 /**
  * The picture and its marks, painted once and kept. The mark in hand is taken out of its sheet and
- * drawn on top, so it moves at the same cost among fifty others as alone. A sheet is painted again
- * where a mark leaves it or comes back, and nowhere else.
+ * drawn on top, so it moves at the same cost among fifty others as alone. A chosen mark waits there
+ * already, and one just put down goes back into its sheet once the hand rests: painting a sheet
+ * again takes in every mark that crosses that one, which is no work for a frame someone is moving.
  */
 class ScreenshotSheets(images: ScreenshotImages) {
     private val size = Size(images.width.toFloat(), images.height.toFloat())
@@ -23,40 +24,83 @@ class ScreenshotSheets(images: ScreenshotImages) {
     /** The solid marks above it. */
     val top = Sheet(size)
 
-    private val hand = Slot()
-    private var lifted: Piece? = null
+    private class Lifted(val id: String, val solid: Boolean, val slot: Slot)
 
-    fun show(pieces: List<Piece>, held: String?, faint: String?, alpha: Float) {
-        val lifted = pieces.find { held != null && it.holds(held) && it.clear(pieces) }
-        this.lifted = lifted
-        if (lifted == null) hand.clear() else hand.hold(lifted, alpha)
-        val (solid, mixed) = pieces.filter { it !== lifted }.partition { it.solid }
+    private var lifted = emptyList<Lifted>()
+
+    /** The marks drawn on their own, from the lowest to the highest. */
+    val apart: List<String>
+        get() = lifted.map { it.id }
+
+    /**
+     * [held] is under a finger and [chosen] has its handles out. While the hand is [busy] with
+     * others, whatever was apart stays apart.
+     */
+    fun show(
+        pieces: List<Piece>,
+        held: String?,
+        chosen: String?,
+        busy: Boolean,
+        faint: String?,
+        alpha: Float,
+    ) {
+        val up = up(pieces, held, chosen, busy)
+        val old = lifted
+        lifted = up.map { piece ->
+            val slot = old.find { it.id == piece.id }?.slot ?: Slot()
+            slot.hold(piece, if (faint != null && piece.holds(faint)) alpha else 1f)
+            Lifted(piece.id, piece.solid, slot)
+        }
+        for (gone in old) if (lifted.none { it.id == gone.id }) gone.slot.clear()
+        val (solid, mixed) = pieces.filter { it !in up }.partition { it.solid }
         ground.show(mixed, faint, alpha)
         top.show(solid, faint, alpha)
     }
 
-    // A spotlight dims what is below it, so a cover that moves under one stays below it.
-    private fun Piece.clear(pieces: List<Piece>): Boolean =
-        solid ||
-            pieces
-                .asReversed()
-                .takeWhile { it !== this }
-                .none {
-                    !it.solid && it.reach().overlaps(reach())
-                }
+    // A mark is only taken out where it looks the same: nothing that stays may lie over it. In hand
+    // a solid one rises above the rest. A cover can't, since a spotlight dims what is below it.
+    private fun up(
+        pieces: List<Piece>,
+        held: String?,
+        chosen: String?,
+        busy: Boolean,
+    ): List<Piece> {
+        val up = ArrayDeque<Piece>()
+        var inHand: Piece? = null
+        for ((index, piece) in pieces.withIndex().reversed()) {
+            val moving = held != null && piece.holds(held)
+            val wanted =
+                moving ||
+                    chosen != null && piece.holds(chosen) ||
+                    busy && lifted.any { it.id == piece.id }
+            if (!wanted) continue
+            val free =
+                moving && piece.solid ||
+                    pieces.listIterator(index + 1).asSequence().none {
+                        it.solid == piece.solid &&
+                            it !in up &&
+                            it !== inHand &&
+                            it.reach().overlaps(piece.reach())
+                    }
+            if (!free) continue
+            if (moving) inHand = piece else up.addFirst(piece)
+        }
+        inHand?.let(up::addLast)
+        return up
+    }
 
-    /** Whether the mark in hand goes above the [solid] marks, or below them with those mixed in. */
-    fun holds(solid: Boolean): Boolean = lifted?.solid == solid
+    /** Whether a mark drawn on its own goes above the [solid] ones, or below them. */
+    fun holds(solid: Boolean): Boolean = lifted.any { it.solid == solid }
 
-    fun DrawScope.drawHeld(solid: Boolean) {
-        if (holds(solid)) drawIntoCanvas { it.nativeCanvas.drawRenderNode(hand.node) }
+    fun DrawScope.drawHeld(solid: Boolean) = drawIntoCanvas {
+        for (mark in lifted) if (mark.solid == solid) it.nativeCanvas.drawRenderNode(mark.slot.node)
     }
 
     fun release() {
         ground.release()
         top.release()
-        hand.clear()
-        lifted = null
+        for (mark in lifted) mark.slot.clear()
+        lifted = emptyList()
     }
 }
 
