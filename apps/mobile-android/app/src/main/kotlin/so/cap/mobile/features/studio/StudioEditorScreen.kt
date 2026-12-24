@@ -137,7 +137,7 @@ fun StudioEditorScreen(
     }
     // The cross leaves whatever is open. A tool has its own way back.
     val leave = if (export.isOpen && !exporting) export::dismiss else onClose
-    BackHandler(enabled = !exporting, onBack = back)
+    BackHandler(onBack = back)
     val statusBarPreview = remember { mutableStateOf(false) }
     val tray =
         when {

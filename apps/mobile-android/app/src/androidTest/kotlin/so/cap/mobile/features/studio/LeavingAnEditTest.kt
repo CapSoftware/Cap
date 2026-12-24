@@ -113,8 +113,8 @@ class LeavingAnEditTest {
                 null,
             )
         }
-        await("studio-export-status")
-        compose.onNodeWithTag("studio-export-status").performClick()
+        await("studio-export-state")
+        compose.onNodeWithTag("studio-export-state").performClick()
         await("studio-panel")
     }
 

@@ -24,6 +24,9 @@ private constructor(
     val ended: Boolean
         get() = extractor.sampleTrackIndex < 0
 
+    val size: Int
+        get() = extractor.sampleSize.toInt()
+
     fun read(into: ByteBuffer): Int = extractor.readSampleData(into, 0)
 
     fun advance() {
@@ -94,8 +97,10 @@ private constructor(
             return reader.use {
                 val times = ArrayList<Long>()
                 val syncs = HashSet<Long>()
+                val sizes = HashMap<Long, Int>()
                 while (!reader.ended) {
                     times += reader.timeUs
+                    sizes[reader.timeUs] = reader.size
                     if (reader.isSync) syncs += reader.timeUs
                     reader.advance()
                 }
@@ -107,6 +112,7 @@ private constructor(
                     SampleTimes(
                         shown.toLongArray(),
                         BooleanArray(shown.size) { shown[it] in syncs },
+                        IntArray(shown.size) { sizes.getValue(shown[it]) },
                     ),
                     inOrder = shown == times,
                 )

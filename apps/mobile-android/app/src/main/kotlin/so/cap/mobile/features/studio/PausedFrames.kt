@@ -87,7 +87,7 @@ class PausedFrames(
                         } else {
                             withContext(Dispatchers.IO) { quickCamera?.at(cameraTime) }
                                 ?.let {
-                                    if (request.generation == generation) cameraFrame = it.image
+                                    if (request.generation == generation) cameraFrame = it.drawn
                                 }
                         }
                         continue
@@ -101,9 +101,8 @@ class PausedFrames(
                         screenStill = screenImage
                     val cameraImage =
                         withContext(Dispatchers.IO) {
-                            if (sharpCamera == null)
-                                sharpCamera = camera?.let { SharpFrames.open(it) }
-                            cameraTime?.let { sharpCamera?.at(it, longEdge) }
+                            if (sharpCamera == null) sharpCamera = camera?.let { SharpFrames.open(it) }
+                            cameraTime?.let { sharpCamera?.at(it, longEdge)?.uploaded() }
                         }
                     if (screenImage == null) surfaceIsReady = true
                     if (request.generation != generation) continue

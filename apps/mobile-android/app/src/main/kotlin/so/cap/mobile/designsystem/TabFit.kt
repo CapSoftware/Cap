@@ -4,15 +4,6 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -79,28 +70,3 @@ internal class TabFit(val size: Float, val gap: Int, val scrolls: Boolean) {
 }
 
 internal fun TextStyle.sized(size: Float) = copy(fontSize = fontSize * size)
-
-internal fun Modifier.fadingSides(scroll: ScrollState): Modifier = graphicsLayer {
-    compositingStrategy = CompositingStrategy.Offscreen
-}
-    .drawWithContent {
-        drawContent()
-        val reach = 40.dp.toPx()
-        val shown = listOf(Color.Transparent, Color.Black)
-        if (scroll.canScrollBackward) {
-            drawRect(
-                Brush.horizontalGradient(shown, 0f, reach),
-                size = Size(reach, size.height),
-                blendMode = BlendMode.DstIn,
-            )
-        }
-        if (scroll.canScrollForward) {
-            val start = size.width - reach
-            drawRect(
-                Brush.horizontalGradient(shown.reversed(), start, size.width),
-                topLeft = Offset(start, 0f),
-                size = Size(reach, size.height),
-                blendMode = BlendMode.DstIn,
-            )
-        }
-    }

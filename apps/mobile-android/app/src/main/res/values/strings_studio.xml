@@ -71,16 +71,13 @@
     <string name="export_quality_1080">1080p</string>
     <string name="export_share">Share</string>
     <string name="export_save">Save to phone</string>
+    <string name="export_quality_exact_size">%1$s, %2$s</string>
     <string name="export_quality_size">%1$s, about %2$s</string>
     <string name="export_size">About %1$s</string>
     <string name="export_link">Get link</string>
     <string name="export_copy_link">Copy link</string>
     <string name="export_stop">Stop</string>
     <string name="export_notification_title">Exporting your video</string>
-    <string name="export_goes_on">Still exporting in the background</string>
-    <string name="export_goes_on_link">Still exporting. You\'ll get the link when it\'s done.</string>
-    <string name="export_goes_on_phone">Still exporting. It\'ll be on your phone when it\'s done.</string>
-    <string name="recorder_exporting">Exporting your video, %1$d%%</string>
     <string name="export_stopped">Export stopped</string>
     <string name="export_time_unknown">Working out the time left</string>
     <plurals name="export_time_seconds">
@@ -90,6 +87,9 @@
     <string name="export_which">%1$s, %2$d of %3$d</string>
     <string name="export_ready">Your video is ready</string>
     <string name="export_made">%1$s, %2$s</string>
+    <string name="export_link_ready">Your link is ready</string>
+    <string name="export_goes_on">Still exporting. Home shows how far it is.</string>
+    <string name="export_home_running">Exporting, %1$d%%</string>
     <string name="export_link_making">Making your link</string>
     <string name="export_link_uploading">Uploading, %1$d%%. You can leave this screen.</string>
     <string name="export_link_finishing">Finishing the upload</string>
@@ -135,7 +135,6 @@
         <item quantity="other">Saves %1$d seconds</item>
     </plurals>
     <string name="studio_delete">Delete</string>
-    <string name="studio_seconds">%1$.1f s</string>
     <string name="studio_step_back">Previous frame</string>
     <string name="studio_step_forward">Next frame</string>
     <string name="studio_time_spoken">%1$s of %2$s</string>

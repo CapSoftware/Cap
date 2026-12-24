@@ -45,9 +45,7 @@ import so.cap.mobile.features.permissions.PermissionOutcome
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionRequester
 import so.cap.mobile.features.permissions.granted
-import so.cap.mobile.features.studio.StudioBatchResult
-import so.cap.mobile.features.studio.StudioDelivery
-import so.cap.mobile.features.studio.StudioExportState
+import so.cap.mobile.features.studio.StudioExportNews
 import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.LiveRecording
 import so.cap.mobile.services.LiveRecordings
@@ -71,7 +69,7 @@ internal class StudioControls(
     val camera: Boolean,
     val microphone: Boolean,
     val lastProject: String?,
-    val export: StudioExportState?,
+    val export: StudioExportNews?,
     val onToggleCamera: () -> Unit,
     val onToggleMicrophone: () -> Unit,
     val onRecord: () -> Unit,
@@ -504,34 +502,21 @@ internal fun RecorderControls(
                 }
             )
         }
-        studio.export?.let { export ->
-            val id = export.request.project.id
+        val export = studio.export
+        if (export != null) {
             add(
                 RecorderHint(
                     "export",
-                    when (export) {
-                        is StudioExportState.Running ->
-                            stringResource(R.string.recorder_exporting, export.percent)
-                        is StudioExportState.Finished ->
-                            stringResource(
-                                when {
-                                    export.result is StudioBatchResult.Failed ->
-                                        R.string.export_stopped
-                                    export.delivery is StudioDelivery.Phone -> R.string.export_saved
-                                    else -> R.string.export_ready
-                                }
-                            )
-                    },
-                    CapIcons.Studio,
-                    tag = "studio-export-status",
+                    stringResource(export.message, export.percent),
+                    CapIcons.Film,
+                    tag = "studio-export-state",
                 ) {
-                    studio.onResume(id)
+                    studio.onResume(export.projectId)
                 }
             )
         }
-        if (captureMode == CaptureMode.STUDIO && folder == null) {
+        if (captureMode == CaptureMode.STUDIO && folder == null && export == null) {
             studio.lastProject?.let { id ->
-                if (id == studio.export?.request?.project?.id) return@let
                 add(
                     RecorderHint(
                         "resume",

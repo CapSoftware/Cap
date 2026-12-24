@@ -16,7 +16,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.DeepLink
@@ -84,7 +84,7 @@ import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.permissions.openOverlaySettings
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.screenshot.importScreenshot
-import so.cap.mobile.features.studio.StudioExportState
+import so.cap.mobile.features.studio.news
 import so.cap.mobile.services.AppStatusBar
 import so.cap.mobile.services.LiveRecordings
 import so.cap.mobile.services.RecorderSurfaceAvailability
@@ -255,11 +255,15 @@ internal fun RecordScreen(
             }
         }
     var lastProject by remember { mutableStateOf<String?>(null) }
+    val exporting by remember {
+        val exports = (context.applicationContext as CapApplication).services.studioExports
+        exports.state.map { it?.news() }.distinctUntilChanged()
+    }
+        .collectAsState(null)
     LaunchedEffect(captureMode, studio) {
         if (captureMode != CaptureMode.STUDIO) return@LaunchedEffect
         lastProject = withContext(Dispatchers.IO) { studioProjects.all().firstOrNull()?.id }
     }
-    val export by rememberExportStatus()
     val lastScreenshot = rememberLastScreenshot(screenshotProjects)
     val model =
         remember(defaults, selection) {
@@ -788,7 +792,7 @@ internal fun RecordScreen(
                         camera = studioCamera && cameraGranted,
                         microphone = studioMicrophone,
                         lastProject = lastProject,
-                        export = export,
+                        export = exporting,
                         onToggleCamera = toggleStudioCamera,
                         onToggleMicrophone = toggleStudioMicrophone,
                         onRecord = startStudioCapture,
@@ -931,22 +935,4 @@ private fun Viewfinder(recorder: CameraRecorder, modifier: Modifier) {
         onSurface = recorder::setViewfinder,
         modifier = modifier.semantics { contentDescription = name },
     )
-}
-
-/** The export under way or waiting to be seen, no more often than its percentage changes. */
-@Composable
-private fun rememberExportStatus(): State<StudioExportState?> {
-    val context = LocalContext.current
-    val exports = remember {
-        (context.applicationContext as CapApplication).services.studioExports.state
-    }
-    return remember {
-            exports.distinctUntilChanged { old, new ->
-                old is StudioExportState.Running &&
-                    new is StudioExportState.Running &&
-                    old.request === new.request &&
-                    old.percent == new.percent
-            }
-        }
-        .collectAsState(exports.value)
 }

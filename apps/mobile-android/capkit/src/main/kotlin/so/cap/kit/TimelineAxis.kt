@@ -156,4 +156,14 @@ fun EditTimeline.played(start: Double, end: Double): List<EditRange> {
     return shown
 }
 
+/**
+ * Where a track that runs from [start] to [end] of the recording can be seen, when that is not all
+ * of the finished video. The first and last [slack] seconds don't count: no two tracks start or
+ * stop at quite the same moment.
+ */
+fun EditTimeline.playedInPart(start: Double, end: Double, slack: Double = 0.25): List<EditRange> {
+    val generous = played(start - slack, end + slack).sumOf { it.end - it.start }
+    return if (generous > outputDuration - slack) emptyList() else played(start, end)
+}
+
 private const val JOIN = 0.001

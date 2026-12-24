@@ -1,6 +1,5 @@
 package so.cap.mobile.designsystem
 
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -20,7 +19,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import so.cap.mobile.R
 
 object CapTheme {
     val spacing = 16.dp
@@ -43,12 +41,6 @@ object CapTheme {
 
     val isDark: Boolean
         @Composable @ReadOnlyComposable get() = colors.isDark
-
-    @get:DrawableRes
-    val lockup: Int
-        @Composable
-        @ReadOnlyComposable
-        get() = if (isDark) R.drawable.cap_lockup_reversed else R.drawable.cap_lockup_positive
 }
 
 fun Modifier.capFloatingShadow(shape: Shape): Modifier =

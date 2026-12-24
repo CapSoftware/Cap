@@ -540,7 +540,7 @@ class ScreenshotTest {
     }
 
     @Test
-    fun closingTheEditorStillCopiesTheUploadedLink() {
+    fun closingTheEditorStillCopiesTheLinkAndOnlyAFinishedUploadCounts() {
         compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
         awaitCapture()
@@ -555,12 +555,15 @@ class ScreenshotTest {
             compose.waitUntil(WAIT_MILLIS) { hold.arrived }
 
             closeEditor()
+            val kept = { app.services.screenshotProjects.all().single() }
+            assertFalse(kept().uploaded)
 
             hold.release()
             compose.waitUntil(UPLOAD_MILLIS) {
                 clipboard.primaryClip?.getItemAt(0)?.text?.startsWith("https://cap.so/s/cap_up") ==
                     true
             }
+            compose.waitUntil(UPLOAD_MILLIS) { kept().uploaded }
         } finally {
             hold.release()
             relay.uploadHold = null

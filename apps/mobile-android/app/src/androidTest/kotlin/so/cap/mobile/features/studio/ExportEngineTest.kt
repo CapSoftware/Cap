@@ -26,9 +26,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.EditRange
+import so.cap.kit.HiddenArea
+import so.cap.kit.HideBox
+import so.cap.kit.HideKey
+import so.cap.kit.HideStyle
+import so.cap.kit.Rgb
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
+import so.cap.kit.ZoomSegment
 import so.cap.mobile.CapApplication
 import so.cap.mobile.FreshAppState
 import so.cap.mobile.pictureVideo
@@ -98,6 +104,38 @@ class ExportEngineTest {
         val recorded = samples(recording, "video/").map { it.second }.toSet()
         val kept = samples(out, "video/").count { it.second in recorded }
         assertTrue("$kept samples kept", kept >= 60)
+    }
+
+    @Test
+    fun onlyWhatAZoomOrSomethingHiddenChangesIsDrawn() {
+        val box = HideBox(0.1, 0.1, 0.3, 0.1)
+        val hidden =
+            HiddenArea("name", 5.2, 5.7, listOf(HideKey(5.2, box)), HideStyle.SOLID, Rgb(0, 0, 0))
+        val plain = project()
+        val edits =
+            listOf(
+                plain.copy(zoomSegments = listOf(ZoomSegment(1.1, 1.9))) to 1.1..2.0,
+                plain.copy(hidden = listOf(hidden)) to 5.2..6.0,
+            )
+        val recorded = samples(recording, "video/")
+        for ((edit, changed) in edits) {
+            val out = export(edit, "parts")
+
+            assertEquals(SECONDS.toDouble(), seconds(out, "video/"), 0.001)
+            assertMoments(out, edit.clips)
+            val made = samples(out, "video/")
+            assertEquals(recorded.map { it.first }, made.map { it.first })
+            assertEquals(
+                recorded.filter { it.first / 1e6 !in changed.start - 0.01..changed.endInclusive },
+                made.filter { it.first / 1e6 !in changed.start - 0.01..changed.endInclusive },
+            )
+        }
+        val out = File(app.cacheDir, "parts.mp4")
+        for ((time, covered) in listOf(5.1 to false, 5.21 to true, 5.4 to true, 5.75 to false)) {
+            val frame = frame(out, time)
+            val inside = frame.getPixel(frame.width / 4, frame.height * 3 / 20)
+            assertEquals("$time", covered, away(Color.BLACK, inside) < 40)
+        }
     }
 
     @Test
@@ -211,14 +249,26 @@ class ExportEngineTest {
 
     private fun assertNear(message: String, expected: Int, frame: Bitmap) {
         val actual = frame.getPixel(frame.width / 2, frame.height / 2)
-        val away =
-            maxOf(
-                abs(Color.red(expected) - Color.red(actual)),
-                abs(Color.green(expected) - Color.green(actual)),
-                abs(Color.blue(expected) - Color.blue(actual)),
-            )
-        assertTrue("$message: ${Integer.toHexString(actual)}", away < 40)
+        assertTrue("$message: ${Integer.toHexString(actual)}", away(expected, actual) < 40)
     }
+
+    private fun away(expected: Int, actual: Int): Int =
+        maxOf(
+            abs(Color.red(expected) - Color.red(actual)),
+            abs(Color.green(expected) - Color.green(actual)),
+            abs(Color.blue(expected) - Color.blue(actual)),
+        )
+
+    private fun frame(file: File, seconds: Double): Bitmap =
+        MediaMetadataRetriever().use { reader ->
+            reader.setDataSource(file.path)
+            checkNotNull(
+                reader.getFrameAtTime(
+                    (seconds * 1_000_000).toLong(),
+                    MediaMetadataRetriever.OPTION_CLOSEST,
+                )
+            )
+        }
 
     private fun project(
         clips: List<EditRange> = listOf(EditRange(0.0, SECONDS.toDouble())),
