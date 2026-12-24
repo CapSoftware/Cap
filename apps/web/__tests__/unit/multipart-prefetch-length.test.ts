@@ -119,6 +119,7 @@ describe("browser recording prefetch", () => {
 						getPresignedReadPartUrl: () => Effect.succeed("https://read"),
 					},
 					getInternalPresignedPutUrl: () => Effect.succeed("https://put"),
+					getInternalSignedObjectUrl: () => Effect.succeed("https://cancel"),
 				},
 			]),
 		);
