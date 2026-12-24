@@ -2,10 +2,13 @@ package so.cap.mobile.features.screenshot
 
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -29,6 +32,7 @@ import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
 import so.cap.kit.Arrows
+import so.cap.kit.Curves
 import so.cap.kit.Rgb
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
@@ -43,7 +47,41 @@ class MarkPainter(
     private val project: ScreenshotProject,
     private val images: ScreenshotImages,
 ) {
-    fun DrawScope.draw(mark: Annotation) {
+    /** The space a mark takes with its rim and shade, in picture pixels. */
+    fun reach(mark: Annotation): Rect {
+        val box = mark.bounds.toRect()
+        val ink = mark.strokeWidth.toFloat()
+        val rim = rimWidth(mark)
+        val unit = project.unit.toFloat()
+        val bent = mark.bend?.let { Curves.control(mark.start, mark.end, it) }
+        val whole =
+            when (mark.type) {
+                AnnotationType.ARROW -> box.including(bent).inflate(ink * HEAD_REACH + rim)
+                AnnotationType.TEXT -> box.inflate(fontSize(mark).toFloat() * GLYPH_REACH)
+                AnnotationType.MAGNIFIER -> box.inflate(unit * SHADE_REACH)
+                AnnotationType.MASK,
+                AnnotationType.HIGHLIGHT,
+                AnnotationType.STEP -> box
+                else -> box.including(bent).inflate(ink / 2 + rim)
+            }
+        if (mark.rotation == 0.0) return whole.inflate(1f)
+        val turned =
+            Matrix().apply {
+                translate(box.center.x, box.center.y)
+                rotateZ(mark.rotation.toFloat())
+                translate(-box.center.x, -box.center.y)
+            }
+        return turned.map(whole).inflate(1f)
+    }
+
+    private fun Rect.including(point: AnnotationPoint?): Rect {
+        point ?: return this
+        val x = point.x.toFloat()
+        val y = point.y.toFloat()
+        return Rect(min(left, x), min(top, y), max(right, x), max(bottom, y))
+    }
+
+    fun DrawScope.draw(mark: Annotation, step: Int) {
         val pivot = Offset(mark.centre.x.toFloat(), mark.centre.y.toFloat())
         rotate(mark.rotation.toFloat(), pivot) {
             when (mark.type) {
@@ -53,7 +91,7 @@ class MarkPainter(
                 AnnotationType.RECTANGLE -> drawBox(mark)
                 AnnotationType.CIRCLE -> drawRing(mark)
                 AnnotationType.TEXT -> drawWords(mark)
-                AnnotationType.STEP -> drawStep(mark)
+                AnnotationType.STEP -> drawStep(mark, step)
                 AnnotationType.HIGHLIGHT -> drawHighlight(mark)
                 AnnotationType.MASK,
                 AnnotationType.SPOTLIGHT,
@@ -91,7 +129,7 @@ class MarkPainter(
             val bend = mark.bend
             if (bend == null) lineTo(mark.end.x.toFloat(), mark.end.y.toFloat())
             else {
-                val control = so.cap.kit.Curves.control(mark.start, mark.end, bend)
+                val control = Curves.control(mark.start, mark.end, bend)
                 quadraticTo(
                     control.x.toFloat(),
                     control.y.toFloat(),
@@ -169,14 +207,14 @@ class MarkPainter(
         drawWords(layout, box.topLeft, mark)
     }
 
-    private fun DrawScope.drawStep(mark: Annotation) {
+    private fun DrawScope.drawStep(mark: Annotation, step: Int) {
         val box = mark.bounds.toRect()
         val radius = box.minDimension / 2
         val ink = Color(mark.strokeColor.argb)
         val rim = max(1f, project.unit.toFloat() * STEP_RIM)
         drawCircle(rimColour(mark.strokeColor), radius, box.center)
         drawCircle(ink, radius - rim, box.center)
-        val number = project.step(mark.id).toString()
+        val number = step.toString()
         val share = if (number.length > 1) 0.92f else 1.12f
         val layout =
             text.measure(
@@ -243,18 +281,30 @@ class MarkPainter(
         private const val STEP_RIM = 1.1f
         private const val HALF = 0.5
         private const val SHADE_STEPS = 5
+        private const val HEAD_REACH = 2.2f
+        private const val GLYPH_REACH = 0.3f
+        private const val SHADE_REACH = 7.5f
     }
 }
 
 private val PIXELS = Density(1f)
 private val Dark = Color(0xFF0A0C10)
+private val Night = Color(0xFF182238)
 private const val TEXT_WIDTH = 0.92
-internal const val TEXT_RIM = 0.14
+private const val PALE = 170
+private const val DEPTH = 0.3f
 
-// Light ink gets a dark rim and dark ink a white one, so a mark holds on any picture without a box
-// behind it.
-fun rimColour(ink: Rgb): Color =
-    if (ink.bright) Dark.copy(alpha = 0.94f) else Color.White.copy(alpha = 0.94f)
+private val Rgb.pale: Boolean
+    get() = 0.2126 * red + 0.7152 * green + 0.0722 * blue > PALE
+
+// A mark holds on any picture without a box behind it. Most inks do that with a white rim. The
+// palest get a thin one in their own colour, only much deeper, because black would soil them.
+fun rimColour(ink: Rgb): Color {
+    if (!ink.pale) return Color.White.copy(alpha = 0.94f)
+    val colour = Color(ink.argb)
+    if (ink.red == ink.blue && ink.green == ink.blue) return Night
+    return Color(colour.red * DEPTH, colour.green * DEPTH, colour.blue * DEPTH)
+}
 
 fun fontSize(mark: Annotation): Double = mark.strokeWidth * Screenshots.TEXT_SCALE
 
@@ -278,15 +328,30 @@ fun TextMeasurer.words(mark: Annotation, project: ScreenshotProject): TextLayout
     )
 
 fun DrawScope.drawWords(layout: TextLayoutResult, at: Offset, mark: Annotation) {
-    val rim = max(1f, (fontSize(mark) * TEXT_RIM).toFloat())
-    drawText(
-        layout,
-        rimColour(mark.strokeColor),
-        at,
-        drawStyle = Stroke(rim * 2, join = StrokeJoin.Round, cap = StrokeCap.Round),
-    )
+    drawWordsRim(layout, at, mark)
     drawText(layout, Color(mark.strokeColor.argb), at, drawStyle = Fill)
 }
+
+fun DrawScope.drawWordsRim(layout: TextLayoutResult, at: Offset, mark: Annotation) {
+    val size = fontSize(mark).toFloat()
+    val pale = mark.strokeColor.pale
+    val colour = rimColour(mark.strokeColor)
+    val rim = max(0.75f, size * if (pale) PALE_RIM else TEXT_RIM)
+    drawText(
+        layout,
+        colour,
+        at,
+        shadow =
+            if (pale) Shadow(colour.copy(alpha = SHADE), Offset.Zero, size * SHADE_WIDTH)
+            else Shadow.None,
+        drawStyle = Stroke(rim * 2, join = StrokeJoin.Round, cap = StrokeCap.Round),
+    )
+}
+
+private const val TEXT_RIM = 0.075f
+private const val PALE_RIM = 0.04f
+private const val SHADE = 0.4f
+private const val SHADE_WIDTH = 0.16f
 
 fun wordsSize(
     text: TextMeasurer,

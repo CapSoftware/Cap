@@ -65,6 +65,7 @@ import so.cap.mobile.designsystem.CapHaptics
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.screenshot.ScreenshotDoorActivity
 import so.cap.mobile.features.screenshot.copyImage
 import so.cap.mobile.features.screenshot.saveImage
 import so.cap.mobile.features.screenshot.shareSheet
@@ -154,9 +155,7 @@ class CaptureCards(
                     scope.launch {
                         val id = saved.await() ?: return@launch card.close()
                         card.leaveFor(
-                            Intent(context, MainActivity::class.java)
-                                .setAction(MainActivity.OPEN_SCREENSHOT)
-                                .putExtra(MainActivity.OPEN_SCREENSHOT, id)
+                            ScreenshotDoorActivity.intent(context, id)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
                     }
