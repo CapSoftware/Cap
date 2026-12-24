@@ -3,6 +3,7 @@ package so.cap.mobile
 import android.Manifest
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
@@ -52,6 +53,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.PendingUpload
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.features.cap.CapDetailModel
 import so.cap.mobile.features.cap.CapDetailModels
@@ -214,7 +216,11 @@ class CapDetailTest {
         val player = player(route)
         await { player.knowsAspect && player.videoAspect < 1f }
         val model = model(route)
-        val opening = hasText(model.threads.first().root.content)
+        checkNotNull(scenario).onActivity {
+            model.reactions.filter(model::isMine).forEach { model.removeReaction(it) }
+        }
+        await { model.reactions.none(model::isMine) }
+        val opening = hasText(model.orderedThreads.first().root.content)
         fun place(what: SemanticsMatcher) =
             compose.onNode(what, useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
         fun tabs(): DpRect {
@@ -226,7 +232,6 @@ class CapDetailTest {
         }
 
         val before = tabs()
-        assertFalse(model.reactions.any(model::isMine))
         checkNotNull(scenario).onActivity { model.react("😍", 0.0) }
         compose.waitForIdle()
 
@@ -401,6 +406,53 @@ class CapDetailTest {
 
         await { checkNotNull(models.player(route)).isPlaying }
         compose.onNode(hasText("This video can't play right now.")).assertDoesNotExist()
+    }
+
+    @Test
+    fun aCapStillUploadingPlaysFromThisPhoneUntilTheServerHasIt() {
+        open("cap://s/cap_stress")
+        player(Route.Cap("cap_stress"))
+        val video = solidVideo(app, "own.mp4", 360, 640, listOf(Color.RED to 3_000L))
+        val uploads = app.services.pendingUploads
+        uploads.add(
+            PendingUpload(
+                capId = "cap_miami",
+                shareUrl = "https://cap.so/s/cap_miami",
+                rawFileKey = "user_richie/cap_miami/raw-upload.mp4",
+                contentLength = video.length(),
+                title = "Uploading from Photos",
+                userId = "user_richie",
+                isImage = false,
+                sourceFile = video.path,
+                temporaryBody = null,
+            )
+        )
+        val route = Route.Cap("cap_miami")
+        try {
+            app.startActivity(
+                Intent(Intent.ACTION_VIEW, "cap://s/cap_miami".toUri())
+                    .setClass(app, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            val own = player(route)
+            val model = model(route)
+
+            assertTrue(model.playsOwnFilm)
+            assertEquals(3.0, checkNotNull(own.duration), 0.2)
+            await { own.hasFrame }
+            compose.onNode(hasText("Processing video")).assertDoesNotExist()
+            assertFalse("GET /api/mobile/caps/cap_miami/playback" in relay.requests)
+
+            uploads.remove("cap_miami")
+            checkNotNull(scenario).onActivity { model.reportPlaybackFailure() }
+            await { models.player(route).let { it != null && it !== own && it.duration != null } }
+
+            assertFalse(model.playsOwnFilm)
+            assertFalse(model.playbackFailed)
+            assertTrue("GET /api/mobile/caps/cap_miami/playback" in relay.requests)
+        } finally {
+            uploads.removeAll()
+        }
     }
 
     @Test

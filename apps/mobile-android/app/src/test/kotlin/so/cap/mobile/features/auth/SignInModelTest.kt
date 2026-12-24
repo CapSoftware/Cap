@@ -85,7 +85,7 @@ class SignInModelTest {
     }
 
     private suspend fun SignInModel.reachTheCodeStep() {
-        email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        email.setTextAndPlaceCursorAtEnd("maya@cap.so")
         checkNotNull(sendCode()).join()
     }
 
@@ -96,7 +96,7 @@ class SignInModelTest {
     fun anInvalidEmailIsRefusedWithoutARequest() {
         val model = model { json("""{"success":true}""") }
         model.showEmail()
-        model.email.setTextAndPlaceCursorAtEnd("richie@cap")
+        model.email.setTextAndPlaceCursorAtEnd("maya@cap")
 
         assertFalse(model.canSubmitEmail)
         assertNull(model.sendCode())
@@ -110,7 +110,7 @@ class SignInModelTest {
     fun sendingACodeNormalisesTheEmailAndMovesToTheCodeStep() = runBlocking {
         val model = model { json("""{"success":true}""") }
         model.showEmail()
-        model.email.setTextAndPlaceCursorAtEnd("  Richie@Cap.so ")
+        model.email.setTextAndPlaceCursorAtEnd("  Maya@Cap.so ")
 
         assertTrue(model.canSubmitEmail)
         checkNotNull(model.sendCode()).join()
@@ -118,9 +118,9 @@ class SignInModelTest {
         val request = requests.single()
         assertEquals("POST", request.method)
         assertEquals("/api/mobile/session/email/request", request.path)
-        assertEquals("""{"email":"richie@cap.so"}""", request.body)
+        assertEquals("""{"email":"maya@cap.so"}""", request.body)
         assertNull(request.headers["authorization"])
-        assertEquals(SignInModel.Step.Code("richie@cap.so"), model.step)
+        assertEquals(SignInModel.Step.Code("maya@cap.so"), model.step)
         assertNull(model.errorMessage)
         assertNull(model.activity)
     }
@@ -134,7 +134,7 @@ class SignInModelTest {
             runBlocking { release.await() }
             json("""{"success":true}""")
         }
-        model.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        model.email.setTextAndPlaceCursorAtEnd("maya@cap.so")
 
         val first = checkNotNull(model.sendCode())
         arrived.await()
@@ -146,14 +146,14 @@ class SignInModelTest {
         release.complete(Unit)
         first.join()
         assertEquals(1, requests.size)
-        assertEquals(SignInModel.Step.Code("richie@cap.so"), model.step)
+        assertEquals(SignInModel.Step.Code("maya@cap.so"), model.step)
     }
 
     @Test
     fun aFailedSendStaysOnTheEmailStepWithTheError() = runBlocking {
         val model = model { json("{}", status = 500) }
         model.showEmail()
-        model.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        model.email.setTextAndPlaceCursorAtEnd("maya@cap.so")
 
         checkNotNull(model.sendCode()).join()
 
@@ -166,13 +166,13 @@ class SignInModelTest {
     fun differentEmailReturnsToTheEmailStepAndKeepsTheAddress() = runBlocking {
         val model = model { json("""{"success":true}""") }
         model.showEmail()
-        model.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        model.email.setTextAndPlaceCursorAtEnd("maya@cap.so")
         checkNotNull(model.sendCode()).join()
 
         model.useDifferentEmail()
 
         assertEquals(SignInModel.Step.Email, model.step)
-        assertEquals("richie@cap.so", model.email.text.toString())
+        assertEquals("maya@cap.so", model.email.text.toString())
         assertNull(model.errorMessage)
     }
 
@@ -219,7 +219,7 @@ class SignInModelTest {
         checkNotNull(model.resend()).join()
 
         assertEquals(2, requests.size)
-        assertEquals("""{"email":"richie@cap.so"}""", requests.last().body)
+        assertEquals("""{"email":"maya@cap.so"}""", requests.last().body)
         assertEquals("", model.code.text.toString())
         assertEquals(30, model.resendRemaining)
         assertNull(model.activity)
@@ -260,7 +260,7 @@ class SignInModelTest {
 
         checkNotNull(model.resend()).join()
 
-        assertEquals(SignInModel.Step.Code("richie@cap.so"), model.step)
+        assertEquals(SignInModel.Step.Code("maya@cap.so"), model.step)
         assertNotNull(model.errorMessage)
         assertEquals(0, model.resendRemaining)
     }
@@ -290,7 +290,7 @@ class SignInModelTest {
         val request = requests.last()
         assertEquals("POST", request.method)
         assertEquals("/api/mobile/session/email/verify", request.path)
-        assertEquals("""{"email":"richie@cap.so","code":"123456"}""", request.body)
+        assertEquals("""{"email":"maya@cap.so","code":"123456"}""", request.body)
         assertEquals(
             listOf(ApiKeySession("0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_richie")),
             sessions,
@@ -314,7 +314,7 @@ class SignInModelTest {
         assertEquals(0, model.resendRemaining)
         assertEquals(wrongCode, model.errorMessage)
         assertTrue(model.codeSpent)
-        assertEquals(SignInModel.Step.Code("richie@cap.so"), model.step)
+        assertEquals(SignInModel.Step.Code("maya@cap.so"), model.step)
 
         model.code.setTextAndPlaceCursorAtEnd("123456")
         assertFalse(model.canVerify)
@@ -400,7 +400,7 @@ class SignInModelTest {
             runBlocking { release.await() }
             json("""{"success":true}""")
         }
-        model.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        model.email.setTextAndPlaceCursorAtEnd("maya@cap.so")
         val sending = checkNotNull(model.sendCode())
         arrived.await()
 
@@ -652,7 +652,7 @@ class SignInModelTest {
 
     private fun messageAfterSending(status: Int): String? = runBlocking {
         val model = model { json("{}", status) }
-        model.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        model.email.setTextAndPlaceCursorAtEnd("maya@cap.so")
         checkNotNull(model.sendCode()).join()
         model.errorMessage
     }
@@ -746,8 +746,8 @@ class SignInModelTest {
 
         val restored = model(codeFlow(json(session)))
 
-        assertEquals(SignInModel.Step.Code("richie@cap.so"), restored.step)
-        assertEquals("richie@cap.so", restored.email.text.toString())
+        assertEquals(SignInModel.Step.Code("maya@cap.so"), restored.step)
+        assertEquals("maya@cap.so", restored.email.text.toString())
         assertEquals(18, restored.resendRemaining)
         restored.code.setTextAndPlaceCursorAtEnd("123456")
         checkNotNull(restored.verify()).join()
@@ -756,11 +756,11 @@ class SignInModelTest {
 
     @Test
     fun aCodeStepThatComesBackTooLateSaysTheCodeExpired() {
-        draft = SignInModel.Draft("richie@cap.so", WALL_CLOCK - 11.minutes.inWholeMilliseconds)
+        draft = SignInModel.Draft("maya@cap.so", WALL_CLOCK - 11.minutes.inWholeMilliseconds)
 
         val restored = model(codeFlow(json(session)))
 
-        assertEquals(SignInModel.Step.Code("richie@cap.so"), restored.step)
+        assertEquals(SignInModel.Step.Code("maya@cap.so"), restored.step)
         assertEquals("That code has expired. Send a new one.", restored.errorMessage)
         assertTrue(restored.canResend)
     }
@@ -789,7 +789,7 @@ class SignInModelTest {
 
         assertNull(model.sendCode())
 
-        assertEquals(SignInModel.Step.Code("richie@cap.so"), model.step)
+        assertEquals(SignInModel.Step.Code("maya@cap.so"), model.step)
         assertEquals(20, model.resendRemaining)
         assertEquals(1, requests.size)
 
@@ -826,7 +826,7 @@ class SignInModelTest {
 
         val next = model { json("{}") }
         assertEquals(SignInModel.EMAIL, next.lastMethod)
-        assertEquals("richie@cap.so", next.email.text.toString())
+        assertEquals("maya@cap.so", next.email.text.toString())
         next.startProvider(SignInModel.SSO)
         checkNotNull(next.finishProvider(callback, fromAuthTab = true)).join()
 

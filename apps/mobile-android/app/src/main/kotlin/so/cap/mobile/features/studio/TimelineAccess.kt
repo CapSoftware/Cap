@@ -219,11 +219,16 @@ private fun LaneAccess(view: TimelineView, laneAt: Int, lane: TimelineLane, heig
                     role = Role.Button
                     selected = model.selection == selection
                     onClick {
+                        block.onTap?.let {
+                            it()
+                            return@onClick true
+                        }
                         model.select(selection)
                         if (model.outputTime !in block.start..block.end) model.seek(block.start)
                         true
                     }
-                    val editing = lane.editing ?: return@semantics
+                    val editing = lane.editing?.takeIf { block.parts.isNotEmpty() }
+                    if (editing == null) return@semantics
                     fun nudge(from: Double, to: Double): Boolean {
                         val low = editing.earliest(index)
                         val high = editing.latest(index)

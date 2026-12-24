@@ -24,7 +24,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import so.cap.kit.CapJson
 import so.cap.kit.CaptionTrack
-import so.cap.kit.EditRange
 import so.cap.kit.HideFollowing
 import so.cap.kit.RemainingTime
 import so.cap.kit.SocialAspect
@@ -185,22 +184,20 @@ class StudioExports(
         return if (isCancelled) null else await()
     }
 
-    private suspend fun follow(project: StudioProject): StudioProject {
-        val frames = recordedFrames(projects.screen(project.id))
-        return project.hidden
-            .filter { it.needsFollowing }
-            .fold(project) { done, area ->
-                try {
-                    val found =
-                        withContext(Dispatchers.Default) { HideFollowing.follow(area, frames) }
-                    done.changingHidden(area.id) {
-                        it.following(EditRange(area.start, area.end), found.path)
+    private suspend fun follow(project: StudioProject): StudioProject =
+        FollowedFrames(projects.screen(project.id), scope).use { frames ->
+            project.hidden
+                .filter { it.needsFollowing }
+                .fold(project) { done, area ->
+                    try {
+                        val found =
+                            withContext(Dispatchers.Default) { HideFollowing.whole(area, frames) }
+                        done.changingHidden(area.id) { found }
+                    } catch (_: IOException) {
+                        done
                     }
-                } catch (_: IOException) {
-                    done
                 }
-            }
-    }
+        }
 
     private fun export(
         request: StudioExportRequest,

@@ -95,6 +95,33 @@ class RecorderHomeOverlapTest {
     }
 
     @Test
+    fun twoLinesUnderTheDialAreWholeWithSpaceFirstAndLeaveTheDialAlone() {
+        show(width = 412, height = 915, fontScale = 1f, darkTheme = false)
+        val dial = bounds("recorder-minute-scale")
+        compose.runOnIdle {
+            home.failed = true
+            home.almostFull = true
+        }
+        compose.waitForIdle()
+        assertEquals(dial, bounds("recorder-minute-scale"))
+        assertTrue(bounds("recorder-storage").bottom <= bounds("failedRecordings").top + 1f)
+        assertTrue(bounds("recorder-storage").top >= dial.bottom - 1f)
+        assertEveryTextNodeIsFullyDrawn()
+    }
+
+    @Test
+    fun twoLinesUnderTheDialAreWholeOnASmallPhone() {
+        home.failed = true
+        home.almostFull = true
+        show(width = 360, height = 640, fontScale = 1f, darkTheme = false)
+        assertTrue(bounds("recorder-storage").right <= bounds("failedRecordings").left + 1f)
+        assertTouchTarget("recorder-storage")
+        assertTouchTarget("failedRecordings")
+        assertEveryTextNodeIsFullyDrawn()
+        assertNothingOverlaps()
+    }
+
+    @Test
     fun theStartDelayCanBeSetWithoutDraggingTheHand() {
         show(width = 412, height = 915, fontScale = 1f, darkTheme = false)
         val delay = compose.onNode(hasContentDescription("Start delay"))

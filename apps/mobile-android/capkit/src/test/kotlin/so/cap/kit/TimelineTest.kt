@@ -91,6 +91,23 @@ class TimelineTest {
     }
 
     @Test
+    fun crowdedTargetsLeaveRoomBetweenThem() {
+        val snap = TimelineSnap(listOf(10.0, 12.0, 14.0), origin = 0.0)
+        assertEquals(12.0, snap.snap(11.7, reach = 3.0), EXACT)
+        assertEquals(12.0, snap.snap(12.5, reach = 3.0), EXACT)
+        assertEquals(13.0, snap.snap(13.0, reach = 3.0), EXACT)
+        assertEquals(14.0, snap.snap(16.5, reach = 3.0), EXACT)
+    }
+
+    @Test
+    fun twoTargetsAsGoodAsInOnePlaceStillPull() {
+        val snap = TimelineSnap(listOf(5.0, 5.001, 9.0), origin = 0.0)
+        assertEquals(5.0, snap.snap(4.85, reach = 0.2), EXACT)
+        assertEquals(6.0, snap.snap(6.0, reach = 0.2), EXACT)
+        assertEquals(5.001, snap.snap(5.15, reach = 0.2), EXACT)
+    }
+
+    @Test
     fun trimTargetsStayInsideTheClipsReach() {
         val targets =
             TimelineTargets.trim(
@@ -483,11 +500,21 @@ class TimelineTest {
     @Test
     fun hidingSomethingHasItsOwnNamesForUndo() {
         val plain = StudioProject("a", "", 0, StudioRecording(10.0, StudioTrack(100, 200)))
-        val area = HiddenArea("one", 1.0, 5.0, listOf(HideKey(1.0, HideBox(0.1, 0.1, 0.2, 0.1))))
+        val area =
+            HiddenArea("one", 1.0, 5.0, listOf(HideKey(1.0, HideBox(0.1, 0.1, 0.2, 0.1), true)))
         val hidden = plain.hiding(area)
         assertEquals(StudioChange.HIDE, StudioChange.between(plain, hidden))
         val shorter = hidden.trimmingHidden("one", 2.0, 5.0)
-        assertEquals(StudioChange.CHANGE_HIDDEN, StudioChange.between(hidden, shorter))
+        assertEquals(StudioChange.RETIME_HIDDEN, StudioChange.between(hidden, shorter))
+        fun changed(change: (HiddenArea) -> HiddenArea) =
+            StudioChange.between(hidden, hidden.changingHidden("one", change))
+        val lower = HideBox(0.1, 0.3, 0.2, 0.1)
+        assertEquals(StudioChange.MOVE_HIDDEN, changed { it.moving(1.0, lower) })
+        assertEquals(
+            StudioChange.RESIZE_HIDDEN,
+            changed { it.resizing(1.0, HideBox(0.1, 0.1, 0.3, 0.1)) },
+        )
+        assertEquals(StudioChange.RESTYLE_HIDDEN, changed { it.copy(style = HideStyle.SOLID) })
         assertEquals(StudioChange.UNHIDE, StudioChange.between(hidden, plain))
     }
 }
