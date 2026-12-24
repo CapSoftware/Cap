@@ -20,13 +20,14 @@ internal fun videoFrame(
     val retriever = MediaMetadataRetriever()
     return try {
         retriever.setDataSource(video.path)
-        retriever
-            .getScaledFrameAtTime(
+        decodedFrame {
+            retriever.getScaledFrameAtTime(
                 (atSeconds * 1_000_000).toLong(),
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                 width,
                 width * TALLEST,
             )
+        }
             ?.let { frame ->
                 if (whole) return@let frame
                 val height = (frame.width * 9 / 16).coerceAtMost(frame.height)
