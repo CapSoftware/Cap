@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.util.lerp
+import androidx.core.graphics.withClip
 import coil3.compose.asPainter
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -227,11 +228,7 @@ internal fun PictureCanvas(
                 outline.rewind()
                 outline.addRoundRect(edge, corner, corner, Path.Direction.CW)
                 drawIntoCanvas {
-                    val canvas = it.nativeCanvas
-                    val saved = canvas.save()
-                    canvas.clipPath(outline)
-                    drawPicture(painter, view.sharp, place)
-                    canvas.restoreToCount(saved)
+                    it.nativeCanvas.withClip(outline) { drawPicture(painter, view.sharp, place) }
                 }
             }
     )

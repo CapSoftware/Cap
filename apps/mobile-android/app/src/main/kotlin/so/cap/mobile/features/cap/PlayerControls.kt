@@ -503,8 +503,8 @@ private fun HoldBadge(player: CapPlayer, modifier: Modifier) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EndScreen(player: CapPlayer, onReply: (() -> Unit)?, shade: Modifier) {
-    Box(Modifier.fillMaxSize().then(shade), contentAlignment = Alignment.Center) {
+private fun EndScreen(player: CapPlayer, onReply: (() -> Unit)?, modifier: Modifier) {
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(12.dp),
