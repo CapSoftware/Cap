@@ -217,27 +217,24 @@ fun StudioStage(
                     },
                 )
             )
-        Box(
+        val whole =
             Modifier.requiredSize(
-                    with(density) { output.width.roundToInt().toDp() },
-                    with(density) { output.height.roundToInt().toDp() },
-                )
-                .clipToBounds()
-                .testTag("studio-output")
-        ) {
-            Box(
-                Modifier.fillMaxSize().graphicsLayer {
-                    val now = shownZoom()
-                    transformOrigin = TransformOrigin(0f, 0f)
-                    scaleX = now.scale.toFloat()
-                    scaleY = now.scale.toFloat()
-                    translationX = -now.left(output, frame.display).toFloat() * size.width * scaleX
-                    translationY = -now.top(output, frame.display).toFloat() * size.height * scaleY
-                }
-            ) {
+                with(density) { output.width.roundToInt().toDp() },
+                with(density) { output.height.roundToInt().toDp() },
+            )
+        val zoomed =
+            Modifier.fillMaxSize().graphicsLayer {
+                val now = shownZoom()
+                transformOrigin = TransformOrigin(0f, 0f)
+                scaleX = now.scale.toFloat()
+                scaleY = now.scale.toFloat()
+                translationX = -now.left(output, frame.display).toFloat() * size.width * scaleX
+                translationY = -now.top(output, frame.display).toFloat() * size.height * scaleY
+            }
+        Box(whole.clipToBounds().testTag("studio-output")) {
+            Box(zoomed) {
                 StudioBackground(project.background, Modifier.fillMaxSize())
                 Recording(project, frame, insets, screen)
-                layer?.invoke(frame, shownZoom)
                 lastAim?.let { ZoomWindow(output, frame.display, it) { aiming.value } }
             }
             val rect = frame.camera
@@ -263,6 +260,11 @@ fun StudioStage(
             if (place != null && rect != null) CameraGuides(place, rect)
             if (sweep != null) SweepHand(sweep)
         }
+        // What lies over the picture may reach past its edges, except while it zooms.
+        if (layer != null)
+            Box(whole.graphicsLayer { clip = shownZoom().scale > 1.0 }) {
+                Box(zoomed) { layer(frame, shownZoom) }
+            }
         if (touch != null) {
             val moves =
                 when {
