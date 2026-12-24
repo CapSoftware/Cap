@@ -20,7 +20,6 @@ import so.cap.kit.RecordingUploadEvent
 import so.cap.kit.RecordingUploads
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.record.CaptureMode
-import so.cap.mobile.features.record.RecordModel
 
 sealed interface RecentStatus {
     data class Uploading(val fraction: Double) : RecentStatus
@@ -67,7 +66,6 @@ class RecordingCoordinator(
     private val scope: CoroutineScope,
     private val clipboard: (String) -> Unit,
     private val startUploads: () -> Unit,
-    private val stopScreenRecording: (jobId: String, message: String) -> Unit,
     private val saveVideo: suspend (title: String, tracks: List<List<File>>) -> Boolean,
 ) : RecordingUploadFeed {
     var session: SessionModel? = null
@@ -85,7 +83,6 @@ class RecordingCoordinator(
             }
         }
 
-    var activeModel: RecordModel? = null
     var isRecorderVisible = false
     var pendingOverlayMode: CaptureMode? by mutableStateOf(null)
 
@@ -138,6 +135,7 @@ class RecordingCoordinator(
             insert(job.failedItem().copy(screen = screen))
             afterJobId = jobId
             refreshFailures()
+            publish(job, LivePhase.Failed, job.failure)
             return
         }
         insert(
@@ -424,12 +422,11 @@ class RecordingCoordinator(
                 val job = recordings.job(event.job.id) ?: return
                 if (job.phase != RecordingJob.Phase.FAILED) return
                 if (session != null && job.userId != session?.credentials?.userId) return
+                // The recording goes on. What to do with it is asked once it has ended.
+                if (RecordingUploads.isActive(job.id)) return
                 update(job.id) { job.failedItem() }
                 refreshFailures()
                 publish(event.job, LivePhase.Failed, event.message)
-                activeModel?.uploadFailed(event.job.id)
-                val capturing = RecordingUploads.isActive(event.job.id)
-                if (capturing) stopScreenRecording(event.job.id, event.message)
                 if (!isRecorderVisible) {
                     session?.toasts?.show(event.message, CapIcons.Warning, Toast.Style.Error)
                 }

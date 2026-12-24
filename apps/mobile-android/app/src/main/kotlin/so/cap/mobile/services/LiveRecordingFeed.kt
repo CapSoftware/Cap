@@ -80,6 +80,7 @@ internal class LiveRecordingFeed(
                     val url = job?.shareUrl
                     if (capId != null && url != null) live.link = RecordingLink.Live(capId, url)
                 }
+                if (transfer.refused) live.link = RecordingLink.StaysOnPhone
             }
         }
     }

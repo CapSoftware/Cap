@@ -44,6 +44,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.RecordingCut
 import so.cap.kit.RecordingSpace
+import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.services.AppStatusBar
 import so.cap.mobile.services.EndedRecording
 import so.cap.mobile.services.LiveRecording
@@ -364,6 +365,26 @@ class RecordingEngineTest {
         } finally {
             device.pressBack()
         }
+    }
+
+    @Test
+    fun aRecordingCapRefusesGoesOnAndIsKeptOnThePhone() {
+        relay.refusesRecordings = true
+        startInstant()
+        val live = within { LiveRecordings.current.filterNotNull().first() }
+        within { live.reaches(RecordingStage.RECORDING) }
+        within { snapshotFlow { live.link }.first { it == RecordingLink.StaysOnPhone } }
+        val before = live.transfer.recordedBytes
+        within { snapshotFlow { live.transfer.recordedBytes }.first { it > before + A_FRAGMENT } }
+        ScreenRecordingService.stop(app)
+
+        val ended = within { LiveRecordings.ended.filterNotNull().first() }
+        assertEquals(EndedRecording(RecordingKind.INSTANT, RecordingEnd.STOPPED, true), ended)
+        val coordinator = app.services.recordingCoordinator
+        val item = within { snapshotFlow { coordinator.afterItem() }.filterNotNull().first() }
+        assertTrue(item.status is RecentStatus.Failed)
+        assertTrue(item.rescue.save)
+        assertTrue(checkNotNull(item.durationSeconds) >= 1.0)
     }
 
     @Test
