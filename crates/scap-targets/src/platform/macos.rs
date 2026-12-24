@@ -466,6 +466,14 @@ impl WindowImpl {
         spaces::window_space(spaces::api(), self.0)
     }
 
+    /// The alpha of a window that is shown, read without the description
+    /// the window server builds for [`Self::listing`]. `None` when this
+    /// cannot say: the window is not shown, the calls are missing, or one of
+    /// them failed. `listing` answers then.
+    pub fn shown_alpha(&self) -> Option<f64> {
+        spaces::shown_alpha(spaces::reader(), self.0)
+    }
+
     pub fn bundle_identifier(&self) -> Option<String> {
         let pid = self.owner_pid()?;
 
@@ -857,6 +865,60 @@ mod spaces {
         .as_ref()
     }
 
+    type GetWindowAlpha = unsafe extern "C" fn(c_int, CGWindowID, *mut f32) -> c_int;
+    type WindowIsOrderedIn = unsafe extern "C" fn(c_int, CGWindowID, *mut u8) -> c_int;
+
+    pub(super) struct Reader {
+        main_connection: MainConnection,
+        alpha: GetWindowAlpha,
+        ordered_in: WindowIsOrderedIn,
+    }
+
+    fn resolve_reader(main_connection: &CStr, alpha: &CStr, ordered_in: &CStr) -> Option<Reader> {
+        let main_connection = symbol(main_connection)?;
+        let alpha = symbol(alpha)?;
+        let ordered_in = symbol(ordered_in)?;
+        unsafe {
+            Some(Reader {
+                main_connection: std::mem::transmute::<*mut c_void, MainConnection>(
+                    main_connection,
+                ),
+                alpha: std::mem::transmute::<*mut c_void, GetWindowAlpha>(alpha),
+                ordered_in: std::mem::transmute::<*mut c_void, WindowIsOrderedIn>(ordered_in),
+            })
+        }
+    }
+
+    pub(super) fn reader() -> Option<&'static Reader> {
+        static READER: OnceLock<Option<Reader>> = OnceLock::new();
+        READER
+            .get_or_init(|| {
+                resolve_reader(
+                    c"CGSMainConnectionID",
+                    c"CGSGetWindowAlpha",
+                    c"CGSWindowIsOrderedIn",
+                )
+            })
+            .as_ref()
+    }
+
+    /// `None` without the calls, when one reports an error, when the window
+    /// is not ordered in, or when the answer is not an alpha.
+    pub(super) fn shown_alpha(reader: Option<&Reader>, window: CGWindowID) -> Option<f64> {
+        let reader = reader?;
+        let (mut alpha, mut ordered_in) = (f32::NAN, 0u8);
+        let failed = unsafe {
+            let connection = (reader.main_connection)();
+            (reader.alpha)(connection, window, &mut alpha) != 0
+                || (reader.ordered_in)(connection, window, &mut ordered_in) != 0
+        };
+        alpha_of_shown(failed, ordered_in, alpha)
+    }
+
+    fn alpha_of_shown(failed: bool, ordered_in: u8, alpha: f32) -> Option<f64> {
+        (!failed && ordered_in == 1 && (0.0..=1.0).contains(&alpha)).then_some(f64::from(alpha))
+    }
+
     fn is_a(value: CFTypeRef, type_id: core_foundation::base::CFTypeID) -> bool {
         !value.is_null() && unsafe { CFGetTypeID(value) } == type_id
     }
@@ -1007,6 +1069,28 @@ mod spaces {
                 text.as_CFType(),
             )])]);
             assert_eq!(showing_spaces(not_a_space.as_CFTypeRef()), None);
+        }
+
+        #[test]
+        fn an_alpha_that_cannot_be_trusted_is_no_alpha() {
+            assert!(
+                resolve_reader(
+                    c"CGSMainConnectionID",
+                    c"CGSGetWindowAlpha",
+                    c"CapNoSuchWindowServerCall",
+                )
+                .is_none()
+            );
+            assert_eq!(shown_alpha(None, 1), None);
+            assert_eq!(shown_alpha(reader(), 4_294_967_294), None);
+
+            assert_eq!(alpha_of_shown(false, 1, 0.5), Some(0.5));
+            assert_eq!(alpha_of_shown(true, 1, 1.0), None);
+            assert_eq!(alpha_of_shown(false, 0, 1.0), None);
+            assert_eq!(alpha_of_shown(false, 7, 1.0), None);
+            assert_eq!(alpha_of_shown(false, 1, f32::NAN), None);
+            assert_eq!(alpha_of_shown(false, 1, 1.5), None);
+            assert_eq!(alpha_of_shown(false, 1, -0.1), None);
         }
 
         #[test]

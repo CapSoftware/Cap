@@ -90,6 +90,37 @@ const FADING_ALPHA: f64 = 0.9;
 /// share of its usual area it is on its way there.
 const MINIMIZING_AREA: f64 = 0.25;
 
+/// The listing costs a description the window server builds for every call,
+/// so it is asked on one check in this many. The checks between read only
+/// whether the window is shown and its alpha.
+const LISTING_EVERY: u32 = 2;
+
+/// What one check read of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WindowReading {
+    Listed(scap_targets::platform::WindowListing),
+    /// Shown, at this alpha. Its size was not read.
+    ShownAt(f64),
+}
+
+/// The reading for one check. `shown_alpha` is the cheap read and can only
+/// speak for a window that is shown; whenever it cannot, and on one check
+/// in [`LISTING_EVERY`], `listing` is asked.
+fn read_window(
+    checks: &mut u32,
+    shown_alpha: impl Fn() -> Option<f64>,
+    listing: impl Fn() -> Option<scap_targets::platform::WindowListing>,
+) -> Option<WindowReading> {
+    let check = *checks;
+    *checks = check.wrapping_add(1);
+    if check % LISTING_EVERY != 0
+        && let Some(alpha) = shown_alpha()
+    {
+        return Some(WindowReading::ShownAt(alpha));
+    }
+    listing().map(WindowReading::Listed)
+}
+
 /// The window a region recording watches, with what it looked like shown.
 #[derive(Clone, Copy)]
 struct WatchedWindow {
@@ -103,6 +134,7 @@ struct WatchedWindow {
     /// It was last shown shrinking toward the Dock. The window server lists
     /// a minimized window exactly as one its app closed and kept.
     minimizing: bool,
+    checks: u32,
 }
 
 impl WatchedWindow {
@@ -121,17 +153,34 @@ impl WatchedWindow {
             area,
             last_area: area,
             minimizing: false,
+            checks: 1,
         }
     }
 
-    /// `None` when the window server gave no answer.
-    fn sighting(&mut self) -> Option<WindowSighting> {
+    /// `None` when the window server gave no answer. `away` is whether the
+    /// window counts as away now.
+    fn sighting(&mut self, away: bool) -> Option<WindowSighting> {
         use scap_targets::platform::{WindowListing, app_is_hidden};
 
-        let listing = self.window.listing()?;
+        let window = self.window;
+        let reading = read_window(
+            &mut self.checks,
+            || window.shown_alpha(),
+            || window.listing(),
+        )?;
+        let listing = match reading {
+            WindowReading::Listed(listing) => listing,
+            WindowReading::ShownAt(alpha) => WindowListing::Shown {
+                alpha,
+                area: self.last_area,
+            },
+        };
         let mut fading = false;
         if let WindowListing::Shown { alpha, area } = listing {
-            self.minimizing = minimizing(&mut self.area, &mut self.last_area, area);
+            // Only a listing reads the size the window is shown at.
+            if matches!(reading, WindowReading::Listed(_)) {
+                self.minimizing = minimizing(&mut self.area, &mut self.last_area, area);
+            }
             // Watching can start on a window that is not shown or still fading in.
             self.alpha = self.alpha.max(alpha);
             fading = in_a_fade(self.alpha, self.last_alpha, alpha);
@@ -144,7 +193,7 @@ impl WatchedWindow {
         let space = (not_shown && !put_away)
             .then(|| self.window.space())
             .flatten();
-        window_sighting(listing, fading, put_away, space)
+        window_sighting(listing, fading, put_away, away, space)
     }
 }
 
@@ -168,10 +217,14 @@ fn in_a_fade(usual: f64, last: f64, alpha: f64) -> bool {
 
 /// `space` is `None` when the window server does not say which Space a
 /// window that is not shown is on. That is no answer, and changes nothing.
+/// A window on a Space that is not showing is there, for all that can be
+/// told, unless it was `away` already: one that went away and is still not
+/// shown has not come back because the Space showing changed.
 fn window_sighting(
     listing: scap_targets::platform::WindowListing,
     fading: bool,
     put_away: bool,
+    away: bool,
     space: Option<scap_targets::platform::WindowSpace>,
 ) -> Option<WindowSighting> {
     use scap_targets::platform::{WindowListing, WindowSpace};
@@ -183,6 +236,7 @@ fn window_sighting(
         WindowListing::NotShown if put_away => WindowSighting::PutAway,
         WindowListing::NotShown => match space? {
             WindowSpace::Showing => WindowSighting::Unshown,
+            WindowSpace::Elsewhere | WindowSpace::Between if away => WindowSighting::Unshown,
             WindowSpace::Elsewhere | WindowSpace::Between => WindowSighting::Present,
         },
     })
@@ -193,6 +247,23 @@ fn window_sighting(
 fn window_is_gone(window: &WindowId) -> bool {
     scap_targets::Window::from_id_direct(window).and_then(|window| window.raw_handle().listing())
         == Some(scap_targets::platform::WindowListing::Closed)
+}
+
+/// The region window that was away when it was last watched. Each Studio
+/// segment has a watcher of its own, so a pause would forget it, and a window
+/// away and one on another Space look the same at the resume.
+static LAST_AWAY: Mutex<Option<WindowId>> = Mutex::new(None);
+
+fn was_away(window: &WindowId) -> bool {
+    LAST_AWAY
+        .lock()
+        .is_ok_and(|last| last.as_ref() == Some(window))
+}
+
+fn remember_away(window: &WindowId, away: bool) {
+    if let Ok(mut last) = LAST_AWAY.lock() {
+        *last = away.then(|| window.clone());
+    }
 }
 
 struct BlackFrame {
@@ -256,6 +327,7 @@ const RETURN_MARGIN: Duration = Duration::from_millis(40);
 /// or put away the region shows whatever is behind it, so black frames are
 /// recorded in place of the captured ones.
 struct RegionWindow {
+    id: WindowId,
     window: WatchedWindow,
     frame_size: (usize, usize),
     gate: Arc<WindowGate>,
@@ -279,15 +351,24 @@ impl RegionWindow {
             .filter(|window| !excluded_windows.contains(window))?;
         let mut window =
             WatchedWindow::of(*scap_targets::Window::from_id_direct(window_id)?.raw_handle());
+        let gate = WindowGate::starting(window.sighting(was_away(window_id)));
+        remember_away(window_id, gate.away());
         Some(Self::watching(
+            window_id.clone(),
             window,
-            WindowGate::starting(window.sighting()),
+            gate,
             (video_info.width as usize, video_info.height as usize),
         ))
     }
 
-    fn watching(window: WatchedWindow, gate: WindowGate, frame_size: (usize, usize)) -> Self {
+    fn watching(
+        id: WindowId,
+        window: WatchedWindow,
+        gate: WindowGate,
+        frame_size: (usize, usize),
+    ) -> Self {
         Self {
+            id,
             window,
             frame_size,
             gate: Arc::new(gate),
@@ -1607,10 +1688,12 @@ impl output_pipeline::VideoSource for VideoSource {
                         if region.gate.away() {
                             region.away_at(now);
                         }
-                        let watched = watch.sighted(window.sighting(), recording);
+                        let watched =
+                            watch.sighted(window.sighting(region.gate.away()), recording);
                         // Owed at the turn and at the check after it: a frame
                         // captured before the turn can still arrive after the first.
                         if let Some(picture) = watched.turned {
+                            remember_away(&region.id, picture == Picture::Black);
                             *black_owed = if picture == Picture::Black { 2 } else { 0 };
                         }
                         if recording {
@@ -2852,7 +2935,7 @@ mod tests {
         assert!(window_is_gone(&unknown));
         let window = scap_targets::Window::from_id_direct(&unknown).unwrap();
         assert_eq!(
-            WatchedWindow::of(*window.raw_handle()).sighting(),
+            WatchedWindow::of(*window.raw_handle()).sighting(false),
             Some(WindowSighting::Closed)
         );
         if let Some(shown) = scap_targets::Window::list().into_iter().next() {
@@ -2863,23 +2946,92 @@ mod tests {
     #[test]
     fn a_window_not_shown_is_sighted_by_why_it_is_not() {
         use scap_targets::platform::{WindowListing, WindowSpace};
-        let sighted =
-            |put_away, space| window_sighting(WindowListing::NotShown, false, put_away, space);
+        let sighted = |put_away, away, space| {
+            window_sighting(WindowListing::NotShown, false, put_away, away, space)
+        };
 
-        assert_eq!(sighted(true, None), Some(WindowSighting::PutAway));
+        assert_eq!(sighted(true, false, None), Some(WindowSighting::PutAway));
         assert_eq!(
-            sighted(false, Some(WindowSpace::Showing)),
+            sighted(false, false, Some(WindowSpace::Showing)),
             Some(WindowSighting::Unshown)
         );
+        for space in [WindowSpace::Elsewhere, WindowSpace::Between] {
+            assert_eq!(
+                sighted(false, false, Some(space)),
+                Some(WindowSighting::Present)
+            );
+            // Away already and still not shown: a change of Space is no return.
+            assert_eq!(
+                sighted(false, true, Some(space)),
+                Some(WindowSighting::Unshown)
+            );
+        }
+        assert_eq!(sighted(false, false, None), None);
+        assert_eq!(sighted(false, true, None), None);
+    }
+
+    #[test]
+    fn a_shown_window_is_listed_on_every_second_check_and_read_cheaply_between() {
+        use scap_targets::platform::WindowListing::{Closed, NotShown, Shown};
+        use std::cell::Cell;
+
+        let shown = Shown {
+            alpha: 1.0,
+            area: 568_800.0,
+        };
+        let listed = Cell::new(0u32);
+        let read = |checks: &mut u32, shown_alpha, listing| {
+            read_window(
+                checks,
+                || shown_alpha,
+                || {
+                    listed.set(listed.get() + 1);
+                    Some(listing)
+                },
+            )
+        };
+
+        let mut checks = 1;
         assert_eq!(
-            sighted(false, Some(WindowSpace::Elsewhere)),
-            Some(WindowSighting::Present)
+            read(&mut checks, Some(0.8), shown),
+            Some(WindowReading::ShownAt(0.8))
         );
         assert_eq!(
-            sighted(false, Some(WindowSpace::Between)),
-            Some(WindowSighting::Present)
+            read(&mut checks, Some(0.8), shown),
+            Some(WindowReading::Listed(shown))
         );
-        assert_eq!(sighted(false, None), None);
+        for _ in 0..200 {
+            assert!(read(&mut checks, Some(1.0), shown).is_some());
+        }
+        assert_eq!(listed.replace(0), 101);
+
+        // What the cheap read cannot say, the listing does, at every check.
+        for listing in [NotShown, Closed, NotShown, NotShown] {
+            assert_eq!(
+                read(&mut checks, None, listing),
+                Some(WindowReading::Listed(listing))
+            );
+        }
+        assert_eq!(listed.replace(0), 4);
+
+        // Without the cheap read at all it is the listing every time.
+        for _ in 0..50 {
+            assert_eq!(
+                read(&mut checks, None, shown),
+                Some(WindowReading::Listed(shown))
+            );
+        }
+        assert_eq!(listed.replace(0), 50);
+    }
+
+    #[test]
+    fn a_window_away_before_a_pause_is_remembered_until_it_is_seen_again() {
+        let (recorded, other) = (window_id("4294967001"), window_id("4294967002"));
+        remember_away(&recorded, true);
+        assert!(was_away(&recorded));
+        assert!(!was_away(&other));
+        remember_away(&recorded, false);
+        assert!(!was_away(&recorded));
     }
 
     #[test]
@@ -2916,6 +3068,7 @@ mod tests {
                 window_sighting(
                     WindowListing::Shown { alpha, area: 1.0 },
                     fading,
+                    false,
                     false,
                     None,
                 )
@@ -2984,14 +3137,16 @@ mod tests {
                 .all(|sighting| *sighting == WindowSighting::Present)
         );
         assert_eq!(
-            window_sighting(WindowListing::Closed, false, false, None),
+            window_sighting(WindowListing::Closed, false, false, false, None),
             Some(WindowSighting::Closed)
         );
     }
 
     fn region_window(frame_size: (usize, usize)) -> RegionWindow {
-        let window = scap_targets::Window::from_id_direct(&window_id("4294967294")).unwrap();
+        let id = window_id("4294967294");
+        let window = scap_targets::Window::from_id_direct(&id).unwrap();
         RegionWindow::watching(
+            id,
             WatchedWindow::of(*window.raw_handle()),
             WindowGate::default(),
             frame_size,
