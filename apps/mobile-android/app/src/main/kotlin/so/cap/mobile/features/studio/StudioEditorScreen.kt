@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -120,7 +121,7 @@ fun StudioEditorScreen(
     onExport: () -> Unit,
     onRetrySave: (() -> Unit)? = null,
 ) {
-    var full by remember(model) { mutableStateOf(false) }
+    var full by rememberSaveable(model) { mutableStateOf(false) }
     val exporting = export.isOpen && export.stage == StudioExportModel.Stage.EXPORTING
     val back: () -> Unit = {
         when {
