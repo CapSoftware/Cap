@@ -449,6 +449,7 @@ async function findUserWithRetry(
 	email: string,
 	userId?: User.UserId,
 	maxRetries = 3,
+	onLookupError: "ignore" | "throw" = "ignore",
 ): Promise<typeof users.$inferSelect | null> {
 	for (let i = 0; i < maxRetries; i++) {
 		console.log(`[Attempt ${i + 1}/${maxRetries}] Looking for user:`, {
@@ -500,11 +501,12 @@ async function findUserWithRetry(
 			}
 		} catch (error) {
 			console.error(`Error during attempt ${i + 1}:`, error);
-			// A failed lookup is not a missing user. Throwing answers 400, so
-			// Stripe sends the event again.
-			if (i === maxRetries - 1) throw error;
-			const delay = 2 ** i * 1000;
-			await new Promise((resolve) => setTimeout(resolve, delay));
+			if (i < maxRetries - 1) {
+				const delay = 2 ** i * 1000;
+				await new Promise((resolve) => setTimeout(resolve, delay));
+			} else if (onLookupError === "throw") {
+				throw error;
+			}
 		}
 	}
 
@@ -765,13 +767,17 @@ export const POST = async (req: Request) => {
 					customerEmail,
 				});
 
+				// A failed lookup is not a missing buyer. Throwing answers 400, so
+				// Stripe sends the paid checkout again instead of dropping it.
 				let dbUser = await findUserWithRetry(
 					customerEmail as string,
 					foundUserId ?? sessionUserId,
+					3,
+					"throw",
 				);
 
 				if (!dbUser && sessionUserId && sessionUserId !== foundUserId) {
-					dbUser = await findUserWithRetry("", sessionUserId, 1);
+					dbUser = await findUserWithRetry("", sessionUserId, 1, "throw");
 				}
 
 				if (!dbUser && session.metadata?.guestCheckout === "true") {
@@ -847,10 +853,10 @@ export const POST = async (req: Request) => {
 					}
 				}
 
-				const inviteQuota = subscription.items.data.reduce(
-					(total, item) => total + (item.quantity || 1),
-					0,
-				);
+				// A retried checkout can arrive after its plan has already ended.
+				const inviteQuota = ENDED_SUBSCRIPTION_STATUSES.has(subscription.status)
+					? 1
+					: seatCount([subscription]);
 				const isOnBoarding = session.metadata?.isOnBoarding === "true";
 
 				console.log("Updating user in database with:", {

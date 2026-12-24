@@ -40,9 +40,8 @@ const query = () => {
 		innerJoin: () => builder,
 		where: (next: unknown) => {
 			condition = next;
-			return Object.assign(Promise.resolve().then(run), {
-				limit: async () => run(),
-			});
+			const rows = Promise.resolve().then(run);
+			return Object.assign(rows, { limit: () => rows });
 		},
 		update: () => builder,
 		set: (values: Record<string, unknown>) => {
@@ -318,6 +317,34 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			);
 		},
 	);
+
+	it("gives no paid seats when a retried checkout's plan has ended", async () => {
+		state.users = [
+			{
+				id: "user-1",
+				email: "paid@example.com",
+				stripeSubscriptionId: "sub_1",
+				stripeSubscriptionStatus: "canceled",
+			},
+		];
+		mockStripe.customers.retrieve.mockResolvedValue({
+			id: "cus_1",
+			email: "paid@example.com",
+			metadata: { userId: "user-1" },
+		});
+		stripeSubscriptions([fakeSubscription("sub_1", "cus_1", 5, "canceled")]);
+		mockStripe.webhooks.constructEvent.mockReturnValue(
+			completed({ dubCustomerId: "user-1" }),
+		);
+
+		expect((await POST(request())).status).toBe(200);
+		expect(state.updates).toContainEqual(
+			expect.objectContaining({
+				stripeSubscriptionStatus: "canceled",
+				inviteQuota: 1,
+			}),
+		);
+	});
 
 	it("emails gift links without putting the buyer on Pro", async () => {
 		state.users = [
