@@ -216,7 +216,7 @@ private fun CardPicture(state: CardState, label: String, onOpen: () -> Unit) {
             }
             .graphicsLayer { alpha = if (state.landed) 1f else 0f }
             .clip(shape)
-            .background(colors.viewer)
+            .then(if (picture == null) Modifier.background(colors.viewer) else Modifier)
             .border(1.dp, colors.onCanvas.copy(alpha = 0.10f), shape)
             .clickable(role = Role.Button, onClick = onOpen)
             .semantics { contentDescription = label }
