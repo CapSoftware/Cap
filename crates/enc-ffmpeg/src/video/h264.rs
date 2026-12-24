@@ -2017,6 +2017,9 @@ fn get_codec_and_options(
                 } else {
                     options.set("preset", "p4");
                     options.set("tune", "ll");
+                    // DASH can start a segment only at a random access point.
+                    // Make explicit I-frame requests produce IDRs on NVENC.
+                    options.set("forced-idr", "1");
                     options.set("rc", "vbr");
                     options.set("spatial-aq", "1");
                     options.set("temporal-aq", "1");
