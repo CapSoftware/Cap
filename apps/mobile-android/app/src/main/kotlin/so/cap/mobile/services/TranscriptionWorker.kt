@@ -18,8 +18,10 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -67,6 +69,7 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         get() = inputData.getString(PROJECT).orEmpty()
 
     private var started = 0L
+    private var saves = 0
 
     private val elapsed: Double
         get() = (SystemClock.elapsedRealtime() - started) / 1000.0
@@ -138,9 +141,11 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
             }
             model.invokeOnCompletion { failure -> if (failure != null) sound.cancel() }
             val pauses = async { measured(sound.await()) }
-            val loaded = model.await()
+            val loaded = coroutineScope {
+                val listening = launch { listen(spool, sound, grown, before) }
+                model.await().also { if (it != null) listening.cancelAndJoin() }
+            }
             if (loaded == null) {
-                listen(spool, sound, grown, before)
                 save(resumed(pauses.await(), before))
                 return@coroutineScope
             }
@@ -154,7 +159,7 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         }
     }
 
-    /** Shows where people speak while the rest is still being read, for long recordings. */
+    /** Shows where people speak before there is a word to show. */
     private suspend fun listen(
         spool: SpeechSpool,
         sound: Deferred<SoundLevels>,
@@ -168,7 +173,7 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
             val seconds = spool.seconds
             if (seconds < wanted) continue
             save(measured(spool.levels()))
-            setProgress(workDataOf(PHASE to LISTENING, HEARD to seconds))
+            setProgress(workDataOf(PHASE to LISTENING, SAVED to saves))
             wanted = seconds * 2
         }
     }
@@ -215,6 +220,10 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
             publish(heard, seconds, rate)
             while (true) {
                 val piece = next(spool, sound, grown, heard, SpeechPieces.wanted(pieces)) ?: break
+                if (saves == 0 && before == null) {
+                    save(measured(spool.levels()))
+                    publish(heard, seconds, rate)
+                }
                 if (piece.duration >= SHORTEST_PIECE) {
                     val spoken =
                         engine.transcribe(
@@ -281,8 +290,10 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         if (before?.transcript?.aligned != true) sound
         else sound.copy(transcript = before.transcript, heardUntil = before.heardUntil)
 
-    private suspend fun save(analysis: SpeechAnalysis) =
+    private suspend fun save(analysis: SpeechAnalysis) {
         withContext(Dispatchers.IO) { projects.saveSpeech(projectId, analysis) }
+        saves++
+    }
 
     private fun publish(heard: Double, seconds: Double, rate: Double?) {
         val percent = if (seconds > 0) (heard / seconds * 100).toInt().coerceIn(0, 100) else 0
@@ -294,6 +305,7 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
                 PERCENT to percent,
                 REMAINING to (left ?: UNKNOWN),
                 HEARD to heard,
+                SAVED to saves,
             )
         )
     }
@@ -322,6 +334,7 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         const val PERCENT = "percent"
         const val REMAINING = "remaining"
         const val HEARD = "heard"
+        const val SAVED = "saved"
         const val UNKNOWN = -1L
         const val FAILURE = "failure"
         const val WAITING = "waiting"

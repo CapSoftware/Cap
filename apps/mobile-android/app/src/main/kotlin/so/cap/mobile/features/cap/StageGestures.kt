@@ -1,6 +1,8 @@
 package so.cap.mobile.features.cap
 
 import android.os.SystemClock
+import androidx.compose.animation.core.DecayAnimationSpec
+import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -18,6 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.unit.dp
@@ -58,13 +61,18 @@ internal fun Modifier.stageGestures(
     pull: PullBack,
     aspect: () -> Float,
     canPull: Boolean,
+    picture: PictureView?,
     onTap: () -> Unit,
 ): Modifier {
     val haptics = rememberCapHaptics()
+    val decay = rememberSplineBasedDecay<Offset>()
     val tapped by rememberUpdatedState(onTap)
     val pullable by rememberUpdatedState(canPull)
     val ratio by rememberUpdatedState(aspect)
-    val gestures = remember(player, viewer) { StageGestures(player, viewer, touch, pull, haptics) }
+    val gestures =
+        remember(player, viewer, picture) {
+            StageGestures(player, viewer, touch, pull, haptics, picture, decay)
+        }
     return pointerInput(gestures) {
         awaitEachGesture {
             with(gestures) { handle(ratio(), pullable, tapped) }
@@ -78,6 +86,8 @@ private class StageGestures(
     private val touch: StageTouch,
     private val pull: PullBack,
     private val haptics: CapHaptics,
+    private val picture: PictureView?,
+    private val decay: DecayAnimationSpec<Offset>,
 ) {
     private var lastTap = 0L
     private var lastTapAt = Offset.Zero
@@ -88,13 +98,23 @@ private class StageGestures(
             dragStrip(down)
             return
         }
+        val wasFlinging = viewer.stopFling()
         when (classify(down)) {
-            Touch.Tap -> tap(down, onTap)
+            Touch.Tap ->
+                if (picture == null) tap(down, onTap)
+                else if (!wasFlinging) tapPicture(picture, down, onTap)
             Touch.Hold -> hold()
-            Touch.Sideways -> if (viewer.zoom.isZoomed) pinch(aspect) else scrub(down)
+            Touch.Sideways ->
+                when {
+                    !viewer.zoom.isZoomed -> scrub(down)
+                    picture != null -> pan(picture, down, aspect)
+                    else -> pinch(aspect)
+                }
             Touch.Pinch -> pinch(aspect)
             Touch.Down ->
                 when {
+                    picture != null && picture.canMove(frame(aspect), down = true) ->
+                        pan(picture, down, aspect)
                     viewer.zoom.isZoomed -> pinch(aspect)
                     viewer.isFull -> leaveFull(down)
                     canPull -> pullAway(down)
@@ -102,8 +122,11 @@ private class StageGestures(
                 }
             Touch.Up ->
                 when {
+                    picture != null && picture.canMove(frame(aspect), down = false) ->
+                        pan(picture, down, aspect)
                     viewer.zoom.isZoomed -> pinch(aspect)
-                    !viewer.isFull && player != null -> enterFull(down)
+                    !viewer.isFull && (player != null || picture?.isPage == false) ->
+                        enterFull(down)
                     else -> ignore()
                 }
             Touch.Lost -> {}
@@ -155,6 +178,65 @@ private class StageGestures(
         player.controls.hide()
         haptics.detent()
         touch.skip = SkipFeedback(forward, touch.taps.total, down.position, now)
+    }
+
+    private fun AwaitPointerEventScope.tapPicture(
+        picture: PictureView,
+        down: PointerInputChange,
+        onTap: () -> Unit,
+    ) {
+        val now = SystemClock.uptimeMillis()
+        val near = (down.position - lastTapAt).getDistance() < 48.dp.toPx()
+        val again = now - lastTap < viewConfiguration.doubleTapTimeoutMillis && near
+        lastTap = if (again || !viewer.isFull) 0L else now
+        lastTapAt = down.position
+        onTap()
+        if (!again) return
+        val frame = picture.frame(size.width.toFloat(), size.height.toFloat())
+        viewer.fit(frame)
+        val zoom = viewer.zoom
+        val at = down.position.within(frame)
+        viewer.settleZoom(
+            if (zoom.isZoomed) zoom.whole(frame)
+            else zoom.pinched(CLOSER / zoom.scale, at.x, at.y, 0f, 0f, frame)
+        )
+        haptics.detent()
+    }
+
+    private fun AwaitPointerEventScope.frame(aspect: Float): PictureFrame {
+        val width = size.width.toFloat()
+        val height = size.height.toFloat()
+        return picture?.frame(width, height) ?: PictureFrame(width, height, aspect)
+    }
+
+    context(scope: AwaitPointerEventScope)
+    private fun Offset.within(frame: PictureFrame): Offset =
+        Offset(
+            x - scope.size.width / 2f,
+            y - (scope.size.height - frame.height) / 2f - frame.anchor,
+        )
+
+    private suspend fun AwaitPointerEventScope.pan(
+        picture: PictureView,
+        down: PointerInputChange,
+        aspect: Float,
+    ) {
+        val frame = frame(aspect)
+        viewer.fit(frame)
+        picture.showsBar = false
+        val tracker = VelocityTracker()
+        tracker.addPointerInputChange(down)
+        while (true) {
+            val event = awaitPointerEvent()
+            if (event.changes.count { it.pressed } > 1) return pinch(aspect)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: return
+            tracker.addPointerInputChange(change)
+            val moved = change.positionChange()
+            change.consume()
+            if (!change.pressed) break
+            viewer.zoomTo(viewer.zoom.pinched(1f, 0f, 0f, moved.x, moved.y, frame))
+        }
+        viewer.fling(tracker.calculateVelocity(), frame, decay)
     }
 
     private suspend fun AwaitPointerEventScope.hold() {
@@ -232,6 +314,7 @@ private class StageGestures(
         if (distance > 72.dp.toPx() || velocity > 600.dp.toPx()) {
             haptics.detent()
             player?.isFullscreen = false
+            viewer.isReading = false
         }
     }
 
@@ -242,6 +325,7 @@ private class StageGestures(
                 entered = true
                 haptics.detent()
                 player?.isFullscreen = true
+                picture?.open()
             }
         }
     }
@@ -257,7 +341,8 @@ private class StageGestures(
     }
 
     private suspend fun AwaitPointerEventScope.pinch(aspect: Float) {
-        val frame = PictureFrame(size.width.toFloat(), size.height.toFloat(), aspect)
+        val frame = frame(aspect)
+        viewer.fit(frame)
         while (true) {
             val event = awaitPointerEvent()
             if (event.changes.none { it.pressed }) break
@@ -268,11 +353,12 @@ private class StageGestures(
                 val factor =
                     if (zooms && event.calculateCentroidSize() > 0f) event.calculateZoom() else 1f
                 if (middle != Offset.Unspecified) {
+                    val at = middle.within(frame)
                     viewer.zoomTo(
                         viewer.zoom.pinched(
                             factor,
-                            middle.x - size.width / 2f,
-                            middle.y - size.height / 2f,
+                            at.x,
+                            at.y,
                             pan.x,
                             pan.y,
                             frame,
@@ -306,5 +392,6 @@ private class StageGestures(
 
     private companion object {
         const val LEAVE_AT = 0.35f
+        const val CLOSER = 2.5f
     }
 }

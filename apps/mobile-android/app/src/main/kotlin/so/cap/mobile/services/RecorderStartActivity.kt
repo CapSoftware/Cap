@@ -116,6 +116,7 @@ class RecorderStartActivity : ComponentActivity() {
                     quality = defaults.quality,
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = defaults.countdownSeconds,
+                    countdownSeen = overlay,
                 )
             RecorderLaunchMode.STUDIO ->
                 StudioRecordingService.start(
@@ -128,6 +129,7 @@ class RecorderStartActivity : ComponentActivity() {
                     quality = defaults.quality,
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = defaults.countdownSeconds,
+                    countdownSeen = overlay,
                 )
             RecorderLaunchMode.SCREENSHOT ->
                 ScreenshotService.start(

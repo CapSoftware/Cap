@@ -7,13 +7,14 @@ import android.net.NetworkCapabilities
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.annotation.PluralsRes
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -30,7 +31,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -54,12 +54,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -85,6 +83,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import so.cap.kit.ModelFailure
 import so.cap.kit.SpeechAnalysis
 import so.cap.kit.SpokenPage
 import so.cap.mobile.R
@@ -96,10 +95,11 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 
-internal enum class Connection {
-    NONE,
-    METERED,
-    FREE,
+/** What the phone has now, and what a download that has not started is waiting for. */
+enum class Connection(@StringRes val wait: Int) {
+    NONE(R.string.words_waiting_connection),
+    METERED(R.string.words_waiting_wifi),
+    FREE(R.string.words_waiting_start),
 }
 
 @Composable
@@ -248,6 +248,7 @@ internal fun WordsPanel(
                     words,
                     editor,
                     offered,
+                    modelStatus,
                     modelBytes,
                     connection,
                     onShowWords,
@@ -297,6 +298,12 @@ private fun bar(
         else -> Bar.NONE
     }
 }
+
+@StringRes
+internal fun downloadFailed(status: SpeechModelStatus): Int =
+    if ((status as? SpeechModelStatus.Failed)?.failure == ModelFailure.STORAGE)
+        R.string.words_download_not_kept
+    else R.string.words_download_failed
 
 private fun notice(
     analysis: SpeechAnalysis?,
@@ -435,7 +442,7 @@ private fun RowScope.SearchField(words: WordsModel) {
         )
         if (words.matches.size > 1) {
             EditorIcon(
-                CapIcons.ArrowUp,
+                CapIcons.ChevronUp,
                 stringResource(R.string.words_search_previous),
                 true,
             ) {
@@ -457,6 +464,7 @@ private fun WordsBar(
     words: WordsModel,
     editor: StudioEditorModel,
     bar: Bar,
+    modelStatus: SpeechModelStatus,
     modelBytes: Long,
     connection: Connection,
     onShowWords: () -> Unit,
@@ -469,8 +477,10 @@ private fun WordsBar(
         bar,
         modifier.fillMaxWidth(),
         transitionSpec = {
-            fadeIn(CapMotion.fade()) togetherWith
-                fadeOut(CapMotion.fade()) using
+            // One set of words leaves before the next arrives, so they are never read through each
+            // other.
+            fadeIn(tween(BAR_IN, BAR_OUT)) togetherWith
+                fadeOut(tween(BAR_OUT)) using
                 SizeTransform(clip = false) { _, _ -> CapMotion.smooth(IntSize(1, 1)) }
         },
         contentAlignment = Alignment.BottomCenter,
@@ -491,13 +501,15 @@ private fun WordsBar(
                 Bar.SHOW -> ShowBar(modelBytes, connection, onShowWords)
                 Bar.WAITING ->
                     AskBar(
-                        stringResource(R.string.words_waiting_wifi),
-                        stringResource(R.string.words_use_mobile_data),
+                        stringResource(connection.wait),
+                        stringResource(R.string.words_use_mobile_data).takeIf {
+                            connection == Connection.METERED
+                        },
                         onUseMobileData,
                     )
                 Bar.DOWNLOAD_FAILED ->
                     AskBar(
-                        stringResource(R.string.words_download_failed),
+                        stringResource(downloadFailed(modelStatus)),
                         stringResource(R.string.words_try_again),
                         onShowWords,
                     )
@@ -539,55 +551,35 @@ private fun ShowBar(bytes: Long, connection: Connection, onShowWords: () -> Unit
 }
 
 @Composable
-private fun AskBar(text: String, action: String, onAction: () -> Unit) {
+private fun AskBar(text: String, action: String? = null, onAction: () -> Unit = {}) {
     FlowRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, color = Color.White, style = CapType.bodyText)
-        EditorAction(
-            action,
-            onAction,
-            Modifier.testTag("words-ask"),
-            foreground = CapTheme.colors.link,
+        Text(
+            text,
+            Modifier.padding(vertical = 12.dp),
+            color = Color.White,
+            style = CapType.bodyText,
         )
+        if (action != null)
+            EditorAction(
+                action,
+                onAction,
+                Modifier.testTag("words-ask"),
+                foreground = CapTheme.colors.link,
+            )
     }
 }
 
+/** Each suggestion has a side of its own, so taking it and undoing it are in the same place. */
 @Composable
 private fun ReadyBar(words: WordsModel) {
-    val scroll = rememberScrollState()
-    val canvas = CapTheme.colors.canvas
-    Row(
-        Modifier.fillMaxWidth()
-            .offset(x = (-4).dp)
-            .drawWithContent {
-                drawContent()
-                val soft = 32.dp.toPx()
-                val hidden = listOf(canvas, canvas.copy(alpha = 0f))
-                if (scroll.canScrollBackward)
-                    drawRect(Brush.horizontalGradient(hidden, endX = soft))
-                if (scroll.canScrollForward)
-                    drawRect(
-                        Brush.horizontalGradient(
-                            hidden,
-                            startX = size.width,
-                            endX = size.width - soft,
-                        )
-                    )
-            }
-            .horizontalScroll(scroll),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    FlowRow(
+        Modifier.fillMaxWidth().offset(x = (-4).dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Suggestions(words)
-    }
-}
-
-/** What is still to do comes first, because a narrow phone can't show both whole. */
-@Composable
-private fun Suggestions(words: WordsModel) {
-    val fillers: @Composable () -> Unit = {
         Suggestion(
             words.fillers.size,
             words.cutFillers.size,
@@ -597,8 +589,6 @@ private fun Suggestions(words: WordsModel) {
             { words.pick(WordsModel.Suggestion.FILLERS) },
             { words.restore(WordsModel.Suggestion.FILLERS) },
         )
-    }
-    val pauses: @Composable () -> Unit = {
         Suggestion(
             words.pauses.size,
             words.cutPauses.size,
@@ -608,10 +598,6 @@ private fun Suggestions(words: WordsModel) {
             { words.pick(WordsModel.Suggestion.PAUSES) },
             { words.restore(WordsModel.Suggestion.PAUSES) },
         )
-    }
-    val pausesFirst = words.fillers.isEmpty() && words.pauses.isNotEmpty()
-    for (suggestion in if (pausesFirst) listOf(pauses, fillers) else listOf(fillers, pauses)) {
-        suggestion()
     }
 }
 
@@ -725,13 +711,8 @@ private fun PickedBar(words: WordsModel, editor: StudioEditorModel, onCut: () ->
 @Composable
 private fun ColumnScope.FixBar(words: WordsModel) {
     val token = words.fixing ?: return
-    val heard = words.page.tokens[token].text
-    val typed =
-        remember(token) {
-            val first = heard.indexOfFirst(Char::isLetterOrDigit).coerceAtLeast(0)
-            val last = heard.indexOfLast(Char::isLetterOrDigit).takeIf { it >= 0 }
-            TextFieldState(heard, TextRange(first, last?.plus(1) ?: heard.length))
-        }
+    val heard = remember(token) { SpokenPage.bare(words.page.tokens[token].text) }
+    val typed = remember(token) { TextFieldState(heard, TextRange(0, heard.length)) }
     val same = remember(words.page, token) { words.sameWords(token).size }
     val focus = remember { FocusRequester() }
     LaunchedEffect(focus) { focus.requestFocus() }
@@ -798,4 +779,6 @@ private fun seconds(resources: Resources, value: Double): String {
 }
 
 private const val WORTH_SAYING = 60L
+private const val BAR_OUT = 70
+private const val BAR_IN = 130
 private val SIDE = 20.dp

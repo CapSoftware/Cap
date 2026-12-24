@@ -288,17 +288,31 @@ class SpokenPageTest {
         val page = SpokenPage.build(words, emptyList(), 10.0)
 
         val once = page.fixing(0, " Kap ", everywhere = false, emptyList())
-        assertEquals(listOf(WordFix(1.0, "cap,", "Kap")), once)
+        assertEquals(listOf(WordFix(1.0, "cap,", "Kap,")), once)
 
         val fixed = SpokenPage.build(words, emptyList(), 10.0, fixes = once)
-        assertEquals("Kap", fixed.tokens[0].text)
+        assertEquals("Kap,", fixed.tokens[0].text)
         assertEquals(1.0 to 1.2, fixed.tokens[0].start to fixed.tokens[0].end)
         assertEquals(
-            listOf(WordFix(1.0, "cap,", "Cape,")),
-            fixed.fixing(0, "Cape,", everywhere = false, once),
+            listOf(WordFix(1.0, "cap,", "Cape?")),
+            fixed.fixing(0, "Cape?", everywhere = false, once),
         )
         assertEquals(emptyList<WordFix>(), fixed.fixing(0, "cap,", everywhere = false, once))
         assertEquals(once, fixed.fixing(0, "  ", everywhere = false, once))
+    }
+
+    @Test
+    fun aWordIsWrittenWithoutThePunctuationAroundIt() {
+        val bare = listOf("everyone,", "“Cap.”", "C++,", "don't", "50%", "¿qué?", "...")
+
+        assertEquals(
+            listOf("everyone", "Cap", "C++", "don't", "50%", "qué", "..."),
+            bare.map(SpokenPage::bare),
+        )
+        assertEquals(
+            "C++,",
+            page(word("sea,", 1.0, 1.4)).fixing(0, "C++", false, emptyList()).single().text,
+        )
     }
 
     @Test

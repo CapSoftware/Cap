@@ -5,7 +5,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import androidx.activity.compose.ReportDrawn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
@@ -51,6 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
+import so.cap.mobile.LocalFirstFrame
 import so.cap.mobile.R
 import so.cap.mobile.app.MediaProbe
 import so.cap.mobile.app.ScreenshotProjects
@@ -66,50 +69,38 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.studio.exportTextMeasurer
 
-private sealed interface Opening {
-    data object Reading : Opening
-
-    data object Missing : Opening
-
-    class Ready(val model: ScreenshotEditorModel, val images: ScreenshotImages) : Opening
-}
-
 @Composable
 fun ScreenshotRoute(
     id: String,
     projects: ScreenshotProjects,
+    ahead: ScreenshotAhead,
     uploads: UploadCenter,
     toasts: ToastCenter,
     onClose: () -> Unit,
 ) {
     val app = LocalContext.current.applicationContext
+    val firstFrame = LocalFirstFrame.current
     // Kept while a Cap or a recording covers the page, so the edit is still there on the way back.
-    var opening by retain { mutableStateOf<Opening>(Opening.Reading) }
+    val read = retain { ahead.take(id) }
+    val whole = remember { read.opening != Opening.Reading || firstFrame.held }
+    var deleted by remember { mutableStateOf(false) }
     LaunchedEffect(id) {
-        val project = withContext(Dispatchers.IO) { projects.load(id) }
-        if (project == null) opening = Opening.Missing
-        else if (opening !is Opening.Ready) {
-            opening =
-                withContext(Dispatchers.IO) {
-                    val images =
-                        ScreenshotImages.open(projects.source(id))
-                            ?: return@withContext Opening.Missing
-                    project.annotations.firstNotNullOfOrNull { it.maskType }?.let(images::cover)
-                    Opening.Ready(screenshotModel(app, project, images, projects, toasts), images)
-                }
-        }
+        ahead.forget()
+        deleted = withContext(Dispatchers.IO) { projects.load(id) } == null
     }
     CapMediaTheme {
         Box(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) {
-            val found = opening
+            val found = if (deleted) Opening.Missing else read.opening
             AnimatedVisibility(
                 found != Opening.Reading,
-                enter = fadeIn(CapMotion.smooth()),
+                enter = if (whole) EnterTransition.None else fadeIn(CapMotion.smooth()),
                 exit = ExitTransition.None,
             ) {
+                ReportDrawn()
+                firstFrame.Shows(id)
                 if (found is Opening.Ready)
                     ScreenshotSession(
-                        found.model,
+                        retain { screenshotModel(app, found, ahead.preferences, projects, toasts) },
                         found.images,
                         projects,
                         uploads,
@@ -124,17 +115,16 @@ fun ScreenshotRoute(
 
 private fun screenshotModel(
     app: Context,
-    project: ScreenshotProject,
-    images: ScreenshotImages,
+    opened: Opening.Ready,
+    preferences: ScreenshotPreferences,
     projects: ScreenshotProjects,
     toasts: ToastCenter,
 ): ScreenshotEditorModel {
-    val preferences = ScreenshotPreferences(app)
     val text = exportTextMeasurer(app)
     return ScreenshotEditorModel(
-        project,
-        images.map,
-        preferences.taste,
+        opened.project,
+        opened.images.map,
+        opened.taste,
         onChange = {
             projects.saveLater(it) { toasts.failed(app.getString(R.string.studio_save_failed)) }
         },
@@ -249,7 +239,13 @@ private fun ScreenshotSession(
     val scope = rememberCoroutineScope()
     fun failed(message: Int) = toasts.failed(resources.getString(message))
     val files = remember { ScreenshotFiles(context, projects, images) }
-    LifecycleStartEffect(files) { onStopOrDispose { files.cover(model.finished) } }
+    // Words still being typed count as a mark too, however the page is left.
+    LifecycleStartEffect(files) {
+        onStopOrDispose {
+            model.finishText()
+            files.cover(model.finished)
+        }
+    }
     DisposableEffect(files) { onDispose { files.forget() } }
     LaunchedEffect(files) {
         snapshotFlow {
