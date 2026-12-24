@@ -1021,9 +1021,10 @@ fn a_pending_fragment_that_was_not_rescued_stops_the_join() {
     let look = |rescued| require_all_listed(&display, rescued, &all, || all.clone());
 
     assert!(look(false).is_ok(), "nobody was to rescue it");
-    assert!(look(true).is_err(), "it is whole");
+    assert!(!look(true).unwrap_err().is_refused_read(), "it is whole");
     if let Some(held) = hold(&pending) {
-        assert!(look(true).is_err(), "it cannot be read");
+        let error = look(true).unwrap_err();
+        assert!(error.is_refused_read(), "it cannot be read: {error}");
         drop(held);
     }
     let whole = fs::read(&pending).unwrap();
@@ -1071,6 +1072,48 @@ fn a_recording_is_finished_when_every_file_it_names_is_there() {
         });
     }
     assert!(!is_finished(&recovered));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_vanished_is_no_refused_read() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "vanished", 4);
+    let display = project.join(DISPLAY);
+    let all = RecoveryManager::find_complete_fragments_with_init(&display).fragments;
+    fs::create_dir(display.with_file_name("camera")).unwrap();
+    let recording = RecoveryManager::inspect_recording(&project).unwrap();
+    // Listed by its folder and not there when it is opened.
+    std::os::unix::fs::symlink("nowhere", display.join("segment_009.m4s")).unwrap();
+    let unlisted = require_all_listed(&display, true, &all, || all.clone()).unwrap_err();
+    let missing = RecoveryManager::require_recoverable_tracks(&recording).unwrap_err();
+    assert!(
+        missing.to_string().contains("Missing or invalid camera"),
+        "{missing}"
+    );
+    assert_eq!(
+        [unlisted, missing].map(|error| error.is_refused_read()),
+        [false; 2]
+    );
+}
+
+#[test]
+fn a_finished_file_that_vanished_is_told_from_a_held_one() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "finished", 4);
+    assert!(RecoveryManager::remux_if_needed(&project).unwrap());
+    let meta = RecordingMeta::load_for_project(&project).unwrap();
+    let look = || require_named_files(&project, meta.studio_meta().unwrap());
+    look().unwrap();
+    let display = project.join("content/segments/segment-0/display.mp4");
+    if let Some(held) = hold(&display) {
+        let error = look().unwrap_err();
+        assert!(error.is_refused_read(), "{error}");
+        drop(held);
+    }
+    fs::remove_file(&display).unwrap();
+    let error = look().unwrap_err();
+    assert!(!error.is_refused_read(), "{error}");
 }
 
 #[test]

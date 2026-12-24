@@ -1349,7 +1349,6 @@ duration_minutes_seconds = "约 {minutes} 分 {seconds} 秒"
 duration_seconds = "约 {seconds} 秒"
 not_finished = "此录制尚未完成"
 not_finished_editor = "Cap 无法读取录制中的一个文件，可能是因为其他应用正在使用它。没有删除任何内容。请关闭此窗口，然后在 Cap 窗口中点击“恢复”。"
-not_finished_restart = "Cap 无法读取录制中的一个文件，可能是因为其他应用正在使用它。没有删除任何内容。请重启 Cap，然后点击“恢复”。"
 not_read = "Cap 无法读取录制中的一个文件，可能是因为其他应用正在使用它。没有删除任何内容。"
 recover = "恢复"
 segments = { other = "{count} 个分段" }

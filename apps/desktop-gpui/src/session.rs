@@ -643,6 +643,25 @@ impl RecordingSession {
         session
     }
 
+    /// The recording that the error panel offers to recover, and why its stop failed.
+    pub fn failed_stop(&self) -> Option<&(std::path::PathBuf, String)> {
+        self.unfinished_studio
+            .as_ref()
+            .filter(|_| self.error.as_deref() == Some(recording::RECORDING_NOT_FINISHED))
+    }
+
+    /// Shows how Recover in the error panel ended. What is said of a newer recording stays.
+    pub fn end_failed_stop(&mut self, project_path: &std::path::Path, error: Option<&str>) {
+        let is_newest = self
+            .unfinished_studio
+            .as_ref()
+            .is_some_and(|(path, _)| path == project_path);
+        let is_free = self.error.is_none() || self.failed_stop().is_some();
+        if self.phase == Phase::Idle && is_newest && is_free {
+            self.error = error.map(Into::into);
+        }
+    }
+
     pub fn global(cx: &App) -> Entity<Self> {
         cx.global::<SessionGlobal>().0.clone()
     }
@@ -3034,6 +3053,48 @@ mod countdown_tests {
         drop(ready);
         cue.await.unwrap();
         assert!(!gate.is_armed());
+    }
+
+    #[gpui::test]
+    fn recover_in_the_error_panel_is_for_the_recording_that_failed(cx: &mut gpui::TestAppContext) {
+        use recording::RECORDING_NOT_FINISHED as REFUSED;
+        use std::path::Path;
+
+        cx.update(|cx| {
+            RecordingSession::init(cx).update(cx, |session, _| {
+                let (old, new) = (Path::new("old.cap"), Path::new("new.cap"));
+                let offered = |session: &RecordingSession| {
+                    session.failed_stop().map(|(path, _)| path.clone())
+                };
+                let fail = |session: &mut RecordingSession, path: &Path| {
+                    session.unfinished_studio = Some((path.into(), "Permission denied".into()));
+                    session.error = Some(REFUSED.into());
+                };
+                assert_eq!(offered(session), None);
+                fail(session, old);
+                assert_eq!(offered(session).as_deref(), Some(old));
+                session.end_failed_stop(old, Some(REFUSED));
+                assert_eq!(
+                    offered(session).as_deref(),
+                    Some(old),
+                    "it can be tried again"
+                );
+                session.end_failed_stop(old, Some("Cap could not rebuild it"));
+                assert_eq!(offered(session), None);
+                assert_eq!(session.error.as_deref(), Some("Cap could not rebuild it"));
+
+                fail(session, old);
+                fail(session, new);
+                session.end_failed_stop(old, None);
+                assert_eq!(offered(session).as_deref(), Some(new));
+                session.error = Some("Another error".into());
+                session.end_failed_stop(new, None);
+                assert_eq!(session.error.as_deref(), Some("Another error"));
+                fail(session, new);
+                session.end_failed_stop(new, None);
+                assert_eq!(session.error, None);
+            });
+        });
     }
 
     #[cfg(target_os = "linux")]

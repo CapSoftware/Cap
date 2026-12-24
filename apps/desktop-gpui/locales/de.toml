@@ -1349,7 +1349,6 @@ duration_minutes_seconds = "~{minutes} Min. {seconds} s"
 duration_seconds = "~{seconds} s"
 not_finished = "Diese Aufnahme ist noch nicht fertig"
 not_finished_editor = "Cap konnte eine Datei der Aufnahme nicht lesen, vielleicht weil eine andere App sie gerade verwendet hat. Es wurde nichts gelöscht. Schließen Sie dieses Fenster und klicken Sie dann im Cap-Fenster auf Wiederherstellen."
-not_finished_restart = "Cap konnte eine Datei der Aufnahme nicht lesen, vielleicht weil eine andere App sie gerade verwendet hat. Es wurde nichts gelöscht. Starten Sie Cap neu und klicken Sie dann auf Wiederherstellen."
 not_read = "Cap konnte eine Datei der Aufnahme nicht lesen, vielleicht weil eine andere App sie gerade verwendet hat. Es wurde nichts gelöscht."
 recover = "Wiederherstellen"
 segments = { one = "{count} Segment", other = "{count} Segmente" }

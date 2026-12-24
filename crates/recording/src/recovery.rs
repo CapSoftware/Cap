@@ -293,12 +293,16 @@ impl RecoveryError {
         }
     }
 
-    fn unloaded(error: Box<dyn std::error::Error>) -> Self {
-        if is_refusal(error.as_ref()) {
-            Self::Unread(error.to_string())
+    fn unread_or_invalid(error: &(dyn std::error::Error + 'static), message: String) -> Self {
+        if is_refusal(error) {
+            Self::Unread(message)
         } else {
-            Self::Validation(error.to_string())
+            Self::Validation(message)
         }
+    }
+
+    fn unloaded(error: Box<dyn std::error::Error>) -> Self {
+        Self::unread_or_invalid(error.as_ref(), error.to_string())
     }
 
     fn unplayable(probed: &str, message: String) -> Self {
@@ -2293,8 +2297,9 @@ impl RecoveryManager {
                                 || Self::estimate_fragments_duration(&fragments).is_some()
                         })
                     };
-                    let is_unread =
-                        is_there || has_unlisted_media(&dir, false, &Default::default()).is_err();
+                    let is_unread = is_there
+                        || has_unlisted_media(&dir, false, &Default::default())
+                            .is_err_and(|error| is_refusal(&error));
                     return Err(if is_unread {
                         RecoveryError::Unread(message)
                     } else {
@@ -2759,9 +2764,7 @@ impl RecoveryManager {
         stand_ins.retain(|index| !left_out.contains(index));
         let recording = &*recording;
         let meta = Self::build_recovered_meta(recording, stand_ins)?;
-        require_named_files(&recording.project_path, &meta).map_err(|error| {
-            RecoveryError::Unread(format!("The finished recording could not be read: {error}"))
-        })?;
+        require_named_files(&recording.project_path, &meta)?;
         if serde_json::to_value(Self::build_recovered_meta(recording, stand_ins)?)?
             != serde_json::to_value(&meta)?
         {
@@ -4969,17 +4972,23 @@ fn named_files(segment: &MultipleSegment) -> impl Iterator<Item = &RelativePathB
     .flatten()
 }
 
-fn require_named_files(project: &Path, studio: &StudioRecordingMeta) -> std::io::Result<()> {
+fn require_named_files(project: &Path, studio: &StudioRecordingMeta) -> Result<(), RecoveryError> {
     let StudioRecordingMeta::MultipleSegments { inner } = studio else {
         return Ok(());
     };
+    let unread = |error: std::io::Error| {
+        let message = format!("The finished recording could not be read: {error}");
+        RecoveryError::unread_or_invalid(&error, message)
+    };
     for segment in &inner.segments {
         for path in named_files(segment) {
-            read_up_to(&project.join(path.as_str()), 1)?;
+            read_up_to(&project.join(path.as_str()), 1).map_err(unread)?;
         }
         let display = project.join(segment.display.path.as_str());
         match read_up_to(&display.with_file_name(SEGMENT_START_TIMES_FILE), u64::MAX) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(unread(error));
+            }
             _ => {}
         }
     }
@@ -5040,9 +5049,10 @@ fn require_all_listed(
             "Part of the recording could not be read".into(),
         )),
         Ok(_) => Ok(()),
-        Err(error) => Err(RecoveryError::Unread(format!(
-            "Part of the recording could not be read: {error}"
-        ))),
+        Err(error) => {
+            let message = format!("Part of the recording could not be read: {error}");
+            Err(RecoveryError::unread_or_invalid(&error, message))
+        }
     }
 }
 
@@ -6810,11 +6820,7 @@ fn validate_recovery_track(
     };
     validate().map_err(|error| {
         let message = format!("{}: {error}", path.display());
-        if is_refusal(error.as_ref()) {
-            RecoveryError::Unread(message)
-        } else {
-            RecoveryError::Validation(message)
-        }
+        RecoveryError::unread_or_invalid(error.as_ref(), message)
     })
 }
 

@@ -1349,7 +1349,6 @@ duration_minutes_seconds = "約{minutes}分{seconds}秒"
 duration_seconds = "約{seconds}秒"
 not_finished = "この録画はまだ完了していません"
 not_finished_editor = "Capは録画ファイルの1つを読み込めませんでした。別のアプリが使用していた可能性があります。何も削除されていません。このウィンドウを閉じて、Capのウィンドウで「復元」を押してください。"
-not_finished_restart = "Capは録画ファイルの1つを読み込めませんでした。別のアプリが使用していた可能性があります。何も削除されていません。Capを再起動して、「復元」を押してください。"
 not_read = "Capは録画ファイルの1つを読み込めませんでした。別のアプリが使用していた可能性があります。何も削除されていません。"
 recover = "復元"
 segments = { other = "{count}セグメント" }

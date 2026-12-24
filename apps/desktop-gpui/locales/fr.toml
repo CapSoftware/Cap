@@ -1349,7 +1349,6 @@ duration_minutes_seconds = "~{minutes} min {seconds} s"
 duration_seconds = "~{seconds} s"
 not_finished = "Cet enregistrement n'est pas encore terminé"
 not_finished_editor = "Cap n'a pas pu lire l'un des fichiers de l'enregistrement, peut-être parce qu'une autre app l'utilisait. Rien n'a été supprimé. Fermez cette fenêtre, puis cliquez sur Récupérer dans la fenêtre de Cap."
-not_finished_restart = "Cap n'a pas pu lire l'un des fichiers de l'enregistrement, peut-être parce qu'une autre app l'utilisait. Rien n'a été supprimé. Redémarrez Cap, puis cliquez sur Récupérer."
 not_read = "Cap n'a pas pu lire l'un des fichiers de l'enregistrement, peut-être parce qu'une autre app l'utilisait. Rien n'a été supprimé."
 recover = "Récupérer"
 segments = { one = "{count} segment", many = "{count} de segments", other = "{count} segments" }
