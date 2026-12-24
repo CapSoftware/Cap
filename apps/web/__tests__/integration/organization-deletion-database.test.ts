@@ -81,7 +81,7 @@ it.runIf(hasTestDatabase)(
 				await db.insert(Db.organizations).values({ id, ownerId, name: id });
 				await db
 					.insert(Db.organizationMembers)
-					.values({ id: nanoId(), organizationId: id, userId, role: "member" });
+					.values({ id: nanoId(), organizationId: id, userId, role: "admin" });
 				await db.insert(Db.videos).values({ id: videoId, orgId: id, ownerId });
 				await db.insert(Db.spaces).values({
 					id: spaceId,
