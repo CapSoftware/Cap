@@ -9540,6 +9540,7 @@ fn collect_editor_waveform_peaks<T>(
     let read_tracks = |tracks: Vec<Option<PathBuf>>| {
         tracks
             .into_iter()
+            .take_while(|_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
             .map(|path| {
                 Arc::new(match path {
                     Some(path) => read_track(&path, cancel).unwrap_or_else(|error| {
@@ -9587,6 +9588,7 @@ fn load_editor_waveforms(
         let Ok((mic, system, cancel)) = task.await else {
             return;
         };
+        let worker_cancel = Arc::clone(&cancel);
         let peaks = cx
             .background_executor()
             .spawn(async move {
@@ -9594,11 +9596,14 @@ fn load_editor_waveforms(
                     streaming_instance,
                     mic,
                     system,
-                    &cancel,
+                    &worker_cancel,
                     cap_editor::track_waveform_peaks,
                 )
             })
             .await;
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let _ = handle.update(cx, |view, window, cx| {
             tracing::info!(
                 mic = peaks.0.iter().filter(|peaks| !peaks.is_empty()).count(),
@@ -12679,6 +12684,26 @@ mod tests {
         );
         assert_eq!(mic[0].as_slice(), &[0.25]);
         assert!(system[0].is_empty());
+    }
+
+    #[test]
+    fn closing_editor_stops_waveform_reads_across_both_tracks() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let cancel = AtomicBool::new(false);
+        let (mic, system) = super::collect_editor_waveform_peaks(
+            Arc::new(()),
+            vec![Some("first.wav".into()), Some("second.wav".into())],
+            vec![Some("system.wav".into())],
+            &cancel,
+            |_, flag| {
+                assert!(!flag.swap(true, Ordering::Relaxed));
+                Ok(vec![0.25])
+            },
+        );
+
+        assert_eq!(mic.len(), 1);
+        assert!(system.is_empty());
     }
 
     struct DeleteFixture(PathBuf);
