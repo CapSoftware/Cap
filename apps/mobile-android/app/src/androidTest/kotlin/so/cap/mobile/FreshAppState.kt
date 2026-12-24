@@ -33,14 +33,14 @@ class FreshAppState : ExternalResource() {
     private fun reset() {
         app.services.vault.clear()
         app.services.firstRun.reset()
-        // Android's own dialog for the tile outlives the app and keeps focus from the next test.
-        app.services.firstRun.settleTile()
         runBlocking {
             app.services.signInMemory.update { RememberedSignIn() }
             app.services.playback.setSpeed(1f)
             app.services.playback.setCaptionsEnabled(true)
         }
         resetSettings()
+        // The editor opens with the tool last used, which decides the controls a test finds.
+        app.deleteSharedPreferences("screenshot-editor")
         runBlocking { app.services.capture.reset() }
         shell("appops set ${app.packageName} SYSTEM_ALERT_WINDOW default")
         stopWork()

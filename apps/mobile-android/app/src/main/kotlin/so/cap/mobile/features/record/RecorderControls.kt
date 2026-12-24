@@ -76,10 +76,12 @@ internal class StudioControls(
 
 internal class ScreenshotControls(
     val busy: Boolean,
+    val last: LastScreenshot?,
     val wholePage: Boolean,
     val onWholePage: (Boolean) -> Unit,
     val onCapture: () -> Unit,
     val onImport: () -> Unit,
+    val onResume: (String) -> Unit,
 )
 
 private val LIMIT_WARNING = 30.seconds
@@ -492,6 +494,21 @@ internal fun RecorderControls(
                 )
             }
         }
+        if (shots) {
+            screenshot.last?.let { last ->
+                add(
+                    RecorderHint(
+                        "resume-screenshot",
+                        stringResource(R.string.screenshot_resume),
+                        CapIcons.Pen,
+                        tag = "screenshot-resume",
+                        picture = last.picture,
+                    ) {
+                        screenshot.onResume(last.id)
+                    }
+                )
+            }
+        }
         if (notice != null) {
             add(
                 RecorderHint(
@@ -544,7 +561,9 @@ internal fun RecorderControls(
         )
     }
     LeaveRoomForOverlay(
-        motion.space?.clear?.translate(motion.origin)?.takeIf { current && live && !cameraMode }
+        motion.space?.clear?.translate(motion.origin)?.takeIf {
+            current && (live || endsAt != null) && !cameraMode
+        }
     )
     val latest = rememberLatestCap(session)
     val account = session.bootstrap?.user?.displayName.orEmpty()

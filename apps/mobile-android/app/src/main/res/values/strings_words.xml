@@ -18,7 +18,7 @@
     <string name="words_try_again">Try again</string>
     <string name="words_listening">Listening</string>
     <string name="words_reading">Reading</string>
-    <string name="words_none">Nobody speaks in this recording.</string>
+    <string name="words_none">No words were heard in this recording.</string>
     <string name="words_no_sound">This recording has no sound.</string>
     <string name="words_unsupported">This phone can’t read speech. You can still shorten pauses.</string>
     <string name="words_cut">Cut</string>

@@ -112,7 +112,7 @@ internal fun StageStatus(model: CapDetailModel, detail: CapDetail?, posterFailed
 }
 
 @Composable
-private fun StageMessage(
+internal fun StageMessage(
     title: String,
     message: String? = null,
     action: (@Composable () -> Unit)? = null,
@@ -143,20 +143,6 @@ private fun StageMessage(
             )
         }
         if (action != null) Box(Modifier.padding(top = 8.dp)) { action() }
-    }
-}
-
-@Composable
-internal fun StageNotice(@DrawableRes icon: Int, text: String) {
-    Column(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.76f)).padding(24.dp).semantics(
-            mergeDescendants = true
-        ) {},
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-    ) {
-        Icon(painterResource(icon), contentDescription = null, tint = Color.White)
-        Text(text, color = Color.White, style = CapType.control, textAlign = TextAlign.Center)
     }
 }
 
@@ -368,18 +354,17 @@ internal fun LoadingDetails(title: String?) {
     Column(
         Modifier.semantics { contentDescription = loading }
             .fillMaxWidth()
-            .padding(horizontal = CapTheme.compactMargin, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = MARGIN, vertical = FEED_TOP)
     ) {
         if (title != null) {
-            Text(title, color = CapTheme.colors.onCanvas, style = CapType.panelHeading)
+            CapTitle(title)
         } else {
-            SkeletonBlock(Modifier.width(240.dp).height(26.dp))
+            SkeletonBlock(Modifier.padding(vertical = 3.dp).width(240.dp).height(26.dp))
         }
-        SkeletonBlock(Modifier.width(160.dp).height(14.dp))
+        SkeletonBlock(Modifier.padding(top = 7.dp).width(160.dp).height(14.dp))
         repeat(3) { row ->
             SkeletonBlock(
-                Modifier.padding(top = if (row == 0) 28.dp else 6.dp)
+                Modifier.padding(top = if (row == 0) 38.dp else 16.dp)
                     .fillMaxWidth(1f - row * 0.18f)
                     .height(14.dp)
             )

@@ -1,11 +1,36 @@
 package so.cap.mobile.app
 
-import android.app.ActivityManager
-import android.app.ActivityManager.RunningAppProcessInfo
+import android.app.Activity
+import android.app.Application
 import android.content.Context
+import android.os.Bundle
+import so.cap.mobile.CapApplication
+import so.cap.mobile.MainActivity
 
-fun Context.capOnScreen(): Boolean {
-    val process = RunningAppProcessInfo()
-    ActivityManager.getMyMemoryState(process)
-    return process.importance == RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+// Cap's own window tells how an upload or a recording went. The share sheet and the see-through
+// screens that start a recording are Cap too, but they close without telling.
+fun Context.capOnScreen(): Boolean = (applicationContext as CapApplication).window.inFront
+
+class CapWindow : Application.ActivityLifecycleCallbacks {
+    @Volatile
+    var inFront = false
+        private set
+
+    override fun onActivityResumed(activity: Activity) {
+        if (activity is MainActivity) inFront = true
+    }
+
+    override fun onActivityPaused(activity: Activity) {
+        if (activity is MainActivity) inFront = false
+    }
+
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+    override fun onActivityStarted(activity: Activity) = Unit
+
+    override fun onActivityStopped(activity: Activity) = Unit
+
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+    override fun onActivityDestroyed(activity: Activity) = Unit
 }

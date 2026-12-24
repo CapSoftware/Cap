@@ -1,7 +1,9 @@
 package so.cap.mobile
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.text.format.Formatter
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -35,6 +37,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -310,12 +315,12 @@ class SettingsTest {
         compose
             .onNode(
                 hasText(
-                    "This asks Cap to permanently delete richie@cap.so. You'll be signed out on this phone."
+                    "Cap will permanently delete richie@cap.so, and you'll be signed out on this phone."
                 )
             )
             .assertIsDisplayed()
         row("Request deletion").assertIsEnabled()
-        row("Keep account").performClick()
+        row("Cancel").performClick()
         compose.onNode(hasText("Delete your Cap account?")).assertDoesNotExist()
         field.assertIsNotFocused()
         request.scrollToAndClick()
@@ -335,7 +340,7 @@ class SettingsTest {
             .assertIsDisplayed()
         val first = compose.onNode(hasContentDescription("First name"))
 
-        compose.onNode(hasText("First name") and !hasClickAction()).performClick()
+        first.performClick()
         first.assertIsFocused()
         first.performTextReplacement("")
         first.performImeAction()
@@ -469,7 +474,7 @@ class SettingsTest {
     fun choosingAnOrganisationSwitchesToItAndAMemberCannotEditIt() {
         launch()
         openSettings()
-        row("Cap").scrollToAndClick()
+        compose.onNode(hasText("Organisation") and hasText("Cap")).scrollToAndClick()
 
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasContentDescription("Name")).fetchSemanticsNodes().isNotEmpty()
@@ -555,5 +560,55 @@ class SettingsTest {
 
         await { !old.exists() }
         compose.onNode(hasText("cleared", substring = true)).assertExists()
+    }
+
+    @Test
+    fun theFrontPageAndStorageAlwaysShowTheSameSize() {
+        launch()
+        openSettings()
+        val shown = { bytes: Long -> Formatter.formatShortFileSize(app, bytes) }
+        val storage = app.services.storage
+        await { storage.latest.value != null }
+        val before = checkNotNull(storage.latest.value).totalBytes
+
+        scenario.moveToState(Lifecycle.State.CREATED)
+        val leftover = app.cacheDir.resolve("exports/while-away.mp4")
+        checkNotNull(leftover.parentFile).mkdirs()
+        leftover.writeBytes(ByteArray(30_000_000))
+        leftover.setLastModified(System.currentTimeMillis() - 2 * 60 * 60 * 1000)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        await { checkNotNull(storage.latest.value).totalBytes >= before + 30_000_000 }
+
+        val now = shown(checkNotNull(storage.latest.value).totalBytes)
+        compose.onNode(hasText("Storage") and hasText(now)).scrollToAndClick()
+        compose.onAllNodes(hasText(now)).onFirst().assertIsDisplayed()
+    }
+
+    @Test
+    fun aScreenshotOpensAndIsDeletedFromStorageAndNothingWaitsWhenAllIsSent() {
+        val picture = Bitmap.createBitmap(200, 400, Bitmap.Config.ARGB_8888)
+        val projects = app.services.screenshotProjects
+        val id =
+            projects.create(200, 400) { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }.id
+        val taken =
+            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                .withZone(ZoneId.systemDefault())
+                .format(projects.takenAt(id))
+        launch()
+        openSettings()
+        row("Storage").scrollToAndClick()
+
+        compose.onNode(hasText("Waiting to upload")).assertDoesNotExist()
+        compose.onNode(hasText(taken)).scrollToAndClick()
+        compose.onNode(hasText("Open")).performClick()
+        compose.onNode(hasText(taken)).assertDoesNotExist()
+        Espresso.pressBack()
+
+        compose.onNode(hasText(taken)).scrollToAndClick()
+        compose.onNode(hasText("Delete screenshot")).performClick()
+        compose.onNode(hasText("Delete this screenshot?")).assertIsDisplayed()
+        compose.onNode(hasText("Delete screenshot")).performClick()
+        await { projects.load(id) == null }
+        compose.onNode(hasText(taken)).assertDoesNotExist()
     }
 }

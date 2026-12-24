@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -116,13 +117,17 @@ private data class DividerInset(val inset: Dp) : ParentDataModifier {
     override fun Density.modifyParentData(parentData: Any?): Any = this@DividerInset
 }
 
+/** For a row that wraps a [CapListRow], which would otherwise hide where its title starts. */
+@Stable
+internal fun Modifier.dividerAfterLeading(width: Dp): Modifier = then(DividerInset(28.dp + width))
+
 private val Measurable.dividerInset: Dp
     get() = (parentData as? DividerInset)?.inset ?: 16.dp
 
 @Composable
-private fun titleInset(hasIcon: Boolean, hasLeading: Boolean = false): Dp =
+private fun titleInset(hasIcon: Boolean, leadingWidth: Dp? = null): Dp =
     when {
-        hasLeading -> 52.dp
+        leadingWidth != null -> 28.dp + leadingWidth
         hasIcon -> 28.dp + capIconSize(24.dp)
         else -> 16.dp
     }
@@ -138,12 +143,15 @@ fun CapListRow(
     enabled: Boolean = true,
     chevron: Boolean = onClick != null,
     leading: (@Composable () -> Unit)? = null,
+    leadingWidth: Dp = 24.dp,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     RowFrame(
         modifier =
             modifier
-                .then(DividerInset(titleInset(icon != null, leading != null)))
+                .then(
+                    DividerInset(titleInset(icon != null, leadingWidth.takeIf { leading != null }))
+                )
                 .then(
                     if (onClick != null) {
                         Modifier.clickable(
@@ -212,12 +220,15 @@ fun CapChoiceRow(
     detail: String? = null,
     enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
+    leadingWidth: Dp = 24.dp,
 ) {
     val haptics = rememberCapHaptics()
     RowFrame(
         modifier =
             modifier
-                .then(DividerInset(titleInset(icon != null, leading != null)))
+                .then(
+                    DividerInset(titleInset(icon != null, leadingWidth.takeIf { leading != null }))
+                )
                 .selectable(
                     selected = selected,
                     enabled = enabled,

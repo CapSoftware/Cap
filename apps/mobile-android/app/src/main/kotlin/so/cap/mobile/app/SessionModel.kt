@@ -48,8 +48,11 @@ class SessionModel(
     val credentials: CredentialSnapshot,
     val scope: CoroutineScope,
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    onDeleted: (String) -> Unit = {},
 ) {
     val toasts = ToastCenter(scope)
+
+    val foldered = FolderedCaps(api, cache)
 
     val editSaves = EditSaves(api, scope, toasts, ::capChanged)
     internal val commentDrafts = CommentDrafts(cache, credentials.userId)
@@ -83,7 +86,7 @@ class SessionModel(
     private var switching: Job? = null
     private var scopeRestoredFor: String? = null
     private val libraries = mutableMapOf<LibraryKey, LibraryModel>()
-    private val edits = CapEdits()
+    private val edits = CapEdits(onDeleted)
     val libraryPreferences = LibraryPreferences(cache, credentials.userId, scope)
     val deletions =
         CapDeletions(api, edits, scope, libraries::values) {

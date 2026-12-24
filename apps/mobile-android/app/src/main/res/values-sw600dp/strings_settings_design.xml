@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_group_phone">On this device</string>
+    <string name="settings_android_unavailable">This device doesn\'t have that settings page.</string>
+    <string name="settings_no_mail">No email app on this device. Write to %1$s.</string>
+    <string name="settings_sign_out_loss">%1$s will be deleted from this device for good.</string>
+    <string name="recording_not_on_phone">This device can\'t record this</string>
+    <string name="recording_not_at_quality">Not at %1$dp on this device</string>
+    <string name="recording_goes_studio_value">This device, until you share</string>
+    <string name="notifications_group_phone">Alerts on this device</string>
+    <string name="captions_lead">English captions for Studio, made on this device. Your sound isn\'t uploaded to make them.</string>
+    <string name="captions_summary_unsupported">Not on this device</string>
+    <string name="storage_free">used by Cap. %1$s free on this device.</string>
+    <string name="storage_projects_note">A Studio project is the original recording and your edits. It\'s only on this device.</string>
+    <string name="storage_project_delete_detail">%1$s and its edits are only on this device, so they can\'t be brought back.</string>
+    <string name="storage_screenshots_note">Every screenshot stays on this device, with its marks, until you delete it.</string>
+    <string name="storage_screenshot_delete_detail">It\'s only on this device, so it can\'t be brought back.</string>
+    <string name="delete_account_phone">Recordings on this device</string>
+    <string name="delete_account_confirm_message">Cap will permanently delete %1$s, and you\'ll be signed out on this device.</string>
+</resources>

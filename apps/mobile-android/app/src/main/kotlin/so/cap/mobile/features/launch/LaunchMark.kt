@@ -130,7 +130,7 @@ class LaunchMark {
                 icon.translationY = dy * moved
                 icon.scaleX = 1f + shrink * moved
                 icon.scaleY = icon.scaleX
-                ground?.alpha = ((1f - after(REVEAL_FROM, at)) * 255).roundToInt()
+                ground?.alpha = ((1f - at / REVEALED_BY).coerceAtLeast(0f) * 255).roundToInt()
                 ringShown = after(LANDS_FROM, at)
             },
             done,
@@ -163,9 +163,9 @@ class LaunchMark {
         const val ICON_DP = 288
         const val RING_IN_ICON = 1f / 3f
         const val RING_IN_LOCKUP = 0.8f
-        const val FLIGHT = 360_000_000f
+        const val FLIGHT = 260_000_000f
         const val LONGEST_STEP = 34_000_000L
-        const val REVEAL_FROM = 0.2f
+        const val REVEALED_BY = 0.6f
         const val LANDS_FROM = 0.75f
         const val LONGEST_WAIT = 600L
         const val LONGEST_HANDOVER = 500L

@@ -23,6 +23,9 @@ class PhoneStorageTest {
     private val projects by lazy {
         StudioProjects(root.resolve("studio"), cache.resolve("exports"))
     }
+    private val screenshots by lazy {
+        ScreenshotProjects(root.resolve("screenshots"), cache.resolve("exports/screenshots"))
+    }
     private val storage by lazy {
         PhoneStorage(
             folders =
@@ -36,6 +39,7 @@ class PhoneStorageTest {
                     kept = setOf(cache.resolve("snapshots")),
                 ),
             projects = projects,
+            screenshots = screenshots,
             unsentCount = { 2 },
             clearImages = { images.deleteRecursively() },
             freeBytes = { 5_000 },
@@ -122,5 +126,37 @@ class PhoneStorageTest {
 
         assertFalse(projects.directory(finished).exists())
         assertTrue(projects.directory(recording).isDirectory)
+    }
+
+    private fun screenshot(bytes: Int, age: Long): String =
+        screenshots
+            .create(10, 20) { it.write(ByteArray(bytes)) }
+            .id
+            .also {
+                screenshots.source(it).setLastModified(today - age)
+            }
+
+    @Test
+    fun screenshotsAreListedNewestFirstAndOnlyTheDeletedOneGoes() = runBlocking {
+        val old = screenshot(9_000, age = 2 * hour)
+        val new = screenshot(1_000, age = hour)
+
+        val use = storage.measure()
+        assertEquals(listOf(new, old), use.screenshots.map { it.id })
+        assertEquals(use.screenshotBytes, use.screenshots.sumOf { it.bytes })
+
+        assertTrue(storage.deleteScreenshot(new))
+        assertEquals(listOf(old), storage.measure().screenshots.map { it.id })
+    }
+
+    @Test
+    fun theLastPictureIsWhicheverWasCapturedLater() = runBlocking {
+        project(1_000, createdAt = today - 2 * hour)
+        val screenshot = screenshot(10, age = hour)
+
+        assertEquals(screenshots.source(screenshot), storage.measure().lastPicture)
+
+        val later = project(1_000, createdAt = today)
+        assertEquals(projects.screen(later), storage.measure().lastPicture)
     }
 }

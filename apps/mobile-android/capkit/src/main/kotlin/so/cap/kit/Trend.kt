@@ -4,6 +4,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -44,15 +45,22 @@ data class TrendPoint(
     val end: Instant,
     val value: Int,
     val isUnfinished: Boolean = false,
-)
+    val isCut: Boolean = false,
+) {
+    val isWhole: Boolean
+        get() = !isUnfinished && !isCut
+}
 
 data class Trend(val points: List<TrendPoint>, val breaks: Set<Int> = emptySet()) {
     val largest: Int = points.maxOfOrNull { it.value } ?: 0
 
+    // Only whole days are ranked, and none is the busiest once a part of a day has matched it.
     val busiest: Int? =
         points.indices
             .maxByOrNull { points[it].value }
-            ?.takeIf { largest > 0 && points.count { it.value == largest } == 1 }
+            ?.takeIf { index ->
+                largest > 0 && points[index].isWhole && points.count { it.value == largest } == 1
+            }
 
     val spansMonths: Boolean
         get() =
@@ -62,8 +70,26 @@ data class Trend(val points: List<TrendPoint>, val breaks: Set<Int> = emptySet()
     val lastActive: TrendPoint?
         get() = points.lastOrNull { it.value > 0 }
 
+    // Cap keeps page views for 90 days (scripts/analytics/tinybird/datasources), yet all time
+    // starts at the first Cap and says 0 for the days whose views are gone. Those days aren't
+    // shown as quiet: the line starts where there are views to count.
+    fun fromFirstKept(now: Instant): Trend {
+        val kept = now.truncatedTo(ChronoUnit.DAYS) - VIEWS_KEPT_BEFORE_TODAY
+        val first =
+            points.indexOfFirst { it.value > 0 }.takeIf { it >= 0 }
+                ?: points.indexOfFirst { it.end > kept }.coerceAtLeast(0)
+        val rest =
+            points.drop(first).mapIndexed { index, point ->
+                if (index == 0 && point.start < kept && kept < point.end) {
+                    point.copy(start = kept, isCut = true)
+                } else point
+            }
+        return Trend(rest, breaks.map { it - first }.filter { it > 0 }.toSet())
+    }
+
     companion object {
         private val MONTHS_FROM = Duration.ofDays(150)
+        private val VIEWS_KEPT_BEFORE_TODAY = Duration.ofDays(89)
 
         fun of(snapshot: AnalyticsSnapshot, range: AnalyticsRange, metric: AnalyticsMetric): Trend {
             val unit = if (range.usesHourlyBuckets) Duration.ofHours(1) else Duration.ofDays(1)
@@ -77,14 +103,31 @@ data class Trend(val points: List<TrendPoint>, val breaks: Set<Int> = emptySet()
             // by the last day in it. The final point can hold fewer days than the others.
             val step =
                 if (range == AnalyticsRange.LIFETIME) gaps.dropLast(1).minOrNull() ?: unit else unit
+            val from = countedFrom(snapshot.fetchedAt, range, metric)
             val points = values.mapIndexed { index, (at, value) ->
                 val gap = gaps.getOrNull(index - 1)?.takeIf { it <= step } ?: step
                 val end = at + unit
-                TrendPoint(at, end - gap, end, value, end > snapshot.fetchedAt)
+                val start = end - gap
+                val isCut = index == 0 && from != null && start < from && from < end
+                TrendPoint(at, start, end, value, end > snapshot.fetchedAt, isCut)
             }
             val breaks = gaps.indices.filter { gaps[it] > step }.map { it + 1 }.toSet()
             return Trend(points, breaks)
         }
+
+        // The server counts back from this moment, not from midnight, so the first hour or day
+        // it sends is only the end of one. Views by the day come from a table of whole days.
+        private fun countedFrom(
+            now: Instant,
+            range: AnalyticsRange,
+            metric: AnalyticsMetric,
+        ): Instant? =
+            when (range) {
+                AnalyticsRange.DAY -> now - Duration.ofHours(24)
+                AnalyticsRange.WEEK -> now - Duration.ofDays(7)
+                AnalyticsRange.MONTH -> now - Duration.ofDays(30)
+                AnalyticsRange.LIFETIME -> null
+            }.takeIf { range.usesHourlyBuckets || metric != AnalyticsMetric.VIEWS }
     }
 }
 
@@ -170,7 +213,6 @@ class TrendCurve(private val xs: DoubleArray, private val ys: DoubleArray, break
 enum class TrendBaseline {
     WEEK_BEFORE,
     MONTH_BEFORE,
-    AVERAGE_MONTH,
 }
 
 sealed interface TrendComparison {
@@ -186,6 +228,7 @@ sealed interface TrendComparison {
 
     companion object {
         private const val TOO_FEW_FOR_PERCENT = 20
+        private const val WEEK = 7
 
         fun of(
             range: AnalyticsRange,
@@ -198,28 +241,21 @@ sealed interface TrendComparison {
             return when (range) {
                 AnalyticsRange.DAY -> {
                     val days =
-                        Trend.of(wider, AnalyticsRange.WEEK, metric).points.filterNot {
-                            it.isUnfinished
-                        }
-                    val average = days.sumOf { it.value.toDouble() } / days.size.coerceAtLeast(1)
-                    DailyAverage(average).takeIf { average > 0 }
+                        Trend.of(wider, AnalyticsRange.MONTH, metric)
+                            .points
+                            .filter { it.isWhole }
+                            .takeLast(WEEK)
+                    val average = days.sumOf { it.value.toDouble() } / WEEK
+                    DailyAverage(average).takeIf { days.size == WEEK && average > 0 }
                 }
                 AnalyticsRange.WEEK ->
                     previous(shown, Trend.of(wider, AnalyticsRange.MONTH, metric))?.let {
                         between(it.first, it.second, TrendBaseline.WEEK_BEFORE)
                     }
-                AnalyticsRange.MONTH -> {
-                    val lifetime = Trend.of(wider, AnalyticsRange.LIFETIME, metric)
-                    previous(shown, lifetime)?.let {
+                AnalyticsRange.MONTH ->
+                    previous(shown, Trend.of(wider, AnalyticsRange.LIFETIME, metric))?.let {
                         between(it.first, it.second, TrendBaseline.MONTH_BEFORE)
                     }
-                        ?: average(
-                            metric.total(current.data.counts),
-                            shown,
-                            metric.total(wider.data.counts),
-                            lifetime,
-                        )
-                }
                 AnalyticsRange.LIFETIME -> null
             }
         }
@@ -228,7 +264,8 @@ sealed interface TrendComparison {
         // read as a drop.
         private fun previous(shown: Trend, wider: Trend): Pair<Int, Int>? {
             val day = Duration.ofDays(1)
-            val days = wider.points.filter { it.end - day == it.start }.associateBy { it.at }
+            val days =
+                wider.points.filter { !it.isCut && it.end - day == it.start }.associateBy { it.at }
             val window = shown.points.filterNot { it.isUnfinished }
             if (window.isEmpty()) return null
             val length = day.multipliedBy(window.size.toLong())
@@ -239,16 +276,6 @@ sealed interface TrendComparison {
                 before += (days[point.at - length] ?: return null).value
             }
             return now to before
-        }
-
-        private fun average(total: Int, shown: Trend, lifetime: Int, all: Trend): TrendComparison? {
-            if (shown.points.isEmpty() || all.points.isEmpty()) return null
-            val days = shown.points.size
-            val history = Duration.between(all.points.first().start, all.points.last().end)
-            val earlierDays = history.toDays() - days
-            if (earlierDays < days) return null
-            val usual = (lifetime - total).coerceAtLeast(0).toDouble() / earlierDays * days
-            return between(total, usual.roundToInt(), TrendBaseline.AVERAGE_MONTH)
         }
 
         private fun between(now: Int, before: Int, baseline: TrendBaseline): TrendComparison? {

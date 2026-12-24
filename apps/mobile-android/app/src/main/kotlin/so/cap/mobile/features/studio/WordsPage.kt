@@ -717,11 +717,11 @@ private fun Paragraph(
                 translate(margin) {
                     if (!motion.isMoving) {
                         ends.first?.let {
-                            handle(it.left - BAND_REACH.toPx(), it.line * style.line, colors)
+                            handle(it.left - HANDLE_OUT.toPx(), it.line * style.line, colors)
                         }
                         ends.second?.let {
                             handle(
-                                it.right + BAND_REACH.toPx(),
+                                it.right + HANDLE_OUT.toPx(),
                                 (it.line + 1) * style.line,
                                 colors,
                             )
@@ -893,7 +893,8 @@ private fun DrawScope.word(
 private const val SCROLL_LINES = 9f
 private const val WANE = 0.26f
 private const val HURRY_MILLIS = 90
-private val BAND_REACH = 5.dp
+private val BAND_REACH = 2.5.dp
+private val HANDLE_OUT = 4.5.dp
 private val TOP_FADE = 16.dp
 private val FOOT_FADE = 40.dp
 private val DARK_ON_FOUND = Color(0xFF081A3D)

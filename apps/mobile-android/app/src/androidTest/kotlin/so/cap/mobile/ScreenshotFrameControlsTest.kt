@@ -183,7 +183,7 @@ class ScreenshotFrameControlsTest {
     @Test
     fun thePhoneAndCleanBarReachThePreviewAndTheFile() =
         showingFrame(capture) { model ->
-            setting("Phone").performScrollTo().performClick()
+            setting("Device").performScrollTo().performClick()
             compose.onNodeWithTag("screenshot-frame-0").assertIsSelected()
             compose.onNodeWithTag("screenshot-frame-2").performClick().assertIsSelected()
             compose.onNodeWithTag("screenshot-hole-1").performClick().assertIsSelected()
@@ -209,7 +209,7 @@ class ScreenshotFrameControlsTest {
     fun importsCanHaveAPhoneButNeverOfferACleanBar() =
         showingFrame(capture.copy(insets = null, barColor = null)) { model ->
             setting("Status bar").assertDoesNotExist()
-            setting("Phone").performScrollTo().performClick()
+            setting("Device").performScrollTo().performClick()
             compose.onNodeWithTag("screenshot-frame-1").performClick().assertIsSelected()
             setting("Status bar").assertDoesNotExist()
             val exported = compose.runOnIdle { model.project }
@@ -221,7 +221,7 @@ class ScreenshotFrameControlsTest {
     fun aCropBelowTheTopHasNoStatusBarOrCameraHole() =
         showingFrame(capture.cropping(ScreenshotRect(0.0, 64.0, 400.0, 700.0))) { model ->
             setting("Status bar").assertDoesNotExist()
-            setting("Phone").performScrollTo().performClick()
+            setting("Device").performScrollTo().performClick()
             compose.onNodeWithTag("screenshot-frame-1").performClick()
             compose.onNodeWithTag("screenshot-hole-0").assertDoesNotExist()
             val project = compose.runOnIdle { model.project }
