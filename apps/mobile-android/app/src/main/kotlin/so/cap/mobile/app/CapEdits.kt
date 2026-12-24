@@ -2,7 +2,7 @@ package so.cap.mobile.app
 
 import so.cap.kit.CapSummary
 
-class CapEdits {
+class CapEdits(private val onDeleted: (String) -> Unit = {}) {
     private class Visibility(var server: Boolean) {
         val pending = sortedMapOf<Int, Boolean>()
         var saved = 0
@@ -76,5 +76,6 @@ class CapEdits {
     fun deleted(id: String) {
         deleted += id
         hidden -= id
+        onDeleted(id)
     }
 }
