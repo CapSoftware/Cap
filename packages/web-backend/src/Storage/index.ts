@@ -98,6 +98,15 @@ type MultipartAccess = {
 			"Key" | "Bucket" | "PartNumber" | "UploadId"
 		>,
 	) => Effect.Effect<string, StorageDomain.StorageError>;
+	getInternalPresignedUploadPartUrl: (
+		key: string,
+		uploadId: string,
+		partNumber: number,
+		args?: Omit<
+			S3.UploadPartCommandInput,
+			"Key" | "Bucket" | "PartNumber" | "UploadId"
+		>,
+	) => Effect.Effect<string, StorageDomain.StorageError>;
 	complete: (
 		key: string,
 		uploadId: string,
@@ -250,6 +259,15 @@ const makeS3MultipartAccess = (s3: S3BucketAccess): MultipartAccess => ({
 	) =>
 		mapStorageError(
 			s3.multipart.getPresignedUploadPartUrl(key, uploadId, partNumber, args),
+		),
+	getInternalPresignedUploadPartUrl: (key, uploadId, partNumber, args) =>
+		mapStorageError(
+			s3.multipart.getInternalPresignedUploadPartUrl(
+				key,
+				uploadId,
+				partNumber,
+				args,
+			),
 		),
 	complete: (
 		key: string,
@@ -845,6 +863,8 @@ const makeGoogleDriveAccess = ({
 				"Key" | "Bucket" | "PartNumber" | "UploadId"
 			>,
 		) => Effect.succeed(uploadId),
+		getInternalPresignedUploadPartUrl: (_key, uploadId) =>
+			Effect.succeed(uploadId),
 		complete: (
 			key: string,
 			_uploadId: string,

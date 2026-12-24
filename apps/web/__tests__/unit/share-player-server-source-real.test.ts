@@ -72,7 +72,6 @@ async function settleFetch(
 
 const SERVER_URL = "https://v.cap.so/owner/video/result.mp4?Signature=fixture";
 const PLAYLIST_PROBE = /^\/api\/playlist\?videoType=mp4&_t=\d+$/;
-const RAW_PROBE = /^\/api\/playlist\?videoType=raw-preview&_t=\d+$/;
 
 function playerProps(
 	overrides: Partial<ComponentProps<typeof CapVideoPlayer>> = {},
