@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -117,19 +118,22 @@ private fun Clock(model: StudioEditorModel, modifier: Modifier) {
             }
         }
     val size = with(density) { style.fontSize.toPx() }
+    // A screen reader is told of whole seconds while the video plays, and of every frame at rest.
+    val spoken by
+        remember(model) {
+            derivedStateOf {
+                exactTime(model.outputTime).let { if (model.isPlaying) it.dropLast(3) else it }
+            }
+        }
     // Drawn rather than composed: it changes with every frame of a drag and of playback.
     Box(
         modifier
             .height(with(density) { style.lineHeight.toDp() })
             .semantics {
-                contentDescription =
-                    resources.getString(
-                        R.string.studio_time_spoken,
-                        exactTime(model.outputTime),
-                        total,
-                    )
+                contentDescription = resources.getString(R.string.studio_time_spoken, spoken, total)
             }
             .testTag("studio-time")
+            .graphicsLayer {}
             .drawBehind {
                 val now = exactTime(model.outputTime)
                 val both = "$now  $total"
