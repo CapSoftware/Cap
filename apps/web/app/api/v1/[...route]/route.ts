@@ -6385,14 +6385,15 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								idempotencyKey,
 							),
 						);
+						const headers = yield* requestHeaders;
 						return yield* runAgentMutation({
 							admit: Effect.gen(function* () {
 								if (
 									yield* Effect.promise(() =>
-										organizationCreationLimited(principal.id),
+										organizationCreationLimited(principal.id, headers),
 									)
 								) {
-									return yield* rateLimited(requestId);
+									return yield* rateLimited(requestId, 60 * 60 * 1000);
 								}
 							}),
 							principal,
@@ -6402,6 +6403,8 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							requestId,
 							decodeReplay: decodeMutationResponse,
 							execute: async (tx) => {
+								// Takes the owner's lock, so it comes before the first plain read.
+								const hasSlot = await reserveOrganizationSlot(tx, principal.id);
 								const [existingName] = await tx
 									.select({ id: Db.organizations.id })
 									.from(Db.organizations)
@@ -6415,11 +6418,19 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								if (existingName && existingName.id !== organizationId) {
 									return { state: "conflict" };
 								}
-								if (!(await reserveOrganizationSlot(tx, principal.id))) {
-									return {
-										state: "conflict",
-										message: ORGANIZATION_LIMIT_MESSAGE,
-									};
+								if (!hasSlot) {
+									// A late retry of an earlier create still finds its organization.
+									const [created] = await tx
+										.select({ id: Db.organizations.id })
+										.from(Db.organizations)
+										.where(eq(Db.organizations.id, organizationId))
+										.limit(1);
+									if (!created) {
+										return {
+											state: "conflict",
+											message: ORGANIZATION_LIMIT_MESSAGE,
+										};
+									}
 								}
 								await tx
 									.insert(Db.organizations)
