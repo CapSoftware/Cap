@@ -2403,10 +2403,6 @@ fn spawn_audio_prewarm(
     segment_medias: Arc<Vec<SegmentMedia>>,
     cancel: Arc<AtomicBool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    if decodes.is_empty() {
-        return None;
-    }
-
     let media = Arc::downgrade(&segment_medias);
     tokio::spawn(async move {
         let mut previous = initial_ranges;
@@ -2434,6 +2430,9 @@ fn spawn_audio_prewarm(
             }
         }
     });
+    if decodes.is_empty() {
+        return None;
+    }
     Some(tokio::spawn(async move {
         for decode in decodes {
             if let Err(error) = decode.await {
@@ -3089,6 +3088,36 @@ mod tests {
             decoded.sample_slices().map(<[f32]>::len).sum::<usize>(),
             rate
         );
+    }
+
+    #[tokio::test]
+    async fn muted_start_still_monitors_later_range_changes() {
+        let mut project = predecode_project(0.0, 1.0);
+        project.audio.mute = true;
+        let repairs = vec![SegmentAudioTimingRepair::default()];
+        let ranges = crate::segments::recording_track_ranges(&project, &repairs);
+        let (tx, rx) = watch::channel(project);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let media = Arc::new(Vec::new());
+        assert!(
+            spawn_audio_prewarm(
+                rx,
+                vec![],
+                ranges,
+                repairs,
+                Arc::clone(&media),
+                Arc::clone(&cancel)
+            )
+            .is_none()
+        );
+        tx.send_replace(predecode_project(0.0, 1.0));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !cancel.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -625,14 +625,15 @@ pub struct ProgressiveAudio {
     source: Option<Arc<DeferredDecode>>,
 }
 
+#[derive(Default)]
 struct CachedDecode {
-    audio: Arc<DecodedAudio>,
+    audio: Option<Arc<DecodedAudio>>,
     generation: u64,
 }
 
 struct DeferredDecode {
     path: PathBuf,
-    cached_decode: Mutex<Option<CachedDecode>>,
+    cached_decode: Mutex<CachedDecode>,
     cache_generation: AtomicU64,
     range_decode_lock: Mutex<()>,
     started: AtomicBool,
@@ -707,7 +708,7 @@ impl ProgressiveAudio {
         let pending = Arc::new(Mutex::new(PendingBlocks::default()));
         let source = Arc::new(DeferredDecode {
             path: path.clone(),
-            cached_decode: Mutex::new(None),
+            cached_decode: Mutex::default(),
             cache_generation: AtomicU64::new(0),
             range_decode_lock: Mutex::new(()),
             started: AtomicBool::new(false),
@@ -733,10 +734,7 @@ impl ProgressiveAudio {
         if let Some(source) = &loader.source
             && let Ok(mut cached) = source.cached_decode.lock()
         {
-            *cached = Some(CachedDecode {
-                audio,
-                generation: 0,
-            });
+            cached.audio = Some(audio);
         }
         loader
     }
@@ -751,16 +749,17 @@ impl ProgressiveAudio {
         self.source.as_ref().map(|source| source.path.clone())
     }
 
-    /// Decodes only the requested source ranges. Samples outside them are
-    /// absent, which audio renderers read as silence.
     pub fn clear_cached_ranges(&self) {
         if let Some(source) = &self.source
             && let Ok(mut cached) = source.cached_decode.lock()
         {
-            *cached = None;
+            cached.generation = source.cache_generation.fetch_add(1, Ordering::AcqRel) + 1;
+            cached.audio = None;
         }
     }
 
+    /// Decodes only the requested source ranges. Samples outside them are
+    /// absent, which audio renderers read as silence.
     pub fn decode_ranges(
         &self,
         ranges: &[Range<usize>],
@@ -789,18 +788,14 @@ impl ProgressiveAudio {
                 .cached_decode
                 .lock()
                 .ok()
-                .and_then(|cached| cached.as_ref().map(|cached| Arc::clone(&cached.audio)));
+                .and_then(|cached| cached.audio.clone());
             let cache_result = |result: &Option<Arc<DecodedAudio>>| {
                 if let Ok(mut cached) = source.cached_decode.lock()
                     && !cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
-                    && cached
-                        .as_ref()
-                        .is_none_or(|cached| generation >= cached.generation)
+                    && generation >= cached.generation
                 {
-                    *cached = result.as_ref().map(|audio| CachedDecode {
-                        audio: Arc::clone(audio),
-                        generation,
-                    });
+                    cached.audio.clone_from(result);
+                    cached.generation = generation;
                 }
             };
             if let Some(cached_audio) = cached.as_ref() {
@@ -978,7 +973,7 @@ impl ProgressiveAudio {
                 .cached_decode
                 .lock()
                 .ok()
-                .and_then(|cached| cached.as_ref().map(|cached| Arc::clone(&cached.audio)))
+                .and_then(|cached| cached.audio.clone())
             && decoded_audio_is_complete(&audio)
         {
             return Ok(Some(audio));
@@ -1495,6 +1490,33 @@ mod tests {
                 .sum::<usize>(),
             rate / 10
         );
+    }
+
+    #[tokio::test]
+    async fn idle_trim_prevents_an_older_decode_from_refilling_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("warmup.wav");
+        wave(&path, AudioData::SAMPLE_RATE, 1);
+        let loader = ProgressiveAudio::deferred(path, "warmup".into());
+        let source = loader.source.as_ref().unwrap();
+        let worker = {
+            let guard = source.range_decode_lock.lock().unwrap();
+            let reader = loader.clone();
+            let worker = std::thread::spawn(move || {
+                let range = 0..AudioData::SAMPLE_RATE as usize;
+                reader.decode_ranges(std::slice::from_ref(&range), None)
+            });
+            let start = std::time::Instant::now();
+            while source.cache_generation.load(Ordering::Acquire) == 0 {
+                assert!(start.elapsed() < std::time::Duration::from_secs(5));
+                std::thread::yield_now();
+            }
+            loader.clear_cached_ranges();
+            drop(guard);
+            worker
+        };
+        assert!(worker.join().unwrap().unwrap().is_some());
+        assert!(source.cached_decode.lock().unwrap().audio.is_none());
     }
 
     #[tokio::test]

@@ -369,14 +369,16 @@ impl RecordingAudioRebuild {
         mut stop: watch::Receiver<bool>,
         decode: impl Future<Output = T>,
     ) -> Option<T> {
+        tokio::pin!(decode);
         tokio::select! {
             biased;
-            _ = stop.wait_for(|stopped| *stopped) => {
-                self.cancel.store(true, Ordering::Relaxed);
-                None
-            }
-            result = decode => Some(result),
+            _ = stop.wait_for(|stopped| *stopped) => {}
+            result = &mut decode => return Some(result),
         }
+        self.cancel.store(true, Ordering::Relaxed);
+        // Keep the segment owners alive until blocking readers close their files.
+        decode.await;
+        None
     }
 }
 
@@ -2871,7 +2873,14 @@ mod tests {
             cancel: Arc::default(),
         };
         stop_tx.send(true).unwrap();
-        assert_eq!(request.until_stopped(stop, async { 7 }).await, None);
+        let mut drained = false;
+        let decode = async {
+            assert!(request.cancel.load(Ordering::Relaxed));
+            tokio::task::yield_now().await;
+            drained = true;
+        };
+        assert!(request.until_stopped(stop, decode).await.is_none());
+        assert!(drained);
         assert!(request.cancel.load(Ordering::Relaxed));
     }
 
