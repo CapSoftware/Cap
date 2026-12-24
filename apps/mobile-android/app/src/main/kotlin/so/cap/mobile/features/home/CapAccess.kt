@@ -26,7 +26,7 @@ import so.cap.mobile.designsystem.capIconSize
 enum class CapAccess(@StringRes val label: Int, @DrawableRes val icon: Int) {
     Public(R.string.cap_public, CapIcons.Globe),
     Password(R.string.cap_password_label, CapIcons.Key),
-    Team(R.string.cap_team, CapIcons.Organization),
+    Organisation(R.string.cap_organisation, CapIcons.Organization),
     Private(R.string.cap_private, CapIcons.Lock);
 
     companion object {
@@ -34,7 +34,7 @@ enum class CapAccess(@StringRes val label: Int, @DrawableRes val icon: Int) {
             when {
                 !cap.isPublic -> Private
                 cap.isProtected -> Password
-                cap.linkRestricted == true -> Team
+                cap.linkRestricted == true -> Organisation
                 else -> Public
             }
     }

@@ -418,7 +418,7 @@ class SessionModel(
                     if (linkAccess != null) {
                         if (restricted) {
                             toasts.show(
-                                "Only your organization's emails can view",
+                                "Only your organisation's emails can view",
                                 CapIcons.Organization,
                             )
                         } else if (updated.isPublic) {
@@ -426,7 +426,7 @@ class SessionModel(
                         }
                     } else if (restricted) {
                         toasts.show(
-                            "Only your organization's emails can view",
+                            "Only your organisation's emails can view",
                             CapIcons.Globe,
                         )
                     } else if (isPublic) {

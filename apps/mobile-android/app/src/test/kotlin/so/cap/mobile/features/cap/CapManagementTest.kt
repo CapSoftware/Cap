@@ -481,7 +481,7 @@ class CapManagementTest {
             sent("PATCH", "/api/mobile/caps/cap_a/sharing").single().body,
         )
         assertEquals(LinkAccess.RESTRICTED, model.cap.linkAccess)
-        assertEquals("Only your organization's emails can view", toast)
+        assertEquals("Only your organisation's emails can view", toast)
     }
 
     @Test
@@ -510,7 +510,7 @@ class CapManagementTest {
             sent("PATCH", "/api/mobile/caps/cap_a/sharing").map { it.body },
         )
         assertEquals(LinkAccess.RESTRICTED, model.cap.linkAccess)
-        assertEquals("Only your organization's emails can view", toast)
+        assertEquals("Only your organisation's emails can view", toast)
     }
 
     @Test

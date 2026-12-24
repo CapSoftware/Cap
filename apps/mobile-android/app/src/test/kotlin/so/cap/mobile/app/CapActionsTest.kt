@@ -131,7 +131,7 @@ class CapActionsTest {
         val restricted = ""","linkAccess":"restricted","linkRestricted":true}"""
         reply = Samples.cap("b").dropLast(1) + restricted
         checkNotNull(session.setPublic(library.cap("b"), isPublic = true)).join()
-        assertEquals("Only your organization's emails can view", session.toast)
+        assertEquals("Only your organisation's emails can view", session.toast)
 
         reply = Samples.cap("b", isPublic = false).dropLast(1) + restricted
         checkNotNull(session.setPublic(library.cap("b"), isPublic = false)).join()

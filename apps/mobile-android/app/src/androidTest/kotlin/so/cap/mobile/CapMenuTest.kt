@@ -183,14 +183,14 @@ class CapMenuTest {
         choose("Anyone with the link")
         awaitToast("Anyone with the link can view")
         choose("Your organisation")
-        awaitToast("Only your organization's emails can view")
+        awaitToast("Only your organisation's emails can view")
         choose("Only you and your team")
         awaitToast("Only you and your team can view")
         choose("Your organisation")
-        awaitToast("Only your organization's emails can view")
+        awaitToast("Only your organisation's emails can view")
 
         assertTrue(model.cap.isPublic)
-        compose.onNode(hasText("Public")).assertIsDisplayed()
+        compose.onNode(hasText("Organisation")).assertIsDisplayed()
     }
 
     @Test
@@ -217,7 +217,7 @@ class CapMenuTest {
         awaitToast("Only you and your team can view")
         choose("Your organisation")
         compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
-        awaitToast("Only your organization's emails can view")
+        awaitToast("Only your organisation's emails can view")
         assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_link/sharing"))
         assertTrue(model.cap.isPublic)
         assertTrue(model.cap.linkRestricted == true)
