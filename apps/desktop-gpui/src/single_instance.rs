@@ -129,6 +129,11 @@ fn acquire_linux_instance(
                 tracing::info!(pid, "Requested the existing Cap GPUI controls");
                 return Ok(LinuxLaunch::HandedOff);
             }
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(format!(
+                    "Could not open Cap with these launch arguments: {error}"
+                ));
+            }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 return Err(format!(
                     "Cap is already running (process {pid}) and its activation queue is busy: {error}. Wait a moment, then open Cap again."
@@ -1099,16 +1104,28 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
         .name("cap-gpui-activation".into())
         .spawn(move || {
             for connection in listener.incoming() {
-                let result = connection.and_then(|mut stream| {
-                    receive_linux_reopen(
-                        &mut stream,
-                        owner,
-                        &requests,
-                        crate::auth::submit_deep_link,
-                    )
-                });
-                if let Err(error) = result {
-                    tracing::warn!(%error, "Rejected a Cap GPUI activation request");
+                let mut stream = match connection {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not accept a Cap GPUI activation request");
+                        continue;
+                    }
+                };
+                let requests = requests.clone();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("cap-gpui-activation-request".into())
+                    .spawn(move || {
+                        if let Err(error) = receive_linux_reopen(
+                            &mut stream,
+                            owner,
+                            &requests,
+                            crate::auth::submit_deep_link,
+                        ) {
+                            tracing::warn!(%error, "Rejected a Cap GPUI activation request");
+                        }
+                    })
+                {
+                    tracing::warn!(%error, "Could not start a Cap GPUI activation handler");
                 }
             }
         })?;
@@ -1135,6 +1152,7 @@ fn send_linux_reopen_with_token(
     use std::io::Read;
     let started = std::time::Instant::now();
     let mut sending = payload;
+    let mut busy = false;
     loop {
         let mut stream = loop {
             if linux_instance_identity(owner.pid)? != owner {
@@ -1153,7 +1171,7 @@ fn send_linux_reopen_with_token(
                 Err(error) => return Err(error),
             }
         };
-        stream.set_read_timeout(Some(std::time::Duration::from_millis(500)))?;
+        stream.set_read_timeout(Some(std::time::Duration::from_millis(800)))?;
         stream.set_write_timeout(Some(std::time::Duration::from_millis(500)))?;
         if linux_peer(&stream)?.pid as u32 != owner.pid {
             return Err(std::io::Error::new(
@@ -1164,18 +1182,27 @@ fn send_linux_reopen_with_token(
         write_linux_reopen_request(&mut stream, owner, sending, token)?;
         let mut reply = [0];
         if let Err(error) = stream.read_exact(&mut reply) {
-            return Err(match error.kind() {
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
-                    std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "The activation owner did not answer",
-                    )
-                }
-                _ => error,
-            });
+            let unanswered = matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            );
+            if unanswered && busy {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "The activation queue is busy",
+                ));
+            }
+            if unanswered {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "The activation owner did not answer",
+                ));
+            }
+            return Err(error);
         }
         if reply == [LINUX_REOPEN_BUSY] {
-            if started.elapsed() < std::time::Duration::from_millis(1500) {
+            busy = true;
+            if started.elapsed() < std::time::Duration::from_millis(900) {
                 sending = retry_payload;
                 std::thread::sleep(std::time::Duration::from_millis(25));
                 continue;
@@ -4199,6 +4226,26 @@ mod linux_takeover_tests {
         let launch = acquire_linux_instance(&path, unanswered, || false).unwrap();
         assert!(matches!(launch, LinuxLaunch::Cancelled));
         assert!(hung.running());
+    }
+
+    #[test]
+    fn invalid_launch_arguments_are_reported_without_quitting() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cap-gpui.pid");
+        let mut running = FakeCap::start(directory.path(), "running");
+        std::fs::write(&path, running.pid().to_string()).unwrap();
+        let launch = acquire_linux_instance(
+            &path,
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Too many forwarded Cap actions",
+                ))
+            },
+            || panic!("asked"),
+        );
+        assert!(launch.is_err());
+        assert!(running.running());
     }
 
     #[test]
