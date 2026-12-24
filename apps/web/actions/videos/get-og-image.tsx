@@ -15,8 +15,8 @@ import { eq } from "drizzle-orm";
 import { Cause, Effect, Exit, Option } from "effect";
 import { extractPosterFrameDataUri } from "@/lib/og/poster-frame";
 import { renderVideoOg, renderVideoOgStatus } from "@/lib/og/video-og";
+import { isOrganizationDeleted } from "@/lib/organization-deleted";
 import { runPromise, runPromiseExit } from "@/lib/server";
-import { isOrganizationDeleted } from "@/lib/share-view-access";
 import { decodeStorageVideo } from "@/lib/video-storage";
 
 export async function generateVideoOgImage(

@@ -53,6 +53,7 @@ import {
 	startDeferredLoomProcessing,
 } from "@/lib/loom-deferred-processing";
 import { createNotification } from "@/lib/Notification";
+import { isOrganizationDeleted } from "@/lib/organization-deleted";
 import {
 	canManageOrganizationSettings,
 	getEffectiveOrganizationRole,
@@ -81,7 +82,6 @@ import {
 import {
 	canShowNoteTranscript,
 	getSharedSpacesForVideo,
-	isOrganizationDeleted,
 	isShareOverLinkLimit,
 	resolveShareVideoRules,
 	viewableShareVideo,

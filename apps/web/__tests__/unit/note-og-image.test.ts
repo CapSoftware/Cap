@@ -47,7 +47,7 @@ vi.mock("@/lib/og/video-og", () => ({
 	renderVideoOg: mocks.renderVideoOg,
 	renderVideoOgStatus: mocks.renderVideoOgStatus,
 }));
-vi.mock("@/lib/share-view-access", () => ({
+vi.mock("@/lib/organization-deleted", () => ({
 	isOrganizationDeleted: async () => mocks.teamDeleted,
 }));
 vi.mock("@/lib/video-storage", () => ({ decodeStorageVideo: vi.fn() }));
