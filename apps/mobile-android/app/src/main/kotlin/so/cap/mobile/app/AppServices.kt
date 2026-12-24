@@ -266,7 +266,10 @@ class AppServices(
             cache,
             images,
             userId = { vault.credentials?.userId },
-            takenHere = { notifications.art.of(it) },
+            takenHere = { capId ->
+                recordingUploads.recordingOf(capId)?.let { notifications.art.latest(it) }
+                    ?: notifications.art.of(capId)
+            },
             wanted = { RecorderWidgetProvider.capsShown(context) },
         )
 

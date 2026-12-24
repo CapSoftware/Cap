@@ -645,6 +645,26 @@ class RecordingUploadTest {
     }
 
     @Test
+    fun aCapStillKnowsItsRecordingOnceAllOfItIsSent() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            write(uploads, recording.id, video(0))
+            write(uploads, recording.id, video(1))
+            uploads.awaitJob(recording.id) { it.capId != null }
+            val capId = checkNotNull(uploads.job(recording.id)?.capId)
+            assertEquals(recording.id, uploads.recordingOf(capId))
+
+            uploads.finish(recording.id, durationSeconds = 2.0)
+            uploads.awaitNoUnfinishedJobs()
+
+            assertNull(uploads.job(recording.id))
+            assertEquals(recording.id, uploads.recordingOf(capId))
+        }
+    }
+
+    @Test
     fun aRecordingThatCannotReachCapWaitsForANetwork() = runTest {
         world().use { world ->
             world.api.close()

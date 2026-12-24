@@ -27,7 +27,7 @@
     <string name="captions_model_failed">The model couldn’t be downloaded.</string>
     <string name="captions_model_damaged">The speech model was damaged, so it was deleted. Download it again to transcribe.</string>
     <string name="captions_model_failed_check">The download didn’t match the expected file and was deleted.</string>
-    <string name="captions_time_unknown">First transcription on this phone, so the time left isn’t known yet.</string>
+    <string name="captions_time_unknown">The time left isn’t known yet.</string>
     <string name="captions_time_under_minute">Less than a minute left</string>
     <string name="captions_time_finishing">Finishing up</string>
     <plurals name="captions_time_minutes">

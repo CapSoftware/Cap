@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
 import android.hardware.HardwareBuffer
+import android.media.Image
 import android.media.ImageReader
 import android.media.ImageWriter
 import android.media.MediaCodec
@@ -25,6 +26,7 @@ import java.nio.ByteBuffer
 import java.util.ArrayDeque
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import so.cap.kit.YuvMatrix
 import so.cap.media.H264
 import so.cap.media.VideoFormat
 
@@ -34,32 +36,40 @@ internal class DecoderFailed(cause: Throwable?, message: String = "Decoding fail
 internal class EncoderFailed(cause: Throwable?, message: String = "Encoding failed") :
     Exception(message, cause)
 
-/** Decodes [samples] of a track, in the order they play, into a texture. */
+/**
+ * Decodes [samples] of a track, in the order they play, on the thread that draws them. Their
+ * colours are the ones the phone gives a decoded texture or, when those are wrong, worked out by
+ * [conversion] from the decoder's own numbers.
+ */
 internal class PictureDecoder(
     private val context: Context,
     private val track: VideoTrack,
     samples: List<Int>,
-    private val texture: Int,
+    canvas: ExportCanvas,
+    private val conversion: YuvMatrix?,
     private val softwareOnly: Boolean,
 ) : Closeable {
+    private val external = if (conversion == null) canvas.externalTexture() else 0
+    private val textures = conversion?.let { YuvTextures() }
     private val runs = ArrayDeque(forwardRuns(samples))
     private var run = next()
     private var last = -1
 
-    val matrix: FloatArray
-        get() = run.matrix
-
-    /** Waits until [sample] is in the texture. */
-    fun show(sample: Int) {
+    /** Waits until [sample] is decoded, and gives it. It lasts until the next is asked for. */
+    fun picture(sample: Int): Picture {
         if (sample < last) {
             run.close()
             run = next()
         }
-        run.show(sample)
         last = sample
+        return run.picture(sample)
     }
 
-    private fun next() = RunDecoder(context, track, runs.removeFirst(), texture, softwareOnly)
+    private fun next(): RunDecoder {
+        val wanted = runs.removeFirst()
+        return if (conversion == null) TextureRun(context, track, wanted, external, softwareOnly)
+        else NumbersRun(track, wanted, checkNotNull(textures), conversion, softwareOnly)
+    }
 
     override fun close() = run.close()
 }
@@ -79,63 +89,32 @@ internal fun forwardRuns(samples: List<Int>): List<IntArray> {
  * Decodes the [wanted] samples, which only go forwards. It runs ahead of the caller on its own
  * thread by as many pictures as the decoder may leave waiting.
  */
-@OptIn(UnstableApi::class)
-private class RunDecoder(
-    context: Context,
-    private val track: VideoTrack,
+private abstract class RunDecoder(
+    protected val track: VideoTrack,
     private val wanted: IntArray,
-    texture: Int,
-    softwareOnly: Boolean,
 ) : Closeable {
-    private val lock = ReentrantLock()
-    private val changed = lock.newCondition()
+    protected val lock = ReentrantLock()
+    protected val changed = lock.newCondition()
     private val thread = HandlerThread("export-decoder").apply { start() }
-    private val handler = Handler(thread.looper)
-    private val picture = SurfaceTexture(texture)
-    private val surface = Surface(picture)
+    protected val handler = Handler(thread.looper)
     private val reader = track.reader()
-    private val codec: MediaCodec
-    private val maximumWaiting = Util.getMaxPendingFramesCountForMediaCodecDecoders(context)
+    protected lateinit var codec: MediaCodec
+        private set
 
     private var feeding = false
     private var fed = false
     private var fedThrough = 0
-    private val decoded = ArrayDeque<Pair<Int, Int>>()
-    private val rendered = ArrayDeque<Int>()
-    private var arrived = 0
-    private var ended = false
-    private var failure: Throwable? = null
-    private var closed = false
+    protected val decoded = ArrayDeque<Pair<Int, Int>>()
+    protected var ended = false
+        private set
 
-    /** The sample now in the texture. */
-    private var shown = -1
+    protected var failure: Throwable? = null
+        private set
 
-    val matrix = FloatArray(16)
+    protected var closed = false
+        private set
 
-    init {
-        picture.setDefaultBufferSize(track.width, track.height)
-        picture.setOnFrameAvailableListener(
-            {
-                lock.withLock {
-                    arrived++
-                    changed.signalAll()
-                }
-            },
-            handler,
-        )
-        codec =
-            try {
-                started(softwareOnly)
-            } catch (error: DecoderFailed) {
-                release()
-                throw error
-            }
-    }
-
-    private fun started(softwareOnly: Boolean): MediaCodec {
-        val request = MediaFormat(track.format)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-            request.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
+    protected fun start(request: MediaFormat, surface: Surface?, softwareOnly: Boolean) {
         var failure: Exception? = null
         for (info in decoders(request, softwareOnly)) {
             val codec =
@@ -148,49 +127,38 @@ private class RunDecoder(
             try {
                 codec.setCallback(callback(), handler)
                 codec.configure(request, surface, null, 0)
+                this.codec = codec
                 codec.start()
-                return codec
+                return
             } catch (error: RuntimeException) {
                 failure = error
                 codec.release()
             }
         }
+        release()
         throw DecoderFailed(failure, "No decoder for ${track.format}")
     }
 
-    /** Waits until [sample], one of the wanted ones, is in the texture. */
-    fun show(sample: Int) {
-        while (shown < sample) {
-            lock.withLock {
-                val deadline = System.nanoTime() + STALL_NS
-                while (arrived == 0) {
-                    failure?.let { throw DecoderFailed(it) }
-                    if (ended && decoded.isEmpty() && rendered.isEmpty()) {
-                        if (shown < 0) throw DecoderFailed(null, "Nothing decoded")
-                        return
-                    }
-                    val left = deadline - System.nanoTime()
-                    if (left <= 0) throw DecoderFailed(null, "The decoder stalled")
-                    changed.awaitNanos(left)
-                }
-                arrived--
-            }
-            picture.updateTexImage()
-            picture.getTransformMatrix(matrix)
-            lock.withLock {
-                shown = rendered.removeFirst()
-                render()
-            }
+    /** Waits until [sample], one of the wanted ones, is there. */
+    abstract fun picture(sample: Int): Picture
+
+    /** Waits for [arrived]. False when the track is over before that. Called with the lock held. */
+    protected fun await(arrived: () -> Boolean): Boolean {
+        val deadline = System.nanoTime() + STALL_NS
+        while (!arrived()) {
+            failure?.let { throw DecoderFailed(it) }
+            if (ended && isIdle()) return false
+            val left = deadline - System.nanoTime()
+            if (left <= 0) throw DecoderFailed(null, "The decoder stalled")
+            changed.awaitNanos(left)
         }
+        return true
     }
 
-    private fun render() {
-        while (!closed && rendered.size < maximumWaiting && decoded.isNotEmpty()) {
-            val (index, sample) = decoded.removeFirst()
-            codec.releaseOutputBuffer(index, track.samples.times[sample] * 1_000)
-            rendered.addLast(sample)
-        }
-    }
+    protected open fun isIdle() = decoded.isEmpty()
+
+    /** Called with the lock held when there is more in [decoded]. */
+    protected abstract fun arrived()
 
     private fun callback() =
         object : MediaCodec.Callback() {
@@ -209,7 +177,7 @@ private class RunDecoder(
                         else track.samples.times.binarySearch(info.presentationTimeUs)
                     if (sample >= 0 && wanted.binarySearch(sample) >= 0) {
                         decoded.addLast(index to sample)
-                        render()
+                        arrived()
                     } else {
                         codec.releaseOutputBuffer(index, false)
                     }
@@ -283,9 +251,7 @@ private class RunDecoder(
         release()
     }
 
-    private fun release() {
-        surface.release()
-        picture.release()
+    protected open fun release() {
         thread.quit()
         thread.join()
         reader.close()
@@ -294,6 +260,121 @@ private class RunDecoder(
     private companion object {
         const val STALL_NS = 10_000_000_000L
     }
+}
+
+/** Decodes into a texture, which the phone turns into colours by itself. */
+@OptIn(UnstableApi::class)
+private class TextureRun(
+    context: Context,
+    track: VideoTrack,
+    wanted: IntArray,
+    private val id: Int,
+    softwareOnly: Boolean,
+) : RunDecoder(track, wanted) {
+    private val texture = SurfaceTexture(id)
+    private val surface = Surface(texture)
+    private val maximumWaiting = Util.getMaxPendingFramesCountForMediaCodecDecoders(context)
+    private val rendered = ArrayDeque<Int>()
+    private var arrived = 0
+    private val matrix = FloatArray(16)
+
+    /** The sample now in the texture. */
+    private var shown = -1
+
+    init {
+        texture.setDefaultBufferSize(track.width, track.height)
+        texture.setOnFrameAvailableListener(
+            {
+                lock.withLock {
+                    arrived++
+                    changed.signalAll()
+                }
+            },
+            handler,
+        )
+        val request = MediaFormat(track.format)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            request.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
+        start(request, surface, softwareOnly)
+    }
+
+    override fun picture(sample: Int): Picture {
+        while (shown < sample) {
+            val more = lock.withLock { await { arrived > 0 }.also { if (it) arrived-- } }
+            if (!more) {
+                if (shown < 0) throw DecoderFailed(null, "Nothing decoded")
+                break
+            }
+            texture.updateTexImage()
+            texture.getTransformMatrix(matrix)
+            lock.withLock {
+                shown = rendered.removeFirst()
+                arrived()
+            }
+        }
+        return Picture(id, track.width, track.height, external = true, matrix = fromTop(matrix))
+    }
+
+    override fun isIdle() = decoded.isEmpty() && rendered.isEmpty()
+
+    override fun arrived() {
+        while (!closed && rendered.size < maximumWaiting && decoded.isNotEmpty()) {
+            val (index, sample) = decoded.removeFirst()
+            codec.releaseOutputBuffer(index, track.samples.times[sample] * 1_000)
+            rendered.addLast(sample)
+        }
+    }
+
+    override fun release() {
+        surface.release()
+        texture.release()
+        super.release()
+    }
+}
+
+/** Decodes into the video's own numbers, and leaves turning them into colours to the shader. */
+private class NumbersRun(
+    track: VideoTrack,
+    wanted: IntArray,
+    private val textures: YuvTextures,
+    private val conversion: YuvMatrix,
+    softwareOnly: Boolean,
+) : RunDecoder(track, wanted) {
+    private var shown = -1
+    private var picture: Picture? = null
+
+    init {
+        val request = MediaFormat(track.format)
+        request.setInteger(
+            MediaFormat.KEY_COLOR_FORMAT,
+            CodecCapabilities.COLOR_FormatYUV420Flexible,
+        )
+        start(request, null, softwareOnly)
+    }
+
+    override fun picture(sample: Int): Picture {
+        while (shown < sample) {
+            val (index, found) =
+                lock.withLock {
+                    if (await { decoded.isNotEmpty() }) decoded.removeFirst() else null
+                } ?: break
+            if (found >= sample) {
+                picture = image(index).use { textures.upload(it, track.turned, conversion) }
+            }
+            codec.releaseOutputBuffer(index, false)
+            shown = found
+        }
+        return picture ?: throw DecoderFailed(null, "Nothing decoded")
+    }
+
+    private fun image(index: Int): Image =
+        try {
+            codec.getOutputImage(index)
+        } catch (error: IllegalStateException) {
+            throw DecoderFailed(error)
+        } ?: throw DecoderFailed(null, "Unreadable picture")
+
+    override fun arrived() = Unit
 }
 
 private fun decoders(format: MediaFormat, softwareOnly: Boolean): List<MediaCodecInfo> {
@@ -547,7 +628,7 @@ private fun MediaFormat.hurry() {
 }
 
 // Android 10 converts drawn frames with BT.601 whatever it is asked for.
-private val colorStandard: Int
+internal val colorStandard: Int
     get() =
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) MediaFormat.COLOR_STANDARD_BT601_NTSC
         else MediaFormat.COLOR_STANDARD_BT709
