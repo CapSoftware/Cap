@@ -444,9 +444,10 @@ describe("firstSegmentPastEnd", () => {
 		expect(firstSegmentPastEnd([6.033, 6, 6, 2.27], 12)).toBe(2);
 	});
 
-	test("treats a segment that starts over a second before the end as media", () => {
-		expect(firstSegmentPastEnd([6, 6, 6, 6], 19.5)).toBe(4);
-		expect(firstSegmentPastEnd([6, 6, 6, 6], 19)).toBe(3);
+	test("allows only for the rounding of the stored length", () => {
+		expect(firstSegmentPastEnd([6, 6, 6, 6], 18.6)).toBe(4);
+		expect(firstSegmentPastEnd([6, 6, 6, 6], 18.5)).toBe(3);
+		expect(firstSegmentPastEnd([8.1, 0.3, 0.6], 9)).toBe(3);
 	});
 
 	test("never treats the first segment as past the end", () => {

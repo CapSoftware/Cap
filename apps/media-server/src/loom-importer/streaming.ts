@@ -214,7 +214,8 @@ export interface PrefetchResult {
 
 const MISSING_SEGMENT_FRACTION = 0.01;
 const MISSING_SEGMENT_SECONDS = 6;
-const PAST_END_TOLERANCE_SECONDS = 1;
+// The length is stored in whole seconds, so it can be off by up to half a second.
+const PAST_END_TOLERANCE_SECONDS = 0.5;
 // A 504 that outlasts every retry is a segment Loom's CDN cannot serve.
 const MISSING_SEGMENT_STATUS = new Set([404, 504]);
 
