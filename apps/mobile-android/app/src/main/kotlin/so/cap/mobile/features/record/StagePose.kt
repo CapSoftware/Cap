@@ -32,17 +32,21 @@ internal data class StageSpace(
     val beside: Rect?,
     val pictureTop: Float,
 ) {
-    private val seatSize = min(min(area.width, area.height), 392f * density)
+    private val seatSize = min(min(area.width, area.height), DIAL * density)
 
     val seat: Rect = Rect(area.center, seatSize / 2f)
 
     /** What a recording leaves empty: beside the dial on a wide screen, above it on a tall one. */
     val clear: Rect = beside ?: Rect(0f, 0f, area.left + area.right, seat.top)
 
+    /** Where the dial was, or higher up when the lines under it would leave it too small there. */
     private val ring: Rect
         get() {
-            val room = (info - 12f * density - seat.center.y) * 2f
-            return Rect(seat.center, min(seatSize, room).coerceAtLeast(120f * density) / 2f)
+            val floor = info - 12f * density
+            val inPlace = min(seatSize, (floor - seat.center.y) * 2f)
+            val room = min(seatSize, floor - pictureTop).coerceAtLeast(1f)
+            if (inPlace >= room * .5f) return Rect(seat.center, inPlace / 2f)
+            return Rect(Offset(seat.center.x, (pictureTop + floor) / 2f), room / 2f)
         }
 
     fun finder(aspect: Float, live: Boolean): Rect {
@@ -118,6 +122,7 @@ internal data class StageSpace(
     }
 
     companion object {
+        const val DIAL = 392f
         const val DOCKED = .27f
         const val CORNER = .155f
     }

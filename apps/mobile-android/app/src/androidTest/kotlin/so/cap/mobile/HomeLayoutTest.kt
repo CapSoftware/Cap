@@ -95,7 +95,7 @@ class HomeLayoutTest {
                 createdAt = Instant.parse("2026-10-29T14:00:00.000Z"),
                 updatedAt = Instant.parse("2026-10-29T14:00:00.000Z"),
                 ownerId = "user_richie",
-                ownerName = "Richie",
+                ownerName = "Maya",
                 durationSeconds = 61.0,
                 thumbnailUrl = null,
                 thumbnailCacheKey = null,

@@ -48,7 +48,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -56,7 +55,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
@@ -75,7 +73,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
@@ -490,6 +487,7 @@ internal fun TranscriptSearch(
                         if (reading.field.text.isEmpty()) {
                             Text(
                                 label,
+                                modifier = Modifier.padding(start = CURSOR_ROOM),
                                 color = colors.onCanvasSecondary,
                                 style = CapType.bodyText,
                                 maxLines = 1,
@@ -558,14 +556,32 @@ private fun copyTranscript(context: Context, text: String, toasts: ToastCenter) 
     }
 }
 
-private enum class ReadingBar {
+internal enum class ReadingBar {
     Hidden,
     BackToNow,
     Selection,
 }
 
 @Composable
+internal fun rememberReadingBar(
+    reading: TranscriptReading,
+    active: State<Sentence?>,
+): State<ReadingBar> =
+    remember(reading, active) {
+        derivedStateOf {
+            when {
+                reading.selection != null -> ReadingBar.Selection
+                !reading.follows && active.value != null && reading.query.isEmpty() ->
+                    ReadingBar.BackToNow
+                else -> ReadingBar.Hidden
+            }
+        }
+    }
+
+/** What sits in the foot of the page while reading, in room of its own under the words. */
+@Composable
 internal fun ReadingControls(
+    bar: ReadingBar,
     reading: TranscriptReading,
     text: TranscriptText,
     active: State<Sentence?>,
@@ -573,18 +589,10 @@ internal fun ReadingControls(
     modifier: Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    val selection = reading.selection
-    val somewhere by remember(active) { derivedStateOf { active.value != null } }
-    BackHandler(enabled = selection != null) { reading.clearSelection() }
-    val bar =
-        when {
-            selection != null -> ReadingBar.Selection
-            !reading.follows && somewhere && reading.query.isEmpty() -> ReadingBar.BackToNow
-            else -> ReadingBar.Hidden
-        }
+    BackHandler(enabled = reading.selection != null) { reading.clearSelection() }
     AnimatedContent(
         bar,
-        modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+        modifier.padding(horizontal = 12.dp, vertical = READING_BAR_MARGIN),
         transitionSpec = {
             (fadeIn(CapMotion.snappy()) + scaleIn(CapMotion.smooth(), 0.9f)) togetherWith
                 (fadeOut(CapMotion.snappy()) + scaleOut(CapMotion.snappy(), 0.94f))
@@ -616,16 +624,7 @@ internal fun ReadingControls(
 private fun Floating(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val colors = CapTheme.colors
     Row(
-        Modifier.dropShadow(
-                CircleShape,
-                Shadow(
-                    radius = 24.dp,
-                    color = Color.Black,
-                    offset = DpOffset(0.dp, 8.dp),
-                    alpha = 0.20f,
-                ),
-            )
-            .clip(CircleShape)
+        Modifier.clip(CircleShape)
             .background(colors.onCanvas)
             .then(modifier)
             .heightIn(min = CapTheme.touchTarget),
@@ -678,6 +677,8 @@ private fun BarAction(label: String, onClick: () -> Unit) {
     }
 }
 
+private val READING_BAR_MARGIN = 12.dp
+internal val READING_FOOT = CapTheme.touchTarget + READING_BAR_MARGIN + 8.dp
 private val ReadingStyle = CapType.reading.copy(fontSize = 18.sp, lineHeight = 29.sp)
 private const val TRANSCRIPT_LOADING_KEY = "transcript-loading"
 private const val TRANSCRIPT_NONE_KEY = "transcript-none"

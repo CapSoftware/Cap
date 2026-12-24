@@ -228,6 +228,13 @@ class CapDetailModel(
 
     internal val flights = ReactionFlightState()
 
+    /** A reaction still in the air isn't on the timeline yet. */
+    internal val timelineComments: List<CapComment> by derivedStateOf {
+        val comments = detail?.comments.orEmpty()
+        val flying = flights.flying
+        if (flying.isEmpty()) comments else comments.filter { it.id !in flying }
+    }
+
     val reactions: List<CapComment> by derivedStateOf {
         detail
             ?.comments
@@ -285,7 +292,11 @@ class CapDetailModel(
     }
 
     val isOwner: Boolean
-        get() = detail?.cap?.isOwned(session.credentials.userId) == true
+        get() = knownCap?.isOwned(session.credentials.userId) == true
+
+    /** The server can't be reached, but the Cap is one this phone knows. */
+    val isOutOfReach: Boolean
+        get() = preview != null && (content as? Content.Unavailable)?.error == CapApiError.Offline
 
     private val viewer: CapViewer
         get() = detail?.viewer ?: CapViewer()
@@ -754,9 +765,14 @@ class CapDetailModel(
                 } else {
                     edits.failed += comment
                 }
-                session.toasts.show(failure.error)
+                reportUnsent(failure.error)
             }
         }
+    }
+
+    /** The comment itself says it wasn't sent, so being offline is only announced elsewhere. */
+    private fun reportUnsent(error: CapApiError) {
+        if (error != CapApiError.Offline || !scope.isActive) session.toasts.show(error)
     }
 
     private fun keepRow(from: String, to: String) {
@@ -788,6 +804,7 @@ class CapDetailModel(
         return session.scope.launch {
             var created: CapComment? = null
             try {
+                if (keepsAnswered(original)) return@launch
                 created = api.createComment(id, text, original.timestamp, original.parentCommentId)
                 api.deleteComment(original.id)
                 edits.recordCreated(created)
@@ -797,7 +814,7 @@ class CapDetailModel(
                 edits.pages.toList().forEach { it.replaceLocal(original.id, created) }
             } catch (failure: CapApiException) {
                 deliveries = deliveries + (original.id to Delivery.Failed)
-                session.toasts.show(failure.error)
+                reportUnsent(failure.error)
                 val copy = created ?: return@launch
                 edits.recordDeleted(copy.id)
                 try {
@@ -809,17 +826,30 @@ class CapDetailModel(
         }
     }
 
+    /** Replacing a comment takes its replies with it, and one may have come in since we looked. */
+    private suspend fun keepsAnswered(original: CapComment): Boolean {
+        val asked = edits.count
+        val fresh = api.cap(id)
+        if (fresh.comments.none { it.parentCommentId == original.id }) return false
+        replaced -= original.id
+        edits.pages.toList().forEach { it.replaceLocal(original.id, original) }
+        if (scope.isActive) show(fresh, asked)
+        session.toasts.show(COMMENT_ANSWERED, CapIcons.Reply)
+        return true
+    }
+
     fun react(emoji: String, playbackTime: Double): Job? {
         if (detail == null || !reactionsEnabled) return null
         val placeholder =
             localComment(CommentKind.EMOJI, emoji, feedbackTimestamp(playbackTime), null)
-        if (!flights.launch(emoji, placeholder.timestamp)) burst(emoji)
+        if (!flights.launch(emoji, placeholder)) burst(emoji)
         addLocal(placeholder)
         deliveries = deliveries + (placeholder.id to Delivery.Sending)
         return session.scope.launch {
             try {
                 val created = api.createReaction(id, emoji, placeholder.timestamp)
                 edits.recordCreated(created)
+                flights.rename(placeholder.id, created.id)
                 edits.pages.toList().forEach { it.replaceLocal(placeholder.id, created) }
             } catch (failure: CapApiException) {
                 if (scope.isActive) removeLocal(placeholder.id)
@@ -847,11 +877,13 @@ class CapDetailModel(
         val detail = detail ?: return
         val step = current - previous
         if (!playing || step <= 0 || step >= MAX_BURST_STEP || !reactionsEnabled) return
+        val justSent = flights.justSent()
         detail.comments
             .asSequence()
             .filter { comment ->
                 val time = comment.timestamp
                 comment.type == CommentKind.EMOJI &&
+                    comment.id !in justSent &&
                     time != null &&
                     time > previous &&
                     time <= current
@@ -1107,6 +1139,7 @@ class CapDetailModel(
         private const val DEFAULT_REACTION = "👍"
         private const val UNDO = "Undo"
         private const val COMMENT_DELETED = "Comment deleted"
+        private const val COMMENT_ANSWERED = "Someone replied, so your comment stays as it was"
         private const val MIN_FEEDBACK_TIME = 0.5
         private const val MOMENT_SECONDS = 5.0
         private const val MAX_BURSTS = 12

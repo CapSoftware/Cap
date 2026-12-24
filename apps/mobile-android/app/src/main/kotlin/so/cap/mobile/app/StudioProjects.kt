@@ -53,7 +53,7 @@ class StudioProjects(
     fun sound(id: String): File = File(directory(id), "sound")
 
     fun export(project: StudioProject, aspect: SocialAspect? = null): File {
-        val name = project.title.replace(Regex("[^A-Za-z0-9 ._-]"), " ").trim().ifEmpty { "Studio" }
+        val name = exportName(project.title)
         val directory = File(exports, project.id).apply { mkdirs() }
         return File(directory, name + aspect?.let { " " + it.label }.orEmpty() + ".mp4")
     }
@@ -165,3 +165,17 @@ class StudioProjects(
         val WRITES = Any()
     }
 }
+
+/** A project's title as a file name that phones, computers and memory cards all accept. */
+internal fun exportName(title: String): String =
+    title
+        .replace(Regex("""(?<=\d):(?=\d)"""), ".")
+        .replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim(' ', '.')
+        .take(LONGEST_NAME)
+        .trim()
+        .ifEmpty { "Studio" }
+
+/** Leaves room for the shape and the extension, even when every letter takes four bytes. */
+private const val LONGEST_NAME = 55

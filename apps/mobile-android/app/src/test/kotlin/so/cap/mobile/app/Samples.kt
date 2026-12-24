@@ -9,7 +9,7 @@ object Samples {
 
     fun bootstrap(
         activeOrganizationId: String? = "org_cap",
-        userName: String = "Richie",
+        userName: String = "Maya",
         organizations: List<Pair<String, String>> =
             listOf("org_cap" to "Cap", "org_acme" to "Acme Studio"),
         spaces: List<Pair<String, String>> = listOf("space_design" to "Design"),
@@ -24,8 +24,8 @@ object Samples {
                 """{"id":"$id","name":"$name","iconUrl":null,"kind":"space","privacy":"Public",""" +
                     """"role":"member","canManage":true,"hasPassword":false}"""
             }
-        return """{"user":{"id":"user_richie","name":"$userName","lastName":"McIlroy",""" +
-            """"email":"richie@cap.so","imageUrl":null,"activeOrganizationId":"org_cap"},""" +
+        return """{"user":{"id":"user_richie","name":"$userName","lastName":"Chen",""" +
+            """"email":"maya@cap.so","imageUrl":null,"activeOrganizationId":"org_cap"},""" +
             """"organizations":[$organizationList],"activeOrganizationId":$active,""" +
             """"rootFolders":[],"spaces":[$spaceList]}"""
     }

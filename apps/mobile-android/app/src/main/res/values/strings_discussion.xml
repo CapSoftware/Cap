@@ -3,7 +3,6 @@
     <string name="viewer_copy_comment_link">Copy link to comment</string>
     <string name="viewer_comment_unavailable">This comment is unavailable.</string>
     <string name="viewer_comment_actions">More options for %1$s’s comment</string>
-    <string name="viewer_untimed_comment">Start a conversation about this Cap.</string>
     <string name="viewer_copy">Copy</string>
     <string name="viewer_copy_transcript">Copy transcript</string>
     <string name="viewer_preparing_transcript">Preparing transcript</string>
@@ -11,9 +10,8 @@
     <string name="viewer_no_audio">No audio</string>
     <string name="toast_undo">Undo</string>
     <string name="comments_off">Comments are off for this Cap.</string>
-    <string name="comments_empty_action">Add a comment</string>
-    <string name="comments_empty_action_at">Comment at %1$s</string>
     <string name="comment_edit">Edit</string>
+    <string name="comment_edit_detail">Posted again as a new comment</string>
     <string name="comment_not_sent">Not sent</string>
     <string name="comment_show_all">Show more</string>
     <string name="comment_show_less">Show less</string>

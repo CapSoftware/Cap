@@ -27,7 +27,11 @@ import so.cap.kit.InkColour
 import so.cap.kit.InkTool
 import so.cap.kit.OverlaySide
 
-data class CaptureSelection(val mode: String?, val instantMode: String?)
+data class CaptureSelection(
+    val mode: String?,
+    val instantMode: String?,
+    val oneApp: Boolean = false,
+)
 
 class CapturePreferences(file: File) {
     private val store: DataStore<Preferences> =
@@ -42,7 +46,7 @@ class CapturePreferences(file: File) {
         get() = data.map { it[OVERLAY_DECLINED] == true }
 
     val selectionUpdates: Flow<CaptureSelection> = data.map {
-        CaptureSelection(it[MODE], it[INSTANT_MODE])
+        CaptureSelection(it[MODE], it[INSTANT_MODE], it[ONE_APP] == true)
     }
 
     private val latest = selectionUpdates.stateIn(scope, SharingStarted.Eagerly, null)
@@ -69,6 +73,14 @@ class CapturePreferences(file: File) {
         scope.launch {
             try {
                 store.edit { it[INSTANT_MODE] = value }
+            } catch (_: IOException) {}
+        }
+    }
+
+    fun setOneApp(value: Boolean) {
+        scope.launch {
+            try {
+                store.edit { it[ONE_APP] = value }
             } catch (_: IOException) {}
         }
     }
@@ -155,6 +167,7 @@ class CapturePreferences(file: File) {
     private companion object {
         val MODE = stringPreferencesKey("capture.mode")
         val INSTANT_MODE = stringPreferencesKey("capture.instantMode")
+        val ONE_APP = booleanPreferencesKey("capture.oneApp")
         val BUBBLE_SIDE = stringPreferencesKey("overlay.bubble.side")
         val BUBBLE_ALONG = doublePreferencesKey("overlay.bubble.along")
         val BUBBLE_SIZE = doublePreferencesKey("overlay.bubble.size")
