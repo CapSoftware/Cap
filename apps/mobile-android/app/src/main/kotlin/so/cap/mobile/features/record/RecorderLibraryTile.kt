@@ -13,6 +13,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,6 +36,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
+import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
@@ -51,7 +57,14 @@ fun rememberLatestCap(session: SessionModel): CapSummary? {
         library.loadIfNeeded()
         onStopOrDispose { library.pausePolling() }
     }
-    return library.caps.maxByOrNull { it.createdAt }
+    val folders = if (key.scope == LibraryScope.Personal) library.folders else emptyList()
+    var inFolders by remember(library) { mutableStateOf(emptyList<CapSummary>()) }
+    LaunchedEffect(library, folders) {
+        val user = session.credentials.userId
+        inFolders = session.foldered.known(user, folders)
+        inFolders = session.foldered.newest(user, folders)
+    }
+    return (library.caps + inFolders).maxByOrNull { it.createdAt }
 }
 
 @Composable

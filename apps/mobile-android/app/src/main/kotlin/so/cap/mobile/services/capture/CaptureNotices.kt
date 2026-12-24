@@ -1,7 +1,6 @@
 package so.cap.mobile.services.capture
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -34,17 +33,6 @@ class CaptureNotices(
     private val screenshots: ScreenshotProjects,
 ) {
     private val manager = context.getSystemService(NotificationManager::class.java)
-
-    init {
-        manager.createNotificationChannel(
-            NotificationChannel(
-                    CHANNEL,
-                    context.getString(R.string.notification_channel_captures),
-                    NotificationManager.IMPORTANCE_HIGH,
-                )
-                .apply { setSound(null, null) }
-        )
-    }
 
     suspend fun picture(jobId: String): Bitmap? = notifications.art.latest(jobId)
 
@@ -84,7 +72,14 @@ class CaptureNotices(
             SCREENSHOT,
             builder(CapIcons.CheckCircle)
                 .setContentTitle(context.getString(R.string.screenshot_ready))
+                .setGroup(Notifications.SCREENSHOTS)
                 .setContentText(context.getString(R.string.screenshot_ready_detail))
+                .setPublicVersion(
+                    notifications.discreet(
+                        Notifications.CAPTURES,
+                        context.getString(R.string.screenshot_ready),
+                    )
+                )
                 .setLargeIcon(small)
                 .setStyle(
                     Notification.BigPictureStyle().bigPicture(small).bigLargeIcon(null as Icon?)
@@ -105,7 +100,7 @@ class CaptureNotices(
         val builder =
             builder(CapIcons.CheckCircle)
                 .setContentTitle(context.getString(R.string.screen_recording_saved))
-                .setContentText("$length  $status")
+                .setContentText("$length · $status")
                 .setLargeIcon(picture)
                 .setTimeoutAfter(RECORDING_MILLIS)
                 .setContentIntent(activity(OPEN_REQUEST, open))
@@ -182,7 +177,7 @@ class CaptureNotices(
     fun forget() = manager.cancel(SCREENSHOT)
 
     private fun builder(icon: Int) =
-        Notification.Builder(context, CHANNEL)
+        Notification.Builder(context, Notifications.CAPTURES)
             .setSmallIcon(icon)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
@@ -219,7 +214,6 @@ class CaptureNotices(
         const val SAVE = "so.cap.mobile.capture.save"
         const val ID = "id"
         const val FILE = "file"
-        private const val CHANNEL = "captures"
         private const val PICTURE_HEIGHT_PIXELS = 720
         private const val SAID_MILLIS = 4_000L
         const val RECORDING_MILLIS = 8_000L

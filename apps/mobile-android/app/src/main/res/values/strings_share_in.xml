@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="share_in_label">Upload to Cap</string>
+    <string name="share_in_label">Upload</string>
+    <string name="share_in_title">Upload to Cap</string>
     <string name="share_in_name">Name</string>
     <string name="share_in_folder">Folder</string>
     <string name="share_in_choose_folder">Choose a folder</string>
@@ -25,6 +26,6 @@
     <string name="share_in_photo">Photo</string>
     <string name="share_in_more">+%d</string>
     <string name="shortcut_latest">Latest Cap</string>
-    <string name="shortcut_instant">New Instant recording</string>
-    <string name="shortcut_studio">New Studio recording</string>
+    <string name="shortcut_instant">Instant recording</string>
+    <string name="shortcut_studio">Studio recording</string>
 </resources>

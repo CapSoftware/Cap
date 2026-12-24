@@ -230,4 +230,11 @@
     <string name="captions_state">Status</string>
     <string name="storage_project_untitled">Untitled recording</string>
     <string name="delete_account_error_detail">Couldn\'t send your request. %1$s</string>
+    <string name="anywhere_title">Record from any app</string>
+    <string name="anywhere_added">Added</string>
+    <string name="anywhere_tile">Quick Settings tile</string>
+    <string name="anywhere_tile_detail">Swipe down and tap Cap to record</string>
+    <string name="anywhere_tile_by_hand">Swipe down twice, tap the pencil and drag Cap in</string>
+    <string name="anywhere_widget">Home screen widget</string>
+    <string name="anywhere_widget_detail">One tap to record, and your latest Caps</string>
 </resources>

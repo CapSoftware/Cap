@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -65,13 +66,27 @@ internal fun audienceName(
 }
 
 @Composable
-internal fun SectionTitle(@StringRes title: Int, modifier: Modifier = Modifier) {
-    Text(
-        stringResource(title),
-        modifier = modifier.semantics { heading() },
-        color = CapTheme.colors.onCanvas,
-        style = CapType.panelHeading,
-    )
+internal fun SectionTitle(
+    @StringRes title: Int,
+    modifier: Modifier = Modifier,
+    note: String? = null,
+) {
+    FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(
+            stringResource(title),
+            modifier = Modifier.alignByBaseline().semantics { heading() },
+            color = CapTheme.colors.onCanvas,
+            style = CapType.panelHeading,
+        )
+        if (note != null) {
+            Text(
+                note,
+                modifier = Modifier.alignByBaseline(),
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.secondary,
+            )
+        }
+    }
 }
 
 @Composable
@@ -100,6 +115,7 @@ internal fun Audience(
     total: Int,
     format: TrendFormat,
     modifier: Modifier = Modifier,
+    note: String? = null,
 ) {
     val filled = tabs.filter { it.rows.isNotEmpty() }
     if (filled.isEmpty()) return
@@ -107,7 +123,7 @@ internal fun Audience(
     var isOpen by rememberSaveable { mutableStateOf(false) }
     val tab = filled.firstOrNull { it.title == chosen } ?: filled.first()
     Column(modifier.fillMaxWidth()) {
-        SectionTitle(title)
+        SectionTitle(title, note = note)
         WordTabs(
             filled.map { it.title },
             tab.title,
