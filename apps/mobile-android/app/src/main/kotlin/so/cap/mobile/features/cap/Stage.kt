@@ -149,7 +149,9 @@ internal fun Stage(
                 }
         )
         if (player == null) {
-            StageStatus(model, detail, poster.failed)
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = overlay() }) {
+                StageStatus(model, detail, poster.failed)
+            }
             if (picture != null) PictureBar(picture, viewer, title)
         } else if (!player.isPictureInPicture) {
             SkipRipple(touch)
@@ -211,7 +213,7 @@ private fun Modifier.stageShared(key: Any): Modifier {
 }
 
 /** Two pictures at once are hard to look at, so they only mix when the flight is nearly over. */
-private fun melted(leaving: Float): Float = ((leaving - 0.7f) / 0.25f).coerceIn(0f, 1f)
+internal fun melted(leaving: Float): Float = ((leaving - 0.7f) / 0.25f).coerceIn(0f, 1f)
 
 /** 0 on the page and 1 once it has gone, moved by the finger that pulls it away. */
 @Composable
