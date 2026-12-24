@@ -158,6 +158,7 @@ internal fun rememberCapPeek(): CapPeekState {
 internal fun CapPeek(
     peek: CapPeekState,
     owned: (CapSummary) -> Boolean,
+    isUploading: (CapSummary) -> Boolean,
     pixels: (LibraryEntry) -> Int,
     onOpen: (CapSummary) -> Unit,
     onAction: (CapAction, CapSummary) -> Unit,
@@ -229,6 +230,7 @@ internal fun CapPeek(
                 entry,
                 title,
                 owned(cap),
+                isUploading(cap),
                 onAction,
                 onSelect,
                 onMove.takeIf { owned(cap) },
@@ -274,6 +276,7 @@ private fun PeekPanel(
     entry: LibraryEntry,
     title: String,
     owned: Boolean,
+    isUploading: Boolean,
     onAction: (CapAction, CapSummary) -> Unit,
     onSelect: (CapSummary) -> Unit,
     onMove: (() -> Unit)?,
@@ -308,6 +311,7 @@ private fun PeekPanel(
                 owned,
                 Modifier.padding(top = 2.dp),
                 CapType.secondary,
+                place = entry.place,
             )
         }
         val row: @Composable (CapAction) -> Unit = { action ->
@@ -321,7 +325,9 @@ private fun PeekPanel(
             }
         }
         val (last, first) =
-            CapAction.available(entry.cap, owned).partition { it == CapAction.Delete }
+            CapAction.available(entry.cap, owned, isUploading).partition {
+                it == CapAction.Delete || it == CapAction.StopUpload
+            }
         first.forEach { row(it) }
         PeekRow(
             text = stringResource(R.string.library_select),

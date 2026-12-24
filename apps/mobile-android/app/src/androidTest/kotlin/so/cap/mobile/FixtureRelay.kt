@@ -119,6 +119,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var storageStatus: Int? = null
 
+    /** Keeps a file on its way to storage. */
+    @Volatile var storageHold: Hold? = null
+
     @Volatile var organizationSettingsBody: String? = null
 
     @Volatile var sharingAudienceBody: String? = null
@@ -214,6 +217,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         headers: Map<String, String>,
         body: ByteArray,
     ): Reply {
+        if (method == "PUT" && target.startsWith("/upload/")) storageHold?.await()
         val storage = storageStatus
         if (storage != null && method == "PUT" && target.startsWith("/upload/")) {
             return Reply(storage, "text/plain", ByteArray(0))
@@ -488,6 +492,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     override fun close() {
         refusal?.release()
+        storageHold?.release()
         folderHold?.release()
         pieceHold?.release()
         commentHold?.release()

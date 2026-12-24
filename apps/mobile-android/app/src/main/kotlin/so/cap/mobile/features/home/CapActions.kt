@@ -22,23 +22,34 @@ enum class CapAction(@StringRes val label: Int, @DrawableRes val icon: Int) {
     Rename(R.string.cap_action_rename, CapIcons.Edit),
     MakePrivate(R.string.cap_action_make_private, CapIcons.Lock),
     MakePublic(R.string.cap_action_make_public, CapIcons.Globe),
-    Delete(R.string.cap_action_delete, CapIcons.Delete);
+    Delete(R.string.cap_action_delete, CapIcons.Delete),
+    StopUpload(R.string.library_stop_upload, CapIcons.Close);
 
     companion object {
-        fun available(cap: CapSummary, owned: Boolean): List<CapAction> = buildList {
+        fun available(
+            cap: CapSummary,
+            owned: Boolean,
+            isUploading: Boolean = false,
+        ): List<CapAction> = buildList {
             add(CopyLink)
             if (SafeUrl.web(cap.shareUrl) != null) add(Share)
             if (owned) {
                 add(Rename)
                 add(if (cap.isPublic) MakePrivate else MakePublic)
-                add(Delete)
+                add(if (isUploading) StopUpload else Delete)
             }
         }
     }
 }
 
 /** Deletes the person's own [caps] at once and offers Undo. False when there was nothing to do. */
-fun deleteCaps(context: Context, session: SessionModel, caps: List<CapSummary>): Boolean {
+fun deleteCaps(
+    context: Context,
+    session: SessionModel,
+    caps: List<CapSummary>,
+    message: String? = null,
+    onUndo: () -> Unit = {},
+): Boolean {
     val resources = context.resources
     val owned = caps.filter { it.isOwned(session.credentials.userId) }
     if (owned.isEmpty()) {
@@ -51,10 +62,13 @@ fun deleteCaps(context: Context, session: SessionModel, caps: List<CapSummary>):
     }
     if (!session.deletions.delete(owned)) return false
     session.toasts.show(
-        deletionMessage(resources, owned.size, caps.size - owned.size),
+        message ?: deletionMessage(resources, owned.size, caps.size - owned.size),
         CapIcons.Delete,
         Toast.Style.Info,
-        Toast.Action(resources.getString(R.string.library_undo), session.deletions::undo),
+        Toast.Action(resources.getString(R.string.library_undo)) {
+            session.deletions.undo()
+            onUndo()
+        },
     )
     return true
 }
