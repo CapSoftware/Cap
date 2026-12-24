@@ -355,6 +355,7 @@ export const CapCard = ({
 			return;
 		}
 		toast.success("Link copied to clipboard");
+		if (plain) return;
 		setCopyPressed(true);
 		setTimeout(() => {
 			setCopyPressed(false);

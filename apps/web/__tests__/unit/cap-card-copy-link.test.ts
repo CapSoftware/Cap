@@ -203,5 +203,6 @@ describe("cap card copy link", () => {
 		expect(mocks.success).toHaveBeenCalledExactlyOnceWith(
 			"Link copied to clipboard",
 		);
+		expect(container.querySelector('path[d="M20 6 9 17l-5-5"]')).toBeNull();
 	});
 });

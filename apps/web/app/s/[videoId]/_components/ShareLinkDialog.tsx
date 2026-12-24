@@ -114,7 +114,10 @@ export const ShareLinkDialog = ({
 	const [tab, setTab] = useState<ShareTab>("social");
 	const [withTimestamp, setWithTimestamp] = useState(false);
 	const [startTime, setStartTime] = useState(0);
-	const [copied, setCopied] = useState<"link" | "plain" | null>(null);
+	const [copied, setCopied] = useState<{
+		action: "link" | "plain";
+		text: string;
+	} | null>(null);
 	const [embedToggles, setEmbedToggles] = useState(DEFAULT_EMBED_TOGGLES);
 
 	// The offset is sampled once, when the dialog opens. Subscribing would
@@ -156,6 +159,10 @@ export const ShareLinkDialog = ({
 		[webUrl, videoId, timestamp, embedToggles, ownerIsPro],
 	);
 
+	const linkText = tab === "embed" ? embedCode : targetUrl;
+	const linkCopied = copied?.action === "link" && copied.text === linkText;
+	const plainCopied = copied?.action === "plain" && copied.text === targetUrl;
+
 	const handleCopy = useCallback(async () => {
 		try {
 			if (tab === "embed") {
@@ -167,18 +174,18 @@ export const ShareLinkDialog = ({
 					previewImageUrl: videoPreviewImageUrl(webUrl, videoId),
 				});
 			}
-			setCopied("link");
+			setCopied({ action: "link", text: linkText });
 		} catch {
 			toast.error(
 				tab === "embed" ? "Failed to copy embed code" : "Failed to copy link",
 			);
 		}
-	}, [tab, embedCode, targetUrl, videoTitle, webUrl, videoId]);
+	}, [tab, embedCode, targetUrl, linkText, videoTitle, webUrl, videoId]);
 
 	const handleCopyPlain = useCallback(async () => {
 		try {
 			await copyPlainVideoLink(targetUrl);
-			setCopied("plain");
+			setCopied({ action: "plain", text: targetUrl });
 		} catch {
 			toast.error("Failed to copy link");
 		}
@@ -299,14 +306,14 @@ export const ShareLinkDialog = ({
 						onClick={handleCopy}
 						className="flex items-center gap-2.5 rounded-lg text-[15px] font-medium text-gray-12 transition-colors hover:text-gray-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
 					>
-						{copied === "link" ? (
+						{linkCopied ? (
 							<Check className="size-5 text-green-500" aria-hidden />
 						) : tab === "embed" ? (
 							<CodeXml className="size-5" aria-hidden />
 						) : (
 							<Link2 className="size-5" aria-hidden />
 						)}
-						{copied === "link"
+						{linkCopied
 							? "Copied"
 							: tab === "embed"
 								? "Copy embed code"
@@ -319,12 +326,12 @@ export const ShareLinkDialog = ({
 							onClick={handleCopyPlain}
 							className="flex items-center gap-2.5 rounded-lg text-[15px] font-medium text-gray-12 transition-colors hover:text-gray-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
 						>
-							{copied === "plain" ? (
+							{plainCopied ? (
 								<Check className="size-5 text-green-500" aria-hidden />
 							) : (
 								<Link2 className="size-5" aria-hidden />
 							)}
-							{copied === "plain" ? "Copied" : "Copy plain link"}
+							{plainCopied ? "Copied" : "Copy plain link"}
 						</button>
 					)}
 
