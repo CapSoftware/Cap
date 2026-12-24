@@ -37,7 +37,11 @@ internal class StudioPlan(
     private val tight = height < 640.dp
     private val needed = (width - 32.dp) / aspect + 8.dp
     val beside = beside(width, height, full)
-    val filmBesidePicture = beside && height < 600.dp
+    val filmBesidePicture = beside && height < SHORT
+    /** The film runs under the picture and the pane, and the pane has room under its row. */
+    val roomy = beside && !filmBesidePicture
+    /** The same with the picture alone on the screen, so the player's buttons don't move. */
+    val transportUnderPicture = width >= WIDE && height < SHORT
     private val reading = tray == StudioTraySize.READ
     // With the keyboard up a small phone has room for the text or for the header.
     private val crowded = reading && !beside && height < 440.dp
@@ -58,7 +62,7 @@ internal class StudioPlan(
                 (free - row - screen / 2).coerceIn(64.dp, if (tight) 104.dp else 144.dp),
                 min(free - row - needed - 48.dp, 196.dp),
             )
-    val pane = if (beside) pane(width) else 0.dp
+    val pane = if (beside) pane(width, height) else 0.dp
     /** What the pane beside the picture has under its film once nothing moves. */
     val underFilm = height - header - timeline
     private val bench = timeline + row
@@ -86,13 +90,18 @@ internal class StudioPlan(
 
     companion object {
         private fun beside(width: Dp, height: Dp, full: Boolean) =
-            !full && width >= 560.dp && (height < 500.dp || width >= 840.dp)
+            !full && width >= WIDE && (height < 500.dp || width >= 840.dp)
 
-        private fun pane(width: Dp) = (width * 0.42f).coerceIn(300.dp, 440.dp)
+        /** On a tablet every tool stands in the row at once. */
+        private fun pane(width: Dp, height: Dp) =
+            (width * 0.42f).coerceIn(300.dp, if (height < SHORT) 440.dp else 480.dp)
 
         /** How wide the header and the tools are, whatever is open in them. */
         fun tools(width: Dp, height: Dp, full: Boolean): Dp =
-            if (beside(width, height, full)) pane(width) else width
+            if (beside(width, height, full)) pane(width, height) else width
+
+        private val WIDE = 560.dp
+        private val SHORT = 600.dp
 
         /** The film and its ruler, without a lane. */
         val FILM_ALONE = 96.dp

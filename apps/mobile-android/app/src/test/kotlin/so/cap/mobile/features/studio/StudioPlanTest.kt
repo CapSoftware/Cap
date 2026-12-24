@@ -97,6 +97,13 @@ class StudioPlanTest {
         val tablet = plan(1280.dp, 752.dp)
         assertTrue(tablet.beside && !tablet.filmBesidePicture)
         assertTrue(tablet.picture >= 752.dp / 2)
+        assertTrue(tablet.roomy && !phone.roomy)
+        assertTrue("every tool fits in the row", tablet.pane >= ActionWidth * 7 + 16.dp)
+        for ((width, height) in
+            listOf(1280.dp to 752.dp, 851.dp to 388.dp, 412.dp to 851.dp)) assertEquals(
+            plan(width, height).transportUnderPicture,
+            plan(width, height, full = true).transportUnderPicture,
+        )
         assertFalse(plan(600.dp, 900.dp).beside)
     }
 
