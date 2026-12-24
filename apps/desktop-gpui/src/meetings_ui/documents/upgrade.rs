@@ -89,6 +89,7 @@ pub fn render_sheet(
     let title: String = match phase {
         Phase::Pitch | Phase::Closed => pitch
             .as_ref()
+            .filter(|_| !crate::streaming_mode::enabled())
             .map(pitch::Pitch::headline)
             .unwrap_or_else(pitch::generic_headline),
         Phase::SigningIn => tr::cap_ai::sheet::signing_in_title().into(),
@@ -111,6 +112,8 @@ pub fn render_sheet(
             actions = actions
                 .child(
                     style::ink_pill(&palette, "cap-ai-continue")
+                        .role(gpui::Role::Button)
+                        .aria_label(tr::cap_ai::sheet::continue_label())
                         .w_full()
                         .h(px(40.))
                         .justify_center()
@@ -216,8 +219,14 @@ pub fn render_sheet(
         .when(closable && framed, |el| {
             el.child(
                 div().absolute().top(px(12.)).right(px(12.)).child(
-                    style::icon_button(&palette, "cap-ai-close", "icons/x.svg", 28.)
-                        .on_click(|_, _, cx| with_cap_ai(cx, |c, cx| c.close(cx))),
+                    style::icon_button(
+                        &palette,
+                        "cap-ai-close",
+                        "icons/x.svg",
+                        28.,
+                        tr::common::close(),
+                    )
+                    .on_click(|_, _, cx| with_cap_ai(cx, |c, cx| c.close(cx))),
                 ),
             )
         })

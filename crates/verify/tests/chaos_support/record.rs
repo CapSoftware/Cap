@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[cfg(target_os = "macos")]
 use anyhow::anyhow;
 use cap_media_info::{AudioInfo, Pixel, Sample, Type, VideoInfo};
 use cap_recording::{
@@ -510,6 +511,7 @@ mod mac {
             let frame = screen_capture::VideoFrame {
                 sample_buf,
                 timestamp: timestamp(f.clock, timestamps),
+                capture: None,
             };
             if sender.send_async(frame).await.is_err() {
                 break;

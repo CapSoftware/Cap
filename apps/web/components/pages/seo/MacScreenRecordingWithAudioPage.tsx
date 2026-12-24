@@ -80,6 +80,22 @@ export const macScreenRecordingWithAudioContent: SeoPageContent = {
 		],
 	},
 
+	guideSection: {
+		title: "Does screen recording on a Mac record audio?",
+		paragraphs: [
+			"With Cap, yes. Cap records your voice from a microphone you choose. On macOS 13 or later, it also records system audio, which is the sound your Mac plays, together with your microphone or on its own.",
+			"That means you can record a call with both sides: turn on System audio and choose a microphone. The steps below set up both before you press record.",
+		],
+		steps: [
+			"Open Cap and choose Studio, which records to your Mac.",
+			"Choose Display, Window or Area to set what gets recorded.",
+			"Click the microphone picker, which reads No microphone until you pick one, and choose your mic. The first time, Cap asks for permission to use your microphone.",
+			"On macOS 13 or later, turn on the System audio switch to record the sound your Mac plays, such as a video, an app or a call.",
+			"Click Start recording, then click Stop recording when you are done.",
+			"You can export the screen, camera, microphone and system audio as separate files for another video editor. In the export options, click More under Format, choose Separate tracks, then click Export tracks. Audio tracks are saved as WAV files at 48 kHz.",
+		],
+	},
+
 	migrationGuide: {
 		title: "How to Record Your Mac Screen with Audio Using Cap",
 		steps: [
@@ -163,6 +179,7 @@ export const macScreenRecordingWithAudioContent: SeoPageContent = {
 		title: "Record Your Mac Screen with Audio — Free",
 		buttonText: "Download Cap Free for Mac",
 		secondaryButtonText: "Try Instant Mode in Browser",
+		secondaryButtonHref: "/signup?next=/dashboard/caps/record",
 	},
 };
 

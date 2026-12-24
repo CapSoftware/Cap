@@ -53,8 +53,8 @@ jobs:
 
       - name: Install the meeting harness tools
         run: |
-          sudo apt-get install -y -qq --no-install-recommends xvfb x11-utils xdotool imagemagick dbus \
-            pulseaudio pulseaudio-utils libasound2-plugins ffmpeg openssl openbox > /dev/null
+          bash .github/actions/install-desktop-deps/apt-install.sh xvfb x11-utils xdotool imagemagick dbus \
+            pulseaudio pulseaudio-utils libasound2-plugins ffmpeg openssl openbox
           if ! command -v google-chrome > /dev/null; then
             curl -fsSL -o "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
             sudo apt-get install -y -qq "$RUNNER_TEMP/chrome.deb" > /dev/null
@@ -70,6 +70,7 @@ jobs:
         with:
           target: x86_64-unknown-linux-gnu
           prefix-key: v1-rust-meetings
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           workspaces: apps/desktop-gpui -> target
 
       - name: Run setup
@@ -86,7 +87,8 @@ jobs:
         run: cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --release --bin cap-gpui
 
       - name: Restore the meeting models
-        uses: actions/cache@v4
+        id: models
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/meeting-models
           key: meeting-models-v1-${{ hashFiles('scripts/ci/meetings/models.sh') }}
@@ -103,6 +105,14 @@ jobs:
             dbus-run-session -- bash scripts/ci/meetings/linux.sh \
             "$GITHUB_WORKSPACE/apps/desktop-gpui/target/release/cap-gpui" "$RUNNER_TEMP/meetings"
 
+      - name: Save the meeting models
+        if: ${{ github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/meeting-models
+          key: ${{ steps.models.outputs.cache-primary-key }}
+
       - name: Upload the runs
         if: always()
         uses: actions/upload-artifact@v4
@@ -114,6 +124,7 @@ jobs:
             ${{ runner.temp }}/meetings/*/stub.jsonl
             ${{ runner.temp }}/meetings/*/page_started.log
             ${{ runner.temp }}/meetings/*/app.log
+            ${{ runner.temp }}/meetings/*/logs/cap-gpui.log*
             ${{ runner.temp }}/meetings/*/shots/*.png
             ${{ runner.temp }}/meetings/indicator/indicator.png
           retention-days: 7
@@ -136,6 +147,7 @@ jobs:
         with:
           target: x86_64-pc-windows-msvc
           prefix-key: v1-rust-meetings
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           workspaces: apps/desktop-gpui -> target
 
       - name: Run setup
@@ -208,31 +220,23 @@ jobs:
 
       - name: Virtual sound card
         shell: pwsh
+        env:
+          CAP_MEETINGS_RUNNER: ${{ runner.environment }}
         run: scripts/ci/meetings/setup_audio.ps1
 
+      # The FFmpeg build setup.js downloaded: choco install ffmpeg sometimes
+      # reported success without leaving ffmpeg.exe behind.
       - name: Harness tools
         shell: pwsh
         run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-            for ($attempt = 1; $attempt -le 3; $attempt++) {
-              $out = choco install ffmpeg -y --no-progress 2>&1 | Out-String
-              if ($LASTEXITCODE -in 0, 1641, 3010) { break }
-              Write-Host "choco install ffmpeg failed (attempt $attempt, exit $LASTEXITCODE)"
-              Write-Host $out
-              if ($attempt -eq 3) { exit 1 }
-              Start-Sleep -Seconds (30 * $attempt)
-            }
-            $choco = if ($env:ChocolateyInstall) { $env:ChocolateyInstall } else { 'C:\ProgramData\chocolatey' }
-            if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -and (Test-Path "$choco\bin\ffmpeg.exe")) {
-              $env:Path = "$choco\bin;$env:Path"
-              Add-Content $env:GITHUB_PATH "$choco\bin"
-            }
-          }
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Host 'ffmpeg is not on PATH after the install'; exit 1 }
-          ffmpeg -version | Select-Object -First 1
+          $bin = "$env:GITHUB_WORKSPACE\target\ffmpeg\bin"
+          if (-not (Test-Path "$bin\ffmpeg.exe")) { Write-Host "setup.js left no ffmpeg.exe in $bin"; exit 1 }
+          Add-Content $env:GITHUB_PATH $bin
+          & "$bin\ffmpeg.exe" -version | Select-Object -First 1
 
       - name: Restore the meeting models
-        uses: actions/cache@v4
+        id: models
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/meeting-models
           key: meeting-models-v1-${{ hashFiles('scripts/ci/meetings/models.sh') }}
@@ -250,6 +254,14 @@ jobs:
           & scripts/ci/meetings/windows.ps1 -Bin $bin -Work "$env:RUNNER_TEMP\meetings"
           exit $LASTEXITCODE
 
+      - name: Save the meeting models
+        if: ${{ github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/meeting-models
+          key: ${{ steps.models.outputs.cache-primary-key }}
+
       - name: Upload the runs
         if: always()
         uses: actions/upload-artifact@v4
@@ -261,6 +273,7 @@ jobs:
             ${{ runner.temp }}/meetings/*/stub.jsonl
             ${{ runner.temp }}/meetings/*/page_started.log
             ${{ runner.temp }}/meetings/*/app.log
+            ${{ runner.temp }}/meetings/*/logs/cap-gpui.log*
             ${{ runner.temp }}/meetings/*/shots/*.png
             ${{ runner.temp }}/meetings/indicator/indicator.png
           retention-days: 7

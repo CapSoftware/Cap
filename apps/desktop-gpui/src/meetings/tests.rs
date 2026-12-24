@@ -18,6 +18,200 @@ use super::{
     timeline::{self, Aligner, RATE, decode_interleaved},
 };
 
+#[gpui::test]
+fn disconnecting_an_account_cancels_its_queued_reconnect(cx: &mut gpui::TestAppContext) {
+    use super::accounts::{Cancel, ConnectState, Connected, Provider};
+    use gpui::AppContext as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let owner = cx.new(|_| ());
+    let (send, receive) = flume::bounded(1);
+    let account = meetings.update(cx, |m, cx| {
+        let account = m.add_calendar_account_for_tests(Provider::Google, "one@example.invalid");
+        let other = m.add_calendar_account_for_tests(Provider::Microsoft, "two@example.invalid");
+        m.wait_for_calendar_connection(
+            Provider::Google,
+            &owner,
+            Cancel::default(),
+            async move { Ok(receive.recv_async().await.unwrap()) },
+            cx,
+        );
+        m.remove_calendar(&other, cx).unwrap();
+        assert_eq!(m.calendar_connect_state().busy(), Some(Provider::Google));
+        account
+    });
+    cx.run_until_parked();
+    meetings.update(cx, |m, cx| {
+        send.send(Connected {
+            provider: Provider::Google,
+            email: "one@example.invalid".into(),
+            refresh_token: "for-tests".into(),
+        })
+        .unwrap();
+        m.remove_calendar(&account, cx).unwrap();
+    });
+    cx.run_until_parked();
+    meetings.read_with(cx, |m, _| {
+        assert_eq!(m.calendar_connect_state(), ConnectState::Idle);
+        assert!(m.calendar_sources().is_empty());
+    });
+}
+
+#[gpui::test]
+fn closing_only_the_initiating_window_cancels_calendar_sign_in(cx: &mut gpui::TestAppContext) {
+    use super::accounts::{Cancel, ConnectState, Provider};
+    use gpui::AppContext as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let owner = cx.new(|_| ());
+    let unrelated = cx.new(|_| ());
+    meetings.update(cx, |m, cx| {
+        m.wait_for_calendar_connection(
+            Provider::Microsoft,
+            &owner,
+            Cancel::default(),
+            std::future::pending(),
+            cx,
+        );
+    });
+    drop(unrelated);
+    cx.run_until_parked();
+    meetings.read_with(cx, |m, _| {
+        assert_eq!(m.calendar_connect_state().busy(), Some(Provider::Microsoft));
+    });
+    drop(owner);
+    cx.update(|_| {});
+    cx.run_until_parked();
+    meetings.read_with(cx, |m, _| {
+        assert_eq!(m.calendar_connect_state(), ConnectState::Idle);
+        assert!(m.calendar_connect_task.is_none());
+        assert!(m.calendar_connect_cancel.is_none());
+    });
+}
+
+#[test]
+fn only_an_untouched_new_plain_note_can_start_automatic_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let scratch = dir.path().join("scratch");
+    let created = library.create(DocKind::Note, Utc::now(), 1).unwrap();
+    let mut meta = library.load(&created.id).unwrap();
+    let origin = super::Origin {
+        resume_doc: Some(meta.id.clone()),
+        ..super::Origin::default()
+    };
+    assert!(!origin.fresh_for_summary(&library, &meta, &scratch));
+    let origin = super::Origin {
+        new_plain_note: true,
+        ..origin
+    };
+    let fresh = |meta: &DocMeta| origin.fresh_for_summary(&library, meta, &scratch);
+    assert!(fresh(&meta));
+    meta.title = "Earlier title".into();
+    assert!(!fresh(&meta));
+    meta.title.clear();
+    meta.meeting = Some(MeetingDetails::default());
+    assert!(!fresh(&meta));
+    meta.meeting = None;
+    std::fs::create_dir(&scratch).unwrap();
+    assert!(!fresh(&meta));
+    std::fs::remove_dir(&scratch).unwrap();
+    let doc = library.doc_dir(&meta.id).unwrap();
+    for name in [
+        "notes.json",
+        "enhanced.json",
+        "transcript.jsonl",
+        "audio",
+        "unknown",
+    ] {
+        let path = doc.join(name);
+        std::fs::write(&path, b"unreadable").unwrap();
+        assert!(!fresh(&meta), "{name}");
+        std::fs::remove_file(path).unwrap();
+    }
+    assert!(fresh(&meta));
+}
+
+#[gpui::test]
+fn prepared_notes_start_webhooks_only_on_the_first_recording(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    meetings.update(cx, |m, _| {
+        m.library = Some(library.clone());
+        let created = m.open_doc(&super::Origin::default()).unwrap().4;
+        assert!(created.first_recording);
+        assert!(created.fresh_for_summary);
+
+        for (index, title) in ["Planning", ""].into_iter().enumerate() {
+            let mut note = library
+                .create(DocKind::Note, Utc::now(), index as u64)
+                .unwrap();
+            note.title = title.into();
+            library.save(&note).unwrap();
+            if title.is_empty() {
+                let notes = cap_notes::Document::from_markdown("Discuss the launch date");
+                library.write_notes(&note.id, &notes.to_json()).unwrap();
+            }
+            let origin = super::Origin {
+                resume_doc: Some(note.id.clone()),
+                ..Default::default()
+            };
+            let start = m.open_doc(&origin).unwrap().4;
+            assert!(start.first_recording);
+            assert!(!start.fresh_for_summary);
+
+            let (mut retry, _, _, _, start) = m.open_doc(&origin).unwrap();
+            assert!(start.first_recording);
+            retry.meeting.as_mut().unwrap().started_at = Some(Utc::now());
+            persist::register_capture(&library, &mut retry).unwrap();
+            let resumed = m.open_doc(&origin).unwrap().4;
+            assert!(!resumed.first_recording);
+            assert!(!resumed.fresh_for_summary);
+        }
+    });
+}
+
+#[gpui::test]
+fn an_existing_transcript_prevents_webhook_replay_without_a_start_time(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let note = library.create(DocKind::Meeting, Utc::now(), 1).unwrap();
+    let path = library.transcript_path(&note.id).unwrap();
+    append_jsonl(
+        &path,
+        &[LogLine::Upsert {
+            utterance: Utterance {
+                id: "previous".into(),
+                text: "Earlier meeting".into(),
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    meetings.update(cx, |m, _| {
+        m.library = Some(library);
+        let origin = super::Origin {
+            resume_doc: Some(note.id),
+            ..Default::default()
+        };
+        assert!(!m.open_doc(&origin).unwrap().4.first_recording);
+    });
+}
+
 struct SimSource {
     aligner: Aligner,
     device_rate_scale: f64,
@@ -319,6 +513,26 @@ fn the_sse_parser_handles_split_chunks_and_keep_alives() {
     );
 }
 
+#[test]
+fn generated_titles_and_notes_lose_control_and_override_characters() {
+    let mut parser = SseParser::default();
+    let events = parser.push(
+        "event: title\ndata: {\"title\":\"\\u202etxt.exe\\u202c Q3\\u0007\\u001b[31m review\\nnext\"}\n\n\
+         event: delta\ndata: {\"text\":\"- \\u202eexe.txt\\u202c \\u0007ok\\r\\n\\t- \\u05e9\\u05dc\\u05d5\\u05dd \\ud83d\\udc68\\u200d\\ud83d\\udc69\\n\"}\n\n"
+            .as_bytes(),
+    );
+    assert_eq!(
+        events,
+        vec![
+            SseEvent::Title("txt.exe\u{202c} Q3[31m review next".into()),
+            SseEvent::Delta(
+                "- exe.txt\u{202c} ok\n\t- \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{1F468}\u{200D}\u{1F469}\n"
+                    .into()
+            ),
+        ]
+    );
+}
+
 fn meeting_meta(title_is_auto: bool) -> cap_meetings::library::DocMeta {
     let now = Utc.with_ymd_and_hms(2026, 11, 12, 9, 30, 0).unwrap();
     let mut meta = cap_meetings::library::DocMeta::new("doc-1".into(), DocKind::Meeting, now);
@@ -393,7 +607,11 @@ fn short_echoes_wait_until_the_microphone_is_known_to_hear_the_call() {
         "Merci beaucoup a tous.",
     ));
     transcript.upsert(timed("m1", Source::Mic, 10_040, "Merci"));
-    assert!(super::remove_echoes(&mut transcript, &mut heard).is_empty());
+    assert!(
+        super::remove_echoes(&mut transcript, &mut heard)
+            .removed
+            .is_empty()
+    );
     assert!(
         heard.heard_spans().is_empty(),
         "a short line alone is no evidence"
@@ -406,13 +624,17 @@ fn short_echoes_wait_until_the_microphone_is_known_to_hear_the_call() {
         "four one five two nine",
     ));
     transcript.upsert(timed("m3", Source::Mic, 21_600, "four one five two nine"));
-    assert!(super::remove_echoes(&mut transcript, &mut heard).is_empty());
+    assert!(
+        super::remove_echoes(&mut transcript, &mut heard)
+            .removed
+            .is_empty()
+    );
     assert!(heard.heard_spans().is_empty(), "a read-back is no evidence");
     assert!(transcript.get("m1").is_some() && transcript.get("m3").is_some());
     let call = "the squire was not pleased with the answer he got";
     transcript.upsert(timed("s2", Source::System, 30_000, call));
     transcript.upsert(timed("m2", Source::Mic, 30_060, call));
-    let mut saved = super::remove_echoes(&mut transcript, &mut heard);
+    let mut saved = super::remove_echoes(&mut transcript, &mut heard).removed;
     saved.sort();
     assert_eq!(saved, vec!["m1".to_string(), "m2".to_string()]);
     assert_eq!(heard.heard_spans(), vec![(0, u64::MAX)]);
@@ -449,20 +671,24 @@ fn short_lines_on_a_headset_are_kept_after_the_speakers_were_heard() {
     transcript.upsert(timed_line("m1", Source::Mic, 10_060, call));
     transcript.upsert(timed_line("s2", Source::System, 14_000, "Yes indeed."));
     transcript.upsert(timed_line("m2", Source::Mic, 14_040, "Yes"));
-    let mut removed = super::remove_echoes(&mut transcript, &mut echo);
+    let mut removed = super::remove_echoes(&mut transcript, &mut echo).removed;
     removed.sort();
     assert_eq!(removed, vec!["m1".to_string(), "m2".to_string()]);
     // A headset from 20 s: the person answers "Yes." over the other side.
     echo.devices_changed(20_000);
     transcript.upsert(timed_line("s3", Source::System, 25_000, "Yes, right."));
     transcript.upsert(timed_line("m3", Source::Mic, 25_040, "Yes."));
-    assert!(super::remove_echoes(&mut transcript, &mut echo).is_empty());
+    assert!(
+        super::remove_echoes(&mut transcript, &mut echo)
+            .removed
+            .is_empty()
+    );
     // A short echo from the speakers that finishes after the switch still
     // goes: it began while the speakers played into the microphone.
     transcript.upsert(timed_line("s4", Source::System, 19_000, "Okay then."));
     transcript.upsert(timed_line("m4", Source::Mic, 19_050, "Okay"));
     assert_eq!(
-        super::remove_echoes(&mut transcript, &mut echo),
+        super::remove_echoes(&mut transcript, &mut echo).removed,
         vec!["m4".to_string()]
     );
     // Back on the speakers from 40 s, heard again: the headset's "Yes."
@@ -473,7 +699,7 @@ fn short_lines_on_a_headset_are_kept_after_the_speakers_were_heard() {
     transcript.upsert(timed_line("m5", Source::Mic, 45_060, later));
     transcript.upsert(timed_line("s6", Source::System, 50_000, "Sure thing."));
     transcript.upsert(timed_line("m6", Source::Mic, 50_040, "Sure"));
-    let mut removed = super::remove_echoes(&mut transcript, &mut echo);
+    let mut removed = super::remove_echoes(&mut transcript, &mut echo).removed;
     removed.sort();
     assert_eq!(removed, vec!["m5".to_string(), "m6".to_string()]);
     assert!(transcript.get("m3").is_some(), "the headset's Yes stays");
@@ -492,7 +718,7 @@ fn a_live_captions_echo_is_dropped_without_a_saved_delete_for_its_final_line() {
     });
     transcript.upsert(utterance("s2", Source::System, 30_000, call));
     transcript.upsert(utterance("m2", Source::Mic, 30_100, call));
-    let saved = super::remove_echoes(&mut transcript, &mut Default::default());
+    let saved = super::remove_echoes(&mut transcript, &mut Default::default()).removed;
     assert_eq!(
         saved,
         vec!["m2".to_string()],
@@ -551,10 +777,8 @@ fn the_notes_body_matches_the_server_schema() {
     assert_eq!(b["participants"][0]["name"], "Ada");
     assert_eq!(b["participants"][0]["isSelf"], true);
     assert_eq!(b["participants"][1]["email"], "bob@example.com");
-    let sections = b["template"]["sections"].as_array().unwrap();
-    assert!(!sections.is_empty() && sections.len() <= 12);
-    let count = b["headingCount"].as_u64().unwrap();
-    assert!((3..=10).contains(&count));
+    assert!(b.get("template").is_none());
+    assert!(b.get("headingCount").is_none());
     assert!(b.get("previous").is_none());
 
     let body = generate::notes_body(generate::NotesInput {
@@ -574,6 +798,9 @@ fn the_notes_body_matches_the_server_schema() {
     assert_eq!(body.body["title"], "Design review");
     assert_eq!(body.body["summaryLanguage"], "de");
     assert_eq!(body.body["previous"]["instruction"], "Shorter");
+    assert_eq!(body.body["previous"]["markdown"], "## Old");
+    assert!(body.body.get("template").is_none());
+    assert!(body.body.get("headingCount").is_none());
 
     let empty = generate::notes_body(generate::NotesInput {
         meta: &meeting_meta(true),
@@ -588,6 +815,56 @@ fn the_notes_body_matches_the_server_schema() {
         self_name: None,
     });
     assert!(matches!(empty, Err(NotesError::NothingToSummarize)));
+}
+
+#[test]
+fn topic_headings_preserve_chosen_sections_and_shared_interview_guidance() {
+    let templates = built_in_templates();
+    let mut custom = templates[0].clone();
+    custom.built_in = false;
+    custom.sections.truncate(1);
+    custom.sections[0].heading = "Risiken".into();
+    let body = |template: &cap_meetings::templates::Template, text: &str| {
+        let mut transcript = Transcript::new();
+        transcript.upsert(utterance("m1", Source::Mic, 0, text));
+        generate::notes_body(generate::NotesInput {
+            meta: &meeting_meta(false),
+            transcript: &transcript,
+            user_notes_markdown: String::new(),
+            template,
+            vocabulary: &[],
+            summary_language: Some("de"),
+            previous_markdown: None,
+            instruction: None,
+            time_zone: None,
+            self_name: Some("Ada"),
+        })
+        .unwrap()
+        .body
+    };
+    for template in [&templates[1], &custom] {
+        let fixed = body(template, "The design has one risk.");
+        assert_eq!(
+            fixed["template"]["sections"],
+            serde_json::json!(template.sections)
+        );
+        assert_eq!(fixed["summaryLanguage"], "de");
+        assert!((3..=10).contains(&fixed["headingCount"].as_u64().unwrap()));
+    }
+    let shared = body(
+        &templates[0],
+        "How do you train? I run. What do you eat? I eat oats.",
+    );
+    assert!(
+        shared["transcript"]
+            .as_str()
+            .unwrap()
+            .starts_with("Microphone:")
+    );
+    assert_eq!(
+        shared["template"]["sections"],
+        serde_json::json!(templates[0].sections)
+    );
 }
 
 #[test]
@@ -632,6 +909,23 @@ fn the_ask_body_keeps_the_latest_history() {
     )
     .unwrap();
     assert_eq!(with["vocabulary"], serde_json::json!(["Cap"]));
+    assert!(body.get("selfName").is_none(), "no name sends nothing new");
+    let named = generate::ask_body(
+        "20261113T101500123Z-abc123",
+        "Sync",
+        &transcript,
+        "",
+        "Draft a follow-up email",
+        &[],
+        Some(" Alex "),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(named["selfName"], "Alex");
+    assert!(
+        named["transcript"].as_str().unwrap().starts_with("Alex: "),
+        "the name matches the label on the user's lines"
+    );
     let kept = body["history"].as_array().unwrap();
     assert_eq!(kept.len(), 20);
     assert_eq!(kept[0]["content"], "turn 10");
@@ -883,6 +1177,91 @@ fn the_opus_file_has_the_right_duration_and_survives_a_crash() {
 }
 
 #[test]
+fn ask_names_the_user_by_the_label_their_lines_carry() {
+    use cap_diarize::{SpeakerId, SpeakerInfo, SpeakerNames, Track};
+    let ask = |transcript: &Transcript, self_name: Option<&str>| {
+        generate::ask_body(
+            "20261113T101500123Z-abc123",
+            "Sync",
+            transcript,
+            "",
+            "Draft a follow-up email",
+            &[],
+            self_name,
+            &[],
+        )
+        .unwrap()
+    };
+    let voice = |id: &str, source, start_ms, text: &str, speaker| Utterance {
+        speaker_id: Some(speaker),
+        ..utterance(id, source, start_ms, text)
+    };
+    let mut transcript = Transcript::new();
+    transcript.upsert(voice("m1", Source::Mic, 0, "I'll send the recap.", 1));
+    transcript.upsert(voice("s1", Source::System, 1_500, "Thanks.", 2));
+
+    // A name, no rename: the stored name labels their lines.
+    let named = ask(&transcript, Some("Ada"));
+    assert_eq!(named["selfName"], "Ada");
+    assert!(named["transcript"].as_str().unwrap().starts_with("Ada: "));
+
+    // No name: no selfName, and their lines say "You".
+    let unnamed = ask(&transcript, None);
+    assert!(unnamed.get("selfName").is_none());
+    assert!(unnamed["transcript"].as_str().unwrap().starts_with("You: "));
+
+    // "Me" renamed through the microphone track's name.
+    let mut track = transcript.clone();
+    track.apply(LogLine::SourceLabel {
+        source: Source::Mic,
+        label: Some("Alexandra".into()),
+    });
+    let renamed = ask(&track, Some("Ada"));
+    assert_eq!(renamed["selfName"], "Alexandra");
+    assert!(
+        renamed["transcript"]
+            .as_str()
+            .unwrap()
+            .starts_with("Alexandra: ")
+    );
+
+    // "Me" renamed as a voice: the rename wins over the stored name, for Ask
+    // and for the notes' participant list.
+    let info = |id, track, first_ms, is_user| SpeakerInfo {
+        id: SpeakerId(id),
+        track,
+        first_ms,
+        speech_ms: 5_000,
+        is_user,
+    };
+    let mut names = SpeakerNames::new(None);
+    names.observe(&[
+        info(1, Track::Mic, 0, true),
+        info(2, Track::System, 1_500, false),
+    ]);
+    names.rename(SpeakerId(1), "Lexi");
+    names.rename(SpeakerId(2), "Sam");
+    let mut voiced = transcript.clone();
+    voiced.apply(LogLine::SpeakerNames { names });
+    // A microphone line the voices never placed is still the user's.
+    voiced.upsert(utterance("m2", Source::Mic, 9_000, "I'll book the room."));
+    let renamed = ask(&voiced, Some("Ada"));
+    assert_eq!(renamed["selfName"], "Lexi");
+    let text = renamed["transcript"].as_str().unwrap();
+    assert!(
+        text.starts_with("Lexi: ")
+            && text.contains("Sam: Thanks.")
+            && text.contains("Lexi: I'll book the room."),
+        "{text}"
+    );
+    assert!(!text.contains("Ada:") && !text.contains("You:"), "{text}");
+    assert_eq!(
+        voiced.named_speakers(Some("Ada")),
+        vec![("Lexi".to_string(), true), ("Sam".to_string(), false)]
+    );
+}
+
+#[test]
 fn notes_without_a_calendar_list_name_the_voices_the_transcript_heard() {
     use cap_diarize::{SpeakerId, SpeakerInfo, SpeakerNames, Track};
     let voice = |id: &str, source, start_ms, text: &str, speaker| Utterance {
@@ -946,6 +1325,105 @@ fn notes_without_a_calendar_list_name_the_voices_the_transcript_heard() {
     assert_eq!(b["participants"][0]["isSelf"], true);
     assert_eq!(b["participants"][1]["name"], "Dana");
     assert_eq!(b["participants"].as_array().unwrap().len(), 2);
+
+    // A plain list of names still marks the user.
+    if let Some(meeting) = meta.meeting.as_mut() {
+        meeting.participants = vec!["Dana".into(), "ada".into()];
+    }
+    let body = generate::notes_body(generate::NotesInput {
+        meta: &meta,
+        transcript: &transcript,
+        user_notes_markdown: String::new(),
+        template: &templates[0],
+        vocabulary: &[],
+        summary_language: None,
+        previous_markdown: None,
+        instruction: None,
+        time_zone: None,
+        self_name: Some("Ada"),
+    })
+    .unwrap();
+    let listed = &body.body["participants"];
+    assert_eq!(listed[0], serde_json::json!({ "name": "Dana" }));
+    assert_eq!(
+        listed[1],
+        serde_json::json!({ "name": "ada", "isSelf": true })
+    );
+}
+
+#[test]
+fn pending_speech_and_unreadable_notes_are_not_false_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 11).unwrap();
+    meta.title_is_auto = true;
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(Utc::now()),
+        ended_at: Some(Utc::now()),
+        ..MeetingDetails::default()
+    });
+    persist::after_repair(&mut meta, true);
+    library.save(&meta).unwrap();
+    assert!(!super::false_start(&library, &meta, 0));
+    assert_eq!(persist::pending_repairs(&library), vec![meta.id.clone()]);
+    persist::after_repair(&mut meta, false);
+    assert!(super::false_start(&library, &meta, 0));
+    let path = library.transcript_path(&meta.id).unwrap();
+    append_jsonl(
+        &path,
+        &[LogLine::Gap {
+            gap: cap_meetings::transcript::Gap {
+                id: "gm0".into(),
+                source: Source::Mic,
+                end_sample: 16_000,
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    assert!(!super::false_start(&library, &meta, 0));
+    append_jsonl(
+        &path,
+        &[LogLine::GapClosed {
+            ids: vec!["gm0".into()],
+        }],
+    )
+    .unwrap();
+    assert!(super::false_start(&library, &meta, 0));
+    let notes = library
+        .doc_dir(&meta.id)
+        .unwrap()
+        .join(cap_meetings::library::NOTES_FILE);
+    std::fs::write(&notes, "{").unwrap();
+    assert!(!super::false_start(&library, &meta, 0));
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::create_dir(&notes).unwrap();
+    assert!(!super::false_start(&library, &meta, 0));
+}
+
+#[gpui::test]
+fn a_sleep_without_resume_keeps_a_note_waiting_for_its_words(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 12).unwrap();
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(Utc::now()),
+        ended_at: Some(Utc::now()),
+        ..MeetingDetails::default()
+    });
+    meta.title_is_auto = true;
+    persist::after_repair(&mut meta, true);
+    library.save(&meta).unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library.clone());
+        m.sleep_kept = Some(meta.id.clone());
+        m.settle_sleep_kept(cx);
+    });
+    assert!(!library.load(&meta.id).unwrap().is_trashed());
+    assert_eq!(persist::pending_repairs(&library), vec![meta.id]);
 }
 
 #[test]
@@ -993,6 +1471,13 @@ fn a_meeting_note_that_heard_nothing_is_a_false_start() {
     let blank = cap_notes::Document::from_markdown("");
     library.write_notes(&meta.id, &blank.to_json()).unwrap();
     assert!(super::false_start(&library, &meta, 0));
+
+    let mut summarised = meta.clone();
+    summarised.meeting.get_or_insert_with(Default::default).has_enhanced = true;
+    assert!(
+        !super::false_start(&library, &summarised, 0),
+        "it has a summary"
+    );
 
     let trashed = library.trash(&meta.id, Utc::now()).unwrap();
     assert!(
@@ -1136,12 +1621,15 @@ pub(crate) fn active_meeting() -> super::ActiveMeeting {
         engine: super::EngineStatus::default(),
         warning: None,
         resume_offer_until: None,
+        slept: false,
+        resumed_after_sleep: false,
         app_name: None,
         event_id: None,
         health: Vec::new(),
         not_hearing: false,
         audio_failed: false,
         low_disk: false,
+        lid_closed: false,
     }
 }
 
@@ -1193,6 +1681,701 @@ fn a_crashed_file_reads_back_up_to_its_last_page() {
     let mut reader = super::audio_file::TrackReader::open(&path).unwrap();
     let samples = reader.read(0, 16_000 * 6).unwrap();
     assert!(samples.len() >= 16_000 * 3, "only {} samples survived", samples.len());
+}
+
+#[test]
+fn a_stopped_note_interrupted_before_drain_recovers_its_audio_once() {
+    for keep in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("documents")).unwrap();
+        let mut meta = library.create(DocKind::Meeting, Utc::now(), 19).unwrap();
+        let mut meeting = MeetingDetails {
+            started_at: Some(Utc::now() - chrono::Duration::seconds(4)),
+            ended_at: Some(Utc::now()),
+            stop_reason: Some(cap_meetings::session::StopReason::User),
+            ..MeetingDetails::default()
+        };
+        let root = dir.path().join("scratch");
+        let (key, file, path) = if keep {
+            meeting
+                .extra
+                .insert(persist::KEPT_FROM_KEY.into(), 0.into());
+            (
+                persist::AUDIO_PARTS_KEY,
+                "audio/you.ogg",
+                library.audio_dir(&meta.id).unwrap().join("you.ogg"),
+            )
+        } else {
+            meeting
+                .extra
+                .insert(persist::SCRATCH_KEY.into(), true.into());
+            (
+                persist::SCRATCH_PARTS_KEY,
+                "you.ogg",
+                persist::scratch_dir_in(&root, &meta.id).join("you.ogg"),
+            )
+        };
+        meeting.extra.insert(
+            key.into(),
+            serde_json::json!([{"file":file,"source":"mic","offsetMs":0}]),
+        );
+        meta.meeting = Some(meeting);
+        persist::mark_finishing(&mut meta);
+        library.save(&meta).unwrap();
+        let mut writer = OpusOggWriter::create(&path).unwrap();
+        for chunk in tone(4.0).chunks(320) {
+            writer.write(chunk).unwrap();
+        }
+        writer.finish().unwrap();
+        drop(writer);
+        let opened = persist::OpenedHere::default();
+        for _ in 0..2 {
+            persist::recover_unfinished_in(&library, &opened, &root);
+            let (settled, pending) =
+                persist::settle_and_sweep_at_launch(&library, &root, keep, &opened);
+            assert!(settled.is_empty());
+            assert_eq!(pending, vec![meta.id.clone()]);
+            assert!(path.is_file());
+            let (transcript, _) =
+                Transcript::load_jsonl(&library.transcript_path(&meta.id).unwrap()).unwrap();
+            assert_eq!(transcript.gaps().len(), 1);
+            let saved = library.load(&meta.id).unwrap();
+            assert!(!persist::flag(&saved, persist::RECOVERED_KEY));
+            assert_eq!(
+                saved.meeting.as_ref().unwrap().ended_at,
+                meta.meeting.as_ref().unwrap().ended_at
+            );
+            assert_eq!(
+                saved.meeting.unwrap().stop_reason,
+                Some(cap_meetings::session::StopReason::User)
+            );
+        }
+        let mut saved = library.load(&meta.id).unwrap();
+        assert_eq!(
+            persist::after_drain(&mut saved, &[], true, None),
+            (true, false)
+        );
+        library.save(&saved).unwrap();
+        assert!(persist::pending_repairs(&library).is_empty());
+        assert!(persist::settle_finished(&library, &root, keep, &opened).is_empty());
+        assert!(path.is_file());
+        assert_eq!(
+            persist::after_drain(&mut saved, &[], false, None),
+            (false, false)
+        );
+        library.save(&saved).unwrap();
+        assert!(persist::recover_unfinished_in(&library, &opened, &root).is_empty());
+        assert_eq!(
+            persist::settle_finished(&library, &root, keep, &opened),
+            vec![meta.id]
+        );
+        assert_eq!(path.is_file(), keep);
+    }
+}
+
+#[test]
+fn recovery_finds_short_speech_before_a_later_gap_and_only_adds_it_once() {
+    use cap_meetings::transcript::Gap;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 24).unwrap();
+    let mut details = MeetingDetails {
+        started_at: Some(Utc::now()),
+        ended_at: Some(Utc::now()),
+        ..MeetingDetails::default()
+    };
+    details.extra.insert(
+        persist::AUDIO_PARTS_KEY.into(),
+        serde_json::json!([{"file":"audio/you.ogg","source":"mic","offsetMs":0}]),
+    );
+    meta.meeting = Some(details);
+    persist::mark_finishing(&mut meta);
+    let audio = library.audio_dir(&meta.id).unwrap().join("you.ogg");
+    let mut writer = OpusOggWriter::create(&audio).unwrap();
+    for chunk in tone(4.0).chunks(320) {
+        writer.write(chunk).unwrap();
+    }
+    writer.finish().unwrap();
+    drop(writer);
+    let path = library.transcript_path(&meta.id).unwrap();
+    let gap = |start, end| LogLine::Gap {
+        gap: Gap {
+            id: Gap::id_for(Source::Mic, start),
+            source: Source::Mic,
+            start_sample: start,
+            end_sample: end,
+            segments: vec![(start, end - start)],
+            ..Gap::default()
+        },
+    };
+    append_jsonl(&path, &[gap(32_000, 64_000), gap(8_000, 24_000)]).unwrap();
+    for _ in 0..2 {
+        library.save(&meta).unwrap();
+        persist::recover_unfinished(&library, &persist::OpenedHere::default());
+        let (transcript, report) = Transcript::load_jsonl(&path).unwrap();
+        let mut spans: Vec<_> = transcript
+            .gaps()
+            .iter()
+            .map(|g| (g.start_sample, g.end_sample))
+            .collect();
+        spans.sort_unstable();
+        assert_eq!(
+            spans,
+            [
+                (0, 8_000),
+                (8_000, 24_000),
+                (24_000, 32_000),
+                (32_000, 64_000)
+            ]
+        );
+        assert_eq!(report.lines, 4);
+    }
+}
+
+#[test]
+fn an_unreadable_scratch_track_waits_for_another_scan_without_claiming_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 25).unwrap();
+    let mut details = MeetingDetails {
+        started_at: Some(Utc::now()),
+        ended_at: Some(Utc::now()),
+        stop_reason: Some(cap_meetings::session::StopReason::Quit),
+        ..MeetingDetails::default()
+    };
+    details.extra.insert(
+        persist::SCRATCH_PARTS_KEY.into(),
+        serde_json::json!([{"file":"you.ogg","source":"mic","offsetMs":0}]),
+    );
+    meta.meeting = Some(details);
+    persist::set_flag(&mut meta, persist::SCRATCH_KEY, true);
+    persist::mark_finishing(&mut meta);
+    library.save(&meta).unwrap();
+    let root = dir.path().join("scratch");
+    let folder = persist::scratch_dir_in(&root, &meta.id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let audio = folder.join("you.ogg");
+    std::fs::write(&audio, b"incomplete").unwrap();
+    let opened = persist::OpenedHere::default();
+    let mut interrupted = meta.clone();
+    interrupted.meeting.as_mut().unwrap().ended_at = None;
+    persist::set_flag(&mut interrupted, persist::FINISH_KEY, false);
+    persist::set_flag(&mut interrupted, persist::REPAIR_KEY, false);
+    library.save(&interrupted).unwrap();
+    persist::recover_unfinished_in(&library, &opened, &root);
+    let interrupted = library.load(&meta.id).unwrap();
+    assert!(persist::flag(&interrupted, persist::FINISH_KEY));
+    assert!(persist::scan_pending(&interrupted));
+    library.save(&meta).unwrap();
+    persist::recover_unfinished_in(&library, &opened, &root);
+    let (settled, pending) = persist::settle_and_sweep_at_launch(&library, &root, false, &opened);
+    assert!(settled.is_empty() && pending.is_empty());
+    assert_eq!(std::fs::read(&audio).unwrap(), b"incomplete");
+    let saved = library.load(&meta.id).unwrap();
+    assert!(persist::flag(&saved, persist::FINISH_KEY));
+    assert!(!persist::flag(&saved, persist::RECOVERED_KEY));
+    std::fs::remove_file(&audio).unwrap();
+    let mut writer = OpusOggWriter::create(&audio).unwrap();
+    for chunk in tone(1.0).chunks(320) {
+        writer.write(chunk).unwrap();
+    }
+    writer.finish().unwrap();
+    drop(writer);
+    persist::recover_unfinished_in(&library, &opened, &root);
+    assert_eq!(persist::pending_repairs(&library), vec![meta.id.clone()]);
+    let saved = library.load(&meta.id).unwrap();
+    assert!(!persist::flag(&saved, persist::RECOVERED_KEY));
+}
+
+#[test]
+fn recovery_releases_readable_tracks_while_another_track_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 26).unwrap();
+    let mut meeting = MeetingDetails {
+        started_at: Some(Utc::now()),
+        ended_at: Some(Utc::now()),
+        ..MeetingDetails::default()
+    };
+    meeting.extra.insert(
+        persist::SCRATCH_PARTS_KEY.into(),
+        serde_json::json!([
+            {"file":"you.ogg","source":"mic","offsetMs":0},
+            {"file":"others.ogg","source":"system","offsetMs":0}
+        ]),
+    );
+    meta.meeting = Some(meeting);
+    persist::set_flag(&mut meta, persist::SCRATCH_KEY, true);
+    persist::mark_finishing(&mut meta);
+    library.save(&meta).unwrap();
+    let root = dir.path().join("scratch");
+    let folder = persist::scratch_dir_in(&root, &meta.id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |name: &str| {
+        let mut writer = OpusOggWriter::create(&folder.join(name)).unwrap();
+        writer.write(&tone(1.0)).unwrap();
+        writer.finish().unwrap();
+    };
+    std::fs::write(folder.join("you.ogg"), b"incomplete").unwrap();
+    write("others.ogg");
+    let opened = persist::OpenedHere::default();
+    let path = library.transcript_path(&meta.id).unwrap();
+    let scan = || {
+        persist::recover_unfinished_in(&library, &opened, &root);
+        Transcript::load_jsonl(&path).unwrap().0
+    };
+    let first = scan();
+    assert_eq!(first.gaps().len(), 1);
+    assert_eq!(first.gaps()[0].source, Source::System);
+    assert_eq!(persist::pending_repairs(&library), vec![meta.id.clone()]);
+    let partially_scanned = library.load(&meta.id).unwrap();
+    let mut waiting = first.gaps()[0].clone();
+    waiting.source = Source::Mic;
+    waiting.id = cap_meetings::transcript::Gap::id_for(Source::Mic, waiting.start_sample);
+    assert_eq!(
+        persist::excluded_from_repair(
+            &partially_scanned,
+            &[first.gaps()[0].clone(), waiting.clone()],
+            &persist::audio_parts_with(&library, &partially_scanned, &root)
+        ),
+        vec![waiting]
+    );
+    let mut last_try = library.load(&meta.id).unwrap();
+    for _ in 1..persist::REPAIR_TRIES_MAX {
+        assert_eq!(
+            persist::after_drain(
+                &mut last_try,
+                &[(first.gaps()[0].id.clone(), true)],
+                false,
+                None
+            ),
+            (true, false)
+        );
+    }
+    assert_eq!(
+        persist::after_drain(
+            &mut last_try,
+            &[(first.gaps()[0].id.clone(), true)],
+            false,
+            None
+        ),
+        (true, false)
+    );
+    assert!(persist::scan_pending(&last_try));
+    assert!(persist::pending_gaps(&last_try, first.gaps()).is_empty());
+    assert!(persist::only_exhausted_gaps(
+        &last_try,
+        first.gaps(),
+        &persist::audio_parts_with(&library, &last_try, &root)
+    ));
+    assert!(persist::flag(&last_try, persist::FINISH_KEY));
+    let prior = library.load(&meta.id).unwrap();
+    library.save(&last_try).unwrap();
+    assert!(persist::settle_finished(&library, &root, false, &opened).is_empty());
+    assert_eq!(scan().gaps().len(), 1);
+    assert!(persist::pending_repairs(&library).is_empty());
+    std::fs::remove_file(folder.join("you.ogg")).unwrap();
+    write("you.ogg");
+    let ready = scan();
+    assert_eq!(ready.gaps().len(), 2);
+    let mut resumed = library.load(&meta.id).unwrap();
+    assert!(!persist::scan_pending(&resumed));
+    assert!(persist::flag(&resumed, persist::REPAIR_KEY));
+    let resumed_meeting = resumed.meeting.as_mut().unwrap();
+    resumed_meeting.ended_at = None;
+    resumed_meeting
+        .extra
+        .get_mut(persist::SCRATCH_PARTS_KEY)
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"file":"others.2.ogg","source":"system","offsetMs":2000}));
+    write("others.2.ogg");
+    library.save(&resumed).unwrap();
+    let extended = scan();
+    assert_eq!(extended.gaps().len(), 3);
+    let mut resumed = library.load(&meta.id).unwrap();
+    assert!(
+        persist::audio_parts(&library, &resumed)
+            .iter()
+            .any(|p| p.source == Source::System && p.offset_samples == 32_000)
+    );
+    let eligible = persist::pending_gaps(&resumed, extended.gaps());
+    assert_eq!(eligible.len(), 2);
+    assert!(!eligible.iter().any(|g| g.id == first.gaps()[0].id));
+    let restored_mic = extended
+        .gaps()
+        .iter()
+        .find(|g| g.source == Source::Mic)
+        .unwrap();
+    let new_system = extended
+        .gaps()
+        .iter()
+        .find(|g| g.start_sample == 32_000)
+        .unwrap();
+    append_jsonl(
+        &path,
+        &[LogLine::GapClosed {
+            ids: vec![restored_mic.id.clone()],
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        persist::after_drain(
+            &mut resumed,
+            &[(new_system.id.clone(), false)],
+            false,
+            Some(engine::RepairWait::Unavailable)
+        ),
+        (true, false)
+    );
+    library.save(&resumed).unwrap();
+    assert!(persist::settle_finished(&library, &root, false, &opened).is_empty());
+    assert!(folder.join("others.2.ogg").is_file());
+    append_jsonl(
+        &path,
+        &[LogLine::GapClosed {
+            ids: vec![new_system.id.clone()],
+        }],
+    )
+    .unwrap();
+    let mut settled = library.load(&meta.id).unwrap();
+    let closed = Transcript::load_jsonl(&path).unwrap().0;
+    assert!(persist::pending_gaps(&settled, closed.gaps()).is_empty());
+    assert_eq!(
+        persist::after_drain(&mut settled, &[], false, None),
+        (false, false)
+    );
+    library.save(&settled).unwrap();
+    persist::settle_finished(&library, &root, false, &opened);
+    assert!(!folder.join("others.2.ogg").exists());
+    std::fs::create_dir_all(&folder).unwrap();
+    write("others.ogg");
+    std::fs::write(folder.join("you.ogg"), b"incomplete").unwrap();
+    library.save(&prior).unwrap();
+    append_jsonl(
+        &path,
+        &[LogLine::GapClosed {
+            ids: vec![first.gaps()[0].id.clone()],
+        }],
+    )
+    .unwrap();
+    let mut saved = library.load(&meta.id).unwrap();
+    assert_eq!(
+        persist::after_drain(&mut saved, &[], false, None),
+        (true, false)
+    );
+    library.save(&saved).unwrap();
+    assert!(persist::settle_finished(&library, &root, false, &opened).is_empty());
+    assert!(scan().gaps().is_empty());
+    assert!(persist::pending_repairs(&library).is_empty());
+    std::fs::remove_file(folder.join("you.ogg")).unwrap();
+    write("you.ogg");
+    let repaired = scan();
+    assert_eq!(repaired.gaps().len(), 1);
+    assert_eq!(repaired.gaps()[0].source, Source::Mic);
+    assert_eq!(persist::pending_repairs(&library), vec![meta.id.clone()]);
+    let mut saved = library.load(&meta.id).unwrap();
+    assert_eq!(
+        persist::after_drain(&mut saved, &[], false, None),
+        (false, false)
+    );
+}
+
+#[test]
+fn recovery_keeps_a_short_reply_before_a_later_file_with_final_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = Vec::new();
+    for (name, offset_ms, seconds) in [("you.ogg", 0, 0.4), ("you.r1.ogg", 10_000, 1.0)] {
+        let path = dir.path().join(name);
+        let mut writer = OpusOggWriter::create(&path).unwrap();
+        writer.write(&tone(seconds)).unwrap();
+        writer.finish().unwrap();
+        parts.push(engine::AudioPart {
+            source: Source::Mic,
+            path,
+            offset_samples: timeline::ms_to_samples(offset_ms),
+        });
+    }
+    let mut transcript = Transcript::new();
+    transcript.upsert(utterance("m1", Source::Mic, 10_000, "After the jump"));
+    let (gaps, unreadable, _) = persist::tail_gaps(&parts, &transcript);
+    assert!(unreadable.is_empty());
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].start_sample, 0);
+    assert!((6_400..=6_720).contains(&gaps[0].end_sample));
+    transcript.apply(LogLine::Gap {
+        gap: gaps.into_iter().next().unwrap(),
+    });
+    assert!(persist::tail_gaps(&parts, &transcript).0.is_empty());
+}
+
+fn interrupted_take(library: &Library, root: &std::path::Path, keep: bool) -> DocMeta {
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 27).unwrap();
+    let mut details = MeetingDetails {
+        started_at: Some(Utc::now()),
+        ..MeetingDetails::default()
+    };
+    let (key, file, folder) = if keep {
+        (
+            persist::AUDIO_PARTS_KEY,
+            "audio/you.ogg",
+            library.audio_dir(&meta.id).unwrap(),
+        )
+    } else {
+        (
+            persist::SCRATCH_PARTS_KEY,
+            "you.ogg",
+            persist::scratch_dir_in(root, &meta.id),
+        )
+    };
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut writer = OpusOggWriter::create(&folder.join("you.ogg")).unwrap();
+    writer.write(&tone(10.0)).unwrap();
+    writer.finish().unwrap();
+    details.extra.insert(
+        key.into(),
+        serde_json::json!([{"file":file,"source":"mic","offsetMs":0}]),
+    );
+    meta.meeting = Some(details);
+    persist::set_flag(&mut meta, persist::SCRATCH_KEY, !keep);
+    library.save(&meta).unwrap();
+    meta
+}
+
+#[gpui::test]
+fn recovery_precedes_recording_more_into_an_interrupted_take(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    for keep in [false, true] {
+        let library = Library::open(dir.path().join(format!("documents-{keep}"))).unwrap();
+        let meta = interrupted_take(&library, dir.path(), keep);
+        let origin = super::Origin {
+            resume_doc: Some(meta.id.clone()),
+            ..Default::default()
+        };
+        meetings.update(cx, |m, _| {
+            m.library = Some(library.clone());
+            assert!(m.open_doc(&origin).is_err());
+            persist::recover_unfinished_in(&library, &m.opened_here, dir.path());
+            let recovered = library.load(&meta.id).unwrap();
+            assert!(persist::flag(&recovered, persist::REPAIR_KEY));
+            assert!(m.open_doc(&origin).is_ok());
+        });
+    }
+}
+
+#[test]
+fn recovery_distinguishes_an_empty_writer_from_an_unknown_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("you.ogg");
+    let writer = OpusOggWriter::create(&path).unwrap();
+    let copy = dir.path().join("snapshot.ogg");
+    std::fs::copy(&path, &copy).unwrap();
+    drop(writer);
+    let part = engine::AudioPart {
+        source: Source::Mic,
+        path: copy.clone(),
+        offset_samples: 0,
+    };
+    let scan = || persist::tail_gaps(std::slice::from_ref(&part), &Transcript::default());
+    let mut bytes = std::fs::read(&copy).unwrap();
+    assert!(!bytes.is_empty());
+    assert!(scan().1.is_empty());
+    bytes.push(1);
+    std::fs::write(&copy, &bytes).unwrap();
+    assert_eq!(scan().1, [(Source::Mic, 0)]);
+    let _ = bytes.pop();
+    bytes[22] ^= 1;
+    std::fs::write(&copy, &bytes).unwrap();
+    assert_eq!(scan().1, [(Source::Mic, 0)]);
+}
+
+#[test]
+fn recovery_preserves_attempts_while_a_track_waits_for_a_scan() {
+    let mut meta = DocMeta::new("doc".into(), DocKind::Meeting, Utc::now());
+    meta.meeting = Some(MeetingDetails::default());
+    for _ in 1..persist::REPAIR_TRIES_MAX {
+        persist::after_repair(&mut meta, true);
+    }
+    meta.meeting
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert("tailScanParts".into(), serde_json::json!([["mic", 0]]));
+    assert_eq!(
+        persist::after_drain(&mut meta, &[], false, None),
+        (true, false)
+    );
+    meta.meeting.as_mut().unwrap().extra.remove("tailScanParts");
+    assert_eq!(persist::after_repair(&mut meta, true), (false, true));
+}
+
+#[gpui::test]
+fn recovery_refuses_unreadable_ledgers_but_allows_an_absent_one(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = interrupted_take(&library, dir.path(), false);
+    meta.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+    persist::set_flag(&mut meta, persist::REPAIR_KEY, true);
+    library.save(&meta).unwrap();
+    let audio = persist::scratch_dir_in(dir.path(), &meta.id).join("you.ogg");
+    let original = std::fs::read(&audio).unwrap();
+    let path = library.transcript_path(&meta.id).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let before = library.load(&meta.id).unwrap();
+    meetings.update(cx, |m, _| {
+        m.library = Some(library.clone());
+        let origin = super::Origin {
+            resume_doc: Some(meta.id.clone()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            m.open_doc(&origin),
+            Err(super::MeetingError::Library(_))
+        ));
+        assert_eq!(library.load(&meta.id).unwrap(), before);
+        assert_eq!(std::fs::read(&audio).unwrap(), original);
+        std::fs::remove_dir(&path).unwrap();
+        assert!(m.open_doc(&origin).is_ok());
+        let plain = library.create(DocKind::Note, Utc::now(), 28).unwrap();
+        let plain_origin = super::Origin {
+            resume_doc: Some(plain.id),
+            ..Default::default()
+        };
+        assert!(m.open_doc(&plain_origin).is_ok());
+    });
+}
+
+#[gpui::test]
+fn recovery_allows_another_resume_after_the_devices_refuse_to_open(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = interrupted_take(&library, dir.path(), true);
+    let ended = Utc::now();
+    let meeting = meta.meeting.as_mut().unwrap();
+    meeting.ended_at = Some(ended);
+    meeting.stop_reason = Some(cap_meetings::session::StopReason::Quit);
+    meeting.duration_ms = 10_000;
+    library.save(&meta).unwrap();
+    let origin = super::Origin {
+        resume_doc: Some(meta.id.clone()),
+        ..Default::default()
+    };
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library.clone());
+        m.open_doc(&origin).unwrap();
+        m.fail_start(super::MeetingError::NoAudioSource("unavailable".into()), cx);
+        let retry = m.open_doc(&origin).unwrap();
+        assert_eq!(retry.2, 10_000 + super::RESUME_GAP_MS);
+        let mut accepted = library.load(&meta.id).unwrap();
+        let saved = accepted.meeting.as_mut().unwrap();
+        assert_eq!(saved.ended_at, Some(ended));
+        assert_eq!(
+            saved.stop_reason,
+            Some(cap_meetings::session::StopReason::Quit)
+        );
+        let path = library
+            .doc_dir(&meta.id)
+            .unwrap()
+            .join(cap_meetings::library::DOC_FILE);
+        let original = path.with_extension("original");
+        std::fs::rename(&path, &original).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(persist::register_capture(&library, &mut accepted).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&original, &path).unwrap();
+        assert_eq!(
+            library.load(&meta.id).unwrap().meeting.unwrap().ended_at,
+            Some(ended)
+        );
+        persist::register_capture(&library, &mut accepted).unwrap();
+        let active = library.load(&meta.id).unwrap();
+        assert!(persist::resume_pending(&active));
+        assert!(active.meeting.unwrap().stop_reason.is_none());
+    });
+}
+
+#[gpui::test]
+fn recovery_resumes_after_the_last_gap_even_with_an_old_zero_duration(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    for keep in [false, true] {
+        let library = Library::open(dir.path().join(format!("documents-{keep}"))).unwrap();
+        let meta = interrupted_take(&library, dir.path(), keep);
+        let path = library.transcript_path(&meta.id).unwrap();
+        let recover = || {
+            persist::recover_unfinished_in(&library, &persist::OpenedHere::default(), dir.path());
+            Transcript::load_jsonl(&path).unwrap().0
+        };
+        let first = recover();
+        assert_eq!(first.gaps().len(), 1);
+        let end_ms = timeline::samples_to_ms(first.gaps()[0].end_sample);
+        assert!((10_000..=10_020).contains(&end_ms));
+        let mut recovered = library.load(&meta.id).unwrap();
+        let saved_ms = std::mem::take(&mut recovered.meeting.as_mut().unwrap().duration_ms);
+        library.save(&recovered).unwrap();
+        let opened = meetings.update(cx, |m, _| {
+            m.library = Some(library.clone());
+            m.open_doc(&super::Origin {
+                resume_doc: Some(meta.id.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+        });
+        let offset_ms = opened.2;
+        let name = super::capture::audio_file_name(Source::Mic, &opened.3);
+        let (key, file, folder) = if keep {
+            (
+                persist::AUDIO_PARTS_KEY,
+                format!("audio/{name}"),
+                library.audio_dir(&meta.id).unwrap(),
+            )
+        } else {
+            (
+                persist::SCRATCH_PARTS_KEY,
+                name.clone(),
+                persist::scratch_dir_in(dir.path(), &meta.id),
+            )
+        };
+        let mut writer = OpusOggWriter::create(&folder.join(&name)).unwrap();
+        writer.write(&tone(0.4)).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        let mut resumed = library.load(&meta.id).unwrap();
+        resumed
+            .meeting
+            .as_mut()
+            .unwrap()
+            .extra
+            .get_mut(key)
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"file":file,"source":"mic","offsetMs":offset_ms}));
+        persist::register_capture(&library, &mut resumed).unwrap();
+        let second = recover();
+        assert_eq!(second.gaps().len(), 2, "resume offset {offset_ms} ms");
+        assert_eq!(offset_ms, end_ms + super::RESUME_GAP_MS);
+        assert_eq!(saved_ms, end_ms);
+        assert_eq!(second.gaps()[0], first.gaps()[0]);
+        let reply = &second.gaps()[1];
+        assert_eq!(reply.start_sample, timeline::ms_to_samples(offset_ms));
+        assert!((6_400..=6_720).contains(&(reply.end_sample - reply.start_sample)));
+        assert_eq!(recover().gaps(), second.gaps());
+    }
 }
 
 #[test]
@@ -1324,6 +2507,174 @@ fn scratch_audio_is_repairable_but_never_part_of_the_note() {
     assert!(persist::audio_parts_with(&library, &meta, &scratch_root).is_empty());
 }
 
+/// A note whose earlier recording kept `you.ogg`, then a recording that
+/// wrote `you-2.ogg` kept (`kept`) or as a scratch copy, and `others-2.ogg`
+/// the other way.
+fn note_recorded_both_ways(kept: bool) -> (tempfile::TempDir, Library, DocMeta, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let scratch_root = dir.path().join("scratch");
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 12).unwrap();
+    let audio = library.audio_dir(&meta.id).unwrap();
+    let scratch = persist::scratch_dir_in(&scratch_root, &meta.id);
+    let (this_dir, other_dir) = if kept { (&audio, &scratch) } else { (&scratch, &audio) };
+    for path in [audio.join("you.ogg"), this_dir.join("you-2.ogg"), other_dir.join("others-2.ogg")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut writer = OpusOggWriter::create(&path).unwrap();
+        for chunk in tone(1.0).chunks(320) {
+            writer.write(chunk).unwrap();
+        }
+        writer.finish().unwrap();
+        drop(writer);
+    }
+    let part = |file: &str, source: &str| serde_json::json!({ "file": file, "source": source, "offsetMs": 60_000 });
+    let (this_key, other_key, this_file, other_file) = if kept {
+        (persist::AUDIO_PARTS_KEY, persist::SCRATCH_PARTS_KEY, "audio/you-2.ogg", "others-2.ogg")
+    } else {
+        (persist::SCRATCH_PARTS_KEY, persist::AUDIO_PARTS_KEY, "you-2.ogg", "audio/others-2.ogg")
+    };
+    let mut details = MeetingDetails::default();
+    details.extra.insert(persist::AUDIO_PARTS_KEY.into(), serde_json::json!([
+        { "file": "audio/you.ogg", "source": "mic", "offsetMs": 0 }
+    ]));
+    for (key, file, source) in [(this_key, this_file, "mic"), (other_key, other_file, "system")] {
+        let mut parts = details.extra.get(key).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        parts.push(part(file, source));
+        details.extra.insert(key.into(), serde_json::Value::Array(parts));
+    }
+    details.extra.insert(persist::SCRATCH_KEY.into(), serde_json::json!(true));
+    details.extra.insert(persist::KEPT_FROM_KEY.into(), serde_json::json!(1));
+    meta.meeting = Some(details);
+    library.save(&meta).unwrap();
+    (dir, library, meta, scratch_root)
+}
+
+fn ogg_names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|e| e.filter_map(Result::ok).filter_map(|e| e.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn keep_audio_as_it_is_when_the_note_finishes_decides_what_stays() {
+    for kept in [true, false] {
+        // Turned off before the note finished: only the earlier recording's
+        // kept audio stays, and no scratch copy.
+        let (_dir, library, mut meta, root) = note_recorded_both_ways(kept);
+        assert!(persist::settle_audio_in(&library, &root, &mut meta, false));
+        assert_eq!(ogg_names(&library.audio_dir(&meta.id).unwrap()), vec!["you.ogg"], "kept={kept}");
+        assert!(!persist::scratch_dir_in(&root, &meta.id).exists());
+        let parts = persist::audio_parts_with(&library, &meta, &root);
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0].path.ends_with("audio/you.ogg"));
+        assert_eq!(meta.meeting.as_ref().unwrap().audio.len(), 1);
+        assert!(!persist::flag(&meta, persist::SCRATCH_KEY));
+
+        // Turned on before the note finished: every file joins the note.
+        let (_dir, library, mut meta, root) = note_recorded_both_ways(kept);
+        assert!(persist::settle_audio_in(&library, &root, &mut meta, true));
+        assert_eq!(
+            ogg_names(&library.audio_dir(&meta.id).unwrap()),
+            vec!["others-2.ogg", "you-2.ogg", "you.ogg"],
+            "kept={kept}"
+        );
+        assert!(!persist::scratch_dir_in(&root, &meta.id).exists());
+        let parts = persist::audio_parts_with(&library, &meta, &root);
+        assert_eq!(parts.len(), 3);
+        assert!(parts.iter().all(|p| p.path.parent() == Some(library.audio_dir(&meta.id).unwrap().as_path())));
+        assert!(parts.iter().skip(1).all(|p| p.offset_samples == timeline::ms_to_samples(60_000)));
+        let audio = &meta.meeting.as_ref().unwrap().audio;
+        assert_eq!(audio.len(), 3);
+        assert!(audio.iter().all(|a| a.duration_ms > 900), "{audio:?}");
+        assert!(!persist::flag(&meta, persist::SCRATCH_KEY));
+        assert!(!meta.meeting.as_ref().unwrap().extra.contains_key(persist::KEPT_FROM_KEY));
+
+        // Settled once: a later pass finds nothing to do.
+        assert!(!persist::settle_audio_in(&library, &root, &mut meta, false));
+        assert_eq!(ogg_names(&library.audio_dir(&meta.id).unwrap()).len(), 3);
+    }
+}
+
+#[test]
+fn audio_moved_by_a_pass_whose_save_failed_is_still_kept() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(false);
+    let unsaved = meta.clone();
+    let mut first = meta;
+    assert!(persist::settle_audio_in(&library, &root, &mut first, true));
+    // The save did not land: the next pass starts from the old record.
+    let mut again = unsaved;
+    assert!(persist::settle_audio_in(&library, &root, &mut again, true));
+    assert_eq!(persist::audio_parts_with(&library, &again, &root), persist::audio_parts_with(&library, &first, &root));
+    assert_eq!(again.meeting.as_ref().unwrap().audio.len(), 3);
+    assert!(!persist::flag(&again, persist::SCRATCH_KEY));
+}
+
+#[cfg(unix)]
+#[test]
+fn audio_that_could_not_be_deleted_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, library, mut meta, root) = note_recorded_both_ways(true);
+    let audio = library.audio_dir(&meta.id).unwrap();
+    std::fs::set_permissions(&audio, std::fs::Permissions::from_mode(0o555)).unwrap();
+    assert!(persist::settle_audio_in(&library, &root, &mut meta, false));
+    std::fs::set_permissions(&audio, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(ogg_names(&audio), vec!["you-2.ogg", "you.ogg"], "nothing could go");
+    assert_eq!(meta.meeting.as_ref().unwrap().extra.get(persist::KEPT_FROM_KEY), Some(&serde_json::json!(1)));
+    assert!(persist::settle_audio_in(&library, &root, &mut meta, false));
+    assert_eq!(ogg_names(&audio), vec!["you.ogg"], "the earlier recording's audio stays");
+    assert!(!meta.meeting.as_ref().unwrap().extra.contains_key(persist::KEPT_FROM_KEY));
+}
+
+#[test]
+fn a_launch_settles_notes_an_earlier_run_finished_but_not_the_rest() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(false);
+    let mut finished = meta.clone();
+    finished.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+    library.save(&finished).unwrap();
+    let mut repairing = library.create(DocKind::Meeting, Utc::now(), 14).unwrap();
+    let mut details = MeetingDetails { ended_at: Some(Utc::now()), ..Default::default() };
+    details.extra.insert(persist::SCRATCH_KEY.into(), serde_json::json!(true));
+    details.extra.insert(persist::REPAIR_KEY.into(), serde_json::json!(true));
+    repairing.meeting = Some(details);
+    library.save(&repairing).unwrap();
+    let mut recording = library.create(DocKind::Meeting, Utc::now(), 15).unwrap();
+    let mut details = MeetingDetails::default();
+    details.extra.insert(persist::KEPT_FROM_KEY.into(), serde_json::json!(0));
+    recording.meeting = Some(details);
+    library.save(&recording).unwrap();
+
+    let opened = persist::OpenedHere::default();
+    assert_eq!(persist::settle_finished(&library, &root, true, &opened), vec![finished.id.clone()]);
+    let settled = library.load(&finished.id).unwrap();
+    assert_eq!(ogg_names(&library.audio_dir(&settled.id).unwrap()).len(), 3);
+    assert!(!persist::flag(&settled, persist::SCRATCH_KEY));
+    assert!(persist::flag(&library.load(&repairing.id).unwrap(), persist::SCRATCH_KEY), "its repair still reads it");
+    assert!(library.load(&recording.id).unwrap().meeting.unwrap().extra.contains_key(persist::KEPT_FROM_KEY));
+    assert!(persist::settle_finished(&library, &root, true, &opened).is_empty(), "once");
+}
+
+#[test]
+fn a_note_from_before_keeps_its_audio_whatever_keep_audio_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let root = dir.path().join("scratch");
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 13).unwrap();
+    let audio = library.audio_dir(&meta.id).unwrap();
+    std::fs::create_dir_all(&audio).unwrap();
+    std::fs::write(audio.join("you.ogg"), b"x").unwrap();
+    let mut details = MeetingDetails::default();
+    details.extra.insert(persist::AUDIO_PARTS_KEY.into(), serde_json::json!([
+        { "file": "audio/you.ogg", "source": "mic", "offsetMs": 0 }
+    ]));
+    meta.meeting = Some(details);
+    let before = serde_json::to_value(&meta).unwrap();
+    assert!(!persist::settle_audio_in(&library, &root, &mut meta, false));
+    assert_eq!(serde_json::to_value(&meta).unwrap(), before);
+    assert!(audio.join("you.ogg").exists());
+}
+
 #[test]
 fn stale_scratch_goes_but_a_pending_repair_or_a_live_recording_keeps_its_copy() {
     let dir = tempfile::tempdir().unwrap();
@@ -1344,6 +2695,196 @@ fn stale_scratch_goes_but_a_pending_repair_or_a_live_recording_keeps_its_copy() 
 }
 
 #[test]
+fn a_launch_keeps_scratch_audio_a_finished_note_could_not_take_in() {
+    let (_dir, library, mut meta, root) = note_recorded_both_ways(true);
+    meta.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+    library.save(&meta).unwrap();
+    let audio = library.audio_dir(&meta.id).unwrap();
+    std::fs::write(audio.join("others-2.ogg"), b"other").unwrap();
+    let scratch = persist::scratch_dir_in(&root, &meta.id);
+    std::fs::create_dir_all(root.join("forgotten")).unwrap();
+    std::fs::write(root.join("forgotten").join("you.ogg"), b"x").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    for file in [scratch.join("others-2.ogg"), root.join("forgotten").join("you.ogg")] {
+        let f = std::fs::File::options().write(true).open(file).unwrap();
+        f.set_modified(old).unwrap();
+    }
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    let after = library.load(&meta.id).unwrap();
+    assert!(persist::flag(&after, persist::SCRATCH_KEY), "the note still lists its scratch audio");
+    assert!(scratch.join("others-2.ogg").exists(), "audio the person chose to keep is not deleted");
+    assert!(!root.join("forgotten").exists(), "scratch nothing lists still goes");
+
+    std::fs::remove_file(audio.join("others-2.ogg")).unwrap();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    let after = library.load(&meta.id).unwrap();
+    assert!(!persist::flag(&after, persist::SCRATCH_KEY));
+    assert_eq!(ogg_names(&audio), vec!["others-2.ogg", "you-2.ogg", "you.ogg"]);
+    assert!(!scratch.exists());
+}
+
+fn old_scratch(root: &std::path::Path, id: &str) -> std::path::PathBuf {
+    aged_scratch(root, id, 600)
+}
+
+fn aged_scratch(root: &std::path::Path, id: &str, secs: u64) -> std::path::PathBuf {
+    let dir = persist::scratch_dir_in(root, id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("you.ogg"), b"x").unwrap();
+    // Every file: one fresh file keeps a folder as if it were in use.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(entry.unwrap().path())
+            .unwrap();
+        file.set_modified(old).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn a_launch_keeps_the_scratch_audio_of_a_note_whose_record_cannot_be_read() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(true);
+    let unread = old_scratch(&root, &meta.id);
+    let forgotten = old_scratch(&root, "forgotten");
+    let record = library
+        .doc_dir(&meta.id)
+        .unwrap()
+        .join(cap_meetings::library::DOC_FILE);
+    std::fs::write(&record, b"{ not a record").unwrap();
+    assert!(library.load(&meta.id).is_err(), "the record is unreadable");
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    assert!(
+        unread.join("you.ogg").exists(),
+        "what an unreadable note needs is unknown"
+    );
+    assert!(!forgotten.exists(), "scratch no note has still goes");
+
+    // Kept only for as long as that note is there.
+    library.delete_permanently(&meta.id).unwrap();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    assert!(!unread.exists(), "the next launch sweeps it");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launch_keeps_the_scratch_audio_of_a_note_the_list_passes_over() {
+    use cap_meetings::library::{ListFilter, TrashFilter};
+    let (dir, library, meta, root) = note_recorded_both_ways(true);
+    let unlisted = old_scratch(&root, &meta.id);
+    // The list passes over an entry that is not a plain folder; the note
+    // is still there behind it.
+    let place = library.doc_dir(&meta.id).unwrap();
+    let moved = dir.path().join("elsewhere");
+    std::fs::rename(&place, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &place).unwrap();
+    let listing = library
+        .list(&ListFilter {
+            kind: None,
+            trash: TrashFilter::Include,
+            folder_id: None,
+        })
+        .unwrap();
+    assert!(listing.docs.is_empty() && listing.broken.is_empty());
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    assert!(
+        unlisted.join("you.ogg").exists(),
+        "what a note the list does not show needs is unknown"
+    );
+
+    // Gone for sure: the next launch sweeps it.
+    std::fs::remove_file(&place).unwrap();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    assert!(!unlisted.exists());
+}
+
+#[test]
+fn a_launch_stops_keeping_scratch_audio_it_learnt_nothing_about_for_a_month() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(true);
+    let unread = aged_scratch(&root, &meta.id, 31 * 24 * 60 * 60);
+    let record = library
+        .doc_dir(&meta.id)
+        .unwrap()
+        .join(cap_meetings::library::DOC_FILE);
+    std::fs::write(&record, b"{ not a record").unwrap();
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    assert!(record.exists(), "the note is still there, unread");
+    assert!(!unread.exists(), "kept for a month, not for good");
+}
+
+#[test]
+fn a_launch_keeps_scratch_audio_a_note_still_lists_however_old() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(true);
+    let listed = aged_scratch(&root, &meta.id, 90 * 24 * 60 * 60);
+    let forgotten = aged_scratch(&root, "forgotten", 90 * 24 * 60 * 60);
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    assert!(!forgotten.exists(), "scratch as old that no note has goes");
+    assert!(persist::flag(
+        &library.load(&meta.id).unwrap(),
+        persist::SCRATCH_KEY
+    ));
+    assert!(
+        listed.join("others-2.ogg").exists(),
+        "a month is the limit for a note nothing was learnt about, not for this one"
+    );
+}
+
+#[test]
+fn a_launch_sweeps_the_scratch_audio_of_a_note_folder_with_no_record() {
+    let (_dir, library, meta, root) = note_recorded_both_ways(true);
+    let left = old_scratch(&root, &meta.id);
+    // What a delete that did not finish leaves: the folder, no record.
+    let place = library.doc_dir(&meta.id).unwrap();
+    std::fs::remove_file(place.join(cap_meetings::library::DOC_FILE)).unwrap();
+    assert!(place.exists());
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    assert!(!left.exists(), "no note stands there any more");
+}
+
+#[test]
+fn a_launch_deletes_no_scratch_audio_when_the_notes_cannot_be_listed() {
+    let (dir, library, meta, root) = note_recorded_both_ways(true);
+    let kept = old_scratch(&root, &meta.id);
+    let forgotten = old_scratch(&root, "forgotten");
+    let notes = dir.path().join("documents");
+    let moved = dir.path().join("moved-away");
+    std::fs::rename(&notes, &moved).unwrap();
+
+    let opened = persist::OpenedHere::default();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+
+    assert!(kept.join("you.ogg").exists());
+    assert!(
+        forgotten.join("you.ogg").exists(),
+        "nothing is deleted on an unread list"
+    );
+
+    // The next launch that can list the notes sweeps as before.
+    std::fs::rename(&moved, &notes).unwrap();
+    persist::settle_and_sweep_at_launch(&library, &root, true, &opened);
+    assert!(!forgotten.exists(), "scratch no note has goes");
+    assert!(kept.join("you.ogg").exists(), "a note still lists this one");
+}
+
+#[test]
 fn saved_audio_keeps_every_sample_up_to_a_partial_last_frame() {
     // Opus frames are 20 ms (320 samples here); a meeting stops anywhere.
     for n in [16_000 + 390, 16_000 + 96, 16_000 + 319, 32_000] {
@@ -1361,6 +2902,48 @@ fn saved_audio_keeps_every_sample_up_to_a_partial_last_frame() {
 }
 
 #[test]
+fn quota_and_sign_in_waits_leave_the_last_repair_attempt_available() {
+    use super::engine::RepairWait;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 12).unwrap();
+    meta.meeting = Some(MeetingDetails::default());
+    for _ in 1..persist::REPAIR_TRIES_MAX {
+        assert_eq!(
+            persist::after_drain(&mut meta, &[("gap".into(), true)], false, None),
+            (true, false)
+        );
+    }
+    let now = Utc::now().timestamp();
+    for wait in [RepairWait::SignIn, RepairWait::DailyLimit(now + 3600)] {
+        for _ in 0..4 {
+            assert_eq!(
+                persist::after_drain(&mut meta, &[("gap".into(), false)], false, Some(wait)),
+                (true, false)
+            );
+            library.save(&meta).unwrap();
+            meta = library.load(&meta.id).unwrap();
+            assert_eq!(
+                persist::waiting_for_reset(&meta),
+                matches!(wait, RepairWait::DailyLimit(_))
+            );
+            assert!(persist::flag(&meta, persist::REPAIR_KEY));
+        }
+    }
+    persist::after_drain(
+        &mut meta,
+        &[("gap".into(), false)],
+        false,
+        Some(RepairWait::DailyLimit(now - 1)),
+    );
+    assert!(!persist::waiting_for_reset(&meta));
+    assert_eq!(
+        persist::after_drain(&mut meta, &[("gap".into(), true)], false, None),
+        (false, true)
+    );
+}
+
+#[test]
 fn a_repair_that_never_fills_stops_after_a_few_launches() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path().join("documents")).unwrap();
@@ -1370,10 +2953,20 @@ fn a_repair_that_never_fills_stops_after_a_few_launches() {
         assert_eq!(persist::after_repair(&mut meta, true), (true, false));
         assert!(persist::flag(&meta, persist::REPAIR_KEY));
     }
-    assert_eq!(persist::after_repair(&mut meta, true), (false, true), "given up");
-    assert!(!persist::flag(&meta, persist::REPAIR_KEY), "no longer tried at launch");
+    assert_eq!(
+        persist::after_repair(&mut meta, true),
+        (false, true),
+        "given up"
+    );
+    assert!(
+        !persist::flag(&meta, persist::REPAIR_KEY),
+        "no longer tried at launch"
+    );
     // A repair that fills clears the count, so a later gap gets its own tries.
-    assert_eq!(persist::after_repair(&mut meta, true), (true, false));
+    assert_eq!(
+        persist::after_drain(&mut meta, &[("new".into(), true)], false, None),
+        (true, false)
+    );
     assert_eq!(persist::after_repair(&mut meta, false), (false, false));
     assert!(!persist::flag(&meta, persist::REPAIR_KEY));
     let tries = meta.meeting.as_ref().unwrap().extra.get(persist::REPAIR_TRIES_KEY).cloned();
@@ -1564,6 +3157,210 @@ fn trash_older_than_thirty_days_goes_unless_it_is_open() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn recovery_saves_earlier_attempts_before_adding_new_gaps() {
+    use cap_meetings::transcript::Gap;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = interrupted_take(&library, dir.path(), false);
+    meta.meeting
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert(persist::REPAIR_TRIES_KEY.into(), 2.into());
+    library.save(&meta).unwrap();
+    let path = library.transcript_path(&meta.id).unwrap();
+    let old = Gap {
+        id: Gap::id_for(Source::Mic, 0),
+        source: Source::Mic,
+        start_sample: 0,
+        end_sample: 16_000,
+        ..Gap::default()
+    };
+    append_jsonl(&path, &[LogLine::Gap { gap: old.clone() }]).unwrap();
+    let folder = library.doc_dir(&meta.id).unwrap();
+    let scan =
+        || persist::recover_unfinished_in(&library, &persist::OpenedHere::default(), dir.path());
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = scan();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(failed.is_empty());
+    assert_eq!(
+        Transcript::load_jsonl(&path).unwrap().0.gaps(),
+        std::slice::from_ref(&old)
+    );
+    assert_eq!(scan(), vec![meta.id.clone()]);
+    let transcript = Transcript::load_jsonl(&path).unwrap().0;
+    let mut saved = library.load(&meta.id).unwrap();
+    assert_eq!(transcript.gaps().len(), 2);
+    let new = transcript.gaps().iter().find(|g| g.id != old.id).unwrap();
+    assert_eq!(
+        persist::after_drain(
+            &mut saved,
+            &[(old.id.clone(), true), (new.id.clone(), true)],
+            false,
+            None
+        ),
+        (true, false)
+    );
+    assert!(persist::exhausted(&saved, &old));
+    assert!(!persist::exhausted(&saved, new));
+}
+
+#[gpui::test]
+fn recovery_holds_the_repair_queue_until_a_waiting_start_is_refused(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    for seed in [1, 2] {
+        let mut meta = library.create(DocKind::Meeting, Utc::now(), seed).unwrap();
+        meta.meeting = Some(MeetingDetails {
+            ended_at: Some(Utc::now()),
+            ..MeetingDetails::default()
+        });
+        persist::set_flag(&mut meta, persist::REPAIR_KEY, true);
+        library.save(&meta).unwrap();
+    }
+    let queued = persist::pending_repairs(&library);
+    assert_eq!(queued.len(), 2);
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library.clone());
+        m.starting_doc = Some(queued[0].clone());
+        m.repair_queue.extend(queued.clone());
+        for id in &queued {
+            let mut meta = library.load(id).unwrap();
+            persist::set_flag(&mut meta, persist::REPAIR_KEY, false);
+            library.save(&meta).unwrap();
+        }
+        m.next_repair(cx);
+        assert!(m.repair_queue.iter().eq(queued.iter()));
+        m.refuse_late_start(None, cx);
+        assert!(m.repair_queue.iter().eq(queued.iter()));
+        m.starting_doc = None;
+        let error = super::MeetingError::NoAudioSource("No audio".into());
+        m.refuse_late_start(Some(error), cx);
+        assert!(m.repair_queue.is_empty());
+        assert!(m.finishing.is_empty());
+    });
+}
+
+#[gpui::test]
+fn recovery_rechecks_a_queued_repair_before_opening_a_worker(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = interrupted_take(&library, dir.path(), true);
+    meta.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+    persist::set_flag(&mut meta, persist::REPAIR_KEY, true);
+    library.save(&meta).unwrap();
+    let queued = persist::pending_repairs(&library);
+    assert_eq!(queued, vec![meta.id.clone()]);
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library.clone());
+        for (pending, finishing, ended) in [
+            (true, true, true),
+            (false, false, true),
+            (true, false, false),
+        ] {
+            persist::set_flag(&mut meta, persist::REPAIR_KEY, pending);
+            persist::set_flag(&mut meta, persist::FINISH_KEY, finishing);
+            meta.meeting.as_mut().unwrap().ended_at = ended.then(Utc::now);
+            library.save(&meta).unwrap();
+            m.repair_queue.extend(queued.clone());
+            m.next_repair(cx);
+            assert!(
+                m.finishing.is_empty(),
+                "queued repair bypassed the latest state"
+            );
+            assert_eq!(library.load(&meta.id).unwrap(), meta);
+        }
+        persist::recover_unfinished_in(&library, &persist::OpenedHere::default(), dir.path());
+        assert_eq!(persist::pending_repairs(&library), queued);
+        assert!(
+            !Transcript::load_jsonl(&library.transcript_path(&meta.id).unwrap())
+                .unwrap()
+                .0
+                .gaps()
+                .is_empty()
+        );
+    });
+}
+
+#[gpui::test]
+fn recovery_avoids_a_single_existing_recording_and_unlisted_rollovers(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = interrupted_take(&library, dir.path(), true);
+    let meeting = meta.meeting.as_mut().unwrap();
+    meeting.ended_at = Some(Utc::now());
+    meeting.extra.insert(
+        persist::AUDIO_PARTS_KEY.into(),
+        serde_json::json!([{"file":"audio/others-2.ogg","source":"system","offsetMs":0}]),
+    );
+    library.save(&meta).unwrap();
+    let audio = library.audio_dir(&meta.id).unwrap();
+    std::fs::write(audio.join("others-2.ogg"), b"first").unwrap();
+    std::fs::write(audio.join("YOU-3.r2.ogg"), b"later").unwrap();
+    meetings.update(cx, |m, _| {
+        m.library = Some(library.clone());
+        let origin = super::Origin {
+            resume_doc: Some(meta.id.clone()),
+            ..Default::default()
+        };
+        let opened = m.open_doc(&origin).unwrap();
+        assert_eq!(opened.3, "-4");
+        assert_eq!(std::fs::read(audio.join("others-2.ogg")).unwrap(), b"first");
+    });
+}
+
+#[test]
+fn each_resume_reserves_both_sources_and_rollovers_in_either_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("audio");
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::create_dir_all(&scratch).unwrap();
+    let mut meeting = MeetingDetails::default();
+    meeting.extra.insert(
+        persist::SCRATCH_PARTS_KEY.into(),
+        serde_json::json!([{"file":"others-2.ogg"}]),
+    );
+    assert_eq!(
+        persist::resume_suffix(&meeting, &[&kept, &scratch]).unwrap(),
+        "-3"
+    );
+    meeting.extra.insert(
+        persist::AUDIO_PARTS_KEY.into(),
+        serde_json::json!([{"file":"audio\\you-3.r1.ogg"}]),
+    );
+    for (folder, file) in [
+        (&kept, "others-4.r2.ogg"),
+        (&scratch, "you-5.ogg"),
+        (&scratch, "others-7.ogg"),
+    ] {
+        let path = folder.join(file);
+        std::fs::write(&path, b"prior").unwrap();
+        assert!(OpusOggWriter::create(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"prior");
+    }
+    assert_eq!(
+        persist::resume_suffix(&meeting, &[&kept, &scratch]).unwrap(),
+        "-6"
+    );
+    assert!(persist::resume_suffix(&meeting, &[&scratch.join("you-5.ogg")]).is_err());
+}
+
 #[test]
 fn each_resume_of_a_meeting_without_kept_audio_gets_its_own_files() {
     let mut meeting = MeetingDetails::default();
@@ -1575,7 +3372,7 @@ fn each_resume_of_a_meeting_without_kept_audio_gets_its_own_files() {
         (persist::AUDIO_PARTS_KEY, 2),
         (persist::SCRATCH_PARTS_KEY, 2),
     ] {
-        let suffix = persist::resume_suffix(&meeting);
+        let suffix = persist::resume_suffix(&meeting, &[]).unwrap();
         assert!(!seen.contains(&suffix), "{suffix} reused after {seen:?}");
         seen.push(suffix);
         let parts = meeting.extra.entry(key.to_string()).or_insert_with(|| serde_json::json!([]));
@@ -1583,7 +3380,167 @@ fn each_resume_of_a_meeting_without_kept_audio_gets_its_own_files() {
             parts.as_array_mut().unwrap().push(serde_json::json!({ "file": "x.ogg" }));
         }
     }
-    assert_eq!(persist::resume_suffix(&MeetingDetails::default()), "-2");
+    assert_eq!(
+        persist::resume_suffix(&MeetingDetails::default(), &[]).unwrap(),
+        "-2"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD: &str = "CAP_TEST_PACTL_EXEC_FAILURE";
+    let dir = tempfile::tempdir().unwrap();
+    if std::env::var_os(CHILD).is_none() {
+        for script in [
+            "#!/no-such-interpreter\n",
+            "exit 42\n",
+            "echo unexpected > \"$CAP_TEST_PACTL_MARKER\"\nexec /bin/sleep 1\n",
+            "echo unexpected > \"$CAP_TEST_PACTL_MARKER\"\n/bin/sleep 1\nexit $?\n",
+        ] {
+            let pactl = dir.path().join("pactl");
+            std::fs::write(&pactl, script).unwrap();
+            std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "meetings::tests::a_failed_pactl_start_leaves_detection_free_to_retry",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("CAP_TEST_PACTL_MARKER", dir.path().join("ran"))
+                .env("PATH", dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{script:?}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                !dir.path().join("ran").exists(),
+                "pactl ran through a shell"
+            );
+        }
+        return;
+    }
+
+    cx.executor().allow_parking();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    meetings.update(cx, |m, cx| {
+        m.start_watch(cx);
+        assert!(m.watch.is_some());
+    });
+    let started = Instant::now();
+    while meetings.read_with(cx, |m, _| m.watch.is_some())
+        && started.elapsed() < Duration::from_secs(5)
+    {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    meetings.read_with(cx, |m, _| {
+        assert!(m.watch.is_none(), "the failed watcher still blocks retry");
+        assert!(
+            m.watcher_error()
+                .is_some_and(|message| message.contains("pactl"))
+        );
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_lost_pactl_subscription_reports_an_error_until_detection_restarts(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    const MARKER: &str = "CAP_TEST_PACTL_SUBSCRIPTION";
+    let dir = tempfile::tempdir().unwrap();
+    let Some(marker) = std::env::var_os(MARKER) else {
+        let pactl = dir.path().join("pactl");
+        std::fs::write(
+            &pactl,
+            r#"#!/bin/sh
+if [ "$1" = subscribe ]; then
+    if [ -e "$CAP_TEST_PACTL_SUBSCRIPTION" ]; then exec /bin/sleep 10; fi
+    : > "$CAP_TEST_PACTL_SUBSCRIPTION"
+    exit 42
+fi
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "meetings::tests::a_lost_pactl_subscription_reports_an_error_until_detection_restarts",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(MARKER, dir.path().join("subscribed"))
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+
+    cx.executor().allow_parking();
+    let settings = cap_meetings::settings::MeetingSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let wait_for = |cx: &mut gpui::TestAppContext, ready: fn(&super::Meetings) -> bool| {
+        let started = Instant::now();
+        while !meetings.read_with(cx, |m, _| ready(m)) && started.elapsed() < Duration::from_secs(5)
+        {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    meetings.update(cx, |m, cx| {
+        m.calendar_active = true;
+        m.apply_lifecycle(cx);
+    });
+    wait_for(cx, |m| m.watcher_error().is_some());
+    meetings.update(cx, |m, cx| {
+        assert!(std::path::Path::new(&marker).exists());
+        assert!(m.latest_snapshot.as_ref().is_some_and(|s| s.attributed));
+        assert!(
+            m.watcher_error().is_some_and(|e| e.contains("pactl")),
+            "lost subscription went unreported"
+        );
+        m.update_settings(|s| s.notifications.sound = false, cx);
+        assert!(m.watch.is_some());
+        assert!(m.watcher_error().is_some());
+        assert!(m.prompts.is_empty());
+        assert_eq!(m.session.state(), super::SessionState::Idle);
+        m.update_settings(|s| s.notifications.detected = false, cx);
+        assert!(m.watch.is_none());
+        assert!(m.latest_snapshot.is_none());
+        m.update_settings(|s| s.notifications.detected = true, cx);
+    });
+    wait_for(cx, |m| m.latest_snapshot.is_some());
+    meetings.update(cx, |m, cx| {
+        assert!(m.watch.is_some());
+        assert!(m.watcher_error().is_none());
+        assert!(m.latest_snapshot.as_ref().is_some_and(|s| s.attributed));
+        assert!(m.prompts.is_empty());
+        assert_eq!(m.session.state(), super::SessionState::Idle);
+        m.update_settings(|s| s.notifications.detected = false, cx);
+    });
 }
 
 /// Accepting a meeting prompt whose start fails reports why to the caller,
@@ -1621,7 +3578,7 @@ fn accepting_a_prompt_whose_start_fails_reports_why(cx: &mut gpui::TestAppContex
     });
     let prompt = prompt.expect("a prompt for the meeting about to start");
 
-    let accepted = meetings.update(cx, |m, cx| m.accept_prompt(prompt, cx));
+    let accepted = meetings.update(cx, |m, cx| m.accept_prompt(prompt, false, cx));
     assert!(
         matches!(accepted, Err(super::MeetingError::Library(_))),
         "{accepted:?}"
@@ -1632,7 +3589,7 @@ fn accepting_a_prompt_whose_start_fails_reports_why(cx: &mut gpui::TestAppContex
     // that starts nothing must not report it.
     let accepted = meetings.update(cx, |m, cx| {
         m.prompt_start_error = Some(super::MeetingError::Library("an older failure".into()));
-        m.accept_prompt(prompt + 1000, cx)
+        m.accept_prompt(prompt + 1000, false, cx)
     });
     assert_eq!(accepted, Ok(()));
 }
@@ -1681,7 +3638,7 @@ fn an_automatic_start_that_fails_is_reported_but_an_accept_is_not(cx: &mut gpui:
     });
     let prompt = prompt.expect("a prompt for the meeting about to start");
 
-    let accepted = meetings.update(cx, |m, cx| m.accept_prompt(prompt, cx));
+    let accepted = meetings.update(cx, |m, cx| m.accept_prompt(prompt, false, cx));
     assert!(accepted.is_err(), "{accepted:?}");
     cx.run_until_parked();
     assert!(
@@ -1966,6 +3923,142 @@ pub(crate) fn voice_choice_meeting(
     (meetings, doc, dir)
 }
 
+#[gpui::test]
+fn auto_share_uses_only_the_transcript_and_rechecks_the_choice(cx: &mut gpui::TestAppContext) {
+    use super::share::{AutoShare, Call, Published, ShareState, Sharing};
+    let (meetings, doc, dir) = voice_choice_meeting(cx);
+    crate::store::set_test_tauri_store_path(Some(dir.path().join("store")));
+    assert!(crate::store::set_auth(Some(serde_json::json!({
+        "user_id": "user",
+        "secret": { "api_key": "key" },
+        "plan": { "upgraded": true }
+    }))));
+    let library = meetings.read_with(cx, |m, _| m.library.clone().unwrap());
+    library
+        .write_notes(
+            &doc,
+            &cap_notes::Document::from_markdown("Personal reminder").to_json(),
+        )
+        .unwrap();
+    let script = cx.update(Sharing::script);
+    let prepare = |enabled, transcript, cx: &mut gpui::TestAppContext| {
+        meetings.update(cx, |m, _| {
+            m.settings.notes.auto_share = enabled;
+            m.settings.notes.auto_share_transcript = transcript;
+            m.prepare_notes(&doc, &super::GenerateOptions::default(), AutoShare::new(m))
+                .unwrap()
+        })
+    };
+    let private = prepare(false, true, cx);
+    assert!(private.auto_share.is_none());
+    assert!(
+        private.body["rawNotesMarkdown"]
+            .as_str()
+            .unwrap()
+            .contains("Personal reminder")
+    );
+    let settle = |cx: &mut gpui::TestAppContext| {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            assert!(crate::meetings_ui::documents::flush_writer(
+                Duration::from_secs(5)
+            ));
+        }
+        cx.run_until_parked();
+    };
+    let pending = prepare(true, true, cx).auto_share.unwrap();
+    meetings.update(cx, |m, cx| {
+        m.settings.notes.auto_share = false;
+        pending.publish(m, doc.clone(), cx);
+    });
+    settle(cx);
+    assert!(script.calls().is_empty());
+
+    library
+        .write_enhanced(
+            &doc,
+            &cap_notes::Document::from_markdown("Public summary").to_json(),
+        )
+        .unwrap();
+    let queued = prepare(true, true, cx).auto_share.unwrap();
+    meetings.update(cx, |m, cx| {
+        queued.publish(m, doc.clone(), cx);
+        m.settings.notes.auto_share = false;
+    });
+    settle(cx);
+    assert!(script.calls().is_empty());
+
+    for (index, (before, after, at_send)) in [
+        (false, false, false),
+        (true, false, true),
+        (false, true, true),
+        (true, true, false),
+        (true, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let prepared = prepare(true, before, cx);
+        assert_eq!(prepared.body["rawNotesMarkdown"], "");
+        assert!(!prepared.body.to_string().contains("Personal reminder"));
+        script.answer_now(Ok(Some(Published {
+            id: "cap1".into(),
+            share_url: "https://cap.test/s/cap1".into(),
+            created: true,
+        })));
+        meetings.update(cx, |m, cx| {
+            m.settings.notes.auto_share_transcript = after;
+            prepared.auto_share.unwrap().publish(m, doc.clone(), cx);
+            m.settings.notes.auto_share_transcript = at_send;
+        });
+        settle(cx);
+        let calls = script.calls();
+        assert_eq!(calls.len(), index + 1);
+        let Call::Publish(note) = &calls[index] else {
+            panic!("expected a new link")
+        };
+        assert_eq!(note.transcript.is_some(), before && after && at_send);
+        assert!(note.notes_markdown.is_empty());
+        let mut meta = library.load(&doc).unwrap();
+        let state = ShareState::of(&meta);
+        assert!(state.link.is_some());
+        assert_eq!(state.include_transcript, before && after && at_send);
+        assert!(!state.include_my_notes);
+        ShareState::default().store(&mut meta);
+        library.save(&meta).unwrap();
+    }
+    meetings.update(cx, |m, cx| {
+        m.set_capabilities_for_tests(super::Capabilities::default(), cx);
+    });
+    let unsupported = prepare(true, true, cx);
+    assert!(unsupported.auto_share.is_none());
+    assert!(
+        unsupported.body["rawNotesMarkdown"]
+            .as_str()
+            .unwrap()
+            .contains("Personal reminder")
+    );
+    meetings.update(cx, |m, cx| {
+        m.set_capabilities_for_tests(
+            super::Capabilities {
+                note_sharing: true,
+                ..super::Capabilities::default()
+            },
+            cx,
+        );
+    });
+    std::fs::write(library.transcript_path(&doc).unwrap(), "").unwrap();
+    let unspoken = prepare(true, true, cx);
+    assert!(unspoken.auto_share.is_none());
+    assert!(
+        unspoken.body["rawNotesMarkdown"]
+            .as_str()
+            .unwrap()
+            .contains("Personal reminder")
+    );
+    crate::store::set_test_tauri_store_path(None);
+}
+
 fn saved_transcript(
     meetings: &gpui::Entity<super::Meetings>,
     doc: &str,
@@ -2114,6 +4207,44 @@ fn ask_leaves_out_a_summary_and_answers_older_than_the_choice(cx: &mut gpui::Tes
         &library.load(&doc).unwrap(),
         persist::NOTES_STALE_KEY
     ));
+}
+
+#[gpui::test]
+fn an_empty_summary_is_not_asked_for_again(cx: &mut gpui::TestAppContext) {
+    let (meetings, doc, _dir) = voice_choice_meeting(cx);
+    let library = meetings.read_with(cx, |m, _| m.library.clone().unwrap());
+    let title = library.load(&doc).unwrap().title;
+
+    meetings.update(cx, |m, _| m.remember_unwritten(vec![doc.clone()]));
+    assert!(
+        super::access::unwritten_ids().contains(&doc),
+        "it waits for its notes"
+    );
+
+    let outcome = meetings.update(cx, |m, cx| {
+        let state = m.notes.entry(doc.clone()).or_default();
+        state.title = Some("A title with no summary under it".into());
+        state.markdown = " \n".into();
+        m.finish_notes(&doc, Ok(()), true, "default".into(), String::new(), cx)
+    });
+
+    assert!(
+        !super::access::unwritten_ids().contains(&doc),
+        "nothing resumes it at the next launch"
+    );
+    let error = outcome.unwrap_err();
+    assert!(matches!(error, NotesError::Failed(_)), "{error:?}");
+    assert!(!super::notes_retryable(&error));
+    assert!(
+        super::notes_retryable(&NotesError::Failed("HTTP 500".into())),
+        "any other failure still is"
+    );
+    let meta = library.load(&doc).unwrap();
+    assert!(!meta.meeting.as_ref().unwrap().has_enhanced);
+    assert_eq!(meta.title, title, "a title alone is not taken");
+    let shown = meetings.read_with(cx, |m, _| m.notes.get(&doc).cloned().unwrap());
+    assert!(!shown.running);
+    assert_eq!(shown.error, Some(error));
 }
 
 /// Nemotron's after-Stop labels land on the latest names, on the documents
@@ -2282,4 +4413,721 @@ fn a_late_label_keeps_a_summary_edit_still_being_saved(cx: &mut gpui::TestAppCon
         "the label follows: {text}"
     );
     assert!(!text.contains("Person 2"), "{text}");
+}
+
+#[test]
+fn a_refused_microphone_reads_as_access_off() {
+    // What the microphone feed reports when Windows refuses to reopen it
+    // after microphone access was turned off in Privacy settings.
+    assert!(super::mic_access_denied(
+        "BuildStream: A backend-specific error has occurred: Access is denied. (0x80070005)"
+    ));
+    assert!(!super::mic_access_denied(
+        "BuildStream: The requested device is no longer available. For example, it has been unplugged."
+    ));
+}
+
+#[test]
+fn d_a_start_with_no_microphone_goes_ahead_only_once_the_computer_audio_opens() {
+    use super::{HealthIssue, MeetingError, no_mic_start};
+    let refused = |reason: &str| Err(Some(MeetingError::NoAudioSource(reason.into())));
+    assert_eq!(
+        no_mic_start(true, Some(Ok(())), "No microphone is connected"),
+        Ok(())
+    );
+    for first in [
+        None,
+        Some(Err(HealthIssue::DeviceNotOpening)),
+        Some(Err(HealthIssue::NoInputDevice)),
+        Some(Err(HealthIssue::Failed(
+            "Computer audio capture failed: x".into(),
+        ))),
+    ] {
+        assert_eq!(
+            no_mic_start(true, first.clone(), "No microphone is connected"),
+            refused("No microphone is connected"),
+            "{first:?}"
+        );
+    }
+    // Stopped or replaced while it waited: dropped quietly, whatever came.
+    assert_eq!(no_mic_start(false, Some(Ok(())), "x"), Err(None));
+    assert_eq!(no_mic_start(false, None, "x"), Err(None));
+}
+
+#[test]
+fn d_a_refused_no_mic_start_takes_away_only_a_note_with_nothing_of_the_person_in_it() {
+    use super::discardable;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    // As the start makes it: an automatic title, nothing else.
+    let note = |n: u64| {
+        let mut meta = library.create(DocKind::Meeting, Utc::now(), n).unwrap();
+        meta.title_is_auto = true;
+        library.save(&meta).unwrap();
+        meta
+    };
+    let fresh = note(1);
+    assert!(discardable(&library, &fresh.id, &fresh.title));
+
+    let typed = note(2);
+    library
+        .write_notes(
+            &typed.id,
+            r#"{"type":"doc","content":[{"text":"Agenda: budget"}]}"#,
+        )
+        .unwrap();
+    assert!(
+        !discardable(&library, &typed.id, "Meeting"),
+        "notes typed before the refusal are kept"
+    );
+
+    let mut renamed = note(3);
+    renamed.title = "Budget review".into();
+    renamed.title_is_auto = false;
+    library.save(&renamed).unwrap();
+    assert!(
+        !discardable(&library, &renamed.id, "Meeting"),
+        "a title the person gave is kept"
+    );
+
+    let heard = note(4);
+    std::fs::write(library.transcript_path(&heard.id).unwrap(), "{}\n").unwrap();
+    assert!(
+        !discardable(&library, &heard.id, "Meeting"),
+        "a transcript is kept"
+    );
+
+    let attached = note(5);
+    library
+        .add_attachment(&attached.id, "slide.png", b"png")
+        .unwrap();
+    assert!(
+        !discardable(&library, &attached.id, "Meeting"),
+        "an attachment is kept"
+    );
+
+    assert!(
+        !discardable(&library, "not-a-note", ""),
+        "what cannot be read is kept"
+    );
+
+    // Started from a calendar event: the event's title, which is not the
+    // person's, until they change it.
+    let mut planned = note(6);
+    planned.title = "Planning".into();
+    planned.title_is_auto = false;
+    library.save(&planned).unwrap();
+    assert!(
+        discardable(&library, &planned.id, "Planning"),
+        "the event's own title is not the person's"
+    );
+    assert!(
+        !discardable(&library, &planned.id, "Standup"),
+        "a title other than the one the start gave is kept"
+    );
+}
+
+#[gpui::test]
+fn a_late_no_mic_refusal_is_told_and_lets_automatic_starts_come_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    use cap_meetings::prompt::RecordingState;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let failures = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let failures = failures.clone();
+        cx.subscribe(&meetings, move |_, event: &super::MeetingEvent, _| {
+            if let super::MeetingEvent::AutoStartFailed { error } = event {
+                failures.borrow_mut().push(error.clone());
+            }
+        })
+    });
+    // An automatic start is under way (the planner says so) when the
+    // computer's audio never opens.
+    meetings.update(cx, |m, cx| {
+        let actions = m
+            .planner
+            .set_recording(m.now_pair(), RecordingState::Starting { event_id: None });
+        m.apply_prompt_actions(actions, cx);
+        assert_eq!(
+            *m.planner.recording(),
+            RecordingState::Starting { event_id: None }
+        );
+        let refused = super::MeetingError::NoAudioSource("No microphone is connected".into());
+        m.refuse_late_start(Some(refused), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        failures.borrow().as_slice(),
+        &[super::MeetingError::NoAudioSource(
+            "No microphone is connected".into()
+        )],
+        "the refusal is told"
+    );
+    meetings.read_with(cx, |m, _| {
+        assert_eq!(
+            *m.planner.recording(),
+            RecordingState::Idle,
+            "an automatic start can come again"
+        );
+        assert!(m.recording.is_none());
+    });
+    // Stopped while it waited: nothing told, the planner idle too.
+    meetings.update(cx, |m, cx| {
+        let actions = m
+            .planner
+            .set_recording(m.now_pair(), RecordingState::Starting { event_id: None });
+        m.apply_prompt_actions(actions, cx);
+        m.refuse_late_start(None, cx);
+        assert_eq!(*m.planner.recording(), RecordingState::Idle);
+    });
+    // Stopped while it waited, and a newer start is under way when the old
+    // wait ends: the newer one keeps the planner.
+    meetings.update(cx, |m, cx| {
+        let newer = RecordingState::Starting {
+            event_id: Some("standup".into()),
+        };
+        let actions = m.planner.set_recording(m.now_pair(), newer.clone());
+        m.apply_prompt_actions(actions, cx);
+        m.starting_doc = Some("newer-note".into());
+        m.refuse_late_start(None, cx);
+        assert_eq!(*m.planner.recording(), newer, "the newer start is kept");
+        m.starting_doc = None;
+    });
+    cx.run_until_parked();
+    assert_eq!(failures.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn stopping_during_a_no_mic_wait_settles_session_and_planner_immediately(
+    cx: &mut gpui::TestAppContext,
+) {
+    use cap_meetings::prompt::RecordingState;
+    use cap_meetings::session::{SessionState, StopReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    meetings.update(cx, |m, cx| {
+        let _ = m.session.start(m.now(), None);
+        assert_eq!(m.session.state(), SessionState::Starting);
+        let actions = m
+            .planner
+            .set_recording(m.now_pair(), RecordingState::Starting { event_id: None });
+        m.apply_prompt_actions(actions, cx);
+        m.starting_doc = Some("waiting-note".into());
+
+        m.stop_recording(StopReason::User, cx);
+
+        assert_eq!(m.session.state(), SessionState::Idle);
+        assert_eq!(*m.planner.recording(), RecordingState::Idle);
+        assert!(m.starting_doc.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_stale_no_mic_wait_does_not_end_a_later_meetings_stopping_session(
+    cx: &mut gpui::TestAppContext,
+) {
+    use cap_meetings::prompt::RecordingState;
+    use cap_meetings::session::{SessionState, StopReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    meetings.update(cx, |m, cx| {
+        let _ = m.session.start(m.now(), None);
+        let _ = m.session.on_capture_started(m.now());
+        m.session_doc = Some("meeting-b".into());
+        let actions = m.planner.set_recording(
+            m.now_pair(),
+            RecordingState::Recording { event_id: None },
+        );
+        m.apply_prompt_actions(actions, cx);
+        let _ = m.session.stop(m.now(), StopReason::User);
+        assert_eq!(m.session.state(), SessionState::Stopping);
+
+        m.refuse_late_start(None, cx);
+
+        assert_eq!(m.session.state(), SessionState::Stopping);
+        assert_eq!(m.session_doc.as_deref(), Some("meeting-b"));
+        assert_eq!(
+            *m.planner.recording(),
+            RecordingState::Recording { event_id: None }
+        );
+    });
+}
+
+#[gpui::test]
+fn stopping_cancels_the_pending_no_mic_wait_task_immediately(cx: &mut gpui::TestAppContext) {
+    use cap_meetings::prompt::RecordingState;
+    use cap_meetings::session::{SessionState, StopReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let (tx, rx) = flume::unbounded();
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let guard = DropFlag(dropped.clone());
+    meetings.update(cx, |m, cx| {
+        let _ = m.session.start(m.now(), None);
+        let actions = m
+            .planner
+            .set_recording(m.now_pair(), RecordingState::Starting { event_id: None });
+        m.apply_prompt_actions(actions, cx);
+        m.wait_for_first_open(
+            super::NoMicWait {
+                doc_id: "waiting-note".into(),
+                created: false,
+                start_title: String::new(),
+                restore_mic: None,
+                first_open: rx,
+                refused_reason: "No microphone is connected".into(),
+            },
+            move |_, _, _| {
+                drop(guard);
+                panic!("cancelled no-mic start must not run");
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+    meetings.update(cx, |m, cx| {
+        m.stop_recording(StopReason::User, cx);
+        assert_eq!(m.session.state(), SessionState::Idle);
+        assert_eq!(*m.planner.recording(), RecordingState::Idle);
+        assert!(m.starting_doc.is_none());
+        assert!(m.pending_first_open.is_none());
+    });
+    cx.run_until_parked();
+    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(tx.send(Ok(())).is_err());
+}
+
+#[gpui::test]
+fn a_no_mic_wait_runs_the_start_once_computer_audio_opens(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let (tx, rx) = flume::unbounded();
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let ran_clone = ran.clone();
+    meetings.update(cx, |m, cx| {
+        m.wait_for_first_open(
+            super::NoMicWait {
+                doc_id: "opened-note".into(),
+                created: false,
+                start_title: String::new(),
+                restore_mic: Some((Some("prev".into()), Some("ours".into()))),
+                first_open: rx,
+                refused_reason: "No microphone is connected".into(),
+            },
+            move |_, restore_mic, _| {
+                *ran_clone.borrow_mut() = Some(restore_mic);
+            },
+            cx,
+        );
+    });
+    tx.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        *ran.borrow(),
+        Some(Some((Some("prev".into()), Some("ours".into()))))
+    );
+    meetings.read_with(cx, |m, _| {
+        assert!(m.starting_doc.is_none());
+        assert!(m.pending_first_open.is_none());
+    });
+}
+
+#[gpui::test]
+fn stopping_while_idle_still_cancels_a_stray_pending_no_mic_wait(cx: &mut gpui::TestAppContext) {
+    use cap_meetings::session::{SessionState, StopReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let (tx, rx) = flume::unbounded();
+    meetings.update(cx, |m, cx| {
+        assert_eq!(m.session.state(), SessionState::Idle);
+        m.wait_for_first_open(
+            super::NoMicWait {
+                doc_id: "stray-note".into(),
+                created: false,
+                start_title: String::new(),
+                restore_mic: None,
+                first_open: rx,
+                refused_reason: "No microphone is connected".into(),
+            },
+            |_, _, _| panic!("cancelled stray wait must not run"),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    meetings.update(cx, |m, cx| {
+        m.stop_recording(StopReason::User, cx);
+        assert!(m.starting_doc.is_none());
+        assert!(m.pending_first_open.is_none());
+    });
+    cx.run_until_parked();
+    assert!(tx.send(Ok(())).is_err());
+}
+
+#[test]
+fn a_meeting_link_names_the_call_app_it_opens_in() {
+    use cap_calendar::link::Provider;
+    assert_eq!(super::link_call_app(Provider::Zoom), Some("zoom"));
+    assert_eq!(super::link_call_app(Provider::Teams), Some("teams"));
+    assert_eq!(
+        super::link_call_app(Provider::GoogleMeet),
+        Some("google-meet")
+    );
+    assert_eq!(super::link_call_app(Provider::GoToMeeting), Some("goto"));
+    assert_eq!(super::link_call_app(Provider::Other), None);
+    for provider in Provider::ALL {
+        if let Some(id) = super::link_call_app(provider) {
+            let app = cap_meetings::apps::app_by_id(id).unwrap();
+            assert_ne!(
+                app.kind,
+                cap_meetings::apps::AppKind::Browser,
+                "{provider:?}"
+            );
+        }
+    }
+}
+
+/// "Join and take notes" (the accept that opened the meeting's link) marks
+/// the meeting it starts as joining its call; a plain accept, an automatic
+/// start and a detected call do not.
+#[gpui::test]
+fn join_and_take_notes_starts_a_meeting_joining_its_call(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            dir.path().join("calendar"),
+            cx,
+        )
+    });
+    let scheduled = cap_meetings::prompt::RecordSource::Scheduled {
+        event_id: "planning".into(),
+    };
+    let detected = cap_meetings::prompt::RecordSource::DetectedCall {
+        app_id: "zoom".into(),
+        event_id: Some("planning".into()),
+    };
+    meetings.update(cx, |m, _| {
+        assert!(!m.origin_for(&scheduled).joining);
+        m.accepting = true;
+        assert!(!m.origin_for(&scheduled).joining);
+        m.accepting_join = true;
+        assert!(m.origin_for(&scheduled).joining);
+        assert!(!m.origin_for(&detected).joining);
+        m.accepting = false;
+        assert!(!m.origin_for(&scheduled).joining);
+    });
+}
+
+/// A finished meeting's count of voices follows the transcript's edits (a
+/// voice left out, labels moved after Stop), so the notes list stays right.
+#[test]
+fn a_finished_meetings_voice_count_follows_its_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 5).unwrap();
+    let mut meeting = MeetingDetails {
+        ended_at: Some(Utc::now()),
+        ..MeetingDetails::default()
+    };
+    meeting.set_speaker_count(1);
+    meta.meeting = Some(meeting);
+    library.save(&meta).unwrap();
+    let mut transcript = Transcript::new();
+    transcript.upsert(utterance("m1", Source::Mic, 0, "Morning."));
+    transcript.upsert(utterance("s1", Source::System, 1_000, "Hi there."));
+
+    assert!(persist::follow_left_out(&library, &meta.id, &transcript));
+    let count = |library: &Library| {
+        library
+            .load(&meta.id)
+            .unwrap()
+            .meeting
+            .and_then(|m| m.speaker_count())
+    };
+    assert_eq!(count(&library), Some(2));
+    assert!(
+        !persist::follow_left_out(&library, &meta.id, &transcript),
+        "nothing changed"
+    );
+
+    // still recording: the stop saves the count
+    let mut live = library.create(DocKind::Meeting, Utc::now(), 6).unwrap();
+    live.meeting = Some(MeetingDetails::default());
+    library.save(&live).unwrap();
+    assert!(!persist::follow_left_out(&library, &live.id, &transcript));
+    assert_eq!(
+        library.load(&live.id).unwrap().meeting.unwrap().speaker_count(),
+        None
+    );
+}
+
+/// Lines of a finished meeting deleted or moved to another voice: its count
+/// of voices follows once the edit is written.
+#[test]
+fn a_finished_meetings_voice_count_follows_line_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 7).unwrap();
+    let mut meeting = MeetingDetails {
+        ended_at: Some(Utc::now()),
+        ..MeetingDetails::default()
+    };
+    meeting.set_speaker_count(2);
+    meta.meeting = Some(meeting);
+    library.save(&meta).unwrap();
+    let mut transcript = Transcript::new();
+    transcript.upsert(utterance("m1", Source::Mic, 0, "Morning."));
+    transcript.upsert(utterance("s1", Source::System, 1_000, "Hi there."));
+    assert!(!persist::follow_speakers(&library, &meta.id, &transcript));
+
+    transcript.apply(LogLine::Delete {
+        ids: vec!["s1".into()],
+    });
+    assert!(persist::follow_speakers(&library, &meta.id, &transcript));
+    let count = library
+        .load(&meta.id)
+        .unwrap()
+        .meeting
+        .and_then(|m| m.speaker_count());
+    assert_eq!(count, Some(1));
+}
+
+/// Through the app: deleting the only line of a finished meeting's second
+/// voice is written on the documents writer first, and the count of voices
+/// that follows reads it there (same writer, after the edit), then the notes
+/// list is told.
+#[gpui::test]
+fn deleting_a_voices_lines_updates_the_notes_lists_count(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            dir.path().join("calendar"),
+            cx,
+        )
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = library.create(DocKind::Meeting, Utc::now(), 8).unwrap();
+    let mut meeting = MeetingDetails {
+        started_at: Some(Utc::now()),
+        ended_at: Some(Utc::now()),
+        ..MeetingDetails::default()
+    };
+    meeting.set_speaker_count(2);
+    meta.meeting = Some(meeting);
+    library.save(&meta).unwrap();
+    append_jsonl(
+        &library.transcript_path(&meta.id).unwrap(),
+        &[
+            LogLine::Upsert {
+                utterance: utterance("m1", Source::Mic, 0, "Morning."),
+            },
+            LogLine::Upsert {
+                utterance: utterance("s1", Source::System, 2_000, "Hi there."),
+            },
+        ],
+    )
+    .unwrap();
+    let doc = meta.id.clone();
+    meetings.update(cx, |m, _| m.library = Some(library.clone()));
+    let told = std::rc::Rc::new(std::cell::Cell::new(false));
+    let _subscription = cx.update(|cx| {
+        let told = told.clone();
+        cx.subscribe(&meetings, move |_, event: &super::MeetingEvent, _| {
+            if matches!(event, super::MeetingEvent::LibraryChanged) {
+                told.set(true);
+            }
+        })
+    });
+
+    // one action editing several lines queues one recount, behind its edits
+    meetings.update(cx, |m, cx| {
+        m.delete_utterances(&doc, vec!["s1".into()], cx);
+        m.delete_utterances(&doc, vec!["s1".into()], cx);
+        assert_eq!(m.speaker_recounts.len(), 1);
+    });
+    cx.run_until_parked();
+    assert!(crate::meetings_ui::documents::flush_writer(
+        Duration::from_secs(5)
+    ));
+    cx.run_until_parked();
+
+    let count = library
+        .load(&doc)
+        .unwrap()
+        .meeting
+        .and_then(|m| m.speaker_count());
+    assert_eq!(count, Some(1));
+    assert!(told.get(), "the notes list hears the count changed");
+}
+
+#[gpui::test]
+async fn generate_notes_returns_busy_when_already_running(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            dir.path().join("calendar"),
+            cx,
+        )
+    });
+    meetings.update(cx, |m, _| {
+        m.notes.insert(
+            "doc-busy".into(),
+            super::NotesState {
+                running: true,
+                markdown: "partial".into(),
+                ..super::NotesState::default()
+            },
+        );
+    });
+    let task = meetings.update(cx, |m, cx| {
+        m.generate_notes("doc-busy", super::GenerateOptions::default(), cx)
+    });
+    assert_eq!(task.await, Err(NotesError::Busy));
+    meetings.read_with(cx, |m, _| {
+        let state = m.notes_state("doc-busy").expect("running state kept");
+        assert!(state.running);
+        assert_eq!(state.markdown, "partial");
+        assert_eq!(state.error, None);
+    });
+}
+
+static DEBUG_ACCESS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct DebugAccessGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: Option<(super::access::AiAccess, bool)>,
+}
+
+impl DebugAccessGuard {
+    fn ready() -> Self {
+        let lock = DEBUG_ACCESS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = super::access::debug_access();
+        super::access::set_debug_access(Some((super::access::AiAccess::Ready, false)));
+        Self {
+            _lock: lock,
+            previous,
+        }
+    }
+}
+
+impl Drop for DebugAccessGuard {
+    fn drop(&mut self) {
+        super::access::set_debug_access(self.previous);
+    }
+}
+
+#[gpui::test]
+fn auto_notes_for_while_running_does_not_block_cancel_notes(cx: &mut gpui::TestAppContext) {
+    let _access = DebugAccessGuard::ready();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            dir.path().join("calendar"),
+            cx,
+        )
+    });
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library);
+        m.notes.insert(
+            "doc-pane".into(),
+            super::NotesState {
+                running: true,
+                ..super::NotesState::default()
+            },
+        );
+        m.auto_notes_for("doc-pane".into(), cx);
+        assert!(
+            !m.auto_notes.contains_key("doc-pane"),
+            "auto_notes_for must not insert a zombie task while pane generation is running"
+        );
+        m.cancel_notes("doc-pane", false, cx);
+        assert!(
+            !m.notes_state("doc-pane").is_some_and(|s| s.running),
+            "cancel_notes must clear running after auto_notes_for ran during pane generation"
+        );
+    });
+}
+
+#[gpui::test]
+fn failed_auto_notes_prepare_does_not_block_later_cancel_notes(cx: &mut gpui::TestAppContext) {
+    let _access = DebugAccessGuard::ready();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            dir.path().join("calendar"),
+            cx,
+        )
+    });
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library);
+        m.auto_notes_for("doc-missing".into(), cx);
+        assert!(
+            !m.auto_notes.contains_key("doc-missing"),
+            "a missing document must not queue automatic notes"
+        );
+        assert!(m.notes_state("doc-missing").is_none());
+        m.write_notes_now("doc-missing", cx);
+        assert!(
+            m.notes_state("doc-missing")
+                .is_some_and(|s| !s.running && s.error.is_some()),
+            "failed prepare_notes records an error without running"
+        );
+        assert!(
+            !m.auto_notes.contains_key("doc-missing"),
+            "failed prepare_notes in write_notes_now must not leave a zombie auto_notes entry"
+        );
+        m.update_notes("doc-missing", cx);
+        assert!(
+            !m.auto_notes.contains_key("doc-missing"),
+            "failed prepare_notes in update_notes must not leave a zombie auto_notes entry"
+        );
+        m.notes.insert(
+            "doc-missing".into(),
+            super::NotesState {
+                running: true,
+                ..super::NotesState::default()
+            },
+        );
+        m.cancel_notes("doc-missing", false, cx);
+        assert!(
+            !m.notes_state("doc-missing").is_some_and(|s| s.running),
+            "cancel_notes must clear running for a later manual generation"
+        );
+    });
 }

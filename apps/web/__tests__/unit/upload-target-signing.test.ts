@@ -20,6 +20,7 @@ import { Storage } from "@cap/web-backend/src/Storage";
 import { StorageRepo } from "@cap/web-backend/src/Storage/StorageRepo";
 
 async function createPutTarget(input: {
+	cacheControl?: string;
 	contentType: string;
 	unsignedContentType?: boolean;
 }) {
@@ -85,5 +86,31 @@ describe("PUT upload targets", () => {
 			?.split(";");
 		expect(signedHeaders).not.toContain("content-type");
 		expect(upload.headers).toEqual({ "Content-Type": "video/mp4" });
+	});
+
+	it("asks the client to send Cache-Control without requiring it", async () => {
+		const upload = await createPutTarget({
+			cacheControl: "no-cache",
+			contentType: "image/png",
+			unsignedContentType: true,
+		});
+
+		const signedHeaders = new URL(upload.url).searchParams
+			.get("X-Amz-SignedHeaders")
+			?.split(";");
+		expect(signedHeaders).not.toContain("cache-control");
+		expect(upload.headers).toEqual({
+			"Content-Type": "image/png",
+			"Cache-Control": "no-cache",
+		});
+	});
+
+	it("sends no Cache-Control unless a route asks for it", async () => {
+		const upload = await createPutTarget({
+			contentType: "image/png",
+			unsignedContentType: true,
+		});
+
+		expect(upload.headers).toEqual({ "Content-Type": "image/png" });
 	});
 });

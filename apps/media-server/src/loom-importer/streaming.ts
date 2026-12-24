@@ -213,6 +213,8 @@ export interface PrefetchResult {
 
 const MISSING_SEGMENT_FRACTION = 0.01;
 const MISSING_SEGMENT_SECONDS = 6;
+// A 504 that outlasts every retry is a segment Loom's CDN cannot serve.
+const MISSING_SEGMENT_STATUS = new Set([404, 504]);
 
 function segmentDuration(lines: string[], lineIndex: number): number {
 	for (let index = lineIndex - 1; index >= 0; index--) {
@@ -331,7 +333,7 @@ export async function prefetchMaterializedHls(
 						} catch (error) {
 							if (
 								!(error instanceof LoomSegmentStatusError) ||
-								error.status !== 404 ||
+								!MISSING_SEGMENT_STATUS.has(error.status) ||
 								download.resource.attribute
 							)
 								throw error;

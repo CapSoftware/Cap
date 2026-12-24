@@ -20,8 +20,9 @@ chmod -R a+rX squashfs-root
 
 # Built like Cap: a host-ABI binary (Ubuntu's toolchain) that finds the
 # bundled FFmpeg through RUNPATH $ORIGIN/../lib.
-docker run --rm -v "$here":/src:ro -v "$work":/work -w /work ubuntu:24.04 bash -euc '
-  apt-get update -qq >/dev/null && apt-get install -y -qq gcc pkg-config libpipewire-0.3-dev >/dev/null
+apt_install=(-v "$here/../apt-install.sh":/apt-install.sh:ro)
+docker run --rm "${apt_install[@]}" -v "$here":/src:ro -v "$work":/work -w /work ubuntu:24.04 bash -euc '
+  sh /apt-install.sh -qq gcc pkg-config libpipewire-0.3-dev >/dev/null
   gcc -o probe /src/probe.c $(pkg-config --cflags --libs libpipewire-0.3) \
     -L squashfs-root/usr/lib -l:libavutil.so.59 -Wl,--allow-shlib-undefined -Wl,-rpath,"\$ORIGIN/../lib"
   chmod 755 probe'
@@ -36,7 +37,18 @@ FINALIZE="$repo/scripts/finalize-linux-appimage.mjs" APPDIR_FIXED="$work/fixed" 
   node --input-type=module -e '
   const { isolateBundledLibva, directAppRunWrapper, fallbackLibvaDirectory } = await import(process.env.FINALIZE);
   const { writeFile } = await import("node:fs/promises");
-  const replacement = await fallbackLibvaDirectory(process.env.LIBVA_WORK);
+  const mirrored = (url) => url.replace("http://archive.ubuntu.com/", "http://azure.archive.ubuntu.com/");
+  const download = async (url) => {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return new Response(await response.arrayBuffer());
+    } catch (error) {
+      console.error("apt-install: " + url + " failed (" + (error.cause?.code ?? error.message) + "), falling back to " + mirrored(url));
+      return fetch(mirrored(url));
+    }
+  };
+  const replacement = await fallbackLibvaDirectory(process.env.LIBVA_WORK, { download });
   const moved = await isolateBundledLibva(process.env.APPDIR_FIXED, { replacement });
   await writeFile(process.env.APPDIR_FIXED + "/AppRun", directAppRunWrapper, { mode: 0o755 });
   console.log("moved " + moved.join(" ") + "; fallback from " + replacement);
@@ -49,8 +61,8 @@ chmod -R a+rX "$work"
 # packed the way the original was.
 offset=$(./Cap.AppImage --appimage-offset)
 head -c "$offset" Cap.AppImage >runtime
-docker run --rm -v "$work":/work -w /work ubuntu:24.04 bash -euc '
-  apt-get update -qq >/dev/null && apt-get install -y -qq squashfs-tools >/dev/null
+docker run --rm "${apt_install[@]}" -v "$work":/work -w /work ubuntu:24.04 bash -euc '
+  sh /apt-install.sh -qq squashfs-tools >/dev/null
   for layout in shipped fixed; do
     mksquashfs "$layout" "$layout.squashfs" -root-owned -noappend -comp zstd -quiet >/dev/null
     cat runtime "$layout.squashfs" >"$layout.AppImage"

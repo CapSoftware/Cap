@@ -114,13 +114,48 @@ describe("buildNotesPrompt", () => {
 
 	it("uses topic headings and action items without a template", () => {
 		const { system, user } = buildNotes();
+		expect(system).toContain("Lead with the most important outcome");
+		expect(system).toContain("one heading is enough");
+		expect(system).toContain("in the language of the notes");
 		expect(system).toContain("a small number of (usually two to six)");
 		expect(system).toContain("Action items");
 		expect(system).not.toContain("<template_");
 		expect(between(user, "template")).toBeNull();
-		expect(buildNotes({ headingCount: 4 }).system).toContain(
-			'under 4 "##" headings',
-		);
+		const withCount = buildNotes({ headingCount: 4 }).system;
+		expect(withCount).toContain('under 4 "##" headings');
+		expect(withCount).not.toContain("one heading is enough");
+	});
+
+	it("grounds names, attributions and commitments before and after condensation", () => {
+		const request = notesInput();
+		const part = prompts.buildNotesChunkPrompt({
+			boundary: B,
+			part: request.transcript,
+			index: 0,
+			total: 2,
+			participants: request.participants,
+			vocabulary: request.vocabulary,
+			summaryLanguage: request.summaryLanguage,
+		});
+		const condensed = prompts.buildNotesPrompt({
+			...request,
+			boundary: B,
+			source: { kind: "sections", sections: ["A conditional offer"] },
+			titleRequested: false,
+		});
+		for (const { system } of [buildNotes(), part, condensed]) {
+			expect(system).toContain("Check repeated mentions");
+			expect(system).toContain("shared microphone");
+			expect(system).toContain("only when someone committed");
+			expect(system).toContain("Keep any condition attached");
+			expect(system).toContain(
+				'Leave out invitations such as "feel free to reach out"',
+			);
+			expect(system).toContain("unless someone agreed to follow up");
+			expect(system).toContain("Omit unknown owners and dates silently");
+			expect(system).not.toContain("Kubernetes");
+			expect(system).not.toContain(INJECTION);
+		}
 	});
 
 	it("follows the template's sections when one is given", () => {
@@ -136,6 +171,7 @@ describe("buildNotesPrompt", () => {
 		expect(system).toContain(`<template_${B}>`);
 		expect(system).toContain("Leave a section out entirely");
 		expect(system).not.toContain("Action items");
+		expect(system).not.toContain("Lead with the most important outcome");
 		expect(between(user, "template")).toBe(
 			"Name: 1:1\nSections:\n- Wins: Good news\n- Blockers",
 		);
@@ -151,6 +187,10 @@ describe("buildNotesPrompt", () => {
 			previous: { markdown: "## Old", instruction: "Make it shorter" },
 		});
 		expect(revising.system).toContain(`<revision_request_${B}>`);
+		expect(revising.system).toContain("Keep the existing headings");
+		expect(revising.system).not.toContain(
+			"Lead with the most important outcome",
+		);
 		expect(between(revising.user, "previous_notes")).toBe("## Old");
 		expect(between(revising.user, "revision_request")).toBe("Make it shorter");
 		expect(revising.user).toContain("complete revised meeting notes");
@@ -226,6 +266,7 @@ describe("buildNotesPrompt", () => {
 			titleRequested: false,
 		});
 		expect(system).toContain(`<decisions_and_tasks_${B}>`);
+		expect(system).toContain("leave out withdrawn items");
 		expect(between(user, "decisions_and_tasks")).toBe(
 			"Decisions\n- Code freeze is March 3\n- Launch the Orion beta on April 17\n\nAction items\n- Ben: cutover checklist\n- Priya: rollback plan by Friday",
 		);
@@ -256,6 +297,7 @@ describe("buildNotesPrompt", () => {
 		expect(between(user, "vocabulary")).toBeNull();
 		expect(system).toContain(`"${prompts.CARRIED_DECISIONS_LABEL}"`);
 		expect(system).toContain(`"${prompts.CARRIED_TASKS_LABEL}"`);
+		expect(system).toContain("Record corrections and withdrawals");
 	});
 });
 
@@ -374,6 +416,74 @@ describe("buildAskPrompt", () => {
 		});
 		expect(followUp.system).toBe(first.system);
 		expect(followUp.messages[0]?.content).toBe(first.messages[0]?.content);
+	});
+
+	it("says which speaker is the person asking when the desktop names them", () => {
+		const { system } = prompts.buildAskPrompt({
+			...askInput({
+				transcript: "Sam: Can you send the recap?\nAlex: I'll send it today.",
+				selfName: ' Alex\n"Rivera" ',
+			}),
+			boundary: B,
+		});
+		expect(system).toContain(
+			'The transcript labels their lines "Alex Rivera", so "Alex Rivera" is them',
+		);
+		expect(system).toContain("never sign it as anyone else");
+		expect(system).toContain("Sign it with their name, Alex Rivera,");
+	});
+
+	it("treats You lines as the person asking when no name is sent", () => {
+		const { system } = prompts.buildAskPrompt({
+			...askInput({
+				transcript: "Sam: Can you send the recap?\nYou: I'll send it today.",
+			}),
+			boundary: B,
+		});
+		expect(system).toContain('so "You" is them');
+		expect(system).toContain("never guess one");
+	});
+
+	it("leaves the prompt as it was when nothing says who is asking", () => {
+		const { system } = prompts.buildAskPrompt({
+			...askInput({
+				transcript: "Sam: Can you send the recap?\nAlex: I'll send it.",
+			}),
+			boundary: B,
+		});
+		expect(system).not.toContain("is them");
+		expect(system).not.toContain("never sign it as anyone else");
+		const youInText = prompts.buildAskPrompt({
+			...askInput({ transcript: "Sam: You: is how the label reads." }),
+			boundary: B,
+		});
+		expect(youInText.system).not.toContain("is them");
+	});
+
+	it("forbids placeholder sign-offs on every Ask without naming who asks", () => {
+		for (const overrides of [
+			{ transcript: "Sam: Send the recap?\nAlex: I'll send it." },
+			{ transcript: "Sam: Send the recap?\nYou: I'll send it." },
+			{
+				transcript: "Sam: Send the recap?\nAlex: I'll send it.",
+				selfName: "Alex",
+			},
+		]) {
+			const { system } = prompts.buildAskPrompt({
+				...askInput(overrides),
+				boundary: B,
+			});
+			expect(system).toContain(
+				'Never leave a placeholder to fill in, such as "[Name]"',
+			);
+		}
+		const { system } = prompts.buildAskPrompt({
+			...askInput({
+				transcript: "Sam: Send the recap?\nAlex: I'll send it.",
+			}),
+			boundary: B,
+		});
+		expect(system).not.toContain("is them");
 	});
 
 	it("sends the whole transcript up to the request maximum", () => {

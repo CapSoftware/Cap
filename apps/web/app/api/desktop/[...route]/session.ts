@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { newAuthApiKey } from "@cap/database/auth/api-keys";
 import { decodeSessionToken } from "@cap/database/auth/auth-options";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { authApiKeys, users } from "@cap/database/schema";
@@ -8,6 +9,7 @@ import { and, count, desc, eq, gt, inArray, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import {
+	buildDesktopCallbackParams,
 	buildLoopbackCallbackUrl,
 	createDesktopRedirectPage,
 	desktopSessionRequestQuerySchema,
@@ -22,7 +24,7 @@ app.get(
 	"/request",
 	zValidator("query", desktopSessionRequestQuerySchema),
 	async (c) => {
-		const { port, platform, type } = c.req.valid("query");
+		const { port, platform, type, state } = c.req.valid("query");
 
 		const secret = serverEnv().NEXTAUTH_SECRET;
 
@@ -81,7 +83,7 @@ app.get(
 			data = { type: "api_key", api_key: apiKey };
 		}
 
-		const params = new URLSearchParams({ ...data, user_id: user.id });
+		const params = buildDesktopCallbackParams(data, user.id, state);
 		const localhostUrl =
 			port !== undefined ? buildLoopbackCallbackUrl(port, params) : undefined;
 		const deepLinkUrl = `cap-desktop://signin?${params}`;
@@ -113,7 +115,7 @@ const DESKTOP_API_KEY_WINDOW_MS = 60 * 60 * 1000;
 const STALE_DESKTOP_API_KEY_BATCH = 1000;
 
 async function createDesktopApiKey(userId: User.UserId) {
-	const id = crypto.randomUUID();
+	const { token, id } = newAuthApiKey();
 	const minted = await db().transaction(async (tx) => {
 		await tx
 			.select({ id: users.id })
@@ -160,7 +162,7 @@ async function createDesktopApiKey(userId: User.UserId) {
 		}
 		return true;
 	});
-	return minted ? id : null;
+	return minted ? token : null;
 }
 
 function getDeploymentOrigin() {

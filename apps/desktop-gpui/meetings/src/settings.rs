@@ -12,6 +12,7 @@ mod tests;
 pub const MAX_LEAD_SECS: u32 = 900;
 pub const MAX_VOCABULARY: usize = 200;
 pub const MAX_VOCABULARY_TERM_CHARS: usize = 64;
+pub const MAX_HEARD_INPUTS: usize = 32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,6 +112,9 @@ pub struct RecordingSettings {
     pub show_indicator: bool,
     pub sounds: bool,
     pub pause_media_on_join: bool,
+    /// The inputs a note has heard a second of loud sound from, by name,
+    /// oldest first: a closed lid's move to another microphone prefers them.
+    pub heard_inputs: Vec<String>,
 }
 
 impl Default for RecordingSettings {
@@ -124,6 +128,7 @@ impl Default for RecordingSettings {
             show_indicator: true,
             sounds: true,
             pause_media_on_join: false,
+            heard_inputs: Vec::new(),
         }
     }
 }
@@ -156,7 +161,8 @@ pub struct TranscriptionSettings {
     /// microphone, so their lines carry their name in rooms with others.
     pub learn_voice: bool,
     /// While recording, read who the meeting app shows as speaking (local
-    /// only) and name the voices to match.
+    /// only) and name the voices to match. Off by default: no call app is
+    /// known to say who is talking in a way Cap can read yet.
     pub name_speakers_from_apps: bool,
 }
 
@@ -282,7 +288,7 @@ impl Default for TranscriptionSettings {
             live: true,
             live_on_slow_cloud: None,
             learn_voice: true,
-            name_speakers_from_apps: true,
+            name_speakers_from_apps: false,
         }
     }
 }
@@ -291,6 +297,8 @@ impl Default for TranscriptionSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct NotesSettings {
     pub auto_generate: bool,
+    pub auto_share: bool,
+    pub auto_share_transcript: bool,
     pub default_template_id: String,
     pub summary_language: Option<String>,
     /// What the Start button does in one click: the last choice made from it.
@@ -302,6 +310,8 @@ impl Default for NotesSettings {
     fn default() -> Self {
         Self {
             auto_generate: true,
+            auto_share: false,
+            auto_share_transcript: false,
             default_template_id: crate::templates::DEFAULT_TEMPLATE_ID.to_string(),
             summary_language: None,
             start: StartChoice::default(),
@@ -391,6 +401,9 @@ impl MeetingSettings {
         {
             r.microphone = Microphone::Auto;
         }
+        dedupe(&mut r.heard_inputs);
+        let extra = r.heard_inputs.len().saturating_sub(MAX_HEARD_INPUTS);
+        r.heard_inputs.drain(..extra);
 
         let t = &mut self.transcription;
         if t.local_model.trim().is_empty() {

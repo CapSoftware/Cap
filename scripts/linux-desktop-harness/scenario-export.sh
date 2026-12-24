@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=panics.sh
+source "$here/panics.sh"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
@@ -82,7 +84,7 @@ export_once() {
   local done=""
   for _ in $(seq 720); do
     done=$(sed 's/\x1b\[[0-9;]*m//g' "$out/$name.log" 2>/dev/null |
-      grep -aoE "editor export completed|editor export failed.*|export waits for the user to confirm.*|panicked at.*" | head -1)
+      grep -aoE "editor export completed|editor export failed.*|export waits for the user to confirm.*|panicked at.*|panic thread=.*" | head -1)
     [[ -n $done ]] && break
     sleep 0.25
   done
@@ -108,4 +110,5 @@ source_seconds=$(mp4_seconds "$(find "$out/profile/recordings" -path "*segment-0
 echo "recording seconds: ${source_seconds:-none}" >>"$out/actions.log"
 export_once mp4
 export_once gif
+result panics "$(cap_panics "$out"/*.log "$out/profile/logs")"
 cat "$out/result.txt"
