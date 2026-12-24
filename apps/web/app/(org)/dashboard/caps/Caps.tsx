@@ -268,6 +268,7 @@ export const Caps = ({
 				if (
 					!e.repeat &&
 					!isDeletingCaps &&
+					!isDeletingCap &&
 					selectedCaps.every((id) => pageIdSet.has(id)) &&
 					!["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName || "") &&
 					!(active instanceof HTMLElement && active.isContentEditable) &&
@@ -287,7 +288,7 @@ export const Caps = ({
 		return () => {
 			window.removeEventListener("keydown", handleKeyDown);
 		};
-	}, [selectedCaps, deleteCaps, isDeletingCaps, pageIds]);
+	}, [selectedCaps, deleteCaps, isDeletingCaps, isDeletingCap, pageIds]);
 
 	if (
 		!isArchivedView &&
