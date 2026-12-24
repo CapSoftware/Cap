@@ -59,11 +59,12 @@ import so.cap.kit.CapSummary
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapLockup
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
-import so.cap.mobile.features.launch.launchMark
+import so.cap.mobile.designsystem.LocalToastFloor
+import so.cap.mobile.designsystem.toastsStandHere
+import so.cap.mobile.features.launch.LaunchLockup
 import so.cap.mobile.services.overlay.staysClearOfOverlay
 
 internal enum class RecorderVisualPhase {
@@ -126,6 +127,7 @@ internal fun RecorderHome(
     val choose: (Int) -> Unit = { modes.getOrNull(it)?.let { option -> onMode(option.id) } }
     val swipe = rememberModeSwipe(selected)
     val still = animationsAreOff()
+    val toasted = LocalToastFloor.current?.isTaken == true
     LaunchedEffect(form) { motion.become(form, still) }
     pictureAspect?.let { motion.pictureAspect = it }
     Box(
@@ -212,7 +214,7 @@ internal fun RecorderHome(
                     },
                     shelf = {
                         RecorderShelf(
-                            if (idle) hints else emptyList(),
+                            if (idle && !toasted) hints else emptyList(),
                             stacked = roomy && finder == null,
                             Modifier.padding(horizontal = CapTheme.compactMargin),
                         )
@@ -220,7 +222,8 @@ internal fun RecorderHome(
                     strip = {
                         RecorderChoiceStrip(
                             choices,
-                            Modifier.staysClearOfOverlay()
+                            Modifier.toastsStandHere()
+                                .staysClearOfOverlay()
                                 .padding(horizontal = CapTheme.compactMargin),
                         )
                     },
@@ -231,11 +234,13 @@ internal fun RecorderHome(
                     leading,
                     if (wide)
                         Modifier.fillMaxWidth(.5f)
+                            .toastsStandHere()
                             .padding(horizontal = CapTheme.compactMargin, vertical = 8.dp)
                     else
                         Modifier.offset {
                                 IntOffset(0, -((stripHeight - 8.dp) * raised).roundToPx())
                             }
+                            .toastsStandHere()
                             .background(colors.canvas)
                             .padding(horizontal = CapTheme.compactMargin)
                             .padding(top = 12.dp, bottom = 16.dp),
@@ -368,10 +373,7 @@ private fun RecorderHeaderBar(header: RecorderHeader, idle: Boolean, after: Bool
                         onClick = header.onLibrary,
                     )
                 } else {
-                    CapLockup(
-                        Modifier.padding(start = 12.dp, end = 10.dp),
-                        ring = Modifier.launchMark(),
-                    )
+                    LaunchLockup(Modifier.padding(start = 12.dp, end = 10.dp))
                 }
             },
             actions = {

@@ -29,7 +29,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -122,6 +121,7 @@ import so.cap.mobile.features.settings.SettingsDetail
 import so.cap.mobile.features.settings.SettingsHome
 import so.cap.mobile.features.settings.SettingsLinks
 import so.cap.mobile.features.settings.SettingsSources
+import so.cap.mobile.features.studio.OpeningPicture
 import so.cap.mobile.features.studio.StudioRoute
 import so.cap.mobile.services.LiveRecordings
 import so.cap.mobile.services.ScreenRecordingService
@@ -245,7 +245,11 @@ fun MainShell(
     }
     LifecycleStartEffect(studioProjects) {
         scope.launch {
-            withContext(Dispatchers.IO) { StudioAssembly.finishUnfinished(studioProjects) }
+            withContext(Dispatchers.IO) {
+                    StudioAssembly.finishUnfinished(studioProjects)?.also {
+                        OpeningPicture.keep(studioProjects, it)
+                    }
+                }
                 ?.let {
                     val recording = it.recording
                     val ending = recording.cut?.message(resources, recording.duration)
@@ -688,9 +692,7 @@ fun MainShell(
                 onDiscardFailedRecording = recordings::discardFailed,
             )
         }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            ToastHost(session.toasts)
-        }
+        ToastHost(session.toasts)
         RuntimePermissionPrimeSheet(notificationPermissions)
     }
 }

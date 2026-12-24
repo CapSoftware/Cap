@@ -38,11 +38,13 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
@@ -87,12 +89,18 @@ internal fun HeroPicture(scene: () -> HeroScene, modifier: Modifier = Modifier) 
     val line = remember { Path() }
     Box(modifier.semantics { contentDescription = description }, Alignment.Center) {
         Box(
-            Modifier.fillMaxSize(FACE)
+            Modifier.largestSquare(FACE)
                 .fadesWithItsShadow { faceAlpha(scene()) }
                 .dialPlate(CircleShape)
         )
         Canvas(Modifier.fillMaxSize()) { drawHero(scene(), words, colors, line) }
     }
+}
+
+private fun Modifier.largestSquare(part: Float) = layout { measurable, constraints ->
+    val side = (minOf(constraints.maxWidth, constraints.maxHeight) * part).roundToInt()
+    val square = measurable.measure(Constraints.fixed(side, side))
+    layout(side, side) { square.place(0, 0) }
 }
 
 /** Fades as one picture. A layer only the size of the dial would cut its shadow off. */
@@ -134,15 +142,18 @@ private fun DrawScope.drawHero(scene: HeroScene, words: HeroWords, colors: CapCo
     val side = size.minDimension
     val face = side * FACE / 2
     val outside = face * .93f
-    val rulerY = center.y + side * .03f
-    val arc = UnrollingArc(center.x, center.y, outside, rulerY)
+    val ruler =
+        maxOf(outside * DIAL_SWEEP, minOf(size.width - HAND_ROOM.toPx(), LONGEST_RULER.toPx()))
+    val rulerY = center.y + RULER_DROP.toPx()
+    val arc = UnrollingArc(center.x, center.y, outside, rulerY, ruler)
+    val drawn = mix(side, maxOf(side, RULER_SCALE.toPx()), scene.straight)
 
     drawRestOfDial(face, outside, faceAlpha(scene), colors)
 
     for (second in 0..HeroScene.LENGTH.toInt()) {
         val major = second % 5 == 0
         arc.moveTo(second.toFloat(), scene.straight)
-        drawTick(arc, face * tickLength(major), major, colors)
+        drawTick(arc, drawn * FACE / 2 * tickLength(major), major, colors)
     }
 
     if (scene.recorded > 0f) {
@@ -158,17 +169,17 @@ private fun DrawScope.drawHero(scene: HeroScene, words: HeroWords, colors: CapCo
         )
     }
 
-    drawReadout(scene, words, arc, rulerY, colors)
-    drawLink(scene, words, colors)
+    drawReadout(scene, words, ruler, rulerY, colors)
+    drawLink(scene, words, ruler, rulerY, colors)
     if (scene.reply > 0f && side >= ROOM_FOR_REPLY.toPx()) drawReply(scene, words, arc, colors)
 
     arc.moveTo(scene.hand, scene.straight)
-    val inward = side * .0816f
+    val inward = drawn * .0816f
     drawCapHand(
         tip = Offset(arc.x - sin(arc.angle) * inward, arc.y + cos(arc.angle) * inward),
-        length = side * .1f,
+        length = drawn * .1f,
         color = colors.playhead,
-        headWidth = (side * .039f).toDp(),
+        headWidth = (drawn * .039f).toDp(),
         angle = arc.angle * 180f / PI.toFloat(),
     )
 }
@@ -210,7 +221,7 @@ private fun DrawScope.drawTick(
 private fun DrawScope.drawReadout(
     scene: HeroScene,
     words: HeroWords,
-    arc: UnrollingArc,
+    ruler: Float,
     rulerY: Float,
     colors: CapColors,
 ) {
@@ -232,7 +243,7 @@ private fun DrawScope.drawReadout(
     if (onRuler > 0f) {
         drawWords(
             time,
-            Offset(center.x + (arc.length - time.size.width * small) / 2, rulerY - side * .055f),
+            Offset(center.x + (ruler - time.size.width * small) / 2, rulerY - TIME_RISE.toPx()),
             small,
             colors.onCanvas,
             onRuler,
@@ -240,7 +251,13 @@ private fun DrawScope.drawReadout(
     }
 }
 
-private fun DrawScope.drawLink(scene: HeroScene, words: HeroWords, colors: CapColors) {
+private fun DrawScope.drawLink(
+    scene: HeroScene,
+    words: HeroWords,
+    ruler: Float,
+    rulerY: Float,
+    colors: CapColors,
+) {
     if (scene.link <= 0f) return
     val side = size.minDimension
     val width = words.link.size.width
@@ -248,8 +265,8 @@ private fun DrawScope.drawLink(scene: HeroScene, words: HeroWords, colors: CapCo
     if (scene.straight == 0f && onDial * CapType.section.fontSize.value < READABLE) return
     drawWords(
         words.link,
-        Offset(center.x, mix(center.y + side * .2f, center.y - side * .17f, scene.straight)),
-        mix(onDial, minOf(1.1f, side * .84f / width), scene.straight),
+        Offset(center.x, mix(center.y + side * .2f, rulerY - LINK_RISE.toPx(), scene.straight)),
+        mix(onDial, minOf(LARGEST_LINK, ruler * .88f / width), scene.straight),
         colors.onCanvas,
         scene.link,
     )
@@ -262,7 +279,7 @@ private fun DrawScope.drawReply(
     colors: CapColors,
 ) {
     arc.moveTo(HeroScene.REPLY_AT, scene.straight)
-    val top = arc.y + size.minDimension * .115f + (1f - scene.reply) * 6.dp.toPx()
+    val top = arc.y + REPLY_DROP.toPx() + (1f - scene.reply) * 6.dp.toPx()
     val alpha = scene.reply * scene.straight
     drawText(words.reply, colors.onCanvas, Offset(arc.x, top), alpha)
     drawText(
@@ -301,6 +318,18 @@ private const val FACE = .96f
 private const val TIME_LEAVES = 0.3f
 private const val TIME_ARRIVES = 0.7f
 private val ROOM_FOR_REPLY = 240.dp
+private val LONGEST_RULER = 372.dp
+
+/** The size of dial the ruler's ticks and hand are drawn for when the dial itself was smaller. */
+private val RULER_SCALE = 360.dp
+
+/** Half the hand's head at either end of the ruler. */
+private val HAND_ROOM = 16.dp
+private val RULER_DROP = 36.dp
+private val TIME_RISE = 23.dp
+private val LINK_RISE = 74.dp
+private val REPLY_DROP = 44.dp
+private const val LARGEST_LINK = 1.6f
 
 /** In dp. A link too small to read on the dial isn't drawn there. */
 private const val READABLE = 12f

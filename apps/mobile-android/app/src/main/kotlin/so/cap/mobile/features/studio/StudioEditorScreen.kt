@@ -78,6 +78,7 @@ import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.toastsStandHere
 
 /** What the picture is made of: the live players, or a still in a test. */
 class StudioPicture(
@@ -137,18 +138,10 @@ fun StudioEditorScreen(
             else -> onClose()
         }
     }
+    // The cross leaves whatever is open. A tool has its own way back.
+    val leave = if (export.isOpen && !exporting) export::dismiss else onClose
     BackHandler(onBack = back)
     val statusBarPreview = remember { mutableStateOf(false) }
-    val tray =
-        when {
-            export.isOpen ->
-                when {
-                    export.stage != StudioExportModel.Stage.CHOOSING -> StudioTraySize.COVER
-                    sizesFitHeader() -> StudioTraySize.TALL
-                    else -> StudioTraySize.TEXT
-                }
-            else -> model.tool?.tray ?: StudioTraySize.ROW
-        }
     CapMediaTheme {
         CompositionLocalProvider(LocalStatusBarPreview provides statusBarPreview) {
             BoxWithConstraints(
@@ -160,6 +153,18 @@ fun StudioEditorScreen(
                 val window =
                     with(LocalDensity.current) {
                         LocalWindowInfo.current.containerSize.height.toDp()
+                    }
+                val sizesFit = headerSizes(StudioPlan.tools(maxWidth, maxHeight, full)) != null
+                val tray =
+                    when {
+                        export.isOpen ->
+                            when {
+                                export.stage != StudioExportModel.Stage.CHOOSING ->
+                                    StudioTraySize.COVER
+                                sizesFit -> StudioTraySize.TALL
+                                else -> StudioTraySize.TEXT
+                            }
+                        else -> model.tool?.tray ?: StudioTraySize.ROW
                     }
                 val plan =
                     StudioPlan(
@@ -191,7 +196,7 @@ fun StudioEditorScreen(
                 Row(Modifier.fillMaxSize()) {
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         if (!plan.beside)
-                            Header(model, export, back, onExport, Modifier.height(header))
+                            Header(model, export, leave, onExport, Modifier.height(header))
                         Box(Modifier.weight(1f).fillMaxWidth().testTag("studio-preview")) {
                             Stage(
                                 model,
@@ -215,7 +220,7 @@ fun StudioEditorScreen(
                             model,
                             full,
                             { full = !full },
-                            Modifier.fillMaxWidth().height(plan.transport),
+                            Modifier.toastsStandHere().fillMaxWidth().height(plan.transport),
                             enabled = !exporting,
                         )
                         when {
@@ -226,7 +231,7 @@ fun StudioEditorScreen(
                     }
                     if (plan.beside) {
                         Column(Modifier.width(plan.pane).fillMaxHeight()) {
-                            Header(model, export, back, onExport, Modifier.height(plan.header))
+                            Header(model, export, leave, onExport, Modifier.height(plan.header))
                             if (plan.filmBesidePicture) SideFilm(plan.timeline, slots.timeline)
                             val settled = if (plan.filmBesidePicture) plan.underFilm else 0.dp
                             bench(Modifier.fillMaxWidth().weight(1f).atLeast(settled))
@@ -265,28 +270,39 @@ private fun Header(
     onExport: () -> Unit,
     modifier: Modifier,
 ) {
-    Row(
-        modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val sheet = export.isOpen && export.stage != StudioExportModel.Stage.EXPORTING
-        CapIconButton(
-            if (sheet) CapIcons.Back else CapIcons.Close,
-            stringResource(if (sheet) R.string.studio_back_to_editing else R.string.studio_close),
-            onClose,
-        )
-        AnimatedContent(
-            export.stage.takeIf { export.isOpen },
-            Modifier.weight(1f),
-            transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
-            contentAlignment = Alignment.CenterEnd,
-            label = "studio header",
-        ) { stage ->
-            when (stage) {
-                null -> EditActions(model, onExport)
-                StudioExportModel.Stage.CHOOSING ->
-                    ExportQualityChoice(export, Modifier.padding(start = 4.dp, end = 4.dp))
-                else -> Unit
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val guessed = headerSizes(maxWidth)
+        Row(
+            Modifier.fillMaxSize().padding(start = 4.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val sheet = export.isOpen && export.stage != StudioExportModel.Stage.EXPORTING
+            CapIconButton(
+                if (sheet) CapIcons.Back else CapIcons.Close,
+                stringResource(
+                    if (sheet) R.string.studio_back_to_editing else R.string.studio_close
+                ),
+                onClose,
+            )
+            AnimatedContent(
+                export.stage.takeIf { export.isOpen },
+                Modifier.weight(1f),
+                transitionSpec = {
+                    fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade())
+                },
+                contentAlignment = Alignment.CenterEnd,
+                label = "studio header",
+            ) { stage ->
+                when (stage) {
+                    null -> EditActions(model, onExport)
+                    StudioExportModel.Stage.CHOOSING ->
+                        ExportQualityChoice(
+                            export,
+                            guessed,
+                            Modifier.padding(start = 4.dp, end = 4.dp),
+                        )
+                    else -> Unit
+                }
             }
         }
     }
@@ -500,7 +516,7 @@ private fun Bench(
                     .pointerInput(Unit) {}
                     .testTag("studio-panel")
             when {
-                exports -> slots.export(fill.testTag("studio-export-panel"))
+                exports -> slots.export(fill)
                 shown == StudioEditorModel.Tool.BACKGROUND ->
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
@@ -517,7 +533,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
     val timing = LocalAccessibilityManager.current
     LaunchedEffect(note) {
         if (note == null) return@LaunchedEffect
-        val offers = note is StudioEditorModel.Note.ZoomsAdded
+        val offers = note is StudioEditorModel.Note.Prepared
         val millis = if (offers) NOTE_MILLIS else SAID_MILLIS
         delay(
             timing?.calculateRecommendedTimeoutMillis(
@@ -545,7 +561,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 2 },
     ) {
         val failed = onRetrySave != null
-        val offers = failed || last is StudioEditorModel.Note.ZoomsAdded
+        val offers = failed || last is StudioEditorModel.Note.Prepared
         Row(
             Modifier.clip(RoundedCornerShape(12.dp))
                 .background(CapTheme.colors.panel)
@@ -558,12 +574,22 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 if (failed) stringResource(R.string.studio_save_failed)
                 else
                     when (val shown = last) {
-                        is StudioEditorModel.Note.ZoomsAdded ->
-                            pluralStringResource(
-                                R.plurals.studio_zooms_added,
-                                shown.count,
-                                shown.count,
-                            )
+                        is StudioEditorModel.Note.Prepared ->
+                            when {
+                                shown.zooms == 0 -> stringResource(R.string.studio_end_left_out)
+                                shown.endLeftOut ->
+                                    pluralStringResource(
+                                        R.plurals.studio_zooms_added_end_left_out,
+                                        shown.zooms,
+                                        shown.zooms,
+                                    )
+                                else ->
+                                    pluralStringResource(
+                                        R.plurals.studio_zooms_added,
+                                        shown.zooms,
+                                        shown.zooms,
+                                    )
+                            }
                         else -> ""
                     }
             Text(

@@ -230,10 +230,14 @@ class RuntimePermissionRequester(
             prime = current.copy(waitingForSettings = true)
             openSettings(current.permission)
         } else {
-            rationaleBefore = shouldShowRationale(current.permission)
-            asked = timeSource.markNow()
-            launch(current.permission)
+            askAndroid(current.permission)
         }
+    }
+
+    private fun askAndroid(permission: RuntimeAppPermission) {
+        rationaleBefore = shouldShowRationale(permission)
+        asked = timeSource.markNow()
+        launch(permission)
     }
 
     fun notNow() {
@@ -247,7 +251,8 @@ class RuntimePermissionRequester(
     fun result(grants: Map<String, Boolean>) {
         val current = prime ?: return
         val permission = current.permission
-        if (grants[permission.manifestPermission] == true || isGranted(permission)) {
+        if (grants.isNotEmpty() && permission.manifestPermission !in grants) return
+        if (isGranted(permission)) {
             remember(permission, PermissionMemory.Fresh)
             finish(PermissionOutcome.Granted)
             return
@@ -258,22 +263,28 @@ class RuntimePermissionRequester(
             memory(permission)
                 .afterRefusal(rationaleBefore, shouldShowRationale(permission), answeredIn),
         )
-        if (answeredIn < PermissionMemory.FASTEST_ANSWER && permanentlyDenied(permission)) {
+        val androidWasSilent =
+            current.permanentlyDenied || answeredIn < PermissionMemory.FASTEST_ANSWER
+        if (androidWasSilent && permanentlyDenied(permission)) {
             prime = current.copy(permanentlyDenied = true)
         } else {
             finish(PermissionOutcome.Denied)
         }
     }
 
+    /**
+     * Still off keeps the way to Settings on screen. "Ask every time" also reads as off, so Android
+     * is asked again: it shows its dialog for that choice and nothing at all for a real no.
+     */
     fun resumed() {
         val current = prime ?: return
         if (!current.waitingForSettings) return
-        // Settings can also turn "Don't allow" into "Ask every time", which brings the dialog back.
-        remember(current.permission, PermissionMemory.Fresh)
         if (isGranted(current.permission)) {
+            remember(current.permission, PermissionMemory.Fresh)
             finish(PermissionOutcome.Granted)
         } else {
-            prime = PermissionPrime(current.permission, permanentlyDenied(current.permission))
+            prime = current.copy(waitingForSettings = false)
+            if (current.permission.required()) askAndroid(current.permission)
         }
     }
 

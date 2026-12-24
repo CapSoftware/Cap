@@ -11,7 +11,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.ScrollState
@@ -51,14 +50,16 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -74,7 +75,6 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import so.cap.kit.CapFormat
@@ -88,6 +88,7 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.clearOfCursor
 import so.cap.mobile.features.auth.SignInModel.Activity
 import so.cap.mobile.features.auth.SignInModel.Step
 
@@ -114,13 +115,27 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
     val short = onShortPhone()
     val titleInBar = short && LocalDensity.current.fontScale <= LARGEST_BAR_TEXT
     val scroll = rememberScrollState()
-    var entry by remember { mutableStateOf(IntRange.EMPTY) }
+    val status = addressStatus(model)
+    val hairline = CapTheme.colors.hairline
+    val page = remember { PagePlace() }
+    var lines by remember { mutableStateOf(AddressLines()) }
     Box(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter,
     ) {
-        Column(Modifier.widthIn(max = 512.dp).fillMaxSize()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.widthIn(max = PAGE_WIDTH).fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().drawBehind {
+                    val stroke = CapTheme.hairline.toPx()
+                    drawRect(
+                        hairline,
+                        Offset(0f, size.height - stroke),
+                        Size(size.width, stroke),
+                        alpha = (scroll.value / HAIRLINE_FADE.toPx()).coerceAtMost(1f),
+                    )
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 CapIconButton(
                     CapIcons.Back,
                     stringResource(R.string.sign_in_back),
@@ -131,12 +146,12 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
             }
             BoxWithConstraints(Modifier.weight(1f)) {
                 val room = constraints.maxHeight
-                LaunchedEffect(entry, room) {
-                    scroll.settleOn(entry.first.coerceAtLeast(entry.last - room))
-                }
+                val stuck = status?.problem == true
+                LaunchedEffect(lines, room, stuck) { scroll.settleOn(lines.stop(room, stuck)) }
                 Column(
                     Modifier.verticalScroll(scroll)
                         .heightIn(min = maxHeight)
+                        .onPlaced { page.coordinates = it }
                         .padding(horizontal = CapTheme.compactMargin),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -144,31 +159,49 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
                         if (!titleInBar) {
                             AddressTitle(sent, if (short) CapType.heading else CapType.opening)
                         }
-                        Column(
-                            Modifier.onPlaced {
-                                val top = it.positionInParent().y.roundToInt()
-                                entry = top..top + it.size.height
-                            }
-                        ) {
+                        Box(Modifier.onPlaced { lines = lines.copy(detail = page.top(it)) }) {
                             AddressDetail(model, sent)
+                        }
+                        Box(Modifier.onPlaced { lines = lines.copy(entry = page.top(it)) }) {
                             EntryLine(model, sent != null, if (short) 56.dp else 72.dp)
-                            SignInStatusLine(
-                                addressStatus(model),
-                                Modifier.padding(
+                        }
+                        SignInStatusLine(
+                            status,
+                            Modifier.onPlaced {
+                                    val top = page.top(it)
+                                    lines =
+                                        lines.copy(status = top, statusEnd = top + it.size.height)
+                                }
+                                .padding(
                                     top = if (short) 4.dp else 14.dp,
                                     bottom = if (short) 10.dp else 14.dp,
                                 ),
-                                lines = 0,
-                            )
-                        }
+                            lines = 0,
+                        )
                     }
                     Column(Modifier.padding(bottom = 4.dp)) {
-                        if (sent == null) EmailActions(model, onProvider) else CodeActions(model)
+                        Box(
+                            Modifier.onPlaced {
+                                lines = lines.copy(actionEnd = page.top(it) + it.size.height)
+                            }
+                        ) {
+                            if (sent == null) EmailAction(model) else CodeAction(model)
+                        }
+                        SecondAction {
+                            if (sent == null) BesideEmail(model, onProvider) else BesideCode(model)
+                        }
                     }
                 }
             }
         }
     }
+}
+
+private class PagePlace {
+    var coordinates: LayoutCoordinates? = null
+
+    fun top(line: LayoutCoordinates): Int =
+        coordinates?.localPositionOf(line, Offset.Zero)?.y?.roundToInt() ?: 0
 }
 
 /** Outranks the field's own scrolling, which is content once its cursor shows. */
@@ -178,6 +211,8 @@ private suspend fun ScrollState.settleOn(target: Int) =
             scrollBy(at - value)
         }
     }
+
+private val HAIRLINE_FADE = 12.dp
 
 /** Larger than this, the title needs lines the bar hasn't got, so it leaves with the page. */
 private const val LARGEST_BAR_TEXT = 1.3f
@@ -249,7 +284,7 @@ private fun EntryLine(model: SignInModel, code: Boolean, height: Dp) {
     val shake = remember { Animatable(0f) }
     LaunchedEffect(model.codeSpent) {
         if (model.codeSpent && VerificationCode.isComplete(model.code.text.toString())) {
-            shake.animateTo(0f, spring(dampingRatio = 0.18f, stiffness = 1400f), SHAKE_SPEED)
+            shake.shake()
         }
     }
     LaunchedEffect(model) {
@@ -258,7 +293,7 @@ private fun EntryLine(model: SignInModel, code: Boolean, height: Dp) {
     }
     val current = model.code.selection.end.coerceAtMost(VerificationCode.LENGTH - 1)
     val wrong = model.errorMessage != null && (!code || model.codeSpent)
-    Box(Modifier.fillMaxWidth().offset { IntOffset((shake.value * density).roundToInt(), 0) }) {
+    Box(Modifier.fillMaxWidth().shaken(shake)) {
         AnimatedContent(
             targetState = code,
             modifier = Modifier.fillMaxWidth(),
@@ -345,6 +380,7 @@ private fun EmailField(
                 if (model.email.text.isEmpty()) {
                     Text(
                         stringResource(R.string.sign_in_email_placeholder),
+                        Modifier.clearOfCursor(),
                         color = colors.onCanvasSecondary,
                         style = CapType.heading,
                         maxLines = 1,
@@ -358,11 +394,10 @@ private fun EmailField(
 }
 
 @Composable
-private fun EmailActions(model: SignInModel, onProvider: (String) -> Unit) {
+private fun EmailAction(model: SignInModel) {
     val activity = model.activity
-    val waiting = activity is Activity.Provider
     when {
-        waiting -> BusyButton(R.string.sign_in_waiting)
+        activity is Activity.Provider -> BusyButton(R.string.sign_in_waiting)
         activity == Activity.Email -> BusyButton(R.string.sign_in_sending)
         activity != null -> BusyButton(R.string.sign_in_saving)
         else ->
@@ -373,28 +408,26 @@ private fun EmailActions(model: SignInModel, onProvider: (String) -> Unit) {
                 enabled = model.canSubmitEmail,
             )
     }
+}
+
+@Composable
+private fun BesideEmail(model: SignInModel, onProvider: (String) -> Unit) {
     val beside = methodBesideEmail(model.lastMethod, model.config)
-    SecondAction {
-        if (waiting) {
+    val free = model.activity == null
+    when {
+        model.activity is Activity.Provider ->
             PlainAction(R.string.sign_in_cancel, model::cancelProvider)
-        } else if (beside == SignInModel.GOOGLE) {
-            GoogleButton(
-                { onProvider(beside) },
-                size = CapButtonSize.Medium,
-                enabled = activity == null,
-            )
-        } else if (beside != null) {
-            PlainAction(continueWith(beside), { onProvider(beside) }, enabled = activity == null)
-        }
+        beside == SignInModel.GOOGLE ->
+            GoogleButton({ onProvider(beside) }, size = CapButtonSize.Medium, enabled = free)
+        beside != null -> PlainAction(continueWith(beside), { onProvider(beside) }, free)
     }
 }
 
 @Composable
-private fun CodeActions(model: SignInModel) {
+private fun CodeAction(model: SignInModel) {
     val context = LocalContext.current
     val copied = rememberCopiedSince(model.codeSentAt)
     val fillWidth = Modifier.fillMaxWidth()
-    val openEmail = { openEmailApp(context) }
     val activity = model.activity
     when {
         activity == Activity.Resending -> BusyButton(R.string.sign_in_sending)
@@ -416,26 +449,29 @@ private fun CodeActions(model: SignInModel) {
         else ->
             CapButton(
                 stringResource(R.string.sign_in_open_email_app),
-                openEmail,
+                { openEmailApp(context) },
                 fillWidth,
                 style = CapButtonStyle.Quiet,
             )
     }
-    SecondAction {
-        when {
-            activity != null -> {}
-            model.codeSpent -> PlainAction(R.string.sign_in_open_email_app, openEmail)
-            model.resendRemaining > 0 ->
-                Text(
-                    stringResource(
-                        R.string.sign_in_resend_countdown,
-                        CapFormat.timestamp(model.resendRemaining.toDouble()),
-                    ),
-                    style = CapType.bodyText,
-                    color = CapTheme.colors.onCanvasSecondary,
-                )
-            else -> PlainAction(R.string.sign_in_send_new_code, { model.resend() })
-        }
+}
+
+@Composable
+private fun BesideCode(model: SignInModel) {
+    val context = LocalContext.current
+    when {
+        model.activity != null -> {}
+        model.codeSpent -> PlainAction(R.string.sign_in_open_email_app, { openEmailApp(context) })
+        model.resendRemaining > 0 ->
+            Text(
+                stringResource(
+                    R.string.sign_in_resend_countdown,
+                    CapFormat.timestamp(model.resendRemaining.toDouble()),
+                ),
+                style = CapType.bodyText,
+                color = CapTheme.colors.onCanvasSecondary,
+            )
+        else -> PlainAction(R.string.sign_in_send_new_code, { model.resend() })
     }
 }
 
@@ -497,5 +533,3 @@ private fun openEmailApp(context: Context) {
         Toast.makeText(context, R.string.sign_in_email_app_unavailable, Toast.LENGTH_LONG).show()
     }
 }
-
-private const val SHAKE_SPEED = 900f

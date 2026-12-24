@@ -329,22 +329,26 @@ private fun TitleAndValue(modifier: Modifier, content: @Composable () -> Unit) {
     }
 }
 
-// The arrow fills the middle third of its square, so the square would hold it short of the edge
-// that switches and values reach.
-private fun Modifier.trimmedToInk() = layout { measurable, constraints ->
+// Both arrows take the width of the wider one and end on the edge that switches reach, so the
+// values
+// beside them end on one line too.
+private fun Modifier.endingAt(ink: Float) = layout { measurable, constraints ->
     val icon = measurable.measure(constraints)
-    val ink = (icon.width * CHEVRON_INK).roundToInt()
-    layout(ink, icon.height) { icon.place((ink - icon.width) / 2, 0) }
+    val box = (icon.width * CHEVRON_BOX).roundToInt()
+    layout(box, icon.height) { icon.placeRelative(box - (icon.width * ink).roundToInt(), 0) }
 }
 
-private const val CHEVRON_INK = 9f / 24f
+private const val CHEVRON_BOX = 14.75f / 24f
+private const val RIGHT_ENDS = 16.625f / 24f
+private const val DOWN_ENDS = 19.375f / 24f
 
 @Composable
-fun CapChevron(modifier: Modifier = Modifier) {
+fun CapChevron(modifier: Modifier = Modifier, opensMenu: Boolean = false) {
     Icon(
-        painterResource(CapIcons.ChevronRight),
+        painterResource(if (opensMenu) CapIcons.ChevronDown else CapIcons.ChevronRight),
         contentDescription = null,
-        modifier = modifier.trimmedToInk().size(capIconSize(20.dp)),
+        modifier =
+            modifier.endingAt(if (opensMenu) DOWN_ENDS else RIGHT_ENDS).size(capIconSize(20.dp)),
         tint = CapTheme.colors.mutedControl,
     )
 }

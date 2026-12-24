@@ -123,8 +123,8 @@ class LiveUpdateTest {
             RecordingCopy.detail(stopping = false, studio = true, paused = true),
         )
         assertEquals(
-            "Paused at 1:24. Nothing is being recorded.",
-            RecordingCopy.detail(stopping = false, paused = true, elapsedSeconds = 84),
+            "Paused at 01:24. Nothing is being recorded.",
+            RecordingCopy.detail(stopping = false, paused = true, clock = "01:24"),
         )
         assertNull(RecordingCopy.detail(stopping = true, paused = true))
     }

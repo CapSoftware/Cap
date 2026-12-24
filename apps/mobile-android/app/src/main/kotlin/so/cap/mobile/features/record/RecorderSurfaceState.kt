@@ -1,6 +1,7 @@
 package so.cap.mobile.features.record
 
 import so.cap.kit.RecorderLaunchMode
+import so.cap.mobile.services.RecordingCountdown
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingState
 import so.cap.mobile.services.TimedRecordingState
@@ -23,10 +24,33 @@ data class ActiveCapture(
         else elapsedMillis + (nowMillis - measuredAtMillis).coerceAtLeast(0)
 }
 
+/** A recording that starts at [atMillis]. [floats] when the countdown stands over every app. */
+data class RecorderStart(
+    val mode: RecorderLaunchMode,
+    val atMillis: Long,
+    val floats: Boolean = false,
+) {
+    /** Null from the moment a recording's first picture could still show the countdown. */
+    fun secondsLeft(nowMillis: Long): Int? {
+        val left = atMillis - nowMillis
+        return if (left > CLEAR_MILLIS) ((left + 999) / 1000).toInt() else null
+    }
+
+    fun untilNextSecond(nowMillis: Long): Long {
+        val second = ((secondsLeft(nowMillis) ?: return 0) - 1) * 1000L
+        return atMillis - nowMillis - maxOf(second, CLEAR_MILLIS)
+    }
+
+    private companion object {
+        val CLEAR_MILLIS = RecordingCountdown.OVERLAY_LEAD.inWholeMilliseconds
+    }
+}
+
 data class RecorderSurfaceState(
     val status: RecorderSurfaceStatus,
     val mode: RecorderLaunchMode,
     val active: ActiveCapture?,
+    val start: RecorderStart? = null,
 ) {
     fun elapsedMillis(nowMillis: Long): Long = active?.elapsedNow(nowMillis) ?: 0L
 
@@ -45,21 +69,22 @@ fun recorderLaunchMode(value: String?): RecorderLaunchMode? = value?.let { raw -
 fun recorderSurfaceState(
     captures: List<ActiveCapture?>,
     chosenMode: String?,
-    starting: RecorderLaunchMode? = null,
+    start: RecorderStart? = null,
 ): RecorderSurfaceState {
     val active = captures.firstOrNull { it != null }
     val mode =
-        active?.mode ?: starting ?: recorderLaunchMode(chosenMode) ?: RecorderLaunchMode.INSTANT
+        active?.mode ?: start?.mode ?: recorderLaunchMode(chosenMode) ?: RecorderLaunchMode.INSTANT
     return RecorderSurfaceState(
         status =
             when {
                 active?.paused == true -> RecorderSurfaceStatus.Paused
                 active != null -> RecorderSurfaceStatus.Live
-                starting != null -> RecorderSurfaceStatus.Starting
+                start != null -> RecorderSurfaceStatus.Starting
                 else -> RecorderSurfaceStatus.Idle
             },
         mode = mode,
         active = active,
+        start = start.takeIf { active == null },
     )
 }
 

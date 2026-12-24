@@ -9,12 +9,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,6 +41,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
@@ -78,61 +79,88 @@ internal fun RecordingPreview(
 ) {
     val context = LocalContext.current
     val size = RecordingSize(screen, defaults.quality, framesPerSecond)
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(24.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PreviewPhone(camera, defaults.cameraOn, person, screen, picture, onCamera)
-        Column(Modifier.weight(1f)) {
-            Text(
-                Formatter.formatShortFileSize(context, size.instantBytesPerMinute),
-                style = CapType.mediaTime,
-                color = CapTheme.colors.onCanvas,
-            )
-            Text(
-                stringResource(R.string.recording_size_a_minute),
-                style = CapType.bodyText,
-                color = CapTheme.colors.onCanvas,
-            )
-            Text(
-                stringResource(R.string.recording_size_studio),
-                Modifier.padding(top = 12.dp),
-                style = CapType.secondary,
-                color = CapTheme.colors.onCanvasSecondary,
+    BoxWithConstraints {
+        val shape = PreviewShape.of(screen, LocalDensity.current.density, maxWidth)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PreviewDevice(camera, defaults.cameraOn, person, shape, picture, onCamera)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    Formatter.formatShortFileSize(context, size.instantBytesPerMinute),
+                    style = CapType.mediaTime,
+                    color = CapTheme.colors.onCanvas,
+                )
+                Text(
+                    stringResource(R.string.recording_size_a_minute),
+                    style = CapType.bodyText,
+                    color = CapTheme.colors.onCanvas,
+                )
+                Text(
+                    stringResource(R.string.recording_size_studio),
+                    Modifier.padding(top = 12.dp),
+                    style = CapType.secondary,
+                    color = CapTheme.colors.onCanvasSecondary,
+                )
+            }
+        }
+    }
+}
+
+/** The screen in front of the person, small enough to leave the words beside it their room. */
+private class PreviewShape(val size: DpSize, val scale: Double, val corner: Dp) {
+    val wide = size.width > size.height
+
+    companion object {
+        fun of(screen: ScreenSize, density: Float, room: Dp): PreviewShape {
+            val aspect = screen.width.toFloat() / screen.height
+            val width =
+                if (aspect > 1f) minOf(room * 0.55f, 220.dp * aspect)
+                else minOf(room * 0.4f, 320.dp * aspect)
+            val size = DpSize(width, width / aspect)
+            val short = minOf(size.width, size.height)
+            val tablet = minOf(screen.width, screen.height) / density >= 600
+            return PreviewShape(
+                size,
+                scale = width.value * density / screen.width.toDouble(),
+                corner = short * if (tablet) 0.07f else 0.18f,
             )
         }
     }
 }
 
 @Composable
-private fun PreviewPhone(
+private fun PreviewDevice(
     camera: CameraLook?,
     cameraOn: Boolean,
     person: PreviewPerson,
-    screen: ScreenSize,
+    shape: PreviewShape,
     picture: PreviewPicture?,
     onCamera: (CameraLook) -> Unit,
 ) {
     val colors = CapTheme.colors
-    val body = RoundedCornerShape(26.dp)
-    val portrait = minOf(screen.width, screen.height).toFloat() / maxOf(screen.width, screen.height)
-    val density = LocalDensity.current.density
-    val phoneWidth = minOf(screen.width, screen.height) / density
+    val body = RoundedCornerShape(shape.corner)
+    val density = LocalDensity.current
     var size by remember { mutableStateOf(IntSize.Zero) }
     val described = stringResource(R.string.recording_preview_description)
     Box(
-        Modifier.height(320.dp)
-            .aspectRatio(portrait)
+        Modifier.size(shape.size)
             .background(PhoneBody, body)
             .border(CapTheme.hairline, colors.onCanvas.copy(alpha = 0.14f), body)
             .padding(BEZEL)
-            .clip(RoundedCornerShape(26.dp - BEZEL))
+            .clip(RoundedCornerShape(shape.corner - BEZEL))
             .clearAndSetSemantics { contentDescription = described }
             .onSizeChanged { size = it }
     ) {
-        PreviewScreen(picture, Modifier.fillMaxSize())
+        PreviewScreen(picture, shape.wide, Modifier.fillMaxSize())
         if (camera != null && size != IntSize.Zero) {
+            val pixels = density.density * shape.scale
+            val spare =
+                with(density) { CAMERA_ROOM.toPx() - BubbleLayout.MARGIN * pixels }
+                    .coerceAtLeast(0.0)
+                    .roundToInt()
             PreviewBubble(
                 spot = camera.spot,
                 round = camera.round,
@@ -140,11 +168,11 @@ private fun PreviewPhone(
                 person = person,
                 area =
                     OverlayArea(
-                        left = 0,
+                        left = spare,
                         top = (size.height * 0.05f).roundToInt(),
-                        right = size.width,
+                        right = size.width - spare,
                         bottom = (size.height * 0.97f).roundToInt(),
-                        density = size.width / phoneWidth.toDouble(),
+                        density = pixels,
                     ),
                 onSpot = { onCamera(camera.copy(spot = it)) },
             )
@@ -261,3 +289,4 @@ private const val CIRCLE = 0.5f
 private const val ROUNDED = 0.26f
 private val PhoneBody = Color(0xFF10141D)
 private val BEZEL = 5.dp
+private val CAMERA_ROOM = 8.dp
