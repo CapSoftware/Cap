@@ -2,6 +2,7 @@ package so.cap.mobile.services
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.view.Display
@@ -48,11 +49,12 @@ object ScreenInsetsProbe {
             )
         }
         if (appStatusBar.height <= 0) return null
-        val mode = display.mode
+        val size = Point()
+        @Suppress("DEPRECATION") display.getRealSize(size)
         val turned = isTurned(display.rotation)
         return ScreenInsets(
-            if (turned) mode.physicalHeight else mode.physicalWidth,
-            if (turned) mode.physicalWidth else mode.physicalHeight,
+            size.x,
+            size.y,
             fallbackHeight(appStatusBar.height, appStatusBar.turned, turned),
             display.cutout?.boundingRects.orEmpty().map {
                 InsetRect(it.left, it.top, it.right, it.bottom)

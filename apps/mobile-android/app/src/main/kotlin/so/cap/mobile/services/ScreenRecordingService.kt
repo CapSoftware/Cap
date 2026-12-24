@@ -655,7 +655,7 @@ class ScreenRecordingService : Service() {
             notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
         } else if (kept) {
             services.captureCards.recording(job.id, duration, cutShort = end.cut != null) {
-                services.recordingCoordinator.copied(job.id)
+                services.recordingCoordinator.recent(job.id)
             }
         } else if (
             capOnScreen() &&

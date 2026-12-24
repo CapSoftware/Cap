@@ -183,7 +183,7 @@ class CaptureCardTest {
         overlay(allowed = true)
         val link = FixtureRelay.Hold().also { relay.recordingHold = it }
         record()
-        card("Saved on this phone")
+        card("Uploading")
 
         link.release()
 
@@ -196,7 +196,7 @@ class CaptureCardTest {
         recordWithoutTheOverlay(app)
         val link = FixtureRelay.Hold().also { relay.recordingHold = it }
         record()
-        assertEquals(1, posted("Saved on this phone").actions.size)
+        assertEquals(1, posted("Uploading").actions.size)
 
         link.release()
 
