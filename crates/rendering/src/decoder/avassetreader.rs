@@ -13,6 +13,7 @@ use std::{
 
 use cidre::{
     arc::R,
+    cm,
     cv::{self, pixel_buffer::LockFlags},
 };
 use ffmpeg::{Rational, format};
@@ -21,13 +22,13 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, oneshot},
 };
 
-use crate::{DecodedFrame, PixelFormat, cpu_yuv::YuvMatrix};
+use crate::{DecodedFrame, PixelFormat, cpu_yuv::YuvMatrix, yuv_converter::IOSurfaceImports};
 
 use super::frame_converter::{copy_bgra_to_rgba, copy_rgba_plane};
 use super::multi_position::{DecoderPoolManager, MultiPositionDecoderConfig, ScrubDetector};
 use super::{
-    DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, FrameRequest, VideoDecoderMessage,
-    pts_to_frame, record_pts_hole,
+    DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, VideoDecoderMessage, pts_to_frame,
+    record_pts_hole,
 };
 
 const MAX_RELAXED_FALLBACK_DISTANCE: u32 = 8;
@@ -93,13 +94,52 @@ fn frame_cache_needs_eviction(
 
 #[derive(Clone)]
 struct ProcessedFrame {
+    confirmed: bool,
     number: u32,
     frame: DecodedFrame,
 }
 
+// AVAssetReader can report zero durations. Only certify a decoded picture
+// whose actual PTS matches the sample selected from the complete track index.
+fn clip_sample_time(
+    samples: &[f64],
+    first_keyframe: Option<f64>,
+    time: f32,
+    fps: u32,
+    end: f64,
+) -> Option<f64> {
+    if !time.is_finite() || time < 0.0 || fps == 0 {
+        return None;
+    }
+    let next = samples.partition_point(|&secs| secs < end && super::presented_by(secs, time, fps));
+    // A late opening picture is already on screen before its PTS only
+    // when the very first indexed packet is a sync sample inside the cut.
+    if next == 0 {
+        return samples
+            .first()
+            .copied()
+            .filter(|&secs| Some(secs) == first_keyframe && secs < end);
+    }
+    let current = Some(samples[next - 1]);
+    if let Some(&secs) = samples.get(next)
+        && super::prefer_next_clip_sample(current, secs, time, fps, end)
+    {
+        return Some(secs);
+    }
+    current
+}
+
 impl ProcessedFrame {
-    fn to_decoded_frame(&self) -> DecodedFrame {
-        self.frame.clone()
+    fn answer(&self, target: Option<f64>) -> DecodedFrame {
+        let mut frame = self.frame.clone();
+        if let Some(sample) = &mut frame.presentation
+            && target.is_some()
+        {
+            // A failed lookahead must also defeat the duration-based shortcut.
+            sample.damaged |= !self.confirmed || Some(sample.secs) != target;
+            sample.verified_clip = !sample.damaged;
+        }
+        frame
     }
 }
 
@@ -245,6 +285,8 @@ impl CachedFrame {
         image_buf: R<cv::ImageBuf>,
         number: u32,
         presentation_secs: f64,
+        duration_secs: f64,
+        imports: &Arc<IOSurfaceImports>,
     ) -> Self {
         let width = image_buf.width() as u32;
         let height = image_buf.height() as u32;
@@ -262,7 +304,12 @@ impl CachedFrame {
                     let y_stride = image_buf.plane_bytes_per_row(0) as u32;
                     let uv_stride = image_buf.plane_bytes_per_row(1) as u32;
                     DecodedFrame::new_nv12_with_image_buf(
-                        width, height, y_stride, uv_stride, image_buf,
+                        width,
+                        height,
+                        y_stride,
+                        uv_stride,
+                        image_buf,
+                        Some(Arc::downgrade(imports)),
                     )
                 } else {
                     let mut image_buf = image_buf;
@@ -279,15 +326,18 @@ impl CachedFrame {
                     }
                 };
                 Self(ProcessedFrame {
+                    confirmed: false,
                     number,
                     frame: frame
                         .with_matrix(processor.matrix)
-                        .with_presentation_secs(presentation_secs),
+                        .with_presentation_secs(presentation_secs)
+                        .with_sample_duration(duration_secs),
                 })
             }
             _ => {
                 let black_frame = vec![0u8; (width * height * 4) as usize];
                 Self(ProcessedFrame {
+                    confirmed: false,
                     number,
                     frame: DecodedFrame::new(black_frame, width, height)
                         .with_presentation_secs(presentation_secs),
@@ -399,8 +449,15 @@ struct DecoderInstance {
     /// Lives on the instance because the reader vends in pts order between
     /// resets, but request batches may be served by different pool decoders.
     prev_vended: Option<u32>,
+    prev_secs: f64,
+    lookahead: Option<R<cm::SampleBuf>>,
+    interrupted: bool,
+    next_sample: Option<usize>,
+    saw_final_keyframe: bool,
     /// First frame of the uninterrupted vend run that ends at `prev_vended`.
     run_start: Option<u32>,
+    /// Imports of this reader's IOSurfaces, replaced with the reader.
+    surface_imports: Arc<IOSurfaceImports>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -426,7 +483,13 @@ impl DecoderInstance {
             tokio_handle,
             keyframe_index,
             prev_vended: None,
+            prev_secs: 0.0,
+            lookahead: None,
+            interrupted: false,
+            next_sample: None,
+            saw_final_keyframe: false,
             run_start: None,
+            surface_imports: Arc::default(),
             _permit: permit,
         })
     }
@@ -438,7 +501,12 @@ impl DecoderInstance {
                 self.frames_iter_valid = true;
                 self.health.reset_counters();
                 self.prev_vended = None;
+                self.lookahead = None;
+                self.interrupted = false;
+                self.next_sample = None;
+                self.saw_final_keyframe = false;
                 self.run_start = None;
+                self.surface_imports = Arc::default();
             }
             Err(e) => {
                 tracing::error!(
@@ -471,8 +539,79 @@ impl DecoderInstance {
         self.frames_iter_valid = true;
         self.health = DecoderHealth::new();
         self.prev_vended = None;
+        self.lookahead = None;
+        self.interrupted = false;
+        self.next_sample = None;
+        self.saw_final_keyframe = false;
         self.run_start = None;
+        self.surface_imports = Arc::default();
         Ok(())
+    }
+
+    // Track every native sample, including those skipped on the way to a
+    // requested frame. A missing picture invalidates this run until reset.
+    fn observe_sample(&mut self, frame: &cm::SampleBuf, secs: f64) {
+        let Some(index) = &self.keyframe_index else {
+            return;
+        };
+        let samples = index.sample_times();
+        if samples.is_empty() || self.interrupted {
+            return;
+        }
+        let pos = self
+            .next_sample
+            .unwrap_or_else(|| samples.partition_point(|&time| time < secs));
+        self.interrupted = samples.get(pos) != Some(&secs)
+            || !frame.is_valid()
+            || !frame.data_is_ready()
+            || frame.image_buf().is_none();
+        self.saw_final_keyframe |= index
+            .keyframes()
+            .last()
+            .is_some_and(|&(_, time)| time == secs);
+        self.next_sample = Some(pos + 1);
+    }
+
+    // Keep the decoded successor across request batches. An index entry
+    // alone cannot establish that the next picture is decodable.
+    fn confirm_clip_sample(&mut self, secs: f64) -> bool {
+        if self.interrupted {
+            return false;
+        }
+        let Some(index) = &self.keyframe_index else {
+            return false;
+        };
+        let samples = index.sample_times();
+        let Some(next) = self.next_sample else {
+            return false;
+        };
+        let confirmed = match self.inner.frames().next() {
+            Some(Ok(buf)) => {
+                let pts = buf.pts().value as f64 / f64::from(buf.pts().scale);
+                let valid = buf.is_valid()
+                    && buf.data_is_ready()
+                    && buf.image_buf().is_some()
+                    && samples.get(next) == Some(&pts)
+                    && self.inner.failure().is_none();
+                self.lookahead = Some(buf);
+                valid
+            }
+            // The final sample has no successor. Require a clean EOF and
+            // the entire final GOP, not merely a matching last timestamp.
+            None => {
+                next == samples.len()
+                    && next > 1
+                    && self.saw_final_keyframe
+                    && index.duration_secs() > secs
+                    && self.inner.completed()
+            }
+            Some(Err(error)) => {
+                tracing::warn!(%error, "Failed to decode the next clip sample");
+                false
+            }
+        };
+        self.interrupted = !confirmed;
+        confirmed
     }
 
     fn current_position(&self) -> f32 {
@@ -573,8 +712,22 @@ impl AVAssetReaderDecoder {
         &mut self,
         requested_time: f32,
         is_scrubbing: bool,
+        target: Option<f64>,
         must_reset: impl Fn(&DecoderInstance) -> bool,
     ) -> (usize, bool) {
+        // The successor is already decoded, even across a gap longer than
+        // the pool's seek threshold. Resetting would discard it and replay the GOP.
+        if let Some(target) = target
+            && let Some(idx) = self.decoders.iter().position(|decoder| {
+                !decoder.interrupted
+                    && decoder.lookahead.as_ref().is_some_and(|buf| {
+                        buf.pts().value as f64 / f64::from(buf.pts().scale) == target
+                    })
+            })
+        {
+            self.active_decoder_idx = idx;
+            return (idx, false);
+        }
         let decoder_count = self.decoders.len();
         let (best_id, _distance, needs_reset) = if is_scrubbing {
             self.pool_manager
@@ -736,6 +889,8 @@ impl AVAssetReaderDecoder {
 
         #[allow(unused)]
         let mut last_active_frame = None::<u32>;
+        let mut on_screen_request = None::<(u32, f32)>;
+        let mut next_on_screen = None::<u32>;
         let last_sent_frame = Rc::new(RefCell::new(None::<ProcessedFrame>));
         let first_ever_frame = Rc::new(RefCell::new(None::<ProcessedFrame>));
         // pts holes (start frame -> first frame after the hole) discovered
@@ -752,6 +907,7 @@ impl AVAssetReaderDecoder {
         let processor = ImageBufProcessor::new(matrix);
 
         struct PendingRequest {
+            target: Option<f64>,
             frame: u32,
             max_fallback_distance: u32,
             sender: oneshot::Sender<DecodedFrame>,
@@ -812,48 +968,49 @@ impl AVAssetReaderDecoder {
                         continue;
                     }
                 };
-                match message {
-                    VideoDecoderMessage::GetFrame(
-                        requested_time,
-                        FrameRequest {
-                            max_fallback_distance,
-                            ..
-                        },
-                        sender,
-                    ) => {
-                        let frame = super::request_frame(requested_time, fps);
-                        if !sender.is_closed() {
-                            pending_requests.push(PendingRequest {
-                                frame,
-                                max_fallback_distance,
-                                sender,
-                                retried: false,
-                            });
-                        }
-                    }
+                if keyframe_index.is_none() {
+                    keyframe_index = cap_video_decode::avassetreader::KeyframeIndex::build(&path)
+                        .ok()
+                        .map(Arc::new);
                 }
-
-                while let Ok(message) = rx.try_recv() {
-                    match message {
-                        VideoDecoderMessage::GetFrame(
-                            requested_time,
-                            FrameRequest {
-                                max_fallback_distance,
-                                ..
-                            },
-                            sender,
-                        ) => {
-                            let frame = super::request_frame(requested_time, fps);
-                            if !sender.is_closed() {
-                                pending_requests.push(PendingRequest {
-                                    frame,
-                                    max_fallback_distance,
-                                    sender,
-                                    retried: false,
-                                });
-                            }
-                        }
+                for VideoDecoderMessage::GetFrame(time, request, sender) in
+                    std::iter::once(message).chain(rx.try_iter())
+                {
+                    if request.on_screen {
+                        on_screen_request = Some((super::request_frame(time, fps), time));
+                        next_on_screen = super::request_next_frame(time, fps).filter(|next| {
+                            cache.get(next).is_some_and(|cached| {
+                                cached
+                                    .data()
+                                    .frame
+                                    .presentation_secs()
+                                    .is_some_and(|secs| super::presented_by(secs, time, fps))
+                            })
+                        });
                     }
+                    if sender.is_closed() {
+                        continue;
+                    }
+                    let target = request.exact.and_then(|exact| {
+                        let index = keyframe_index.as_ref()?;
+                        clip_sample_time(
+                            index.sample_times(),
+                            index.keyframes().first().map(|&(_, secs)| secs),
+                            time,
+                            fps,
+                            exact.clip_end?,
+                        )
+                    });
+                    pending_requests.push(PendingRequest {
+                        frame: target.map_or_else(
+                            || super::request_frame(time, fps),
+                            |secs| (secs * f64::from(fps)).round() as u32,
+                        ),
+                        target,
+                        max_fallback_distance: request.max_fallback_distance,
+                        sender,
+                        retried: false,
+                    });
                 }
             }
 
@@ -885,9 +1042,13 @@ impl AVAssetReaderDecoder {
             let mut unfulfilled = Vec::with_capacity(pending_requests.len());
             let mut last_sent_data = None;
             for request in pending_requests.drain(..) {
-                if let Some(cached) = cache.get(&request.frame) {
+                if let Some(cached) = cache.get(&request.frame)
+                    && request.target.is_none_or(|target| {
+                        cached.data().frame.presentation_secs() == Some(target)
+                    })
+                {
                     let data = cached.data().clone();
-                    let _ = request.sender.send(data.to_decoded_frame());
+                    let _ = request.sender.send(data.answer(request.target));
                     last_sent_data = Some(data);
                 } else {
                     unfulfilled.push(request);
@@ -925,7 +1086,7 @@ impl AVAssetReaderDecoder {
                 if let Some(data) = data {
                     gap_hold = Some(data.clone());
                     *last_sent_frame.borrow_mut() = Some(data.clone());
-                    let _ = req.sender.send(data.to_decoded_frame());
+                    let _ = req.sender.send(data.answer(req.target));
                 } else {
                     still_unfulfilled.push(req);
                 }
@@ -946,7 +1107,7 @@ impl AVAssetReaderDecoder {
                 for req in pending_requests.drain(..) {
                     if req.frame < start {
                         *last_sent_frame.borrow_mut() = Some(first.clone());
-                        let _ = req.sender.send(first.to_decoded_frame());
+                        let _ = req.sender.send(first.answer(req.target));
                     } else {
                         after_start.push(req);
                     }
@@ -961,7 +1122,11 @@ impl AVAssetReaderDecoder {
             let min_requested_frame = pending_requests.iter().map(|r| r.frame).min().unwrap();
             let max_requested_frame = pending_requests.iter().map(|r| r.frame).max().unwrap();
             let requested_frame = min_requested_frame;
-            let requested_time = requested_frame as f32 / fps as f32;
+            // A rounded grid time can precede the opening keyframe, making
+            // the pool reset the reader it just opened at that keyframe.
+            let requested_time = pending_requests[0]
+                .target
+                .map_or_else(|| requested_frame as f32 / fps as f32, |secs| secs as f32);
             let minimum_fallback_frame = pending_requests
                 .iter()
                 .map(|r| r.frame.saturating_sub(r.max_fallback_distance))
@@ -969,11 +1134,6 @@ impl AVAssetReaderDecoder {
                 .unwrap_or(requested_frame);
 
             if this.is_none() {
-                if keyframe_index.is_none() {
-                    keyframe_index = cap_video_decode::avassetreader::KeyframeIndex::build(&path)
-                        .ok()
-                        .map(Arc::new);
-                }
                 match Self::new(
                     path.clone(),
                     tokio_handle.clone(),
@@ -1001,13 +1161,20 @@ impl AVAssetReaderDecoder {
             let retrying = pending_requests.iter().any(|request| request.retried);
             let before_stream_start =
                 stream_start_frame.is_some_and(|start| requested_frame < start);
-            let (decoder_idx, was_reset) =
-                this.select_best_decoder(requested_time, is_scrubbing, |decoder| {
+            let (decoder_idx, was_reset) = this.select_best_decoder(
+                requested_time,
+                is_scrubbing,
+                pending_requests[0].target.filter(|_| !retrying),
+                |decoder| {
                     retrying
                         || decoder.would_serve_stale_frame(requested_frame, &cache)
                         || (!before_stream_start
-                            && reader_passed_request(decoder.prev_vended, requested_frame))
-                });
+                            && reader_passed_request(decoder.prev_vended, requested_frame)
+                            && !pending_requests[0]
+                                .target
+                                .is_some_and(|target| target > decoder.prev_secs))
+                },
+            );
 
             let cache_min = if was_reset {
                 min_requested_frame.saturating_sub(FRAME_CACHE_SIZE as u32 * 2)
@@ -1054,14 +1221,18 @@ impl AVAssetReaderDecoder {
             // Newest vended frame below the fallback floor: after a seek the
             // reader re-vends from the keyframe at-or-before the request, and
             // that frame is the true VFR hold for requests inside a pts hole.
-            let mut hold_candidate: Option<(u32, f64, R<cv::ImageBuf>)> = None;
+            let mut hold_candidate: Option<(u32, f64, f64, R<cv::ImageBuf>)> = None;
+            let surface_imports = this.decoders[decoder_idx].surface_imports.clone();
             let mut retry_requests = Vec::new();
 
             {
                 let decoder = &mut this.decoders[decoder_idx];
-                let mut frames = decoder.inner.frames();
-
-                for frame in &mut frames {
+                while let Some(frame) = decoder
+                    .lookahead
+                    .take()
+                    .map(Ok)
+                    .or_else(|| decoder.inner.frames().next())
+                {
                     let frame = match frame {
                         Ok(f) => f,
                         Err(e) => {
@@ -1075,6 +1246,7 @@ impl AVAssetReaderDecoder {
                             // hole discovery relies on; a jump across it is
                             // not evidence of a hole.
                             decoder.prev_vended = None;
+                            decoder.interrupted = true;
                             continue;
                         }
                     };
@@ -1083,10 +1255,18 @@ impl AVAssetReaderDecoder {
                     let current_frame =
                         pts_to_frame(frame.pts().value, Rational::new(1, frame.pts().scale), fps);
                     let current_secs = frame.pts().value as f64 / f64::from(frame.pts().scale);
+                    if let Some((_, time)) = on_screen_request
+                        && super::request_next_frame(time, fps) == Some(current_frame)
+                        && super::presented_by(current_secs, time, fps)
+                    {
+                        next_on_screen = Some(current_frame);
+                    }
 
+                    decoder.observe_sample(&frame, current_secs);
+                    let duration_secs = frame.duration().as_secs();
                     let vended_before = decoder.prev_vended;
                     if let Some(prev) = vended_before
-                        && current_frame > prev + 1
+                        && has_pts_hole(prev, current_frame)
                     {
                         record_pts_hole(&mut pts_holes, prev, current_frame);
                     }
@@ -1094,6 +1274,7 @@ impl AVAssetReaderDecoder {
                         decoder.run_start = Some(current_frame);
                     }
                     decoder.prev_vended = Some(current_frame);
+                    decoder.prev_secs = current_secs;
 
                     let position_secs = current_frame as f32 / fps as f32;
                     last_decoded_position = Some(position_secs);
@@ -1104,7 +1285,8 @@ impl AVAssetReaderDecoder {
                         // requests land inside a pts hole this is the only
                         // at-or-before content the reader will ever vend.
                         if let Some(buf) = frame.image_buf() {
-                            hold_candidate = Some((current_frame, current_secs, buf.retained()));
+                            hold_candidate =
+                                Some((current_frame, current_secs, duration_secs, buf.retained()));
                             // A seek decodes from the keyframe before the
                             // request, and scrubbing backwards asks for the
                             // frames just below it next; caching them makes
@@ -1113,7 +1295,7 @@ impl AVAssetReaderDecoder {
                             // pins a buffer of the reader's own pool, and with
                             // dozens outstanding the reader stops vending.
                             if current_frame >= cache_min
-                                && current_frame + MAX_CACHED_FRAMES_BELOW_REQUEST
+                                && current_frame.saturating_add(MAX_CACHED_FRAMES_BELOW_REQUEST)
                                     >= minimum_fallback_frame
                             {
                                 insert_cached_frame(
@@ -1125,12 +1307,17 @@ impl AVAssetReaderDecoder {
                                         buf.retained(),
                                         current_frame,
                                         current_secs,
+                                        duration_secs,
+                                        &surface_imports,
                                     ),
                                     frame_limit,
                                     requested_frame,
                                     last_active_frame,
                                     |frame| {
                                         Some(frame) == vended_before
+                                            || on_screen_request
+                                                .is_some_and(|(shown, _)| shown == frame)
+                                            || next_on_screen == Some(frame)
                                             || pinned_frames.contains(&frame)
                                     },
                                 );
@@ -1147,6 +1334,11 @@ impl AVAssetReaderDecoder {
                         continue;
                     }
 
+                    let confirmed = pending_requests
+                        .iter()
+                        .any(|r| r.target == Some(current_secs))
+                        && decoder.confirm_clip_sample(current_secs);
+
                     let Some(frame) = frame.image_buf() else {
                         tracing::debug!(
                             current_frame = current_frame,
@@ -1155,9 +1347,26 @@ impl AVAssetReaderDecoder {
                         continue;
                     };
 
-                    let cache_frame =
-                        CachedFrame::new(&processor, frame.retained(), current_frame, current_secs);
+                    let mut cache_frame = CachedFrame::new(
+                        &processor,
+                        frame.retained(),
+                        current_frame,
+                        current_secs,
+                        duration_secs,
+                        &surface_imports,
+                    );
 
+                    cache_frame.0.confirmed = confirmed;
+                    if confirmed
+                        && decoder.next_sample == Some(1)
+                        && decoder
+                            .keyframe_index
+                            .as_ref()
+                            .and_then(|index| index.keyframes().first())
+                            .is_some_and(|&(_, secs)| secs == current_secs)
+                    {
+                        cache_frame.0.frame = cache_frame.0.frame.with_verified_start();
+                    }
                     if first_ever_frame.borrow().is_none() {
                         *first_ever_frame.borrow_mut() = Some(cache_frame.data().clone());
                     }
@@ -1174,20 +1383,29 @@ impl AVAssetReaderDecoder {
                             frame_limit,
                             requested_frame,
                             last_active_frame,
-                            |frame| Some(frame) == vended_before || pinned_frames.contains(&frame),
+                            |frame| {
+                                Some(frame) == vended_before
+                                    || on_screen_request.is_some_and(|(shown, _)| shown == frame)
+                                    || next_on_screen == Some(frame)
+                                    || pinned_frames.contains(&frame)
+                            },
                         );
 
                         let mut remaining_requests = Vec::with_capacity(pending_requests.len());
                         for req in pending_requests.drain(..) {
-                            if req.frame == current_frame {
+                            if req.frame == current_frame
+                                && req.target.is_some_and(|target| current_secs < target)
+                            {
+                                remaining_requests.push(req);
+                            } else if req.frame == current_frame {
                                 let data = cache_frame.data().clone();
                                 *last_sent_frame.borrow_mut() = Some(data.clone());
-                                let _ = req.sender.send(data.to_decoded_frame());
+                                let _ = req.sender.send(data.answer(req.target));
                             } else if req.frame < current_frame {
                                 if let Some(cached) = cache.get(&req.frame) {
                                     let data = cached.data().clone();
                                     *last_sent_frame.borrow_mut() = Some(data.clone());
-                                    let _ = req.sender.send(data.to_decoded_frame());
+                                    let _ = req.sender.send(data.answer(req.target));
                                 } else {
                                     // Always answer. Prefer the newest frame at-or-before
                                     // the request — from the cache, the hold candidate the
@@ -1207,11 +1425,18 @@ impl AVAssetReaderDecoder {
                                     });
                                     let candidate_before = hold_candidate
                                         .as_ref()
-                                        .filter(|(n, _, _)| *n <= req.frame)
-                                        .map(|(n, secs, buf)| {
-                                            CachedFrame::new(&processor, buf.retained(), *n, *secs)
-                                                .data()
-                                                .clone()
+                                        .filter(|(n, _, _, _)| *n <= req.frame)
+                                        .map(|(n, secs, duration, buf)| {
+                                            CachedFrame::new(
+                                                &processor,
+                                                buf.retained(),
+                                                *n,
+                                                *secs,
+                                                *duration,
+                                                &surface_imports,
+                                            )
+                                            .data()
+                                            .clone()
                                         });
                                     let best_before =
                                         [cached_before, hold_before, candidate_before]
@@ -1242,7 +1467,7 @@ impl AVAssetReaderDecoder {
                                     if let Some(data) = best_before {
                                         gap_hold = Some(data.clone());
                                         *last_sent_frame.borrow_mut() = Some(data.clone());
-                                        let _ = req.sender.send(data.to_decoded_frame());
+                                        let _ = req.sender.send(data.answer(req.target));
                                     } else if let Some((&frame_num, cached)) =
                                         cache.range(req.frame..).next()
                                     {
@@ -1251,7 +1476,7 @@ impl AVAssetReaderDecoder {
                                             nearest_frame = frame_num,
                                             "serving forward frame across pts gap"
                                         );
-                                        let _ = req.sender.send(cached.data().to_decoded_frame());
+                                        let _ = req.sender.send(cached.data().answer(req.target));
                                     } else {
                                         tracing::warn!(
                                             req_frame = req.frame,
@@ -1411,7 +1636,7 @@ impl AVAssetReaderDecoder {
             for req in pending_requests.drain(..) {
                 if let Some(cached) = cache.get(&req.frame) {
                     let data = cached.data().clone();
-                    let _ = req.sender.send(data.to_decoded_frame());
+                    let _ = req.sender.send(data.answer(req.target));
                 } else {
                     let allow_relaxed_fallback = is_scrubbing
                         || near_video_end
@@ -1440,11 +1665,18 @@ impl AVAssetReaderDecoder {
                     });
                     let candidate_before = hold_candidate
                         .as_ref()
-                        .filter(|(n, _, _)| *n <= req.frame)
-                        .map(|(n, secs, buf)| {
-                            CachedFrame::new(&processor, buf.retained(), *n, *secs)
-                                .data()
-                                .clone()
+                        .filter(|(n, _, _, _)| *n <= req.frame)
+                        .map(|(n, secs, duration, buf)| {
+                            CachedFrame::new(
+                                &processor,
+                                buf.retained(),
+                                *n,
+                                *secs,
+                                *duration,
+                                &surface_imports,
+                            )
+                            .data()
+                            .clone()
                         });
                     let best_before = [cached_before, hold_before, candidate_before]
                         .into_iter()
@@ -1454,7 +1686,7 @@ impl AVAssetReaderDecoder {
                     if let Some(data) = best_before {
                         gap_hold = Some(data.clone());
                         *last_sent_frame.borrow_mut() = Some(data.clone());
-                        let _ = req.sender.send(data.to_decoded_frame());
+                        let _ = req.sender.send(data.answer(req.target));
                     } else if let Some((&frame_num, cached)) = cache.range(req.frame..).next() {
                         if req.frame.abs_diff(frame_num) > fallback_distance {
                             tracing::debug!(
@@ -1463,15 +1695,15 @@ impl AVAssetReaderDecoder {
                                 "serving forward frame across pts gap"
                             );
                         }
-                        let _ = req.sender.send(cached.data().to_decoded_frame());
+                        let _ = req.sender.send(cached.data().answer(req.target));
                     } else if allow_relaxed_fallback
                         && let Some(ref last) = *last_sent_frame.borrow()
                     {
-                        let _ = req.sender.send(last.to_decoded_frame());
+                        let _ = req.sender.send(last.answer(req.target));
                     } else if allow_relaxed_fallback
                         && let Some(ref first) = *first_ever_frame.borrow()
                     {
-                        let _ = req.sender.send(first.to_decoded_frame());
+                        let _ = req.sender.send(first.answer(req.target));
                     } else {
                         unfulfilled_count += 1;
                     }
@@ -1595,9 +1827,35 @@ fn should_grow_decoder_pool(
     is_scrubbing && needs_reset && decoder_count < max_decoder_count
 }
 
+fn has_pts_hole(prev: u32, current: u32) -> bool {
+    current > prev.saturating_add(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meta_fps_huge_does_not_create_a_hole_at_saturated_indices() {
+        let frame = |pts| pts_to_frame(pts, Rational::new(1, 30), u32::MAX);
+        assert!(has_pts_hole(frame(29), frame(30)));
+        assert!(!has_pts_hole(frame(30), frame(31)));
+    }
+
+    #[test]
+    fn negative_times_do_not_select_the_first_sample() {
+        assert_eq!(
+            clip_sample_time(&[0.0], Some(0.0), -f32::EPSILON, 30, 1.0),
+            None
+        );
+    }
+
+    #[test]
+    fn late_opening_requires_the_first_packet_to_be_a_sync_sample_inside_the_cut() {
+        let samples = &[2.0, 3.0];
+        assert_eq!(clip_sample_time(samples, Some(3.0), 0.0, 30, 4.0), None);
+        assert_eq!(clip_sample_time(samples, Some(2.0), 0.0, 30, 2.0), None);
+    }
 
     #[test]
     fn frame_cache_enforces_frame_and_byte_limits() {
@@ -1701,6 +1959,33 @@ mod tests {
             cache_eviction_victim(&BTreeMap::<u32, ()>::new(), true, |_| false),
             None
         );
+    }
+
+    #[test]
+    fn cache_eviction_keeps_the_on_screen_frame_next_to_a_pinned_later_frame() {
+        let fill = |cached: [u32; 4], number: u32, on_screen: u32| {
+            let (mut cache, mut bytes) = (BTreeMap::new(), 0);
+            for frame in cached.into_iter().chain([number]) {
+                let cached_frame = CachedFrame(ProcessedFrame {
+                    confirmed: false,
+                    number: frame,
+                    frame: DecodedFrame::new(vec![0; 4], 1, 1),
+                });
+                insert_cached_frame(
+                    &mut cache,
+                    &mut bytes,
+                    frame,
+                    cached_frame,
+                    4,
+                    number,
+                    Some(number),
+                    |frame| frame == 40 || frame == on_screen,
+                );
+            }
+            cache.into_keys().collect::<Vec<_>>()
+        };
+        assert_eq!(fill([10, 11, 12, 40], 13, 12), [10, 12, 13, 40]);
+        assert_eq!(fill([20, 21, 22, 40], 19, 20), [19, 20, 21, 40]);
     }
 
     #[test]

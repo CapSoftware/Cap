@@ -257,6 +257,7 @@ pub fn recorded_studio(_tier: Tier) -> crate::pipeline::RecordedSpec {
                     start_delay: 0.3,
                 }),
                 mic_delay: Some(0.15),
+                wireless_mic: None,
                 system_audio: true,
             },
             RecordedSegment {
@@ -264,6 +265,7 @@ pub fn recorded_studio(_tier: Tier) -> crate::pipeline::RecordedSpec {
                 screen: screen(Delivery::Steady),
                 camera: None,
                 mic_delay: Some(0.1),
+                wireless_mic: None,
                 system_audio: false,
             },
         ],

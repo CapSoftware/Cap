@@ -1,7 +1,10 @@
 import { db } from "@cap/database";
 import { nanoId } from "@cap/database/helpers";
 import { developerApps, developerVideos } from "@cap/database/schema";
-import type { DeveloperVideoResolutionTier } from "@cap/database/types";
+import type {
+	DeveloperKeyMode,
+	DeveloperVideoResolutionTier,
+} from "@cap/database/types";
 import { buildEnv } from "@cap/env";
 import { provideOptionalAuth, S3Buckets } from "@cap/web-backend";
 import type { User } from "@cap/web-domain";
@@ -37,6 +40,12 @@ import {
 	uploadAdmissionError,
 } from "@/lib/infra-standing";
 import {
+	TEST_VIDEO_TOO_LONG_CODE,
+	testVideoIsTooLong,
+	testVideoTooLongMessage,
+} from "@/lib/infra-test-mode";
+import { insertTestDeveloperVideo } from "@/lib/infra-test-videos";
+import {
 	COMPLETION_IN_PROGRESS,
 	fileTooLargeMessage,
 	MAX_UPLOAD_BYTES,
@@ -59,7 +68,7 @@ const MIN_PLAUSIBLE_BYTES_PER_SECOND = 1_000;
 
 const ALLOWED_CONTENT_TYPES: readonly string[] = INFRA_UPLOAD_CONTENT_TYPES;
 
-export type UploadStatus = 200 | 400 | 402 | 404 | 409 | 500;
+export type UploadStatus = 200 | 400 | 402 | 404 | 409 | 429 | 500;
 
 export type UploadResult<T> =
 	| { status: 200; body: T }
@@ -284,6 +293,7 @@ async function findAppVideo(appId: string, videoId: string) {
 			deletedAt: developerVideos.deletedAt,
 			maxResolutionTier: developerVideos.maxResolutionTier,
 			status: developerVideos.status,
+			test: developerVideos.test,
 		})
 		.from(developerVideos)
 		.where(eq(developerVideos.id, videoId))
@@ -292,9 +302,16 @@ async function findAppVideo(appId: string, videoId: string) {
 	return video && video.appId === appId ? video : null;
 }
 
-export async function openUpload(appId: string, videoId: string) {
+export async function openUpload(
+	appId: string,
+	videoId: string,
+	mode?: DeveloperKeyMode,
+) {
 	const video = await findAppVideo(appId, videoId);
 	if (!video || video.deletedAt) return videoNotFound();
+	if (mode !== undefined && (video.test === true) !== (mode === "test")) {
+		return videoNotFound();
+	}
 	if (video.duration !== null) {
 		return fail(
 			409,
@@ -362,6 +379,7 @@ type VideoRequest = {
 	externalUserId: string | null;
 	metadata: Record<string, unknown> | null;
 	maxResolutionTier: DeveloperVideoResolutionTier;
+	test: boolean;
 };
 
 async function replayKeyedVideo(
@@ -378,12 +396,13 @@ async function replayKeyedVideo(
 			maxResolutionTier: developerVideos.maxResolutionTier,
 			playbackId: developerVideos.playbackId,
 			deletedAt: developerVideos.deletedAt,
+			test: developerVideos.test,
 		})
 		.from(developerVideos)
 		.where(eq(developerVideos.id, videoId))
 		.limit(1);
 	if (!video) return null;
-	if (video.appId !== appId) {
+	if (video.appId !== appId || (video.test === true) !== request.test) {
 		return idempotencyConflict(
 			"Idempotency key was already used for a different request",
 		);
@@ -425,7 +444,9 @@ const videoRequest = (input: {
 	userId?: string;
 	metadata?: Record<string, unknown>;
 	maxResolutionTier?: DeveloperVideoResolutionTier;
+	test?: boolean;
 }): VideoRequest => ({
+	test: input.test === true,
 	name: input.name ?? "Untitled",
 	externalUserId: input.userId?.trim() || null,
 	// The takedown marker key is Cap's own, so a client cannot set it.
@@ -442,6 +463,7 @@ export async function replayKeyedInfraVideo(input: {
 	userId?: string;
 	metadata?: Record<string, unknown>;
 	maxResolutionTier?: DeveloperVideoResolutionTier;
+	test?: boolean;
 }) {
 	return replayKeyedVideo(
 		input.appId,
@@ -458,6 +480,7 @@ export async function createInfraVideo({
 	maxResolutionTier,
 	idempotencyKey,
 	videoId: reservedVideoId,
+	test = false,
 }: {
 	appId: string;
 	name?: string;
@@ -466,6 +489,7 @@ export async function createInfraVideo({
 	maxResolutionTier?: DeveloperVideoResolutionTier;
 	idempotencyKey?: string;
 	videoId?: string;
+	test?: boolean;
 }): Promise<
 	UploadResult<{
 		videoId: string;
@@ -474,13 +498,21 @@ export async function createInfraVideo({
 		embedUrl: string;
 	}>
 > {
-	const admission = await getInfraUploadAdmission(appId);
-	if (!admission.allowed) {
-		await scheduleAutoTopUp({ appId });
-		return { status: 402, body: uploadAdmissionError(admission, appId) };
+	if (!test) {
+		const admission = await getInfraUploadAdmission(appId);
+		if (!admission.allowed) {
+			await scheduleAutoTopUp({ appId });
+			return { status: 402, body: uploadAdmissionError(admission, appId) };
+		}
 	}
 
-	const request = videoRequest({ name, userId, metadata, maxResolutionTier });
+	const request = videoRequest({
+		name,
+		userId,
+		metadata,
+		maxResolutionTier,
+		test,
+	});
 	const videoId = idempotencyKey
 		? await keyedDeveloperVideoId(appId, idempotencyKey)
 		: (reservedVideoId ?? nanoId());
@@ -491,25 +523,33 @@ export async function createInfraVideo({
 	}
 
 	const playbackId = createDeveloperPlaybackId();
-	const insert = db()
-		.insert(developerVideos)
-		.values({
-			id: videoId,
-			appId,
-			externalUserId: request.externalUserId,
-			name: request.name,
-			s3Key: `developer/${appId}/${videoId}/video`,
-			metadata: request.metadata,
-			playbackId,
-			maxResolutionTier: request.maxResolutionTier,
-		});
+	const values = {
+		id: videoId,
+		appId,
+		externalUserId: request.externalUserId,
+		name: request.name,
+		s3Key: `developer/${appId}/${videoId}/video`,
+		metadata: request.metadata,
+		playbackId,
+		maxResolutionTier: request.maxResolutionTier,
+		test,
+	};
 
-	if (idempotencyKey) {
-		await insert.onDuplicateKeyUpdate({ set: { id: videoId } });
-		return (await replayKeyedVideo(appId, videoId, request)) ?? videoNotFound();
+	if (test) {
+		const refused = await insertTestDeveloperVideo(appId, values);
+		if (refused) return refused;
+	} else if (idempotencyKey) {
+		await db()
+			.insert(developerVideos)
+			.values(values)
+			.onDuplicateKeyUpdate({ set: { id: videoId } });
+	} else {
+		await db().insert(developerVideos).values(values);
 	}
 
-	await insert;
+	if (idempotencyKey) {
+		return (await replayKeyedVideo(appId, videoId, request)) ?? videoNotFound();
+	}
 	return ok({
 		videoId,
 		playbackId,
@@ -795,6 +835,15 @@ export async function completeInfraUpload({
 			await discardOpenUpload(s3Key, uploadId);
 			return fileTooLarge(byteLimit);
 		}
+		if (video.test && testVideoIsTooLong(durationInSecs)) {
+			if (!measured.assembled) await discardOpenUpload(s3Key, uploadId);
+			return fail(
+				400,
+				TEST_VIDEO_TOO_LONG_CODE,
+				testVideoTooLongMessage(durationInSecs),
+				"Create a new test video and upload a clip of two minutes or less.",
+			);
+		}
 		const storedDuration = recordedUploadDuration(durationInSecs, totalBytes);
 		const upload = {
 			appId,
@@ -803,6 +852,7 @@ export async function completeInfraUpload({
 			width,
 			height,
 			maxResolutionTier: video.maxResolutionTier,
+			test: video.test,
 		};
 
 		if (!measured.assembled) {

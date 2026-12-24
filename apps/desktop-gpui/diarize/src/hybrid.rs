@@ -19,7 +19,9 @@
 //!   id with that main voice: a fragment of a person. Bigger ids never merge:
 //!   on codec-degraded call audio Nemotron hears fewer people than there are,
 //!   and merging two real people is the worst error.
-//! - Equal counts: nothing moves.
+//! - With no change in the count, a brief switch on the call can be a
+//!   sentence fragment if both models agree on the voices and Nemotron
+//!   hears only the previous voice through the switch.
 //!
 //! Echo spans never move. A track whose model filled all its voices keeps the
 //! old labels (the model holds 8 voices per track), as does a track it never
@@ -130,6 +132,7 @@ fn relabel_track(pass: &mut FinalPass, tv: &TrackVoices, track: Track, next_id: 
     };
     let mut ids: Vec<SpeakerId> = share.keys().copied().collect();
     ids.sort();
+    let before = *stats;
     if n_nem < n_app {
         // fragments of one person
         let track_ms: u64 = speech.values().sum::<u64>().max(1);
@@ -220,6 +223,95 @@ fn relabel_track(pass: &mut FinalPass, tv: &TrackVoices, track: Track, next_id: 
             }
         }
     }
+    if track != Track::System || n_app < 2 || *stats != before {
+        return;
+    }
+
+    let mut anchors = BTreeMap::new();
+    for id in ids {
+        let counts = &share[&id];
+        let Some(v) = main_of(counts) else {
+            return;
+        };
+        if counts[v] < BIG_MS
+            || share_of(counts, v) < P_MERGE
+            || anchors.values().any(|&voice| voice == v)
+        {
+            return;
+        }
+        anchors.insert(id, v);
+    }
+    for seg in pass.segments.iter_mut().filter(|seg| seg.track == track) {
+        let changes: Vec<_> = seg
+            .spans
+            .windows(2)
+            .enumerate()
+            .filter_map(|(i, pair)| {
+                let (left, span) = (&pair[0], &pair[1]);
+                if left.echo
+                    || span.echo
+                    || left.speaker == span.speaker
+                    || left.end_ms != span.start_ms
+                {
+                    return None;
+                }
+                let voice = anchors.get(&left.speaker)?;
+                let next = seg.spans.get(i + 2);
+                continuous_voice(tv, *voice, left, span, next).then_some((i + 1, left.speaker))
+            })
+            .collect();
+        if !changes.is_empty() {
+            for (i, speaker) in changes {
+                let span = &mut seg.spans[i];
+                stats.relabelled_ms += span.end_ms - span.start_ms;
+                span.speaker = speaker;
+            }
+            seg.spans = join_spans(std::mem::take(&mut seg.spans));
+        }
+    }
+}
+
+fn continuous_voice(
+    tv: &TrackVoices,
+    voice: usize,
+    left: &Span,
+    span: &Span,
+    next: Option<&Span>,
+) -> bool {
+    const EDGE_MS: u64 = 1_000;
+    const QUIET_MS: u64 = 750;
+    const SIDE_MS: u64 = 250;
+    let only = |start, end, minimum| {
+        tv.clear_voice_ms(start, end, voice)
+            .is_some_and(|ms| ms >= minimum)
+    };
+    let duration = span.end_ms.saturating_sub(span.start_ms);
+    if !(2 * SIDE_MS..=2 * EDGE_MS).contains(&duration)
+        || left.end_ms.saturating_sub(left.start_ms) < SIDE_MS
+        || !only(left.end_ms - SIDE_MS, span.start_ms + SIDE_MS, 2 * SIDE_MS)
+    {
+        return false;
+    }
+    if let Some(next) = next {
+        !next.echo
+            && next.start_ms == span.end_ms
+            && next.speaker == left.speaker
+            && only(span.start_ms, span.end_ms, duration * 2 / 3)
+            && only(
+                next.start_ms,
+                next.end_ms.min(next.start_ms.saturating_add(EDGE_MS)),
+                MIN_PIECE_MS,
+            )
+    } else {
+        if duration < QUIET_MS + 2 * SIDE_MS
+            || !only(span.start_ms, span.start_ms + 2 * SIDE_MS, 2 * SIDE_MS)
+            || !only(span.start_ms, span.end_ms, 2 * SIDE_MS)
+        {
+            return false;
+        }
+        let quiet = tv.turns(span.end_ms - QUIET_MS, span.end_ms);
+        quiet.len() == (QUIET_MS / 10) as usize && quiet.iter().all(|(_, voice)| voice.is_none())
+    }
 }
 
 /// Share of a microphone id's speech the call is talking through.
@@ -296,11 +388,11 @@ fn cut(tv: &TrackVoices, start_ms: u64, end_ms: u64) -> Vec<(u64, u64, Option<us
     // runs shorter than MIN_PIECE_MS join a neighbour
     let mut kept: Vec<(u64, u64, usize)> = Vec::new();
     for r in runs {
-        if r.1 - r.0 < MIN_PIECE_MS {
-            if let Some(last) = kept.last_mut() {
-                last.1 = r.1;
-                continue;
-            }
+        if r.1 - r.0 < MIN_PIECE_MS
+            && let Some(last) = kept.last_mut()
+        {
+            last.1 = r.1;
+            continue;
         }
         match kept.last_mut() {
             Some(last) if last.2 == r.2 => last.1 = r.1,

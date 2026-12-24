@@ -18,8 +18,8 @@ use super::cuts::{self, CutReport, RestoreBlocker};
 use super::model::{TranscriptDoc, TranscriptEdl};
 use super::word_edit;
 use super::{
-    CleanupTab, DragUnit, FOLLOW_PAUSE, PAUSE_KEEP_RANGE, PAUSE_LONGER_RANGE, SearchState,
-    WordAnchor, WordDrag, WordEditor, WordSelection, category_index,
+    CachedLayout, CleanupTab, DragUnit, FOLLOW_PAUSE, PAUSE_KEEP_RANGE, PAUSE_LONGER_RANGE,
+    SearchState, WordAnchor, WordDrag, WordEditor, WordSelection, category_index,
 };
 use crate::editor_window::EditorWindow;
 use crate::i18n::tr;
@@ -177,7 +177,8 @@ struct ParagraphPainter {
     palette: Palette,
     theme: Theme,
     editor: WeakEntity<EditorWindow>,
-    layouts: Rc<RefCell<HashMap<usize, TextLayout>>>,
+    layouts: Rc<RefCell<HashMap<usize, CachedLayout>>>,
+    layout_generation: u64,
     editing: Option<(usize, gpui::Entity<ui::TextInputState>)>,
     edit_anchor: Rc<Cell<Option<WordAnchor>>>,
 }
@@ -315,6 +316,7 @@ impl ParagraphPainter {
         let move_layout = layout.clone();
         let stamp_editor = self.editor.clone();
         let layouts = self.layouts.clone();
+        let layout_generation = self.layout_generation;
         let paint_layout = layout.clone();
         let playing = self.active_paragraph == Some(index);
         let editing = self
@@ -377,7 +379,13 @@ impl ParagraphPainter {
                                         window.refresh();
                                     }
                                 }
-                                layouts.borrow_mut().insert(index, paint_layout);
+                                layouts.borrow_mut().insert(
+                                    index,
+                                    CachedLayout {
+                                        layout: paint_layout,
+                                        generation: layout_generation,
+                                    },
+                                );
                             },
                             |_, _, _, _| {},
                         )
@@ -569,7 +577,7 @@ fn filler_row(
         move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
             editor
                 .update(cx, |this, cx| {
-                    this.transcript.cleanup.ignored.insert(start);
+                    this.transcript.ignore_filler(start);
                     this.invalidate_transcript(cx);
                 })
                 .ok();
@@ -778,8 +786,9 @@ impl EditorWindow {
             .layouts
             .borrow()
             .get(&paragraph)
+            .filter(|cached| cached.generation == self.transcript.layout_generation)
             .zip(doc.paragraphs[paragraph].span(word))
-            .and_then(|(layout, span)| layout.position_for_index(span.start));
+            .and_then(|(cached, span)| cached.layout.position_for_index(span.start));
         let visible_paragraph =
             self.transcript
                 .list
@@ -1114,8 +1123,9 @@ impl EditorWindow {
         };
         let Some(position) = layouts
             .get(&paragraph)
+            .filter(|cached| cached.generation == self.transcript.layout_generation)
             .zip(doc.paragraphs[paragraph].span(from))
-            .and_then(|(layout, span)| layout.position_for_index(span.start))
+            .and_then(|(cached, span)| cached.layout.position_for_index(span.start))
         else {
             return fallback();
         };
@@ -1124,14 +1134,17 @@ impl EditorWindow {
             x: position.x + px(2.),
             y: position.y + line * 0.5 + line * direction as f32,
         };
-        for (index, layout) in layouts.iter() {
-            let bounds = layout.bounds();
+        for (index, cached) in layouts.iter() {
+            if cached.generation != self.transcript.layout_generation {
+                continue;
+            }
+            let bounds = cached.layout.bounds();
             if target.y >= bounds.top() && target.y <= bounds.bottom() {
                 let probe = Point {
                     x: target.x.max(bounds.left()),
                     y: target.y,
                 };
-                return doc.paragraphs[*index].word_at_byte(byte_at(layout, probe));
+                return doc.paragraphs[*index].word_at_byte(byte_at(&cached.layout, probe));
             }
         }
         fallback()
@@ -1407,8 +1420,9 @@ impl EditorWindow {
             .layouts
             .borrow()
             .get(&paragraph)
+            .filter(|cached| cached.generation == self.transcript.layout_generation)
             .zip(doc.paragraphs[paragraph].span(word))
-            .and_then(|(layout, span)| word_anchor(layout, span));
+            .and_then(|(cached, span)| word_anchor(&cached.layout, span));
         self.transcript.edit_anchor.set(anchor);
         input.update(cx, |input, cx| {
             input.set_text(text, cx);
@@ -1654,23 +1668,12 @@ impl EditorWindow {
         self.invalidate_transcript(cx);
     }
 
-    fn transcript_live_fillers(&self) -> Vec<(usize, Disfluency)> {
-        let (Some(doc), Some(edl)) = (&self.transcript.doc, &self.transcript.edl) else {
-            return Vec::new();
-        };
-        doc.fillers
-            .iter()
-            .enumerate()
-            .filter(|(_, filler)| {
-                !self
-                    .transcript
-                    .cleanup
-                    .ignored
-                    .contains(&filler.words.start)
-                    && filler.words.clone().all(|word| edl.is_kept(word))
-            })
-            .map(|(index, filler)| (index, filler.clone()))
-            .collect()
+    fn transcript_live_fillers(&self) -> Arc<Vec<(usize, Disfluency)>> {
+        self.transcript.live_fillers()
+    }
+
+    fn transcript_filler_counts(&self) -> [usize; 4] {
+        self.transcript.filler_counts()
     }
 
     pub(super) fn transcript_remove_fillers(
@@ -1679,11 +1682,11 @@ impl EditorWindow {
         cx: &mut Context<Self>,
     ) {
         let categories = self.transcript.cleanup.categories;
-        let runs: Vec<Range<usize>> = self
-            .transcript_live_fillers()
-            .into_iter()
+        let fillers = self.transcript_live_fillers();
+        let runs: Vec<Range<usize>> = fillers
+            .iter()
             .filter(|(_, filler)| categories[category_index(filler.kind)])
-            .map(|(_, filler)| filler.words)
+            .map(|(_, filler)| filler.words.clone())
             .collect();
         self.transcript.selection = None;
         self.transcript_cut_runs(&runs, "transcript-remove-fillers", window, cx);
@@ -1728,17 +1731,12 @@ impl EditorWindow {
         self.invalidate_transcript(cx);
     }
 
-    pub(super) fn transcript_pause_plan(&self) -> Vec<cuts::PauseCut> {
-        let (Some(doc), Some(edl)) = (&self.transcript.doc, &self.transcript.edl) else {
-            return Vec::new();
-        };
-        cuts::plan_pause_cuts(
-            doc,
-            edl,
-            self.transcript.energy.as_deref(),
-            self.transcript.cleanup.pause_longer_than,
-            self.transcript.cleanup.pause_keep,
-        )
+    pub(super) fn transcript_pause_plan(&self) -> Arc<Vec<cuts::PauseCut>> {
+        self.transcript_pause_plan_with_saved().0
+    }
+
+    fn transcript_pause_plan_with_saved(&self) -> (Arc<Vec<cuts::PauseCut>>, f64) {
+        self.transcript.pause_plan_with_saved()
     }
 
     pub(super) fn transcript_shorten_pauses(
@@ -1748,8 +1746,8 @@ impl EditorWindow {
     ) {
         let cuts: Vec<Range<f64>> = self
             .transcript_pause_plan()
-            .into_iter()
-            .flat_map(|pause| pause.cuts)
+            .iter()
+            .flat_map(|pause| pause.cuts.iter().cloned())
             .collect();
         self.transcript_apply_cuts(&cuts, "transcript-shorten-pauses", window, cx);
         self.invalidate_transcript(cx);
@@ -1777,7 +1775,7 @@ impl EditorWindow {
 
     pub(crate) fn render_transcript(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let project_changed = self.transcript.dirty;
@@ -1785,7 +1783,20 @@ impl EditorWindow {
         if project_changed {
             self.transcript_load_energy(cx);
         }
-        self.transcript.layouts.borrow_mut().clear();
+        let width = f32::from(window.viewport_size().width);
+        if self.transcript.layouts_width != Some(width) {
+            self.transcript.layouts_width = Some(width);
+            self.transcript.layouts.borrow_mut().clear();
+        }
+        let layout_generation = self.transcript.layout_generation.wrapping_add(1);
+        self.transcript.layout_generation = layout_generation;
+        {
+            let previous = layout_generation.wrapping_sub(1);
+            self.transcript
+                .layouts
+                .borrow_mut()
+                .retain(|_, cached| cached.generation >= previous);
+        }
         let theme = self.theme;
         let palette = Palette::new(&theme);
         let editor = cx.entity().downgrade();
@@ -1815,6 +1826,7 @@ impl EditorWindow {
                     theme,
                     editor: editor.clone(),
                     layouts: self.transcript.layouts.clone(),
+                    layout_generation,
                     editing: self
                         .transcript
                         .editing
@@ -1885,6 +1897,7 @@ impl EditorWindow {
                 }
             }))
             .child(self.render_transcript_header(cx))
+            .children(self.render_captions_offer(cx))
             .children(self.render_transcript_search(cx))
             .children(self.render_transcript_cleanup(cx))
             .child(body)
@@ -2046,6 +2059,85 @@ impl EditorWindow {
         )
     }
 
+    /// Asked once after the Transcribe button lands a transcript while the
+    /// video shows no captions.
+    fn render_captions_offer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let captions_on = self
+            .project
+            .captions
+            .as_ref()
+            .is_some_and(|captions| captions.settings.enabled);
+        if !self.transcript.offer_captions || captions_on || self.transcript.doc.is_none() {
+            return None;
+        }
+        let theme = self.theme;
+        Some(
+            div()
+                .id("transcript-captions-offer")
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .flex_none()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(Hsla::from(theme.editor.line))
+                .bg(Hsla::from(theme.editor.card_2))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(Hsla::from(theme.editor.text_1))
+                        .child(tr::editor::transcript::captions_offer()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            ui::Button::editor(
+                                &theme,
+                                "transcript-captions-offer-dismiss",
+                                captions_offer_dismiss_variant(),
+                                ui::ButtonSize::Sm,
+                            )
+                            .label(tr::editor::transcript::captions_offer_dismiss())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.transcript.offer_captions = false;
+                                this.invalidate_transcript(cx);
+                            })),
+                        )
+                        .child(
+                            ui::Button::editor(
+                                &theme,
+                                "transcript-captions-offer-add",
+                                ui::ButtonVariant::Primary,
+                                ui::ButtonSize::Sm,
+                            )
+                            .icon("icons/captions.svg")
+                            .label(tr::editor::transcript::captions_offer_add())
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.transcript.offer_captions = false;
+                                    this.toggle_track(
+                                        crate::editor_timeline::TrackKind::Caption,
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                    this.invalidate_transcript(cx);
+                                },
+                            )),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_transcript_cleanup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.transcript.cleanup.open {
             return None;
@@ -2056,16 +2148,13 @@ impl EditorWindow {
         let palette = Palette::new(&theme);
         let cleanup = &self.transcript.cleanup;
         let fillers = self.transcript_live_fillers();
-        let mut counts = [0usize; 4];
-        for (_, filler) in &fillers {
-            counts[category_index(filler.kind)] += 1;
-        }
+        let counts = self.transcript_filler_counts();
         let listed: Vec<(usize, Disfluency)> = fillers
-            .into_iter()
+            .iter()
             .filter(|(_, filler)| cleanup.category_enabled(filler.kind))
+            .cloned()
             .collect();
-        let pauses = self.transcript_pause_plan();
-        let saved: f64 = pauses.iter().map(|pause| pause.saves).sum();
+        let (pauses, saved) = self.transcript_pause_plan_with_saved();
         let on_pauses = cleanup.tab == CleanupTab::Pauses;
 
         let tabs = ui::SegmentedControl::editor(
@@ -2086,7 +2175,7 @@ impl EditorWindow {
         }));
 
         let action = if on_pauses {
-            ui::Button::plain(
+            ui::Button::editor(
                 &theme,
                 "transcript-shorten-pauses",
                 ui::ButtonVariant::Primary,
@@ -2098,7 +2187,7 @@ impl EditorWindow {
                 this.transcript_shorten_pauses(window, cx);
             }))
         } else {
-            ui::Button::plain(
+            ui::Button::editor(
                 &theme,
                 "transcript-remove-fillers",
                 ui::ButtonVariant::Primary,
@@ -2311,7 +2400,7 @@ impl EditorWindow {
     fn render_transcript_pause_list(
         &self,
         doc: &Arc<TranscriptDoc>,
-        pauses: Vec<cuts::PauseCut>,
+        pauses: Arc<Vec<cuts::PauseCut>>,
         saved: f64,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -2387,7 +2476,7 @@ impl EditorWindow {
         let count = pauses.len();
         let rows = {
             let doc = doc.clone();
-            let pauses = Arc::new(pauses);
+            let pauses = pauses.clone();
             let keep = cleanup.pause_keep;
             let editor = cx.entity().downgrade();
             gpui::uniform_list("transcript-pause-rows", count, move |range, _, _| {
@@ -2483,7 +2572,7 @@ impl EditorWindow {
         let theme = self.theme;
         self.ensure_captions_init(cx);
         let snapshot = crate::transcription::ui_snapshot(&self.project_path);
-        let model = self.selected_caption_model();
+        let model = self.caption_model_for(&snapshot);
         let downloaded = snapshot.downloaded.contains(model.name);
         let download = snapshot
             .download
@@ -2501,6 +2590,12 @@ impl EditorWindow {
             )
         } else if snapshot.no_speech {
             (tr::editor::transcript::no_speech(), "")
+        } else if !has_audio {
+            // Nothing to transcribe: say so once, with nothing to press.
+            (
+                tr::editor::transcript::empty_title(),
+                tr::editor::transcript::no_audio(),
+            )
         } else {
             (
                 tr::editor::transcript::empty_title(),
@@ -2509,13 +2604,9 @@ impl EditorWindow {
         };
 
         let action: AnyElement = if !has_audio {
-            div()
-                .text_size(px(12.))
-                .text_color(Hsla::from(theme.editor.text_3))
-                .child(tr::editor::transcript::no_audio())
-                .into_any_element()
+            div().into_any_element()
         } else if downloaded {
-            ui::Button::plain(
+            ui::Button::editor(
                 &theme,
                 "transcript-transcribe",
                 ui::ButtonVariant::Primary,
@@ -2536,7 +2627,7 @@ impl EditorWindow {
             let percent = download.map_or(0, |download| {
                 download.progress.clamp(0.0, 100.0).round() as u32
             });
-            ui::Button::plain(
+            ui::Button::editor(
                 &theme,
                 "transcript-download-model",
                 ui::ButtonVariant::Primary,
@@ -2545,18 +2636,32 @@ impl EditorWindow {
             .when(download.is_none(), |button| {
                 button.icon("icons/download.svg")
             })
-            .label(if download.is_some() {
-                tr::editor::tabs::captions::downloading((model.label)(), percent)
+            .label(if let Some(job) = download {
+                let label = crate::editor_tabs::CAPTION_MODELS
+                    .iter()
+                    .find(|entry| entry.name == job.model)
+                    .map_or_else(|| (model.label)(), |entry| (entry.label)());
+                tr::editor::tabs::captions::downloading(label, percent)
             } else {
                 tr::editor::tabs::captions::download((model.label)())
             })
             .disabled(download.is_some())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.start_caption_model_download(cx);
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.start_caption_model_download(model.name, cx);
             }))
             .into_any_element()
         };
 
+        let failed = snapshot.download.filter(|job| {
+            has_audio
+                && !downloaded
+                && job.model == model.name
+                && job.state == crate::transcription::DownloadState::Failed
+        });
+        let alternate = failed.as_ref().and_then(|_| {
+            crate::editor_tabs::available_caption_models(self.sidebar.caption_language)
+                .find(|other| other.name != model.name)
+        });
         crate::editor_side_panel::panel_empty_state(
             &theme,
             "icons/scan-text.svg",
@@ -2564,14 +2669,35 @@ impl EditorWindow {
             description,
         )
         .child(div().pt(px(6.)).child(action))
-        .children(snapshot.generation_error.map(|error| {
-            div()
-                .max_w(px(280.))
-                .text_size(px(12.))
-                .text_center()
-                .text_color(Hsla::from(theme.red_9))
-                .child(error)
+        .children(alternate.map(|other| {
+            ui::Button::editor(
+                &theme,
+                "transcript-alternate-model",
+                ui::ButtonVariant::Gray,
+                ui::ButtonSize::Sm,
+            )
+            .label(format!(
+                "{} · {}",
+                tr::transcription::download::try_other(),
+                (other.label)()
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.select_caption_model(other.name, cx);
+            }))
         }))
+        .children(
+            failed
+                .map(|job| job.message)
+                .or(snapshot.generation_error)
+                .map(|error| {
+                    div()
+                        .max_w(px(280.))
+                        .text_size(px(12.))
+                        .text_center()
+                        .text_color(Hsla::from(theme.red_9))
+                        .child(error)
+                }),
+        )
         .into_any_element()
     }
 
@@ -2609,16 +2735,13 @@ impl EditorWindow {
     ) -> bool {
         self.transcript.energy_loading = false;
         if current.as_ref() != Some(&loaded_with) {
-            self.transcript.energy = None;
-            self.transcript.energy_offsets.clear();
-            self.transcript.dirty = true;
+            self.transcript.clear_energy();
             self.transcript_load_energy(cx);
             self.invalidate_transcript(cx);
             return false;
         }
         if !envelope.is_empty() {
-            self.transcript.energy = Some(Arc::new(envelope));
-            self.transcript.dirty = true;
+            self.transcript.install_energy(envelope);
         }
         self.invalidate_transcript(cx);
         true
@@ -2716,4 +2839,8 @@ impl EditorWindow {
         })
         .detach();
     }
+}
+
+pub(super) fn captions_offer_dismiss_variant() -> ui::ButtonVariant {
+    ui::ButtonVariant::Gray
 }
