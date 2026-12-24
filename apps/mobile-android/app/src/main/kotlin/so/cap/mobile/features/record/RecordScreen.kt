@@ -562,13 +562,13 @@ internal fun RecordScreen(
     // The recording can begin while Android's question is still fading, so what is under it must be
     // the recording's own screen by then.
     val launching = captureStarting && delaySeconds == 0
-    val recorderDark =
-        CapTheme.isDark ||
-            countingDown ||
+    val underWay =
+        countingDown ||
             launching ||
             model.isRecording ||
             model.screen is ScreenRecordingState.Recording ||
             studio is StudioRecordingState.Recording
+    val recorderDark = CapTheme.isDark || underWay
     val showDark by rememberUpdatedState(onDark)
     DisposableEffect(recorderDark) {
         showDark(recorderDark)
@@ -790,6 +790,7 @@ internal fun RecordScreen(
         }
     }
 
+    val live by LiveRecordings.current.collectAsState()
     val motion = remember { StageMotion(StageForm.Dial) }
     val still = animationsAreOff()
     RecorderNight(recorderDark, still, { motion.space?.seat?.center?.plus(motion.origin) }) {
@@ -801,7 +802,9 @@ internal fun RecordScreen(
             )
         }
         Box(
-            Modifier.fillMaxSize().then(if (recording) Modifier.keepScreenOn() else Modifier),
+            Modifier.fillMaxSize()
+                .leavesNoRecordingBehind(underWay || live != null)
+                .then(if (recording) Modifier.keepScreenOn() else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             RecorderControls(
