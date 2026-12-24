@@ -1,10 +1,14 @@
 import {
 	deleteRecoveredRecordingSpool,
+	holdRecordingSpoolLock,
+	listHeldRecordingSpoolLocks,
 	RecordingSpool,
 	type RecordingSpoolBackend,
 	RecordingSpoolBackpressureError,
 	type RecordingSpoolSessionRecord,
+	recordingSpoolLockName,
 	recoverOrphanedRecordingSpools,
+	updateRecoveredRecordingSpool,
 } from "@cap/recorder-core/recording-spool";
 import { describe, expect, it } from "vitest";
 
@@ -525,5 +529,170 @@ describe("RecordingSpool", () => {
 		expect(recovered).toEqual([]);
 		expect(backend.getSessionCount()).toBe(1);
 		expect(backend.getChunkCount("stuck")).toBe(1);
+	});
+
+	it("refuses to start a spool when the browser cannot store recording data", async () => {
+		const backend = new MemoryRecordingSpoolBackend();
+		const unsupported = Object.assign(backend, {
+			assertBlobStorage: async () => {
+				throw new Error("Blob storage is unavailable");
+			},
+		});
+		await expect(
+			RecordingSpool.create(
+				{ mimeType: "video/mp4", sessionId: "private", lock: true },
+				unsupported,
+			),
+		).rejects.toThrow("Blob storage is unavailable");
+		expect(backend.getSessionCount()).toBe(0);
+		const release = await holdRecordingSpoolLock("private");
+		expect(release).toBeTypeOf("function");
+		release?.();
+	});
+
+	it("remembers that a recording reached the server", async () => {
+		const backend = new MemoryRecordingSpoolBackend();
+		const spool = await RecordingSpool.create(
+			{ mimeType: "video/webm", sessionId: "sent" },
+			backend,
+		);
+		await spool.appendChunk(new Blob(["abc"], { type: "video/webm" }));
+		await spool.markUploaded();
+		const [afterStop] = await recoverOrphanedRecordingSpools(backend);
+		expect(afterStop?.uploaded).toBe(true);
+
+		await backend.createSession({
+			sessionId: "recovered",
+			mimeType: "video/webm",
+			totalBytes: 3,
+			chunkCount: 1,
+			createdAt: 1,
+			updatedAt: 1,
+		});
+		await updateRecoveredRecordingSpool(
+			"recovered",
+			{ uploaded: true },
+			backend,
+		);
+		const sessions = await backend.listSessions();
+		expect(
+			sessions.find((session) => session.sessionId === "recovered")?.uploaded,
+		).toBe(true);
+	});
+
+	it("remembers a recording the browser cut short", async () => {
+		const backend = new MemoryRecordingSpoolBackend();
+		const spool = await RecordingSpool.create(
+			{ mimeType: "video/webm", sessionId: "cut-short" },
+			backend,
+		);
+		await spool.appendChunk(new Blob(["abc"], { type: "video/webm" }));
+		await spool.markPartial();
+		const [recovered] = await recoverOrphanedRecordingSpools(backend);
+		expect(recovered?.partial).toBe(true);
+	});
+
+	it("stores the upload target and recording length for recovery", async () => {
+		const backend = new MemoryRecordingSpoolBackend();
+		const spool = await RecordingSpool.create(
+			{ mimeType: "video/webm", sessionId: "with-target" },
+			backend,
+		);
+		await spool.setUploadTarget({
+			videoId: "video",
+			shareUrl: "https://cap.so/s/video",
+			subpath: "raw-upload.webm",
+			width: 1920,
+			height: 1080,
+		});
+		spool.setDurationMs(2_400.4);
+		await spool.appendChunk(new Blob(["abc"], { type: "video/webm" }));
+		spool.setDurationMs(3_100);
+		await spool.touch();
+
+		const [recovered] = await recoverOrphanedRecordingSpools(backend);
+		expect(recovered?.upload).toEqual({
+			videoId: "video",
+			shareUrl: "https://cap.so/s/video",
+			subpath: "raw-upload.webm",
+			width: 1920,
+			height: 1080,
+		});
+		expect(recovered?.durationMs).toBe(3_100);
+		expect(await blobToText(recovered?.blob ?? new Blob())).toBe("abc");
+	});
+});
+
+describe("RecordingSpool locks", () => {
+	const lockIsFree = (sessionId: string) =>
+		navigator.locks.request(
+			recordingSpoolLockName(sessionId),
+			{ ifAvailable: true },
+			(lock) => lock !== null,
+		);
+	const lockReleased = (sessionId: string) =>
+		navigator.locks.request(recordingSpoolLockName(sessionId), () => {});
+
+	const sessionWithChunk = async (
+		backend: MemoryRecordingSpoolBackend,
+		lock: boolean,
+		sessionId: string,
+	) => {
+		const spool = await RecordingSpool.create(
+			{ mimeType: "video/webm", sessionId, lock },
+			backend,
+		);
+		await spool.appendChunk(new Blob([sessionId], { type: "video/webm" }));
+		return spool;
+	};
+
+	it("hides a live locked session and recovers it right after its tab lets go", async () => {
+		const backend = new MemoryRecordingSpoolBackend();
+		const spool = await sessionWithChunk(backend, true, "live");
+		expect(await lockIsFree("live")).toBe(false);
+
+		const whileLive = await recoverOrphanedRecordingSpools(backend, {
+			minIdleMs: 60_000,
+			listHeldLocks: listHeldRecordingSpoolLocks,
+		});
+		expect(whileLive).toEqual([]);
+
+		spool.releaseLock();
+		await lockReleased("live");
+		const afterClose = await recoverOrphanedRecordingSpools(backend, {
+			minIdleMs: 60_000,
+			listHeldLocks: listHeldRecordingSpoolLocks,
+		});
+		expect(afterClose.map((item) => item.sessionId)).toEqual(["live"]);
+		expect(afterClose[0]?.lockGuarded).toBe(true);
+	});
+
+	it("still waits out the idle window for sessions without a lock", async () => {
+		const backend = new MemoryRecordingSpoolBackend();
+		await sessionWithChunk(backend, false, "legacy");
+		const recovered = await recoverOrphanedRecordingSpools(backend, {
+			minIdleMs: 60_000,
+			listHeldLocks: listHeldRecordingSpoolLocks,
+		});
+		expect(recovered).toEqual([]);
+	});
+
+	it("gives a second owner nothing while the first holds the lock", async () => {
+		const backend = new MemoryRecordingSpoolBackend();
+		const spool = await sessionWithChunk(backend, true, "owned");
+		expect(await holdRecordingSpoolLock("owned")).toBeNull();
+		await spool.dispose();
+		const release = await holdRecordingSpoolLock("owned");
+		expect(release).toBeTypeOf("function");
+		release?.();
+	});
+
+	it("releases the lock when the spool is disposed", async () => {
+		const backend = new MemoryRecordingSpoolBackend();
+		const spool = await sessionWithChunk(backend, true, "done");
+		await spool.dispose();
+		await lockReleased("done");
+		expect(await lockIsFree("done")).toBe(true);
+		expect(backend.getSessionCount()).toBe(0);
 	});
 });

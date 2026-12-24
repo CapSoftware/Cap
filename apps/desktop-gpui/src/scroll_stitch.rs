@@ -1463,6 +1463,10 @@ impl Stitcher {
             LineRef::Rgb(line) => rgb.extend_from_slice(line),
             LineRef::Rgba(line) => push_rgb(&mut rgb, line),
         });
+        Some(self.finish_rgb(rgb, width))
+    }
+
+    fn finish_rgb(&self, mut rgb: Vec<u8>, width: usize) -> Stitched {
         self.restore_sides(&mut rgb);
         let lines = rgb.len() / (width * 3);
         let stitched = Stitched {
@@ -1470,10 +1474,10 @@ impl Stitcher {
             height: lines as u32,
             rgb,
         };
-        Some(match self.axis {
+        match self.axis {
             Axis::Vertical => stitched,
             Axis::Horizontal => transpose_rgb(&stitched),
-        })
+        }
     }
 
     pub fn preview(&self, max_width: u32, max_height: u32) -> Option<(u32, u32, Vec<u8>)> {
@@ -1668,8 +1672,7 @@ impl AnyDirection {
 
     pub fn finish(self) -> Option<Stitched> {
         let mut stitcher = self.primary;
-        if stitcher.axis == Axis::Vertical
-            && stitcher.bands == Some((0, 0))
+        if stitcher.bands == Some((0, 0))
             && !stitcher.full
             && !stitcher.lost
             && stitcher
@@ -1677,13 +1680,8 @@ impl AnyDirection {
                 .as_ref()
                 .is_some_and(|canvas| canvas.above.is_empty())
         {
-            let mut canvas = stitcher.canvas.take()?;
-            stitcher.restore_sides(&mut canvas.below);
-            return Some(Stitched {
-                width: (canvas.line_bytes / 3) as u32,
-                height: canvas.lines() as u32,
-                rgb: canvas.below,
-            });
+            let canvas = stitcher.canvas.take()?;
+            return Some(stitcher.finish_rgb(canvas.below, canvas.line_bytes / 3));
         }
         stitcher.finish()
     }
@@ -1912,6 +1910,59 @@ mod tests {
         let result = stitcher.finish().unwrap();
         assert_eq!(buffer, result.rgb.as_ptr());
         assert_same(&result, &viewport.expected(0, 700));
+    }
+
+    #[test]
+    fn contiguous_horizontal_finish_matches_the_row_copy_after_reversing() {
+        let page = Page {
+            width: 137,
+            lines: band(137, 1600, [220, 220, 235], 721),
+        };
+        let viewport = Viewport {
+            page: &page,
+            height: 601,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let mut capture = AnyDirection::new(LIMIT);
+        for position in [0, 200, 400, 700, 590] {
+            capture.push(viewport.frame(position).transposed());
+        }
+        assert_eq!(capture.axis(), Some(Axis::Horizontal));
+        assert_eq!(capture.primary.bands, Some((0, 0)));
+        assert!(capture.primary.canvas.as_ref().unwrap().above.is_empty());
+        let expected = capture.primary.finish().unwrap();
+        assert_same(&capture.finish().unwrap(), &expected);
+    }
+
+    #[test]
+    #[ignore = "manual horizontal scrolling screenshot benchmark"]
+    fn benchmark_horizontal_finish() {
+        let page = Page {
+            width: 1080,
+            lines: band(1080, 5760, [220, 220, 235], 722),
+        };
+        let viewport = Viewport {
+            page: &page,
+            height: 1920,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let expected = transpose_rgb(&viewport.expected(0, 3840));
+        let mut samples = Vec::new();
+        for _ in 0..11 {
+            let mut capture = AnyDirection::new(LIMIT);
+            for position in (0..=3840).step_by(960) {
+                capture.push(viewport.frame(position).transposed());
+            }
+            assert_eq!(capture.axis(), Some(Axis::Horizontal));
+            let start = std::time::Instant::now();
+            let output = capture.finish().unwrap();
+            samples.push(start.elapsed().as_micros());
+            assert_same(&output, &expected);
+        }
+        samples.sort_unstable();
+        eprintln!("horizontal finish {} us", samples[5]);
     }
 
     #[test]
@@ -2578,6 +2629,51 @@ mod tests {
             &stitcher.finish().unwrap(),
             &transpose_rgb(&viewport.expected(*positions.last().unwrap(), start)),
         );
+    }
+
+    #[test]
+    #[ignore = "manual scrolling capture benchmark"]
+    fn benchmark_scroll_direction() {
+        let page = Page::new(1920, 3000, 30);
+        let viewport = Viewport {
+            page: &page,
+            height: 1080,
+            header: band(1920, 50, [240, 240, 240], 31),
+            footer: Vec::new(),
+        };
+        for (axis, steps) in [
+            (Axis::Vertical, 1),
+            (Axis::Vertical, 8),
+            (Axis::Horizontal, 1),
+        ] {
+            let frames: Vec<_> = (0..=steps)
+                .map(|i| {
+                    let frame = viewport.frame(i * 200);
+                    match axis {
+                        Axis::Vertical => frame,
+                        Axis::Horizontal => frame.transposed(),
+                    }
+                })
+                .collect();
+            let mut expected = viewport.expected(0, steps * 200);
+            if axis == Axis::Horizontal {
+                expected = transpose_rgb(&expected);
+            }
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let input = frames.clone();
+                let start = std::time::Instant::now();
+                let mut capture = AnyDirection::new(LIMIT);
+                for frame in input {
+                    capture.push(frame);
+                }
+                let output = capture.finish().unwrap();
+                samples.push(start.elapsed().as_micros());
+                assert_same(&output, &expected);
+            }
+            samples.sort_unstable();
+            eprintln!("{axis:?} {steps} steps {} us", samples[5]);
+        }
     }
 
     #[test]

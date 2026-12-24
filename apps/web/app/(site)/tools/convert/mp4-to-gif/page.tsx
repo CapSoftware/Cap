@@ -144,9 +144,9 @@ const breadcrumbSchema = createBreadcrumbSchema([
 
 export default function MP4ToGIFPage() {
 	const pageContent: ToolPageContent = {
-		title: "MP4 to GIF Converter",
+		title: "MP4 to GIF converter",
 		description:
-			"Convert MP4 videos to animated GIF images directly in your browser — free, private, and no installation required",
+			"Convert an MP4 file to an animated GIF for free in your browser. Drop in an MP4 file up to 500 MB, click Convert to GIF, then download the GIF. The file is converted on your device and is not uploaded to a server.",
 		featuresTitle: "Why Use This MP4 to GIF Converter",
 		featuresDescription:
 			"A fast, free, and private way to turn MP4 videos into animated GIFs — entirely in your browser with full control over output settings.",

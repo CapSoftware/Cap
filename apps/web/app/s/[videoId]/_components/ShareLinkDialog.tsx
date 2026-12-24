@@ -23,6 +23,7 @@ import {
 	socialShareUrl,
 } from "@/lib/social-share";
 import {
+	copyPlainVideoLink,
 	copyRichVideoLink,
 	videoPreviewImageUrl,
 } from "@/lib/video-share-clipboard";
@@ -113,7 +114,10 @@ export const ShareLinkDialog = ({
 	const [tab, setTab] = useState<ShareTab>("social");
 	const [withTimestamp, setWithTimestamp] = useState(false);
 	const [startTime, setStartTime] = useState(0);
-	const [copied, setCopied] = useState(false);
+	const [copied, setCopied] = useState<{
+		action: "link" | "plain";
+		text: string;
+	} | null>(null);
 	const [embedToggles, setEmbedToggles] = useState(DEFAULT_EMBED_TOGGLES);
 
 	// The offset is sampled once, when the dialog opens. Subscribing would
@@ -124,13 +128,13 @@ export const ShareLinkDialog = ({
 		setStartTime(readCurrentTime(playback?.getCurrentTime()));
 		setTab("social");
 		setWithTimestamp(false);
-		setCopied(false);
+		setCopied(null);
 		setEmbedToggles(DEFAULT_EMBED_TOGGLES);
 	}, [open, playback]);
 
 	useEffect(() => {
 		if (!copied) return;
-		const timer = setTimeout(() => setCopied(false), 2000);
+		const timer = setTimeout(() => setCopied(null), 2000);
 		return () => clearTimeout(timer);
 	}, [copied]);
 
@@ -155,6 +159,10 @@ export const ShareLinkDialog = ({
 		[webUrl, videoId, timestamp, embedToggles, ownerIsPro],
 	);
 
+	const linkText = tab === "embed" ? embedCode : targetUrl;
+	const linkCopied = copied?.action === "link" && copied.text === linkText;
+	const plainCopied = copied?.action === "plain" && copied.text === targetUrl;
+
 	const handleCopy = useCallback(async () => {
 		try {
 			if (tab === "embed") {
@@ -166,13 +174,22 @@ export const ShareLinkDialog = ({
 					previewImageUrl: videoPreviewImageUrl(webUrl, videoId),
 				});
 			}
-			setCopied(true);
+			setCopied({ action: "link", text: linkText });
 		} catch {
 			toast.error(
 				tab === "embed" ? "Failed to copy embed code" : "Failed to copy link",
 			);
 		}
-	}, [tab, embedCode, targetUrl, videoTitle, webUrl, videoId]);
+	}, [tab, embedCode, targetUrl, linkText, videoTitle, webUrl, videoId]);
+
+	const handleCopyPlain = useCallback(async () => {
+		try {
+			await copyPlainVideoLink(targetUrl);
+			setCopied({ action: "plain", text: targetUrl });
+		} catch {
+			toast.error("Failed to copy link");
+		}
+	}, [targetUrl]);
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
@@ -289,19 +306,34 @@ export const ShareLinkDialog = ({
 						onClick={handleCopy}
 						className="flex items-center gap-2.5 rounded-lg text-[15px] font-medium text-gray-12 transition-colors hover:text-gray-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
 					>
-						{copied ? (
+						{linkCopied ? (
 							<Check className="size-5 text-green-500" aria-hidden />
 						) : tab === "embed" ? (
 							<CodeXml className="size-5" aria-hidden />
 						) : (
 							<Link2 className="size-5" aria-hidden />
 						)}
-						{copied
+						{linkCopied
 							? "Copied"
 							: tab === "embed"
 								? "Copy embed code"
 								: "Copy link"}
 					</button>
+
+					{tab === "social" && (
+						<button
+							type="button"
+							onClick={handleCopyPlain}
+							className="flex items-center gap-2.5 rounded-lg text-[15px] font-medium text-gray-12 transition-colors hover:text-gray-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+						>
+							{plainCopied ? (
+								<Check className="size-5 text-green-500" aria-hidden />
+							) : (
+								<Link2 className="size-5" aria-hidden />
+							)}
+							{plainCopied ? "Copied" : "Copy plain link"}
+						</button>
+					)}
 
 					<label className="flex cursor-pointer items-center gap-3 text-[15px] font-medium text-gray-12">
 						<input

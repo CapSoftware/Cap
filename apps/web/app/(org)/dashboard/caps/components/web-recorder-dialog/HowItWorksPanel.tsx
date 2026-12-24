@@ -5,29 +5,29 @@ import type { LucideIcon } from "lucide-react";
 import {
 	ArrowLeftIcon,
 	CloudUploadIcon,
-	LinkIcon,
 	PictureInPictureIcon,
+	ShieldCheckIcon,
 } from "lucide-react";
 
 const HOW_IT_WORKS_ITEMS = [
 	{
 		title: "Uploads while you record",
 		description:
-			"On compatible browsers, your capture uploads in the background while you record. Otherwise, it records first and uploads right after you stop.",
+			"Your recording uploads in the background as you go, so your link is ready the moment you stop.",
 		Icon: CloudUploadIcon,
 		accent: "bg-blue-3 text-blue-11 dark:bg-blue-4 dark:text-blue-10",
 	},
 	{
-		title: "Instant shareable link",
+		title: "Saved on this device too",
 		description:
-			"Stopping the recording finalizes the upload immediately so you can copy your link right away.",
-		Icon: LinkIcon,
+			"Every second is also kept on this device. If your browser closes or crashes, the recording uploads to the same link next time you open Cap.",
+		Icon: ShieldCheckIcon,
 		accent: "bg-green-3 text-green-11 dark:bg-green-4 dark:text-green-10",
 	},
 	{
-		title: "Keep your webcam visible",
+		title: "Your camera floats on top",
 		description:
-			"On compatible browsers, selecting a camera opens a picture‑in‑picture window that's captured when you record fullscreen. We recommend fullscreen to keep it on top. If PiP capture isn't supported, your camera is limited to the Cap recorder page.",
+			"Pick a camera and it pops out in picture in picture, so it stays above your other windows and shows up when you record your full screen.",
 		Icon: PictureInPictureIcon,
 		accent: "bg-purple-3 text-purple-11 dark:bg-purple-4 dark:text-purple-10",
 	},
