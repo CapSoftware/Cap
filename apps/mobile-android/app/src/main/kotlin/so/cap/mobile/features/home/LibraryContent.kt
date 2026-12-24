@@ -393,7 +393,8 @@ internal fun LibraryContent(
         }
         val unsent = outgoing.items.filter { it.userId == userId }
         val sent = jobs.map { it.capId ?: it.id } + unsent.map { it.capId ?: it.id }
-        LaunchedEffect(sent) {
+        // An import has a picture only once its file has been copied here.
+        LaunchedEffect(sent, jobs.count { it.keptBytes != null }) {
             sent
                 .filter { it !in ownFrames }
                 .forEach { id -> outgoing.picture(id)?.let { ownFrames[id] = it.asImageBitmap() } }
