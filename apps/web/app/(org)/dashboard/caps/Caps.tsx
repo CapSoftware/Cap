@@ -225,7 +225,8 @@ export const Caps = ({
 	);
 
 	// Caps on their way out are not selected, so Delete and Move cannot reach
-	// them. The ones that were selected are again if the archive fails.
+	// them. If the archive fails they are selected again, unless the owner has
+	// started a new selection.
 	const selectedOnLeave = useRef(new Set<Video.VideoId>());
 	const archiveCaps = useArchiveCaps({
 		onDone: (ids) => {
@@ -241,10 +242,7 @@ export const Caps = ({
 			leavingCaps.restore(ids);
 			const again = ids.filter((id) => selectedOnLeave.current.delete(id));
 			if (again.length > 0)
-				setSelectedCaps((current) => [
-					...current,
-					...again.filter((id) => !current.includes(id)),
-				]);
+				setSelectedCaps((current) => (current.length === 0 ? again : current));
 		},
 	});
 	const shownCount = count - leavingCaps.leavingCount;
@@ -587,9 +585,11 @@ export const Caps = ({
 					</div>
 				) : (
 					<>
-						{visibleVideos.length === 0 && archivedLink && (
-							<div className="flex justify-end mb-5">{archivedLink}</div>
-						)}
+						{visibleVideos.length === 0 &&
+							!showUploadPlaceholder &&
+							archivedLink && (
+								<div className="flex justify-end mb-5">{archivedLink}</div>
+							)}
 						{(visibleVideos.length > 0 || showUploadPlaceholder) && (
 							<>
 								<CapListHeader

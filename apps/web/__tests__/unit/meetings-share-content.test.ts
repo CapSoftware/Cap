@@ -90,6 +90,17 @@ describe("note excerpt", () => {
 		);
 	});
 
+	it.each([
+		[
+			"![Export timeline][chart]\n\n[chart]: https://example.com/a.png",
+			"Export timeline",
+		],
+		["Before\n\n<div>\nCall Juno.\n</div>\n\nAfter", "Before Call Juno. After"],
+		["<!-- draft -->\n\nCall Juno.", "Call Juno."],
+	])("reads the words in %j", (markdown, expected) => {
+		expect(noteExcerpt(markdown)).toBe(expected);
+	});
+
 	it("is empty for a note with only headings", () => {
 		expect(noteExcerpt("# Title\n\n## Section")).toBe("");
 	});

@@ -27,11 +27,13 @@ function plainText(node: MarkdownNode): string {
 		case "inlineCode":
 			return node.value ?? "";
 		case "image":
+		case "imageReference":
 			return node.alt ?? "";
 		case "heading":
 		case "code":
-		case "html":
 			return "";
+		case "html":
+			return (node.value ?? "").replace(/<!--[\s\S]*?-->|<[^>]*>/g, "");
 		case "break":
 			return " ";
 		case "listItem":

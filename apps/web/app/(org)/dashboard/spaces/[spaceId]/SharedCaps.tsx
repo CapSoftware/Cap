@@ -285,7 +285,8 @@ export const SharedCaps = ({
 			const [firstId] = videoIds;
 			const moved = firstId ? byId.get(firstId) : undefined;
 			const index = firstId ? nextIds.indexOf(firstId) : -1;
-			if (moved && index >= 0 && videoIds.length === 1) {
+			const before = previous.findIndex((video) => video.id === firstId);
+			if (moved && index >= 0 && index !== before && videoIds.length === 1) {
 				setReorderAnnouncement(
 					`Moved ${moved.name} to position ${(page - 1) * pageSize + index + 1}`,
 				);
