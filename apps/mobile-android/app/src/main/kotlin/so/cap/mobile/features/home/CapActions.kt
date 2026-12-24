@@ -72,11 +72,12 @@ private fun deletionMessage(resources: Resources, deleted: Int, kept: Int): Stri
 fun copyCapLink(context: Context, cap: CapSummary, toasts: ToastCenter) =
     copyLink(context, cap.shareUrl, toasts)
 
-fun copyLink(context: Context, shareUrl: String, toasts: ToastCenter) {
+/** Without [toasts] the button that copied says so itself. */
+fun copyLink(context: Context, shareUrl: String, toasts: ToastCenter?) {
     val url = SafeUrl.web(shareUrl) ?: return
     copyText(context, url)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        toasts.show(context.getString(R.string.cap_link_copied), CapIcons.Link)
+        toasts?.show(context.getString(R.string.cap_link_copied), CapIcons.Link)
     }
 }
 

@@ -45,6 +45,11 @@ class EditSaves(
     /** What the server last said about an edit it is still working on. */
     fun progress(id: CapId): UploadProgress? = uploads[id.rawValue]
 
+    /** The page asks too, and what it heard is what it goes on showing until the edit is done. */
+    fun heard(id: CapId, upload: UploadProgress) {
+        if (id.rawValue in uploads) show(id, upload)
+    }
+
     /** Cuts whose render failed, if they still fit the video. */
     fun takeUnsaved(id: CapId, duration: Double): EditTimeline? =
         unsaved.remove(id.rawValue)?.takeIf { it.before == duration }?.timeline
@@ -120,6 +125,6 @@ class EditSaves(
                 CapApiError.Forbidden,
             )
         private val POLL_FIRST = 2.seconds
-        private val POLL_LONGEST = 10.seconds
+        private val POLL_LONGEST = 5.seconds
     }
 }

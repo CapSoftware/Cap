@@ -31,12 +31,20 @@ class ShareInActivity : ComponentActivity() {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
                 },
-                onSent = { count ->
+                onSent = { sent ->
                     val message =
-                        if (count == 1) getString(R.string.share_in_done)
-                        else resources.getQuantityString(R.plurals.share_in_done_many, count, count)
+                        when {
+                            sent.isWaiting -> getString(R.string.share_in_waiting)
+                            sent.count == 1 -> getString(R.string.share_in_done)
+                            else ->
+                                resources.getQuantityString(
+                                    R.plurals.share_in_done_many,
+                                    sent.count,
+                                    sent.count,
+                                )
+                        }
                     // Android 13 and later show what was copied, in the same place.
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    if (sent.isWaiting || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                         Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
                     }
                 },

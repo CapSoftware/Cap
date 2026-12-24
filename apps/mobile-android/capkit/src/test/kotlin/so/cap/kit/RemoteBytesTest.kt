@@ -56,12 +56,21 @@ class RemoteBytesTest {
             start()
         }
 
-    private fun open() =
+    private fun open(kept: RemoteBytes.Kept? = null) =
         RemoteBytes(
             OkHttpClient(),
             "http://127.0.0.1:${server.address.port}/video.mp4",
             folder.root,
             executor,
+        ) {
+            kept
+        }
+
+    private fun piece(from: Int, to: Int) =
+        RemoteBytes.Piece(
+            from.toLong(),
+            (to - from).toLong(),
+            folder.newFile().apply { writeBytes(video.copyOfRange(from, to)) },
         )
 
     @After
@@ -126,6 +135,32 @@ class RemoteBytesTest {
             assertTrue(bytes.isComplete)
             assertEquals(video.size.toLong(), bytes.bytesDownloaded)
         }
+    }
+
+    @Test
+    fun whatIsKeptElsewhereIsNotDownloaded() {
+        val pieces = listOf(piece(0, block + 10), piece(block + 10, block * 3 + 5))
+        val bytes = open(RemoteBytes.Kept(video.size.toLong(), pieces))
+
+        assertEquals(video.size.toLong(), bytes.size())
+        assertArrayEquals(video.copyOfRange(100, block * 3), bytes.take(100, block * 3 - 100))
+        assertEquals(emptyList<String>(), ranges)
+
+        assertArrayEquals(
+            video.copyOfRange(block * 3, block * 3 + 50),
+            bytes.take(block * 3, 50),
+        )
+        assertEquals(1, ranges.size)
+        bytes.close()
+    }
+
+    @Test
+    fun aKeptPieceThatIsGoneIsDownloadedAfterAll() {
+        val gone = piece(0, block * 2).also { it.file.delete() }
+        val bytes = open(RemoteBytes.Kept(video.size.toLong(), listOf(gone)))
+
+        assertArrayEquals(video.copyOfRange(0, 50), bytes.take(0, 50))
+        bytes.close()
     }
 
     @Test

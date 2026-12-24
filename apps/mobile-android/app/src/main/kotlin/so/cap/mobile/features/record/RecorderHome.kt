@@ -59,12 +59,12 @@ import so.cap.kit.CapSummary
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapLockup
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
 import so.cap.mobile.designsystem.LocalToastFloor
 import so.cap.mobile.designsystem.toastsStandHere
-import so.cap.mobile.features.launch.LaunchLockup
 import so.cap.mobile.services.overlay.staysClearOfOverlay
 
 internal enum class RecorderVisualPhase {
@@ -117,6 +117,7 @@ internal fun RecorderHome(
     pictureAspect: Float? = null,
     info: (@Composable () -> Unit)? = null,
     notice: RecorderNotice? = null,
+    opening: (@Composable (Modifier) -> Unit)? = null,
     dial: DialState = remember { DialState((clock as? DialClock.Resting)?.seconds ?: 0) },
     motion: StageMotion = remember { StageMotion(form) },
 ) {
@@ -197,6 +198,7 @@ internal fun RecorderHome(
                             picture = picture,
                             notice = notice,
                         )
+                        opening?.invoke(Modifier.at { motion.pose()?.frame })
                         CameraBubble(
                             camera.takeIf { form == StageForm.Dial && notice == null },
                             { motion.space?.seat },
@@ -373,7 +375,7 @@ private fun RecorderHeaderBar(header: RecorderHeader, idle: Boolean, after: Bool
                         onClick = header.onLibrary,
                     )
                 } else {
-                    LaunchLockup(Modifier.padding(start = 12.dp, end = 10.dp))
+                    CapLockup(Modifier.padding(start = 12.dp, end = 10.dp))
                 }
             },
             actions = {

@@ -25,9 +25,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import java.io.File
 import java.io.IOException
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.ZERO
 import kotlin.time.Duration.Companion.seconds
@@ -64,10 +61,13 @@ import so.cap.media.VideoEncoderCapabilities
 import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
+import so.cap.mobile.app.MadeKind
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.capOnScreen
+import so.cap.mobile.app.madeTitle
 import so.cap.mobile.features.record.RecordingVideoFormats
 import so.cap.mobile.features.studio.OpeningPicture
+import so.cap.mobile.features.studio.StudioAhead
 
 sealed interface StudioRecordingState {
     data object Idle : StudioRecordingState
@@ -434,14 +434,7 @@ class StudioRecordingService : Service() {
         recording =
             Recording(
                 id,
-                "Studio Recording " +
-                    LocalDateTime.now()
-                        .format(
-                            DateTimeFormatter.ofLocalizedDateTime(
-                                FormatStyle.MEDIUM,
-                                FormatStyle.SHORT,
-                            )
-                        ),
+                madeTitle(MadeKind.Studio),
                 prepared.size,
                 prepared.pipeline,
                 prepared.audio,
@@ -672,12 +665,17 @@ class StudioRecordingService : Service() {
             ),
         )
         val stopUs = CaptureClock.nowUs()
+        ready.value = null
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             launch(Dispatchers.Default) { current.audio?.stop() }
             // The editor opens on it, and its start is in the file long before Stop.
             val opening =
                 launch(Dispatchers.IO) {
-                    OpeningPicture.keep(projects, draft(current), beingWritten = true)
+                    val draft = draft(current)
+                    OpeningPicture.keep(projects, draft, beingWritten = true)
+                    if (!capOnScreen()) return@launch
+                    ready.value =
+                        OpeningPicture.read(projects, draft)?.let { StudioAhead(draft, it) }
                 }
             val camera =
                 current.camera?.let {
@@ -726,6 +724,10 @@ class StudioRecordingService : Service() {
             end,
             kept = outcome != StudioAssembled.Lost,
         )
+        val whole = (outcome as? StudioAssembled.Saved)?.project?.takeIf { capOnScreen() }
+        ready.update { ahead ->
+            if (whole != null && ahead != null) StudioAhead(whole, ahead.picture) else null
+        }
         when (outcome) {
             is StudioAssembled.Saved -> {
                 val seconds = outcome.project.recording.duration
@@ -891,6 +893,17 @@ class StudioRecordingService : Service() {
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
         val current: StateFlow<StudioRecordingState> = state.asStateFlow()
         private val countdownRequested = AtomicBoolean(false)
+
+        private val ready = MutableStateFlow<StudioAhead?>(null)
+
+        /**
+         * The recording being saved, once it has a picture. Its project is whole when it's saved.
+         */
+        val ahead: StateFlow<StudioAhead?> = ready.asStateFlow()
+
+        fun forgetAhead() {
+            ready.value = null
+        }
 
         fun start(
             context: Context,

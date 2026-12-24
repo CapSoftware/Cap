@@ -42,6 +42,7 @@ class ShareInTest {
         )
     private lateinit var photo: Uri
     private var sheet: ActivityScenario<ShareInActivity>? = null
+    private var keyboard: KeyboardSettled? = null
 
     @Before
     fun addAPhoto() {
@@ -63,6 +64,7 @@ class ShareInTest {
 
     @After
     fun removeThePhoto() {
+        keyboard?.let(compose::unregisterIdlingResource)
         sheet?.close()
         relay.close()
         app.contentResolver.delete(photo, null, null)
@@ -138,6 +140,9 @@ class ShareInTest {
                     .setType("image/png")
                     .putExtra(Intent.EXTRA_STREAM, uri)
             )
+        // The sheet rides up on the keyboard, and a tap on its way there meets another button.
+        sheet?.onActivity { keyboard = KeyboardSettled(it) }
+        keyboard?.let(compose::registerIdlingResource)
         compose.waitUntil(UI_TIMEOUT) {
             compose.onAllNodes(hasText("Upload to Cap")).fetchSemanticsNodes().isNotEmpty()
         }

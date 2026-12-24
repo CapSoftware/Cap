@@ -161,6 +161,7 @@ fun StudioStage(
     insets: InsetSpan? = null,
     layer: (@Composable (StudioFrame, () -> StudioZoom) -> Unit)? = null,
     sweep: ExportSweep? = null,
+    arriving: Boolean = false,
     screen: @Composable (Modifier) -> Unit,
 ) {
     val base = StudioLayout.baseSize(project)
@@ -175,6 +176,8 @@ fun StudioStage(
     if (aim != null && aim != lastAim) lastAim = aim
     val shownZoom = remember(zoom) { { zoom().towardsNone(aiming.value) } }
     var guide by remember { mutableStateOf<CameraPlace?>(null) }
+    val arrived =
+        animateFloatAsState(if (arriving) 0f else 1f, CapMotion.fade(), label = "studio camera")
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val density = LocalDensity.current
         val bounds = with(density) { Size(maxWidth.toPx(), maxHeight.toPx()) }
@@ -234,7 +237,9 @@ fun StudioStage(
         Box(whole.clipToBounds().testTag("studio-output")) {
             Box(zoomed) {
                 StudioBackground(project.background, Modifier.fillMaxSize())
-                Recording(project, frame, insets, screen)
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (arriving) 0f else 1f }) {
+                    Recording(project, frame, insets, screen)
+                }
                 lastAim?.let { ZoomWindow(output, frame.display, it) { aiming.value } }
             }
             val rect = frame.camera
@@ -245,6 +250,7 @@ fun StudioStage(
                     frame,
                     rect,
                     { StudioLayout.camera(project.camera, track, output, shownZoom().progress) },
+                    { arrived.value },
                     cameraSelected,
                     touch,
                     camera,
@@ -612,6 +618,7 @@ private fun CameraBubble(
     frame: StudioFrame,
     rect: StudioRect,
     shown: () -> StudioRect,
+    opacity: () -> Float,
     selected: Boolean,
     touch: StageTouch?,
     content: @Composable (Modifier) -> Unit,
@@ -643,6 +650,7 @@ private fun CameraBubble(
                 scaleY = scaleX
                 translationX = now.x.toFloat()
                 translationY = now.y.toFloat()
+                alpha = opacity()
             }
             .testTag("studio-camera")
             .semantics {

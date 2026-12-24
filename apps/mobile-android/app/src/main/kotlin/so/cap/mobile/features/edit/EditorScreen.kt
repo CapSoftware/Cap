@@ -3,6 +3,7 @@ package so.cap.mobile.features.edit
 import android.animation.ValueAnimator
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibilityScope
@@ -10,11 +11,13 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,24 +36,40 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -62,10 +81,18 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import so.cap.kit.CapFormat
@@ -79,6 +106,7 @@ import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMediaTheme
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -86,10 +114,10 @@ import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.RemoteImage
 import so.cap.mobile.designsystem.RemoteImageRequest
 import so.cap.mobile.designsystem.capTime
+import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.designsystem.thumbnailBucket
 import so.cap.mobile.designsystem.toastsStandHere
-import so.cap.mobile.features.cap.ProblemFrame
 import so.cap.mobile.features.cap.StageMessage
 
 enum class EditorOutcome {
@@ -106,7 +134,8 @@ private enum class EditorSheet {
 
 /**
  * [poster] stands where the video goes until its first frame is there. [page] lets the words go
- * before the picture when the screen closes.
+ * before the picture when the screen closes, and the picture is the one with [pictureKey] on the
+ * page the editor was opened from.
  */
 @Composable
 fun EditorScreen(
@@ -115,6 +144,7 @@ fun EditorScreen(
     onFinished: (EditorOutcome) -> Unit,
     poster: @Composable () -> Unit = {},
     page: AnimatedVisibilityScope? = null,
+    pictureKey: String? = null,
 ) {
     LaunchedEffect(model) { model.load() }
     DisposableEffect(model) { onDispose { model.close() } }
@@ -131,10 +161,7 @@ fun EditorScreen(
     CapMediaTheme {
         Column(Modifier.fillMaxSize().background(CapTheme.colors.canvas).safeDrawingPadding()) {
             TopBar(model, cancel, Modifier.editorWords(page))
-            when (val phase = model.phase) {
-                is EditorModel.Phase.Failed -> OpenFailed(phase.message) { model.load() }
-                else -> Editor(model, preview, poster, page, onSheet = { sheet = it })
-            }
+            Editor(model, preview, poster, page, pictureKey, onSheet = { sheet = it })
         }
         when (sheet) {
             EditorSheet.Discard ->
@@ -155,34 +182,6 @@ fun EditorScreen(
                 )
             EditorSheet.Facts -> Facts(model, { sheet = EditorSheet.Restore }, { sheet = null })
             null -> Unit
-        }
-    }
-}
-
-/** The shape of the viewer's own problem page, so the two read as one. */
-@Composable
-private fun OpenFailed(message: String, onRetry: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Box(Modifier.widthIn(max = 480.dp).aspectRatio(16f / 9f)) {
-            ProblemFrame(CapIcons.Warning, missing = false)
-        }
-        Column(
-            Modifier.widthIn(max = 480.dp)
-                .padding(horizontal = CapTheme.compactMargin, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                stringResource(R.string.editor_open_failed),
-                Modifier.semantics { heading() },
-                color = CapTheme.colors.onCanvas,
-                style = CapType.panelHeading,
-            )
-            Text(message, color = CapTheme.colors.onCanvasSecondary, style = CapType.bodyText)
-            CapButton(
-                stringResource(R.string.home_try_again),
-                onRetry,
-                Modifier.padding(top = 14.dp).fillMaxWidth(),
-            )
         }
     }
 }
@@ -219,6 +218,7 @@ private fun TopBar(model: EditorModel, onCancel: () -> Unit, modifier: Modifier)
             enabled = !model.isSaving,
         )
         Title(Modifier.weight(1f).padding(horizontal = 4.dp))
+        if (model.phase is EditorModel.Phase.Failed) return@Row
         CapIconButton(
             CapIcons.Undo,
             stringResource(R.string.editor_undo),
@@ -273,53 +273,99 @@ private fun Editor(
     preview: RemotePreview?,
     poster: @Composable () -> Unit,
     page: AnimatedVisibilityScope?,
+    pictureKey: String?,
     onSheet: (EditorSheet) -> Unit,
 ) {
+    val motion = remember(model) { CutMotion(model) }
+    FollowCuts(model, motion, isStill = remember { !ValueAnimator.areAnimatorsEnabled() })
+    val failed = (model.phase as? EditorModel.Phase.Failed)?.message
+    val picture: @Composable (Modifier) -> Unit = { modifier ->
+        Picture(model, preview, poster, page, pictureKey, failed, modifier.padding(vertical = 8.dp))
+    }
+    // What can't be used goes, and leaves its room so that the picture stays where it was.
+    val usable = if (failed == null) Modifier else Modifier.alpha(0f).clearAndSetSemantics {}
+    val film: @Composable () -> Unit = {
+        CutTimeline(
+            model,
+            motion,
+            preview?.film,
+            preview?.sound,
+            preview?.opening,
+            preview?.aspect ?: (16f / 9f),
+            enabled = !model.isSaving && model.phase == EditorModel.Phase.Ready,
+        )
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val sideways = maxWidth > maxHeight && maxHeight < 440.dp
-        val isLeaving = page?.transition?.targetState == EnterExitState.PostExit
-        val tallest = maxHeight * 0.82f
+        val isShort = maxHeight < 440.dp
+        if (maxWidth >= 1000.dp && !isShort && maxWidth > maxHeight) {
+            Column(Modifier.fillMaxSize()) {
+                picture(Modifier.weight(1f).fillMaxWidth())
+                Column(usable.toastsStandHere().editorWords(page).padding(bottom = 8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Guidance(model, motion, onSheet, Modifier.weight(1f))
+                        Transport(model, motion, Modifier.width(320.dp))
+                        Tools(model, Modifier.weight(1f))
+                    }
+                    film()
+                }
+            }
+            return@BoxWithConstraints
+        }
         val controls: @Composable (Modifier) -> Unit = { modifier ->
+            val scroll = rememberScrollState()
             Column(
                 modifier
+                    .then(usable)
                     .editorWords(page)
-                    .verticalScroll(rememberScrollState())
+                    .fadingEnd(scroll)
+                    .verticalScroll(scroll)
                     .padding(bottom = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Transport(model)
-                CutTimeline(
-                    model,
-                    preview?.film,
-                    preview?.sound,
-                    preview?.opening,
-                    preview?.aspect ?: (16f / 9f),
-                    enabled = !model.isSaving && model.phase == EditorModel.Phase.Ready,
-                    reducedMotion = remember { !ValueAnimator.areAnimatorsEnabled() },
-                )
-                Tools(model)
-                Guidance(model, onSheet)
+                Transport(model, motion, Modifier.widthIn(max = 480.dp).fillMaxWidth())
+                film()
+                Tools(model, Modifier.widthIn(max = 480.dp).fillMaxWidth())
+                Guidance(model, motion, onSheet, Modifier.fillMaxWidth())
             }
         }
-        if (sideways) {
+        if (maxWidth > maxHeight && isShort) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                Picture(
-                    model,
-                    preview,
-                    poster,
-                    isLeaving,
-                    Modifier.toastsStandHere(inside = true).weight(1f).fillMaxHeight(),
-                )
+                picture(Modifier.toastsStandHere(inside = true).weight(1f).fillMaxHeight())
                 controls(Modifier.weight(1f))
             }
         } else {
+            val tallest = maxHeight * (1 - LEAST_PICTURE)
             Column(Modifier.fillMaxSize()) {
-                Picture(model, preview, poster, isLeaving, Modifier.weight(1f).fillMaxWidth())
+                picture(Modifier.weight(1f).fillMaxWidth())
                 controls(Modifier.toastsStandHere().fillMaxWidth().heightIn(max = tallest))
             }
         }
     }
 }
+
+/** The end dissolves while there is more under it, so a cut-off line looks like one. */
+private fun Modifier.fadingEnd(scroll: ScrollState): Modifier = graphicsLayer {
+    compositingStrategy =
+        if (scroll.canScrollForward) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+}
+    .drawWithContent {
+        drawContent()
+        if (!scroll.canScrollForward) return@drawWithContent
+        val fade = minOf(40.dp.toPx(), (scroll.maxValue - scroll.value).toFloat())
+        drawRect(
+            Brush.verticalGradient(
+                listOf(Color.Black, Color.Transparent),
+                size.height - fade,
+                size.height,
+            ),
+            Offset(0f, size.height - fade),
+            Size(size.width, fade),
+            blendMode = BlendMode.DstIn,
+        )
+    }
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -327,56 +373,81 @@ private fun Picture(
     model: EditorModel,
     preview: RemotePreview?,
     poster: @Composable () -> Unit,
-    isLeaving: Boolean,
+    page: AnimatedVisibilityScope?,
+    pictureKey: String?,
+    failed: String?,
     modifier: Modifier,
 ) {
-    Box(
-        modifier
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = !model.previewUnavailable && !model.isSaving,
-                onClick = model::togglePlay,
-            )
-            .clearAndSetSemantics { testTag = "editor-preview" },
-        contentAlignment = Alignment.Center,
-    ) {
-        val still = preview?.still
-        Box(Modifier.aspectRatio(preview?.aspect ?: (16f / 9f))) {
-            // A surface is behind the window, so it would stay when the picture over it fades.
-            preview
-                ?.player
-                ?.takeUnless { isLeaving && still != null }
-                ?.let { PlayerSurface(it, Modifier.fillMaxSize()) }
-            if (still != null) {
-                Image(still, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-            } else if (preview?.opening == null) {
-                poster()
+    val isLeaving = page?.transition?.targetState == EnterExitState.PostExit
+    val shape = Modifier.aspectRatio(preview?.aspect ?: (16f / 9f))
+    Box(modifier) {
+        Box(
+            Modifier.fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = !model.previewUnavailable && !model.isSaving && failed == null,
+                    onClick = model::togglePlay,
+                )
+                .clearAndSetSemantics { testTag = "editor-preview" },
+            contentAlignment = Alignment.Center,
+        ) {
+            val still = preview?.still
+            Box(Modifier.editorPicture(pictureKey, page).then(shape)) {
+                // A surface is behind the window, so it would stay when the picture over it fades.
+                preview
+                    ?.player
+                    ?.takeUnless { isLeaving && still != null }
+                    ?.let { PlayerSurface(it, Modifier.fillMaxSize()) }
+                if (still != null) {
+                    Image(
+                        still,
+                        null,
+                        Modifier.fillMaxSize(),
+                        contentScale = ContentScale.FillBounds,
+                    )
+                } else if (preview?.opening == null) {
+                    poster()
+                }
             }
         }
-    }
-    if (model.previewUnavailable) {
-        Box(modifier, contentAlignment = Alignment.Center) {
-            StageMessage(stringResource(R.string.cap_playback_failed))
+        AnimatedContent(
+            failed ?: "".takeIf { model.previewUnavailable },
+            Modifier.fillMaxSize().editorWords(page),
+            transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
+            contentAlignment = Alignment.Center,
+            label = "trouble",
+        ) { trouble ->
+            if (trouble == null) return@AnimatedContent
+            Box(Modifier.fillMaxSize(), Alignment.Center) {
+                Box(shape) {
+                    if (trouble.isEmpty())
+                        StageMessage(stringResource(R.string.cap_playback_failed))
+                    else
+                        StageMessage(stringResource(R.string.editor_open_failed), trouble) {
+                            CapButton(
+                                stringResource(R.string.home_try_again),
+                                { model.load() },
+                                size = CapButtonSize.Medium,
+                            )
+                        }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun Transport(model: EditorModel) {
+private fun Transport(model: EditorModel, motion: CutMotion, modifier: Modifier) {
     val steady = !model.isSaving && !model.isTrimming && model.phase == EditorModel.Phase.Ready
     val end = model.displayedTimeline.outputDuration
     val lengthLabel = stringResource(R.string.editor_length_label, CapFormat.timestamp(end))
     val haptics = rememberCapHaptics()
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin, vertical = 6.dp),
+        modifier.padding(horizontal = CapTheme.compactMargin, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            capTime(CapFormat.timestamp(model.outputTime.coerceIn(0.0, end))),
-            Modifier.weight(1f),
-            style = CapType.clock,
-        )
+        Clock({ motion.hand.coerceIn(0.0, motion.length) }, Modifier.weight(1f))
         for (forward in listOf(false, true)) {
             if (forward) {
                 CapIconButton(
@@ -401,139 +472,165 @@ private fun Transport(model: EditorModel) {
                 enabled = steady && model.edge(forward) != null,
             )
         }
-        Text(
-            capTime(CapFormat.timestamp(end)),
+        Clock(
+            motion::length,
             Modifier.weight(1f).clearAndSetSemantics { contentDescription = lengthLabel },
-            style = CapType.clock,
-            color = CapTheme.colors.onCanvasSecondary,
-            textAlign = TextAlign.End,
+            CapTheme.colors.onCanvasSecondary,
+            TextAlign.End,
         )
     }
 }
 
-private enum class ToolSet {
-    Playhead,
-    Part,
-    Cut,
+@Composable
+private fun Clock(
+    time: () -> Double,
+    modifier: Modifier,
+    color: Color = CapTheme.colors.onCanvas,
+    align: TextAlign = TextAlign.Start,
+) {
+    val current by rememberUpdatedState(time)
+    val text by remember { derivedStateOf { CapFormat.timestamp(current()) } }
+    Text(capTime(text), modifier, style = CapType.clock, color = color, textAlign = align)
 }
 
-/** What can be done where the hand is, or to the one thing that is picked out. */
-@Composable
-private fun Tools(model: EditorModel) {
-    val steady = !model.isSaving && !model.isTrimming && model.phase == EditorModel.Phase.Ready
-    val tools =
-        when (model.selection) {
-            is EditorModel.Selection.Part -> ToolSet.Part
-            is EditorModel.Selection.Cut -> ToolSet.Cut
-            null -> ToolSet.Playhead
+private enum class Tool(
+    @param:StringRes val label: Int,
+    @param:StringRes val short: Int,
+    @param:DrawableRes val icon: Int,
+) {
+    StartHere(R.string.remote_edit_start_here, R.string.remote_edit_start, CapIcons.CutStart),
+    EndHere(R.string.remote_edit_end_here, R.string.remote_edit_end, CapIcons.CutEnd),
+    Split(R.string.editor_split, R.string.editor_split, CapIcons.Split),
+    Remove(R.string.remote_edit_remove, R.string.remote_edit_remove, CapIcons.Delete),
+    PutBack(R.string.remote_edit_bring_back, R.string.remote_edit_bring_back, CapIcons.Undo),
+    Done(R.string.action_done, R.string.action_done, CapIcons.Check);
+
+    fun works(model: EditorModel): Boolean =
+        !model.isSaving &&
+            !model.isTrimming &&
+            model.phase == EditorModel.Phase.Ready &&
+            when (this) {
+                StartHere -> model.canStartHere
+                EndHere -> model.canEndHere
+                Split -> model.canSplit
+                Remove -> model.canRemove
+                PutBack,
+                Done -> true
+            }
+
+    fun use(model: EditorModel) {
+        when (this) {
+            StartHere -> model.startHere()
+            EndHere -> model.endHere()
+            Split -> model.split()
+            Remove -> model.removeSelected()
+            PutBack -> model.bringBack()
+            Done -> model.select(null as Int?)
         }
-    val haptics = rememberCapHaptics()
-    fun acting(act: () -> Unit) = {
-        haptics.confirm()
-        act()
     }
-    AnimatedContent(
-        tools,
-        Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-        transitionSpec = { takeTurns() },
-        label = "tools",
-    ) { shown ->
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            when (shown) {
-                ToolSet.Playhead -> {
-                    Tool(
-                        stringResource(R.string.remote_edit_start_here),
-                        CapIcons.CutStart,
-                        steady && model.canStartHere,
-                        acting(model::startHere),
-                    )
-                    Tool(
-                        stringResource(R.string.editor_split),
-                        CapIcons.Split,
-                        steady && model.canSplit,
-                        acting(model::split),
-                    )
-                    Tool(
-                        stringResource(R.string.remote_edit_end_here),
-                        CapIcons.CutEnd,
-                        steady && model.canEndHere,
-                        acting(model::endHere),
-                    )
-                }
-                ToolSet.Part -> {
-                    Tool(
-                        stringResource(R.string.remote_edit_remove),
-                        CapIcons.Delete,
-                        steady && model.canRemove,
-                        acting(model::removeSelected),
-                    )
-                    Tool(
-                        stringResource(R.string.editor_split),
-                        CapIcons.Split,
-                        steady && model.canSplit,
-                        acting(model::split),
-                    )
-                    Tool(
-                        stringResource(R.string.action_done),
-                        CapIcons.Check,
-                        steady,
-                    ) {
-                        model.select(null as Int?)
-                    }
-                }
-                ToolSet.Cut -> {
-                    Tool(
-                        stringResource(R.string.remote_edit_bring_back),
-                        CapIcons.Undo,
-                        steady,
-                        acting(model::bringBack),
-                    )
-                    Tool(stringResource(R.string.action_done), CapIcons.Check, steady) {
-                        model.select(null as Int?)
-                    }
+}
+
+/**
+ * What can be done where the hand is, or to the one thing that is picked out. Split keeps its place
+ * between two that change.
+ */
+@Composable
+private fun Tools(model: EditorModel, modifier: Modifier) {
+    val (first, last) =
+        when (model.selection) {
+            is EditorModel.Selection.Part -> Tool.Remove to Tool.Done
+            is EditorModel.Selection.Cut -> Tool.PutBack to Tool.Done
+            null -> Tool.StartHere to Tool.EndHere
+        }
+    BoxWithConstraints(modifier.padding(horizontal = 12.dp)) {
+        val width = with(LocalDensity.current) { (maxWidth / 3 - 8.dp).roundToPx() }
+        val look = rememberToolLook(width)
+        Row {
+            for (tool in listOf(first, Tool.Split, last)) {
+                AnimatedContent(
+                    tool,
+                    Modifier.weight(1f).clipToBounds(),
+                    transitionSpec = { roll() },
+                    label = "tool",
+                ) { shown ->
+                    ToolButton(model, shown, look, isGone = shown != tool)
                 }
             }
         }
     }
 }
 
+private class ToolLook(val isShort: Boolean, val style: TextStyle)
+
+/** The largest form every tool fits in on one line, so that none looks different. */
 @Composable
-private fun RowScope.Tool(
-    label: String,
-    @DrawableRes icon: Int,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
+private fun rememberToolLook(width: Int): ToolLook {
+    val measurer = rememberTextMeasurer()
+    val looks =
+        listOf(
+            ToolLook(false, CapType.secondary),
+            ToolLook(true, CapType.secondary),
+            ToolLook(true, CapType.label),
+        )
+    val labels = Tool.entries.map { stringResource(it.label) to stringResource(it.short) }
+    return remember(measurer, width, labels) {
+        looks.firstOrNull { look ->
+            labels.all { (full, short) ->
+                val text = if (look.isShort) short else full
+                measurer.measure(text, look.style, maxLines = 1).size.width <= width
+            }
+        } ?: looks.last()
+    }
+}
+
+@Composable
+private fun ToolButton(model: EditorModel, tool: Tool, look: ToolLook, isGone: Boolean) {
+    // One on its way out keeps the look it had: what it could do is over, not switched off.
+    val worked = remember { booleanArrayOf(true) }
+    val works = if (isGone) worked[0] else tool.works(model).also { worked[0] = it }
     val colors = CapTheme.colors
-    val ink = if (enabled) colors.onCanvas else colors.onCanvasSecondary.copy(alpha = 0.55f)
+    val ink = if (works) colors.onCanvas else colors.onCanvasSecondary.copy(alpha = 0.55f)
+    val haptics = rememberCapHaptics()
+    val label = stringResource(tool.label)
     Column(
-        Modifier.weight(1f)
-            .widthIn(max = 160.dp)
+        Modifier.fillMaxWidth()
             .heightIn(min = 60.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = works && !isGone, role = Role.Button) {
+                if (tool != Tool.Done) haptics.confirm()
+                tool.use(model)
+            }
             .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
-        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = ink)
-        Text(label, style = CapType.secondary, color = ink, textAlign = TextAlign.Center)
+        Icon(painterResource(tool.icon), null, Modifier.size(24.dp), tint = ink)
+        Text(
+            stringResource(if (look.isShort) tool.short else tool.label),
+            Modifier.semantics { contentDescription = label },
+            style = look.style,
+            color = ink,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
     }
 }
 
 /** The next step, and under it what saving will do. Both keep their place whatever they say. */
 @Composable
-private fun Guidance(model: EditorModel, onSheet: (EditorSheet) -> Unit) {
+private fun Guidance(
+    model: EditorModel,
+    motion: CutMotion,
+    onSheet: (EditorSheet) -> Unit,
+    modifier: Modifier,
+) {
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin),
+        modifier.padding(horizontal = CapTheme.compactMargin),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         AnimatedContent(
             model.problem to model.nextStep,
-            Modifier.fillMaxWidth(),
-            transitionSpec = { takeTurns() },
+            Modifier.fillMaxWidth().clipToBounds(),
+            transitionSpec = { roll() },
             contentAlignment = Alignment.Center,
             label = "next step",
         ) { (problem, step) ->
@@ -542,55 +639,107 @@ private fun Guidance(model: EditorModel, onSheet: (EditorSheet) -> Unit) {
                 else
                     Text(
                         stringResource(step.message),
-                        style = CapType.secondary,
+                        style = CapType.secondary.copy(lineBreak = LineBreak.Heading),
                         color = CapTheme.colors.onCanvasSecondary,
                         textAlign = TextAlign.Center,
                     )
             }
         }
-        Box(Modifier.fillMaxWidth().heightIn(min = CapTheme.touchTarget), Alignment.Center) {
-            if (model.hasChanges) {
+        val choice =
+            when {
+                model.hasChanges -> EditorSheet.Facts
+                model.state.hasEdits -> EditorSheet.Restore
+                else -> null
+            }
+        AnimatedContent(
+            choice,
+            Modifier.fillMaxWidth().heightIn(min = CapTheme.touchTarget).clipToBounds(),
+            transitionSpec = { roll() },
+            contentAlignment = Alignment.Center,
+            label = "outcome",
+        ) { shown ->
+            Box(Modifier.fillMaxWidth(), Alignment.Center) {
+                if (shown == null) return@Box
                 CapButton(
-                    { onSheet(EditorSheet.Facts) },
+                    { onSheet(shown) },
                     style = CapButtonStyle.Plain,
                     size = CapButtonSize.Medium,
-                    enabled = !model.isSaving,
+                    enabled = !model.isSaving && shown == choice,
                 ) {
-                    Text(
-                        summary(model),
-                        Modifier.weight(1f, fill = false),
-                        textAlign = TextAlign.Center,
-                    )
-                    Icon(painterResource(CapIcons.Info), null, Modifier.size(18.dp))
+                    if (shown == EditorSheet.Facts) Summary(model, motion)
+                    else Text(stringResource(R.string.editor_restore))
                 }
-            } else if (model.state.hasEdits) {
-                CapButton(
-                    stringResource(R.string.editor_restore),
-                    { onSheet(EditorSheet.Restore) },
-                    style = CapButtonStyle.Plain,
-                    size = CapButtonSize.Medium,
-                    enabled = !model.isSaving,
-                )
             }
         }
     }
 }
 
-/** One line is gone before the next is there, so two are never printed over each other. */
-private fun AnimatedContentTransitionScope<*>.takeTurns(): ContentTransform =
-    fadeIn(tween(TURN_MILLIS, TURN_MILLIS)) togetherWith
-        fadeOut(tween(TURN_MILLIS)) using
+/** The new line pushes the old one out, so there is always one and never two on one place. */
+private fun AnimatedContentTransitionScope<*>.roll(): ContentTransform =
+    slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it } +
+        fadeIn(CapMotion.smooth(), HALF_SEEN) togetherWith
+        slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { -it } +
+            fadeOut(CapMotion.smooth(), HALF_SEEN) using
         SizeTransform(clip = false) { _, _ -> snap() }
 
+/**
+ * What saving does, in the largest form that takes one line. The length is on the clock too, so
+ * where only one of the two fits it is what the comments lose. The mark is tied to the last word.
+ */
 @Composable
-private fun summary(model: EditorModel): String {
-    val timeline = model.displayedTimeline
-    val shorter =
-        stringResource(
-            R.string.remote_edit_shorter,
-            CapFormat.length(timeline.sourceDuration - timeline.outputDuration),
+private fun RowScope.Summary(model: EditorModel, motion: CutMotion) {
+    val lost = lost(model)
+    val whole = model.timeline.sourceDuration
+    val shorter by
+        remember(motion, whole) {
+            derivedStateOf { CapFormat.length((whole - motion.length).coerceAtLeast(0.0)) }
+        }
+    val resources = LocalResources.current
+    val outcome = lost ?: stringResource(R.string.remote_edit_same_link)
+    val both = { length: String ->
+        "${resources.getString(R.string.remote_edit_shorter, length)} · $outcome"
+    }
+    val final = CapFormat.length((whole - model.timeline.outputDuration).coerceAtLeast(0.0))
+    val measurer = rememberTextMeasurer()
+    val mark = Placeholder(1.4.em, 1.2.em, PlaceholderVerticalAlign.TextCenter)
+    BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+        val styles = listOf(CapType.control, CapType.secondary).map { it.monospacedDigit() }
+        val forms =
+            listOfNotNull(both, lost?.let { { _: String -> it } }).flatMap { form ->
+                styles.map { form to it }
+            }
+        val (form, style) =
+            forms.firstOrNull { (form, style) ->
+                val text = marked(form(final))
+                val range = AnnotatedString.Range(mark, text.length - 1, text.length)
+                measurer
+                    .measure(text, style, maxLines = 1, placeholders = listOf(range))
+                    .size
+                    .width <= constraints.maxWidth
+            } ?: forms.last()
+        Text(
+            marked(form(shorter)),
+            textAlign = TextAlign.Center,
+            style = style.copy(lineBreak = LineBreak.Heading),
+            inlineContent =
+                mapOf(
+                    MARK to
+                        InlineTextContent(mark) {
+                            Icon(
+                                painterResource(CapIcons.Info),
+                                null,
+                                Modifier.fillMaxSize().padding(start = 4.dp),
+                            )
+                        }
+                ),
         )
-    return "$shorter · ${lost(model) ?: stringResource(R.string.remote_edit_same_link)}"
+    }
+}
+
+private fun marked(text: String): AnnotatedString = buildAnnotatedString {
+    append(text)
+    append('\u00A0')
+    appendInlineContent(MARK)
 }
 
 /** What comments and reactions lose, or null when every one keeps its place. */
@@ -691,4 +840,10 @@ private fun ColumnScope.Fact(@DrawableRes icon: Int, title: String, body: String
     }
 }
 
-private const val TURN_MILLIS = 90
+private const val MARK = "info"
+
+/** What changes stays half visible until its place is taken, so the row is never empty. */
+private const val HALF_SEEN = 0.5f
+
+/** Of the height, however large the text is. */
+private const val LEAST_PICTURE = 0.3f

@@ -10,13 +10,15 @@ import kotlin.math.roundToLong
 class EditFiles(cache: File) {
     val folder = cache.resolve("edit")
 
-    /** One file of a video that is [seconds] long. Files of an earlier cut no longer fit it. */
+    /** One file of a video that is [seconds] long. */
     internal fun file(id: String, seconds: Double, kind: Kind): File =
         folder.resolve("$id-${(seconds * 1000).roundToLong()}.${kind.extension}")
 
-    internal fun keepOnly(id: String, seconds: Double) {
+    /** Files of an earlier cut no longer fit, and scrubbing takes room for one video at a time. */
+    internal fun opened(id: String, seconds: Double) {
         val kept = Kind.entries.map { file(id, seconds, it) }
-        of(id).filter { it !in kept }.forEach(File::delete)
+        val large = folder.listFiles { file -> file.extension == Kind.Scrub.extension }.orEmpty()
+        (of(id) + large).filter { it !in kept }.forEach(File::delete)
     }
 
     fun forget(id: String) = of(id).forEach { it.delete() }
@@ -28,7 +30,7 @@ class EditFiles(cache: File) {
 
     internal enum class Kind(val extension: String) {
         Film("film"),
-        Near("near"),
+        Scrub("scrub"),
         Sound("sound"),
     }
 }
