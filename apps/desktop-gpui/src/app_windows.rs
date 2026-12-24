@@ -4896,6 +4896,10 @@ fn own_windows(cx: &mut App) -> Vec<OwnWindowHandle> {
             visible_capture: _,
         #[cfg(target_os = "linux")]
             hide_next_capture: _,
+        #[cfg(target_os = "linux")]
+            pending_activation_token: _,
+        #[cfg(target_os = "linux")]
+            deferred_editors: _,
     } = cx.global::<AppWindows>();
     let main = *main;
     let controls = *controls;
