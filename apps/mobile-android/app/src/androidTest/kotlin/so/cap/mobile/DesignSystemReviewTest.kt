@@ -296,12 +296,12 @@ class DesignSystemReviewTest {
 
         val pixels = sheet.captureToImage().toPixelMap()
         val density = compose.activity.resources.displayMetrics.density
-        fun grey(dp: Int) = pixels[pixels.width / 4, (dp * density).toInt()].red
+        fun grey(dp: Float) = pixels[pixels.width / 4, (dp * density).toInt()].red
         val top =
             (0 until pixels.height).first { pixels[pixels.width / 4, it].red < 0.98f } / density
         assertTrue("Starts at $top dp", top >= 20f)
-        assertTrue(grey(32) in 0.2f..0.8f)
-        assertEquals(0f, grey(48), 0.02f)
+        assertTrue(grey(top + 12f) in 0.2f..0.8f)
+        assertEquals(0f, grey(top + 28f), 0.02f)
     }
 
     @Test
