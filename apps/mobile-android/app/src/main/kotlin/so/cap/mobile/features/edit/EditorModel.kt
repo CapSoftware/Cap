@@ -43,7 +43,9 @@ class EditorModel(
     source: String? = null,
     start: Double = 0.0,
     draft: EditTimeline? = null,
-    private val moments: () -> List<Double> = { emptyList() },
+    length: Double? = null,
+    private var comments: () -> List<Double> = { emptyList() },
+    private var reactions: () -> List<Double> = { emptyList() },
     private val onAccepted: (EditSaves.Request, before: Double) -> Unit = { _, _ -> },
 ) : PreviewListener {
     enum class Leaving {
@@ -64,6 +66,18 @@ class EditorModel(
         data class Part(val index: Int) : Selection
 
         data class Cut(val removed: EditRange) : Selection
+    }
+
+    /** What to do next, which is always something that can be done now. */
+    enum class NextStep(@StringRes val message: Int) {
+        Drag(R.string.remote_edit_step_drag),
+        Cut(R.string.remote_edit_step_cut),
+        Pick(R.string.remote_edit_step_pick),
+        Remove(R.string.remote_edit_step_remove),
+        PutBack(R.string.remote_edit_step_put_back),
+        LetGo(R.string.remote_edit_step_let_go),
+        DragOrSave(R.string.remote_edit_step_drag_or_save),
+        CutOrSave(R.string.remote_edit_step_cut_or_save),
     }
 
     /** Why a save didn't go through. The cuts are still here after every one of them. */
@@ -88,7 +102,7 @@ class EditorModel(
 
     var history by
         mutableStateOf(
-            EditHistory(EditTimeline(state.duration)).let { whole ->
+            EditHistory(EditTimeline(length ?: state.duration)).let { whole ->
                 if (draft == null) whole else whole.applying(draft)
             }
         )
@@ -145,8 +159,22 @@ class EditorModel(
 
     val hasChanges: Boolean by derivedStateOf { timeline.changesVideo }
 
-    /** Comments and reactions that would lose their place in the video. */
-    val lostMoments: Int by derivedStateOf { timeline.losing(moments()) }
+    /** Comments that would lose their place in the video. */
+    val lostComments: Int by derivedStateOf { timeline.losing(comments()) }
+
+    val lostReactions: Int by derivedStateOf { timeline.losing(reactions()) }
+
+    val nextStep: NextStep by derivedStateOf {
+        when {
+            isTrimming -> NextStep.LetGo
+            selection is Selection.Cut -> NextStep.PutBack
+            selection is Selection.Part -> NextStep.Remove
+            timeline.clips.zipWithNext().any { (a, b) -> abs(b.start - a.end) < TOUCHING } ->
+                NextStep.Pick
+            hasChanges -> if (canSplit) NextStep.CutOrSave else NextStep.DragOrSave
+            else -> if (canSplit) NextStep.Cut else NextStep.Drag
+        }
+    }
 
     val canUndo: Boolean
         get() = history.canUndo
@@ -251,6 +279,24 @@ class EditorModel(
     override fun previewShown() {
         previewUnavailable = false
     }
+
+    override fun previewMeasured(length: Double) {
+        if (abs(length - timeline.sourceDuration) < SAME_LENGTH) return
+        trimPreview = null
+        drag = null
+        history = history.fitting(length)
+        selection = selection?.takeIf(::isThere)
+        outputTime = outputTime.coerceIn(0.0, timeline.outputDuration)
+        leftAt = outputTime
+        preview?.show(timeline, outputTime)
+    }
+
+    private fun isThere(selection: Selection): Boolean =
+        when (selection) {
+            is Selection.Part ->
+                timeline.clips.size > 1 && selection.index in timeline.clips.indices
+            is Selection.Cut -> seams.any { it.removed == selection.removed }
+        }
 
     override fun played(output: Double) {
         if (isScrubbing || isTrimming || !isPlaying) return
@@ -499,15 +545,23 @@ class EditorModel(
             try {
                 problem = request()
                 if (problem == null) {
+                    holdComments()
                     onAccepted(sent, state.duration)
                     outcome = done
                 }
             } catch (failure: CapApiException) {
                 problem = failure.error.problem
-            } finally {
-                isSaving = false
             }
+            if (problem != null) isSaving = false
         }
+    }
+
+    /** Once the edit is accepted the server moves them, and this screen still says what it did. */
+    private fun holdComments() {
+        val before = comments()
+        val reacted = reactions()
+        comments = { before }
+        reactions = { reacted }
     }
 
     fun close() {
@@ -543,6 +597,7 @@ class EditorModel(
         private const val TOUCHING = 1e-6
         private const val FRAME = 1.0 / 30
         private const val DRIFT = 0.05
+        private const val SAME_LENGTH = 0.02
         private val SETTLE_DELAY = 120.milliseconds
     }
 }
