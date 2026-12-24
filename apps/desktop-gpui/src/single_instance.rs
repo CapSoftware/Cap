@@ -129,8 +129,13 @@ fn acquire_linux_instance(
                 tracing::info!(pid, "Requested the existing Cap GPUI controls");
                 return Ok(LinuxLaunch::HandedOff);
             }
-            Err(error) => {
+            Err(error) if linux_reopen_unreachable(&error) => {
                 tracing::warn!(pid, %error, "The running Cap GPUI did not answer the reopen request")
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Cap is already running (process {pid}) and did not accept the request: {error}. Wait a moment, then open Cap again."
+                ));
             }
         }
         let confirmed_pid = confirmed.as_ref().map(|(pid, _)| *pid);
@@ -172,6 +177,19 @@ fn acquire_linux_instance(
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_reopen_unreachable(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::NotFound
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -4161,6 +4179,31 @@ mod linux_takeover_tests {
         let launch = acquire_linux_instance(&path, unanswered, || false).unwrap();
         assert!(matches!(launch, LinuxLaunch::Cancelled));
         assert!(hung.running());
+    }
+
+    #[test]
+    fn a_busy_instance_is_not_offered_for_quitting() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cap-gpui.pid");
+        let mut busy = FakeCap::start(directory.path(), "busy");
+        std::fs::write(&path, busy.pid().to_string()).unwrap();
+        let launch = acquire_linux_instance(
+            &path,
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "The activation queue is busy",
+                ))
+            },
+            || panic!("asked"),
+        );
+        assert!(launch.is_err());
+        assert!(busy.running());
+        assert!(linux_reopen_unreachable(&unanswered(0).unwrap_err()));
+        assert!(!linux_reopen_unreachable(&std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "busy"
+        )));
     }
 
     #[test]

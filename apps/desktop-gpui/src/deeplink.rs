@@ -286,11 +286,6 @@ impl From<DeepLinkAction> for UrlAction {
     }
 }
 
-/// Exact host match, like [`DeepLinkAction::try_from`]: `action`,
-/// `screenshot`, `settings` and `editor` are ours, anything else (the sign-in
-/// callback's `auth`) is [`ActionParseFromUrlError::NotAction`]. A bare
-/// screenshot name keeps its own exact parser; a name with parameters, or a
-/// newer one, is a [`crate::url_commands::Command`].
 fn exact_editor_raw_path(raw: &str) -> bool {
     let Some((_, after_scheme)) = raw.split_once("://") else {
         return false;
@@ -314,6 +309,11 @@ pub(crate) fn parse_raw_url(raw: &str) -> Result<UrlAction, ActionParseFromUrlEr
     parse_url(&url)
 }
 
+/// Exact host match, like [`DeepLinkAction::try_from`]: `action`,
+/// `screenshot`, `settings` and `editor` are ours, anything else (the sign-in
+/// callback's `auth`) is [`ActionParseFromUrlError::NotAction`]. A bare
+/// screenshot name keeps its own exact parser; a name with parameters, or a
+/// newer one, is a [`crate::url_commands::Command`].
 pub fn parse_url(url: &Url) -> Result<UrlAction, ActionParseFromUrlError> {
     match url.domain() {
         Some("screenshot") => ScreenshotUrlAction::from_url(url)

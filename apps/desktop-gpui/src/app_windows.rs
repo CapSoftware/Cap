@@ -1857,6 +1857,10 @@ pub fn reload_open_settings(cx: &mut App) {
 /// Settings › Shortcuts at its screenshot shortcuts, with nothing recording:
 /// the user picks the slot.
 pub fn open_screenshot_shortcuts(cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if defer_window_request(cx, |cx| open_screenshot_shortcuts(cx)) {
+        return;
+    }
     open_settings(Page::Shortcuts, cx);
     cx.defer(move |cx| {
         if let Some(settings) = cx.global::<AppWindows>().settings {
@@ -1872,6 +1876,10 @@ pub fn open_screenshot_shortcuts(cx: &mut App) {
 /// Settings > General at its Recording section: the recording settings
 /// popover's More settings.
 pub fn open_recording_settings(cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if defer_window_request(cx, |cx| open_recording_settings(cx)) {
+        return;
+    }
     open_settings(Page::General, cx);
     cx.defer(move |cx| {
         if let Some(settings) = cx.global::<AppWindows>().settings {
@@ -1885,6 +1893,10 @@ pub fn open_recording_settings(cx: &mut App) {
 }
 
 pub fn open_after_capture_settings(cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if defer_window_request(cx, |cx| open_after_capture_settings(cx)) {
+        return;
+    }
     open_settings(Page::General, cx);
     cx.defer(move |cx| {
         if let Some(settings) = cx.global::<AppWindows>().settings {
@@ -2829,7 +2841,11 @@ pub(crate) fn reject_unavailable_window(cx: &mut App) {
 /// recreated with a new `targetMode` query parameter).
 pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_request(cx, move |cx| open_target_overlays(request.clone(), cx)) {
+    let deferred_request = request.clone();
+    #[cfg(target_os = "linux")]
+    if defer_window_request(cx, move |cx| {
+        open_target_overlays(deferred_request.clone(), cx)
+    }) {
         return;
     }
     #[cfg(target_os = "linux")]
@@ -3208,8 +3224,12 @@ pub(crate) fn main_on_screen(cx: &mut App) -> bool {
 /// same as [`open_target_overlays`].
 pub fn open_editor_target_overlays(editor_path: PathBuf, request: OverlayRequest, cx: &mut App) {
     #[cfg(target_os = "linux")]
+    let deferred_editor_path = editor_path.clone();
+    #[cfg(target_os = "linux")]
+    let deferred_request = request.clone();
+    #[cfg(target_os = "linux")]
     if defer_window_request(cx, move |cx| {
-        open_editor_target_overlays(editor_path.clone(), request.clone(), cx);
+        open_editor_target_overlays(deferred_editor_path.clone(), deferred_request.clone(), cx);
     }) {
         return;
     }
@@ -12065,8 +12085,10 @@ pub fn open_screenshot_editor_without_done(path: PathBuf, cx: &mut App) {
 
 fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     #[cfg(target_os = "linux")]
+    let deferred_path = path.clone();
+    #[cfg(target_os = "linux")]
     if defer_window_request(cx, move |cx| {
-        open_screenshot_editor_with(path.clone(), done, cx);
+        open_screenshot_editor_with(deferred_path.clone(), done, cx);
     }) {
         return;
     }
