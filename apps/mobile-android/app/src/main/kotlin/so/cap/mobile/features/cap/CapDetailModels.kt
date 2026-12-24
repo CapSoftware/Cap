@@ -231,8 +231,11 @@ class CapDetailModels(
                     model.preview = null
                     if (url == null) return@collect
                     val duration = model.timeline.sourceDuration
+                    val version = page?.mediaVersion?.takeIf { url == page.mediaUrl }
                     val preview =
-                        RemotePreview(application, media, url, id.rawValue, duration, model)
+                        RemotePreview(application, media, url, id.rawValue, duration, model) {
+                            version?.let { WatchedCache.kept(application, id.rawValue, it) }
+                        }
                     entry.preview = preview
                     model.preview = preview
                 }

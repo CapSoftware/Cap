@@ -42,6 +42,9 @@ sealed interface RecordingUploadEvent {
 
     data class Failed(val job: RecordingJob, val message: String) : RecordingUploadEvent
 
+    /** A failed recording is being sent again. */
+    data class Retried(val jobId: String) : RecordingUploadEvent
+
     data class Discarded(val job: RecordingJob) : RecordingUploadEvent {
         val jobId: String
             get() = job.id
@@ -382,6 +385,7 @@ class RecordingUploads(
             }
         abandoned?.cancel()
         persistNow(jobId)
+        send(RecordingUploadEvent.Retried(jobId))
         scope.launch { pump(jobId) }
         return true
     }

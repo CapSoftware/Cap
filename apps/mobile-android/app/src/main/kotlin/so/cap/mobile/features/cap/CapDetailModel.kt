@@ -256,6 +256,12 @@ class CapDetailModel(
     var undoableCommentId: String? by mutableStateOf(null)
         private set
 
+    private var reactionsOpen = false
+
+    /** A reaction that couldn't be removed, for the open list of reactions to say. */
+    var reactionProblem by mutableStateOf<CapApiError?>(null)
+        private set
+
     var bursts by mutableStateOf(emptyList<ReactionBurst>())
         private set
 
@@ -531,9 +537,12 @@ class CapDetailModel(
     /** While an edit of ours is being applied, an answer from before it doesn't say it is done. */
     private suspend fun fetch(): CapDetail {
         val fresh = api.cap(id)
-        val editing = session.editSaves.progress(id)
-        return if (editing == null || fresh.cap.isProcessing) fresh
-        else fresh.copy(cap = fresh.cap.copy(upload = editing))
+        val editing = session.editSaves.progress(id) ?: return fresh
+        val upload = fresh.cap.upload
+        if (upload == null || !fresh.cap.isProcessing)
+            return fresh.copy(cap = fresh.cap.copy(upload = editing))
+        session.editSaves.heard(id, upload)
+        return fresh
     }
 
     private fun apply(fresh: CapDetail, asked: Int) {
@@ -567,8 +576,9 @@ class CapDetailModel(
         if (poll != null) return
         poll =
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                var wait = POLL_FIRST
-                repeat(POLL_ATTEMPTS) {
+                var wait = if (awaitingNewVersion) POLL_MOVING else POLL_FIRST
+                var attempts = POLL_ATTEMPTS
+                while (attempts-- > 0) {
                     delay(wait)
                     wait = (wait * 2).coerceAtMost(POLL_LONGEST)
                     val asked = edits.count
@@ -576,8 +586,13 @@ class CapDetailModel(
                         try {
                             fetch()
                         } catch (_: CapApiException) {
-                            return@repeat
+                            continue
                         }
+                    // A percentage on its way up is being watched, and says the end is coming.
+                    if (fresh.cap.isProcessing && fresh.cap.upload != detail?.cap?.upload) {
+                        wait = POLL_MOVING
+                        attempts = POLL_ATTEMPTS
+                    }
                     val attached = mediaUrl != null
                     val statusChanged = fresh.transcriptionStatus != detail?.transcriptionStatus
                     show(fresh, asked)
@@ -945,7 +960,19 @@ class CapDetailModel(
         }
     }
 
-    fun removeReaction(reaction: CapComment): Job = remove(reaction, after = Duration.ZERO)
+    fun removeReaction(reaction: CapComment): Job {
+        reactionProblem = null
+        return remove(reaction, after = Duration.ZERO)
+    }
+
+    fun reactionsOpened() {
+        reactionsOpen = true
+        reactionProblem = null
+    }
+
+    fun reactionsClosed() {
+        reactionsOpen = false
+    }
 
     fun burst(emoji: String) {
         val last = lastBurst
@@ -1022,7 +1049,9 @@ class CapDetailModel(
                     api.deleteComment(comment.id)
                 } catch (failure: CapApiException) {
                     restore()
-                    session.toasts.show(failure.error)
+                    if (comment.type == CommentKind.EMOJI && reactionsOpen) {
+                        reactionProblem = failure.error
+                    } else session.toasts.show(failure.error)
                 }
             }
         if (after > Duration.ZERO) {
@@ -1253,6 +1282,7 @@ class CapDetailModel(
         private val BURST_GAP = 80.milliseconds
         private const val POLL_ATTEMPTS = 34
         private val POLL_FIRST = 6.seconds
+        private val POLL_MOVING = 3.seconds
         private val POLL_LONGEST = 30.seconds
         private val viewSession: String by lazy {
             val alphabet = ('a'..'z') + ('A'..'Z') + ('0'..'9')

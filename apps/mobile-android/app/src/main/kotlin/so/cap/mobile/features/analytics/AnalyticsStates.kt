@@ -119,7 +119,8 @@ internal fun NothingWatched(
     CapRows(recent.map { it.watched(null) }, null, format, onOpenCap) { shareCap(context, it) }
 }
 
-private fun CapSummary.watched(views: Int?) = WatchedCap(id, title, views, this)
+private fun CapSummary.watched(views: Int?) =
+    WatchedCap(id, title, views, this, isInAll = views != null)
 
 @Composable
 internal fun NeedsPro(model: AnalyticsModel) {

@@ -87,4 +87,24 @@ class FilmFoldTest {
         assertFalse(fold.isLeaving(EditRange(10.0, 30.0)))
         assertTrue(fold.isLeaving(EditRange(40.0, 60.0)))
     }
+
+    @Test
+    fun aFrameAroundTheFilmClosesWithIt() {
+        val trimmed = EditTimeline(60.0, listOf(EditRange(20.0, 60.0)))
+        val fold = FilmFold(whole, 20.0).towards(trimmed, 0.0, 1.0)
+        assertEquals(0.0, fold.edge(0.0, 20.0, 0.0), 1e-9)
+        assertEquals(fold.place(0.0, 0.5), fold.edge(0.0, 20.0, 0.5), 1e-9)
+        assertEquals(60.0, fold.edge(60.0, 60.0, 0.0), 1e-9)
+        assertEquals(50.0, fold.edge(60.0, 60.0, 0.5), 1e-9)
+        assertEquals(50.0, fold.length(0.5), 1e-9)
+    }
+
+    @Test
+    fun aFrameThatPicksOutAPartOfTheSameFilmTravelsToIt() {
+        val split = EditTimeline(60.0, listOf(EditRange(0.0, 20.0), EditRange(20.0, 60.0)))
+        val fold = FilmFold(whole, 20.0).towards(split, 20.0, 1.0)
+        assertEquals(0.0, fold.edge(0.0, 20.0, 0.0), 1e-9)
+        assertEquals(10.0, fold.edge(0.0, 20.0, 0.5), 1e-9)
+        assertEquals(20.0, fold.edge(0.0, 20.0, 1.0), 1e-9)
+    }
 }
