@@ -37,6 +37,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -51,6 +52,9 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.capIconSize
+
+// A date at the end of a title stays together on its own line.
+internal fun TextStyle.balanced() = copy(lineBreak = LineBreak.Heading)
 
 @Composable
 internal fun CapCaption(
@@ -70,7 +74,7 @@ internal fun CapCaption(
             color = CapTheme.colors.onCanvas,
             maxLines = titleLines,
             overflow = TextOverflow.Ellipsis,
-            style = titleStyle,
+            style = titleStyle.balanced(),
         )
         CaptionDetail(cap, stamp, owned, Modifier.padding(top = 1.dp), status = status)
     }

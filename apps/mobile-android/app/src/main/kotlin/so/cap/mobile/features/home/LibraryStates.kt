@@ -281,7 +281,7 @@ private fun LeavingTile(
             title,
             Modifier.padding(top = 8.dp),
             color = CapTheme.colors.onCanvas,
-            style = CapType.rowTitle,
+            style = CapType.rowTitle.balanced(),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -328,7 +328,7 @@ private fun FailedUpload(
             Text(
                 name,
                 color = CapTheme.colors.onCanvas,
-                style = CapType.control,
+                style = CapType.control.balanced(),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
