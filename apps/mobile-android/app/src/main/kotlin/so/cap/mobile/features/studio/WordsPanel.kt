@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.PluralsRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -465,8 +466,10 @@ private fun WordsBar(
         bar,
         modifier.fillMaxWidth(),
         transitionSpec = {
-            fadeIn(CapMotion.fade()) togetherWith
-                fadeOut(CapMotion.fade()) using
+            // One set of words leaves before the next arrives, so they are never read through each
+            // other.
+            fadeIn(tween(BAR_IN, BAR_OUT)) togetherWith
+                fadeOut(tween(BAR_OUT)) using
                 SizeTransform(clip = false) { _, _ -> CapMotion.smooth(IntSize(1, 1)) }
         },
         contentAlignment = Alignment.BottomCenter,
@@ -757,4 +760,6 @@ private fun seconds(resources: Resources, value: Double): String {
 }
 
 private const val WORTH_SAYING = 60L
+private const val BAR_OUT = 70
+private const val BAR_IN = 130
 private val SIDE = 20.dp

@@ -473,8 +473,15 @@ private fun Modifier.wholeLines(
             val top = start + row * line
             if (top + line <= 0f || top >= foot) continue
             val hidden = 1 - shown(top)
-            if (hidden > 0f)
-                drawRect(colors.canvas, Offset(0f, top), Size(size.width, line), alpha = hidden)
+            if (hidden > 0f) {
+                val from = maxOf(0f, top)
+                drawRect(
+                    colors.canvas,
+                    Offset(0f, from),
+                    Size(size.width, top + line - from),
+                    alpha = hidden,
+                )
+            }
         }
     }
     drawRect(colors.canvas, Offset(0f, foot), Size(size.width, size.height - foot))
