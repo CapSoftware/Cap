@@ -200,6 +200,8 @@ export function useCommentRecorder(options: {
 			"video/webm";
 		const { width, height } = dimensionsRef.current;
 		const hasAudio = hasAudioRef.current;
+		// A microphone still being switched in is released, not kept.
+		micRunRef.current += 1;
 		updatePhase("processing");
 
 		let blob: Blob | null = null;
