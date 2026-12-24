@@ -486,6 +486,7 @@ class RecordingEngineTest {
 
     @Test
     fun doNotDisturbIsOnOnlyWhileRecordingAndOnlyWhenAskedFor() {
+        shell("cmd notification set_dnd off")
         startStudio()
         val loud = within { LiveRecordings.current.filterNotNull().first() }
         within { loud.reaches(RecordingStage.RECORDING) }
