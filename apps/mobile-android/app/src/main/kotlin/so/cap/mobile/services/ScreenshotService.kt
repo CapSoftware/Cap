@@ -292,7 +292,7 @@ class ScreenshotService : Service() {
                 else Bitmap.createBitmap(whole, place.left, 0, place.width(), place.height())
             val insets = measured?.between(place.left, place.right)
             val id = async(Dispatchers.IO) { store(bitmap, insets) }
-            val carded = services.captureCards.screenshot(bitmap, place, id)
+            val carded = services.captureCards.screenshot(bitmap, place, statusBar.height, id)
             val saved = id.await() ?: return@launch finish(failed = true)
             if (carded || capOnScreen()) {
                 services.notifications.post(

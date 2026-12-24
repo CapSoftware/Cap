@@ -90,10 +90,15 @@ class CaptureCards(
         get() = app.services
 
     /**
-     * [place] is where on the screen the picture was taken. [saved] is the project it ends up in,
-     * or null if it couldn't be kept.
+     * [place] is where on the screen the picture was taken, under a [statusBar] that tall. [saved]
+     * is the project it ends up in, or null if it couldn't be kept.
      */
-    fun screenshot(picture: Bitmap, place: Rect, saved: Deferred<String?>): Boolean {
+    fun screenshot(
+        picture: Bitmap,
+        place: Rect,
+        statusBar: Int,
+        saved: Deferred<String?>,
+    ): Boolean {
         picture.setHasMipMap(true)
         val state = CardState(picture.asImageBitmap())
         return show(state, place.toComposeRect()) { card ->
@@ -159,7 +164,7 @@ class CaptureCards(
                 onOpen = {
                     scope.launch {
                         val id = saved.await() ?: return@launch card.close()
-                        card.edit(id)
+                        card.edit(id, statusBar)
                     }
                 },
                 onDismissed = {
@@ -512,11 +517,11 @@ class CaptureCards(
          * The picture goes to its place in the editor by itself and Cap starts under it. Where that
          * place can't be known before the editor is laid out, the editor grows from it.
          */
-        fun edit(id: String) {
+        fun edit(id: String, statusBar: Int) {
             if (left) return
             val door =
                 ScreenshotDoorActivity.intent(context, id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val flight = flight() ?: return leaveFor(door)
+            val flight = flight(statusBar) ?: return leaveFor(door)
             left = true
             timer?.cancel()
             services.screenshotAhead.start(id)
@@ -551,12 +556,12 @@ class CaptureCards(
             }
         }
 
-        private fun flight(): PictureFlight? {
+        private fun flight(statusBar: Int): PictureFlight? {
             val picture = state.picture
             val spot = state.spot
             val now = overlay.resources.configuration
             val upright = now.orientation == Configuration.ORIENTATION_PORTRAIT
-            val told = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            val told = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || statusBar > 0
             return if (
                 picture == null ||
                     spot == null ||
@@ -567,7 +572,7 @@ class CaptureCards(
                     services.vault.credentials == null
             )
                 null
-            else PictureFlight(overlay, picture, spot)
+            else PictureFlight(overlay, picture, spot, statusBar)
         }
 
         private fun growing(): ActivityOptions {

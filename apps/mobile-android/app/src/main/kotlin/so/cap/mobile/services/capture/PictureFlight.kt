@@ -28,10 +28,11 @@ internal class PictureFlight(
     context: Context,
     private val picture: ImageBitmap,
     private val spot: Rect,
+    statusBar: Int,
 ) {
     private val flown = Animatable(0f)
     private val gone = Animatable(0f)
-    private val place = editorPlace(context, picture)
+    private val place = editorPlace(context, picture, statusBar)
     private val overlay =
         ComposeOverlay(context, TITLE) {
                 CapMediaTheme {
@@ -79,9 +80,9 @@ internal class PictureFlight(
     }
 }
 
-private fun editorPlace(context: Context, picture: ImageBitmap): Rect {
+private fun editorPlace(context: Context, picture: ImageBitmap, statusBar: Int): Rect {
     val density = context.resources.displayMetrics.density
-    val screen = CapturedScreen.of(context, statusBar = 0)
+    val screen = CapturedScreen.of(context, statusBar)
     val area = screen.area
     val whole = Size(screen.size.width.toFloat(), screen.size.height.toFloat())
     val stage =
