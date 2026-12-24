@@ -17,11 +17,14 @@ use crate::{
 pub enum Action {
     Edit,
     OpenLink,
+    #[cfg(target_os = "linux")]
+    CopyLink,
     RetryUpload,
     SaveAudio,
     OpenFolder,
     Copy,
     SaveAs,
+    SaveHdrOriginal,
     Delete,
 }
 
@@ -75,6 +78,15 @@ pub fn entries(target: &Target, active: Option<&Path>) -> Vec<Entry<Action>> {
                     Action::OpenLink,
                 ));
             }
+            // Linux: the copy when a recording stops can fail where no Cap
+            // window can take focus, so the menu offers it too.
+            #[cfg(target_os = "linux")]
+            if item.sharing.is_some() {
+                entries.push(Entry::new(
+                    tr::recordings_overlay::copy_link(),
+                    Action::CopyLink,
+                ));
+            }
             if item
                 .upload
                 .as_ref()
@@ -99,10 +111,16 @@ pub fn entries(target: &Target, active: Option<&Path>) -> Vec<Entry<Action>> {
                 Entry::new(tr::settings::recordings::delete(), Action::Delete).danger()
             });
         }
-        Target::Screenshot(_) => {
+        Target::Screenshot(shot) => {
             entries.push(Entry::new(tr::settings::recordings::edit(), Action::Edit));
             entries.push(Entry::new(tr::settings::screenshots::copy(), Action::Copy));
             entries.push(Entry::new(tr::library::save_as(), Action::SaveAs));
+            if shot.hdr_original.is_some() {
+                entries.push(Entry::new(
+                    tr::settings::screenshots::save_hdr_original(),
+                    Action::SaveHdrOriginal,
+                ));
+            }
             entries.push(Entry::new(
                 tr::settings::screenshots::open_folder(),
                 Action::OpenFolder,
@@ -129,9 +147,14 @@ impl LibraryWindow {
             (Action::SaveAudio, Target::Recording { item, .. }) => {
                 crate::audio_project::save_audio_as(item.path, window, cx);
             }
-            (Action::Copy, Target::Screenshot(shot)) => copy_screenshot(shot.path, cx),
+            (Action::Copy, Target::Screenshot(shot)) => copy_screenshot(shot.bundle, cx),
             (Action::SaveAs, Target::Screenshot(shot)) => {
-                save_screenshot(shot.path, shot.pretty_name, window, cx)
+                save_screenshot(shot.bundle, shot.pretty_name, window, cx)
+            }
+            (Action::SaveHdrOriginal, Target::Screenshot(shot)) => {
+                if let Some(original) = shot.hdr_original {
+                    crate::screenshot::save_original(original, shot.pretty_name, window, cx);
+                }
             }
             (Action::Delete, Target::Recording { item, in_progress }) => {
                 if !in_progress {
@@ -156,7 +179,15 @@ pub fn run_plain(action: Action, target: Target, cx: &mut App) {
         }
         (Action::OpenLink, Target::Recording { item, .. }) => {
             if let Some(url) = item.sharing {
-                cx.open_url(&url);
+                crate::instant_integrity::open_link(&item.path, &url, cx);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        (Action::CopyLink, Target::Recording { item, .. }) => {
+            if let Some(url) = item.sharing {
+                crate::instant_integrity::with_current_link(item.path, url, cx, |url, cx| {
+                    crate::wayland_clipboard::copy_link(url, None, cx);
+                });
             }
         }
         (Action::OpenFolder, Target::Recording { item, .. }) => {
@@ -184,8 +215,8 @@ fn retry_upload(path: PathBuf, window: &mut Window, cx: &mut Context<LibraryWind
     .detach();
 }
 
-fn copy_screenshot(png: PathBuf, cx: &mut Context<LibraryWindow>) {
-    let copied = crate::platform::copy_image_to_clipboard(png, cx);
+fn copy_screenshot(bundle: PathBuf, cx: &mut Context<LibraryWindow>) {
+    let copied = crate::screenshot_output::copy_bundle(bundle, cx);
     cx.spawn(async move |_, _| {
         if let Err(error) = copied.await {
             tracing::warn!("copying screenshot failed: {error}");
@@ -196,22 +227,32 @@ fn copy_screenshot(png: PathBuf, cx: &mut Context<LibraryWindow>) {
 }
 
 fn save_screenshot(
-    src: PathBuf,
+    bundle: PathBuf,
     name: String,
     window: &mut Window,
     cx: &mut Context<LibraryWindow>,
 ) {
+    let extension = crate::screenshot_output::OutputSettings::load()
+        .file_format
+        .extension();
     cx.spawn_in(window, async move |this, cx| {
-        let dest =
-            crate::platform::save_file_panel_async(&format!("{name}.png"), &["png"], cx).await;
-        if this.update(cx, |_, _| ()).is_err() {
-            return;
-        }
+        let dest = crate::platform::save_file_panel_async(
+            &format!("{name}.{extension}"),
+            &[extension],
+            cx,
+        )
+        .await;
         let Some(dest) = dest else {
             return;
         };
-        if let Err(error) = library::copy_file_to_path(&src, &dest) {
+        let Ok(saved) = this.update(cx, |_, cx| {
+            crate::screenshot_output::save_bundle_to(bundle, dest, cx)
+        }) else {
+            return;
+        };
+        if let Err(error) = saved.await {
             tracing::error!("saving screenshot failed: {error}");
+            crate::platform::alert_dialog(tr::recordings_overlay::progress::save_failed(), &error);
         }
     })
     .detach();
@@ -343,17 +384,17 @@ mod tests {
             item: recording(RecordingMode::Studio, Some("https://cap.link/x"), true),
             in_progress: false,
         };
-        assert_eq!(
-            actions(&entries(&audio, None)),
-            [
-                Some(Action::Edit),
-                Some(Action::OpenLink),
-                Some(Action::SaveAudio),
-                Some(Action::OpenFolder),
-                Some(Action::Delete),
-            ]
-        );
-        let shot = Target::Screenshot(ScreenshotItem {
+        let mut expected = vec![Some(Action::Edit), Some(Action::OpenLink)];
+        #[cfg(target_os = "linux")]
+        expected.push(Some(Action::CopyLink));
+        expected.extend([
+            Some(Action::SaveAudio),
+            Some(Action::OpenFolder),
+            Some(Action::Delete),
+        ]);
+        assert_eq!(actions(&entries(&audio, None)), expected);
+        let mut shot = Target::Screenshot(ScreenshotItem {
+            hdr_original: None,
             path: "/s/a.cap/original.png".into(),
             bundle: "/s/a.cap".into(),
             pretty_name: "Shot".into(),
@@ -367,6 +408,20 @@ mod tests {
                 Some(Action::Edit),
                 Some(Action::Copy),
                 Some(Action::SaveAs),
+                Some(Action::OpenFolder),
+                Some(Action::Delete),
+            ]
+        );
+        if let Target::Screenshot(item) = &mut shot {
+            item.hdr_original = Some(item.path.with_extension("heic"));
+        }
+        assert_eq!(
+            actions(&entries(&shot, None)),
+            [
+                Some(Action::Edit),
+                Some(Action::Copy),
+                Some(Action::SaveAs),
+                Some(Action::SaveHdrOriginal),
                 Some(Action::OpenFolder),
                 Some(Action::Delete),
             ]

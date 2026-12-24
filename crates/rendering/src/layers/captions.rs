@@ -1368,6 +1368,21 @@ fn find_active_caption_segment<'a>(
     None
 }
 
+/// The caption the layer picks to draw at `time`, a fading one included.
+pub fn drawn_caption_id(
+    captions: &cap_project::CaptionsData,
+    segments: &[cap_project::CaptionTrackSegment],
+    time: f64,
+) -> Option<String> {
+    find_active_caption_segment(
+        time,
+        segments,
+        captions.settings.fade_duration,
+        captions.settings.hides_fillers(),
+    )
+    .map(|active| active.segment.id.clone())
+}
+
 fn calculate_caption_fade(current_time: f64, start: f64, end: f64, fade_duration: f64) -> f32 {
     if fade_duration <= 0.0 {
         if current_time >= start && current_time < end {
@@ -1417,8 +1432,8 @@ fn calculate_caption_bounce(current_time: f64, start: f64, end: f64, fade_durati
 mod tests {
     use super::{
         CaptionFrameBox, CaptionPosition, caption_box_origin, caption_center,
-        caption_segment_effective_end, find_active_caption_segment, find_active_word_index,
-        word_byte_range,
+        caption_segment_effective_end, drawn_caption_id, find_active_caption_segment,
+        find_active_word_index, word_byte_range,
     };
     use cap_project::{CaptionTrackSegment, CaptionWord, XY};
 
@@ -1713,6 +1728,22 @@ mod tests {
         let verbatim = find_active_caption_segment(1.2, &segments, 0.0, false).unwrap();
         assert_eq!(verbatim.segment.text, "Um, we ship uh.");
         assert!(find_active_caption_segment(3.0, &segments, 0.0, false).is_some());
+    }
+
+    #[test]
+    fn the_drawn_caption_is_named_through_its_fade() {
+        let mut captions = cap_project::CaptionsData::default();
+        captions.settings.fade_duration = 0.5;
+        let segments = vec![segment(0.0, 2.0, Vec::new())];
+        assert_eq!(
+            drawn_caption_id(&captions, &segments, 1.0).as_deref(),
+            Some("seg")
+        );
+        assert_eq!(
+            drawn_caption_id(&captions, &segments, 2.2).as_deref(),
+            Some("seg")
+        );
+        assert_eq!(drawn_caption_id(&captions, &segments, 2.6), None);
     }
 
     #[test]

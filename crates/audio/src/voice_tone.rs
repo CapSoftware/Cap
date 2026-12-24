@@ -14,6 +14,8 @@ const DETECTION_FLOOR: f64 = 3e-4;
 const CACHED_BLOCKS: usize = 3;
 const BUTTERWORTH_Q: [f64; 2] = [0.541_196_100_146_197, 1.306_562_964_876_376_5];
 const MAX_SECTIONS: usize = 10;
+const MAX_DECLICK_GAP: usize = 128;
+const BAND_WIDTH: usize = AR_ORDER + 1;
 
 pub const VOICE_TONE_LOOKBEHIND_SAMPLES: usize =
     BLOCK_FRAMES + EQ_PREROLL_FRAMES + DETECTION_MARGIN + DEPENDENCY_MARGIN;
@@ -252,6 +254,50 @@ impl Biquad {
     }
 }
 
+struct InterpolateScratch {
+    autocorrelation: [f64; AR_ORDER + 1],
+    excitation: [f64; MAX_DECLICK_GAP + AR_ORDER],
+    band: [[f64; BAND_WIDTH]; MAX_DECLICK_GAP],
+    rhs: [f64; MAX_DECLICK_GAP],
+    values: [f64; MAX_DECLICK_GAP],
+}
+
+impl InterpolateScratch {
+    fn new() -> Self {
+        Self {
+            autocorrelation: [0.0; AR_ORDER + 1],
+            excitation: [0.0; MAX_DECLICK_GAP + AR_ORDER],
+            band: [[0.0; BAND_WIDTH]; MAX_DECLICK_GAP],
+            rhs: [0.0; MAX_DECLICK_GAP],
+            values: [0.0; MAX_DECLICK_GAP],
+        }
+    }
+}
+
+struct DeclickScratch {
+    coefficients: Vec<Coefficients>,
+    padded: Vec<f64>,
+    forward: Vec<f64>,
+    backward: Vec<f64>,
+    thresholds: Vec<(f64, f64)>,
+    percentile: Vec<f64>,
+    interpolate: InterpolateScratch,
+}
+
+impl DeclickScratch {
+    fn new() -> Self {
+        Self {
+            coefficients: Vec::new(),
+            padded: Vec::new(),
+            forward: Vec::new(),
+            backward: Vec::new(),
+            thresholds: Vec::new(),
+            percentile: Vec::with_capacity(3 * SUB_BLOCK),
+            interpolate: InterpolateScratch::new(),
+        }
+    }
+}
+
 /// Renders a microphone track through the voice EQ and de-click. Every output
 /// block is computed from a fresh filter state primed over a fixed pre-roll
 /// on an absolute sample grid, so a sample's value never depends on where
@@ -261,6 +307,9 @@ pub struct VoiceTone {
     sections: Vec<Biquad>,
     channels: usize,
     blocks: VecDeque<(usize, usize, Vec<f32>)>,
+    declick_scratch: DeclickScratch,
+    block_input: Vec<f64>,
+    block_repaired: Vec<f64>,
 }
 
 impl VoiceTone {
@@ -270,6 +319,9 @@ impl VoiceTone {
             settings,
             channels: usize::from(channels.max(1)),
             blocks: VecDeque::with_capacity(CACHED_BLOCKS),
+            declick_scratch: DeclickScratch::new(),
+            block_input: Vec::new(),
+            block_repaired: Vec::new(),
         }
     }
 
@@ -355,7 +407,7 @@ impl VoiceTone {
     }
 
     fn compute_block<T: AudioSampleSource>(
-        &self,
+        &mut self,
         source: &T,
         block_start: usize,
         block_end: usize,
@@ -366,29 +418,50 @@ impl VoiceTone {
         let read_start = region_start.saturating_sub(self.context());
         let read_end = block_end.saturating_add(self.context()).min(total);
         let mut output = vec![0.0; (block_end - block_start) * channels];
-        let mut input = Vec::with_capacity(read_end - read_start);
-        let mut region = Vec::with_capacity(block_end - region_start);
+        let Self {
+            settings,
+            sections,
+            declick_scratch,
+            block_input,
+            block_repaired,
+            ..
+        } = self;
         for channel in 0..channels {
-            input.clear();
-            input.extend((read_start..read_end).map(|frame| {
+            block_input.clear();
+            block_input.extend((read_start..read_end).map(|frame| {
                 source
                     .sample(frame * channels + channel)
                     .copied()
                     .filter(|value| value.is_finite())
                     .map_or(0.0, f64::from)
             }));
-            region.clear();
-            region.extend_from_slice(&input[region_start - read_start..block_end - read_start]);
-            if let Some(strength) = self.settings.declick {
+            block_repaired.clear();
+            if let Some(strength) = settings.declick {
                 let signal = Signal {
-                    samples: &input,
+                    samples: block_input.as_slice(),
                     offset: read_start,
                     total,
                 };
-                declick(&signal, region_start, &mut region, strength);
+                block_repaired.extend_from_slice(
+                    &block_input[region_start - read_start..block_end - read_start],
+                );
+                declick(
+                    &signal,
+                    region_start,
+                    block_repaired,
+                    strength,
+                    declick_scratch,
+                );
+            } else {
+                block_repaired.extend_from_slice(
+                    &block_input[region_start - read_start..block_end - read_start],
+                );
             }
-            Biquad::process_cascade(&self.sections, &mut region);
-            for (frame, value) in region[block_start - region_start..].iter().enumerate() {
+            Biquad::process_cascade(sections, block_repaired);
+            for (frame, value) in block_repaired[block_start - region_start..]
+                .iter()
+                .enumerate()
+            {
                 output[frame * channels + channel] = *value as f32;
             }
         }
@@ -434,11 +507,34 @@ fn sub_block_coefficients(signal: &Signal, block: usize) -> Coefficients {
     for (index, (value, hann)) in window.iter_mut().zip(HANN.iter()).enumerate() {
         *value = signal.at(start + index as isize) * hann;
     }
-    let mut correlation = [0.0; AR_ORDER + 1];
-    for (lag, value) in correlation.iter_mut().enumerate() {
-        *value = window[lag..].iter().zip(&window).map(|(a, b)| a * b).sum();
+    levinson(&autocorrelation(&window)).unwrap_or(IDENTITY)
+}
+
+fn autocorrelation(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
+    let mut correlation = [-0.0; AR_ORDER + 1];
+    // Accumulate independent lags together without changing the summation order of any lag.
+    let (groups, rest) = correlation.as_chunks_mut::<4>();
+    for (group, sums) in groups.iter_mut().enumerate() {
+        let shifted = &window[group * 4..];
+        let mut lanes = [-0.0; 4];
+        for (samples, value) in shifted.windows(4).zip(window) {
+            lanes[0] += samples[0] * value;
+            lanes[1] += samples[1] * value;
+            lanes[2] += samples[2] * value;
+            lanes[3] += samples[3] * value;
+        }
+        for index in shifted.len() - 3..shifted.len() {
+            for (sum, sample) in lanes.iter_mut().zip(&shifted[index..]) {
+                *sum += sample * window[index];
+            }
+        }
+        *sums = lanes;
     }
-    levinson(&correlation).unwrap_or(IDENTITY)
+    for (index, value) in rest.iter_mut().enumerate() {
+        let lag = groups.len() * 4 + index;
+        *value = window[lag..].iter().zip(window).map(|(a, b)| a * b).sum();
+    }
+    correlation
 }
 
 fn levinson(correlation: &[f64; AR_ORDER + 1]) -> Option<Coefficients> {
@@ -484,6 +580,7 @@ fn declick(
     region_start: usize,
     region: &mut [f64],
     strength: DeclickStrength,
+    scratch: &mut DeclickScratch,
 ) -> usize {
     let region_end = region_start + region.len();
     let detect_start = region_start.saturating_sub(DETECTION_MARGIN);
@@ -495,41 +592,59 @@ fn declick(
     let last_block = (detect_end - 1) / SUB_BLOCK;
     let residual_first = first_block.saturating_sub(1);
     let residual_end = last_block + 2;
-    let coefficients = (residual_first..residual_end)
-        .map(|block| sub_block_coefficients(signal, block))
-        .collect::<Vec<_>>();
     let base = residual_first * SUB_BLOCK;
     let length = (residual_end - residual_first) * SUB_BLOCK;
-    let padded = (0..length + 2 * AR_ORDER)
-        .map(|index| signal.at((base + index) as isize - AR_ORDER as isize))
-        .collect::<Vec<_>>();
-    let mut forward = vec![0.0; length];
-    let mut backward = vec![0.0; length];
-    for index in 0..length {
-        let a = &coefficients[index / SUB_BLOCK];
-        let center = index + AR_ORDER;
-        let (mut ahead, mut behind) = (0.0, 0.0);
-        for (lag, coefficient) in a.iter().enumerate() {
-            behind += coefficient * padded[center - lag];
-            ahead += coefficient * padded[center + lag];
+    let DeclickScratch {
+        coefficients,
+        padded,
+        forward,
+        backward,
+        thresholds,
+        percentile,
+        interpolate: interpolate_scratch,
+    } = scratch;
+    coefficients.clear();
+    coefficients
+        .extend((residual_first..residual_end).map(|block| sub_block_coefficients(signal, block)));
+    padded.resize(length + 2 * AR_ORDER, 0.0);
+    for (index, value) in padded.iter_mut().enumerate() {
+        *value = signal.at((base + index) as isize - AR_ORDER as isize);
+    }
+    forward.resize(length, 0.0);
+    backward.resize(length, 0.0);
+    for (sub_block, a) in coefficients.iter().enumerate() {
+        let start = sub_block * SUB_BLOCK;
+        let end = start + SUB_BLOCK;
+        let forward_slice = &mut forward[start..end];
+        let backward_slice = &mut backward[start..end];
+        for (offset, (forward_value, backward_value)) in forward_slice
+            .iter_mut()
+            .zip(backward_slice.iter_mut())
+            .enumerate()
+        {
+            let center = start + offset + AR_ORDER;
+            let (mut ahead, mut behind) = (0.0, 0.0);
+            for (lag, &coefficient) in a.iter().enumerate() {
+                behind += coefficient * padded[center - lag];
+                ahead += coefficient * padded[center + lag];
+            }
+            *forward_value = behind.abs();
+            *backward_value = ahead.abs();
         }
-        forward[index] = behind.abs();
-        backward[index] = ahead.abs();
     }
     let threshold = strength.threshold();
-    let mut scratch = Vec::with_capacity(3 * SUB_BLOCK);
-    let thresholds = (first_block..=last_block)
-        .map(|block| {
-            let from = block.saturating_sub(1) * SUB_BLOCK - base;
-            let to = (block + 2) * SUB_BLOCK - base;
-            let mut level = |values: &[f64]| {
-                scratch.clear();
-                scratch.extend_from_slice(&values[from..to]);
-                percentile_98(&mut scratch) * threshold
-            };
-            (level(&forward), level(&backward))
-        })
-        .collect::<Vec<_>>();
+    thresholds.clear();
+    for block in first_block..=last_block {
+        let from = block.saturating_sub(1) * SUB_BLOCK - base;
+        let to = (block + 2) * SUB_BLOCK - base;
+        percentile.clear();
+        percentile.extend_from_slice(&forward[from..to]);
+        let forward_limit = percentile_98(percentile) * threshold;
+        percentile.clear();
+        percentile.extend_from_slice(&backward[from..to]);
+        let backward_limit = percentile_98(percentile) * threshold;
+        thresholds.push((forward_limit, backward_limit));
+    }
     let outliers = |frame: usize| {
         let index = frame - base;
         let (forward_limit, backward_limit) = thresholds[frame / SUB_BLOCK - first_block];
@@ -585,11 +700,12 @@ fn declick(
             continue;
         }
         let a = &coefficients[((gap_start + gap_end) / 2) / SUB_BLOCK - residual_first];
-        let values = interpolate(signal, a, gap_start, gap_end);
-        for (offset, value) in values.into_iter().enumerate() {
+        interpolate(signal, a, gap_start, gap_end, interpolate_scratch);
+        let gap = gap_end - gap_start;
+        for (offset, value) in interpolate_scratch.values[..gap].iter().enumerate() {
             let frame = gap_start + offset;
             if (region_start..region_end).contains(&frame) {
-                region[frame - region_start] = value;
+                region[frame - region_start] = *value;
             }
         }
         repaired += 1;
@@ -597,11 +713,33 @@ fn declick(
     repaired
 }
 
+fn fill_linear_interpolation(signal: &Signal, start: usize, end: usize, values: &mut [f64]) {
+    let gap = end - start;
+    let before = signal.at(start as isize - 1);
+    let after = signal.at(end as isize);
+    for (index, value) in values[..gap].iter_mut().enumerate() {
+        *value = before + (after - before) * (index + 1) as f64 / (gap + 1) as f64;
+    }
+}
+
 /// Least-squares AR interpolation of `start..end`: the missing samples that
 /// minimise the model's prediction error across the gap and `AR_ORDER`
 /// samples past it, with a straight line as the fallback.
-fn interpolate(signal: &Signal, a: &Coefficients, start: usize, end: usize) -> Vec<f64> {
+fn interpolate(
+    signal: &Signal,
+    a: &Coefficients,
+    start: usize,
+    end: usize,
+    scratch: &mut InterpolateScratch,
+) {
     let gap = end - start;
+    let InterpolateScratch {
+        autocorrelation,
+        excitation,
+        band,
+        rhs,
+        values,
+    } = scratch;
     let known = |frame: usize| {
         if (start..end).contains(&frame) {
             0.0
@@ -609,86 +747,309 @@ fn interpolate(signal: &Signal, a: &Coefficients, start: usize, end: usize) -> V
             signal.at(frame as isize)
         }
     };
-    let autocorrelation = (0..=AR_ORDER)
-        .map(|lag| {
-            (0..=AR_ORDER - lag)
-                .map(|index| a[index] * a[index + lag])
-                .sum::<f64>()
-        })
-        .collect::<Vec<_>>();
-    let excitation = (start..end + AR_ORDER)
-        .map(|frame| {
-            (0..=AR_ORDER)
-                .filter(|lag| *lag <= frame)
-                .map(|lag| a[lag] * known(frame - lag))
-                .sum::<f64>()
-        })
-        .collect::<Vec<_>>();
-    let mut matrix = vec![0.0; gap * gap];
-    let mut rhs = vec![0.0; gap];
-    for row in 0..gap {
-        for column in 0..gap {
-            let lag = row.abs_diff(column);
-            if lag <= AR_ORDER {
-                matrix[row * gap + column] = autocorrelation[lag];
-            }
+    for (lag, value) in autocorrelation.iter_mut().enumerate() {
+        *value = (0..=AR_ORDER - lag)
+            .map(|index| a[index] * a[index + lag])
+            .sum::<f64>();
+    }
+    for (offset, frame) in (start..end + AR_ORDER).enumerate() {
+        let mut sum = 0.0;
+        let max_lag = AR_ORDER.min(frame);
+        for (lag, &coefficient) in a.iter().enumerate().take(max_lag + 1) {
+            sum += coefficient * known(frame - lag);
         }
-        matrix[row * gap + row] += autocorrelation[0] * 1e-9;
-        rhs[row] = -(0..=AR_ORDER)
+        excitation[offset] = sum;
+    }
+    for (row, rhs_value) in rhs[..gap].iter_mut().enumerate() {
+        *rhs_value = -(0..=AR_ORDER)
             .map(|lag| a[lag] * excitation[row + lag])
             .sum::<f64>();
     }
-    solve_cholesky(&mut matrix, &mut rhs, gap)
-        .filter(|values| values.iter().all(|value| value.is_finite()))
-        .unwrap_or_else(|| {
-            let before = signal.at(start as isize - 1);
-            let after = signal.at(end as isize);
-            (0..gap)
-                .map(|index| before + (after - before) * (index + 1) as f64 / (gap + 1) as f64)
-                .collect()
-        })
+    if solve_banded_cholesky(autocorrelation, gap, band, rhs)
+        && rhs[..gap].iter().all(|value| value.is_finite())
+    {
+        values[..gap].copy_from_slice(&rhs[..gap]);
+    } else {
+        fill_linear_interpolation(signal, start, end, values);
+    }
 }
 
-fn solve_cholesky(matrix: &mut [f64], rhs: &mut [f64], size: usize) -> Option<Vec<f64>> {
-    for column in 0..size {
-        let mut diagonal = matrix[column * size + column];
-        for index in 0..column {
-            diagonal -= matrix[column * size + index] * matrix[column * size + index];
+fn solve_banded_cholesky(
+    autocorrelation: &[f64; AR_ORDER + 1],
+    gap: usize,
+    band: &mut [[f64; BAND_WIDTH]; MAX_DECLICK_GAP],
+    rhs: &mut [f64; MAX_DECLICK_GAP],
+) -> bool {
+    for column in 0..gap {
+        let mut diagonal = autocorrelation[0] + autocorrelation[0] * 1e-9;
+        for index in column.saturating_sub(AR_ORDER)..column {
+            let value = band[column][column - index];
+            diagonal -= value * value;
         }
         if diagonal <= 0.0 || !diagonal.is_finite() {
-            return None;
+            return false;
         }
         let diagonal = diagonal.sqrt();
-        matrix[column * size + column] = diagonal;
-        for row in column + 1..size {
-            let mut value = matrix[row * size + column];
-            for index in 0..column {
-                value -= matrix[row * size + index] * matrix[column * size + index];
+        band[column][0] = diagonal;
+        let last_row = (column + 1 + AR_ORDER).min(gap);
+        for row in column + 1..last_row {
+            let mut value = autocorrelation[row - column];
+            for index in row.saturating_sub(AR_ORDER)..column {
+                value -= band[row][row - index] * band[column][column - index];
             }
-            matrix[row * size + column] = value / diagonal;
+            band[row][row - column] = value / diagonal;
         }
     }
-    for row in 0..size {
+    for row in 0..gap {
         let mut value = rhs[row];
-        for index in 0..row {
-            value -= matrix[row * size + index] * rhs[index];
+        let start = row.saturating_sub(AR_ORDER);
+        for (offset, &prev) in rhs[start..row].iter().enumerate() {
+            value -= band[row][row - (start + offset)] * prev;
         }
-        rhs[row] = value / matrix[row * size + row];
+        rhs[row] = value / band[row][0];
     }
-    for row in (0..size).rev() {
+    for row in (0..gap).rev() {
         let mut value = rhs[row];
-        for index in row + 1..size {
-            value -= matrix[index * size + row] * rhs[index];
+        let end = (row + 1 + AR_ORDER).min(gap);
+        for (offset, &next) in rhs[row + 1..end].iter().enumerate() {
+            let index = row + 1 + offset;
+            value -= band[index][index - row] * next;
         }
-        rhs[row] = value / matrix[row * size + row];
+        rhs[row] = value / band[row][0];
     }
-    Some(rhs.to_vec())
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn autocorrelation_matches_each_scalar_lag_bit_for_bit() {
+        let mut state = 0x5324_1a7d_u32;
+        let noise = std::array::from_fn(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state as i32) as f64 / i32::MAX as f64
+        });
+        let alternating = std::array::from_fn(|i| if i % 2 == 0 { -0.0 } else { 0.0 });
+        let mut tail = [0.0; WINDOW];
+        tail[WINDOW - AR_ORDER - 1..].fill(1.0);
+        for window in [[0.0; WINDOW], alternating, noise, tail] {
+            for (lag, value) in autocorrelation(&window).iter().enumerate() {
+                let expected = window[lag..]
+                    .iter()
+                    .zip(&window)
+                    .map(|(a, b)| a * b)
+                    .sum::<f64>();
+                assert_eq!(value.to_bits(), expected.to_bits(), "lag {lag}");
+            }
+        }
+    }
+
+    fn solve_cholesky(matrix: &mut [f64], rhs: &mut [f64], size: usize) -> Option<Vec<f64>> {
+        for column in 0..size {
+            let mut diagonal = matrix[column * size + column];
+            for index in 0..column {
+                diagonal -= matrix[column * size + index] * matrix[column * size + index];
+            }
+            if diagonal <= 0.0 || !diagonal.is_finite() {
+                return None;
+            }
+            let diagonal = diagonal.sqrt();
+            matrix[column * size + column] = diagonal;
+            for row in column + 1..size {
+                let mut value = matrix[row * size + column];
+                for index in 0..column {
+                    value -= matrix[row * size + index] * matrix[column * size + index];
+                }
+                matrix[row * size + column] = value / diagonal;
+            }
+        }
+        for row in 0..size {
+            let mut value = rhs[row];
+            for index in 0..row {
+                value -= matrix[row * size + index] * rhs[index];
+            }
+            rhs[row] = value / matrix[row * size + row];
+        }
+        for row in (0..size).rev() {
+            let mut value = rhs[row];
+            for index in row + 1..size {
+                value -= matrix[index * size + row] * rhs[index];
+            }
+            rhs[row] = value / matrix[row * size + row];
+        }
+        Some(rhs.to_vec())
+    }
+
+    fn solve_dense_cholesky(
+        autocorrelation: &[f64; AR_ORDER + 1],
+        gap: usize,
+        rhs: &[f64],
+    ) -> Option<Vec<f64>> {
+        let mut matrix = vec![0.0; gap * gap];
+        let mut rhs = rhs.to_vec();
+        for row in 0..gap {
+            for column in 0..gap {
+                let lag = row.abs_diff(column);
+                if lag <= AR_ORDER {
+                    matrix[row * gap + column] = autocorrelation[lag];
+                }
+            }
+            matrix[row * gap + row] += autocorrelation[0] * 1e-9;
+        }
+        solve_cholesky(&mut matrix, &mut rhs, gap)
+    }
+
+    fn assert_banded_cholesky_matches_dense(
+        autocorrelation: &[f64; AR_ORDER + 1],
+        input_rhs: &[f64],
+        gaps: &[usize],
+        band: &mut [[f64; BAND_WIDTH]; MAX_DECLICK_GAP],
+        rhs: &mut [f64; MAX_DECLICK_GAP],
+        context: &str,
+    ) {
+        for &gap in gaps {
+            rhs[..gap].copy_from_slice(&input_rhs[..gap]);
+            let expected = solve_dense_cholesky(autocorrelation, gap, &input_rhs[..gap]);
+            let solved = solve_banded_cholesky(autocorrelation, gap, band, rhs);
+            match expected {
+                Some(expected) => {
+                    assert!(solved, "{context}: gap {gap} unexpectedly failed");
+                    for (index, (actual, expected)) in rhs[..gap].iter().zip(&expected).enumerate()
+                    {
+                        assert_eq!(
+                            actual.to_bits(),
+                            expected.to_bits(),
+                            "{context}: f64 gap {gap} index {index}"
+                        );
+                        assert_eq!(
+                            (*actual as f32).to_bits(),
+                            (*expected as f32).to_bits(),
+                            "{context}: f32 gap {gap} index {index}"
+                        );
+                    }
+                }
+                None => assert!(!solved, "{context}: gap {gap} should fail"),
+            }
+        }
+    }
+
+    #[test]
+    fn banded_cholesky_matches_dense_reference_bit_for_bit() {
+        let mut band = [[0.0; BAND_WIDTH]; MAX_DECLICK_GAP];
+        let mut rhs = [0.0; MAX_DECLICK_GAP];
+        let mut random = Random(0x51a7_c0de_1234_5678);
+        let random_rhs: [f64; MAX_DECLICK_GAP] = std::array::from_fn(|_| random.noise());
+        let gaps = [
+            1,
+            2,
+            3,
+            5,
+            8,
+            AR_ORDER - 1,
+            AR_ORDER,
+            AR_ORDER + 1,
+            31,
+            32,
+            33,
+            DeclickStrength::Light.max_gap(),
+            64,
+            96,
+            127,
+            MAX_DECLICK_GAP,
+        ];
+        let changing_gaps = [
+            MAX_DECLICK_GAP,
+            3,
+            MAX_DECLICK_GAP - 1,
+            AR_ORDER,
+            DeclickStrength::Light.max_gap(),
+            1,
+            127,
+            AR_ORDER + 1,
+            MAX_DECLICK_GAP,
+            2,
+            64,
+            16,
+            33,
+            MAX_DECLICK_GAP,
+        ];
+        let smooth = std::array::from_fn(|lag| 0.97_f64.powi(lag as i32));
+        assert_banded_cholesky_matches_dense(
+            &smooth,
+            &random_rhs,
+            &gaps,
+            &mut band,
+            &mut rhs,
+            "smooth",
+        );
+        assert_banded_cholesky_matches_dense(
+            &smooth,
+            &random_rhs,
+            &changing_gaps,
+            &mut band,
+            &mut rhs,
+            "smooth changing gaps",
+        );
+        let alternating = std::array::from_fn(|lag| (-0.9_f64).powi(lag as i32));
+        assert_banded_cholesky_matches_dense(
+            &alternating,
+            &random_rhs,
+            &changing_gaps,
+            &mut band,
+            &mut rhs,
+            "alternating changing gaps",
+        );
+        let silent = [0.0; AR_ORDER + 1];
+        assert_banded_cholesky_matches_dense(
+            &silent,
+            &random_rhs,
+            &changing_gaps,
+            &mut band,
+            &mut rhs,
+            "silent changing gaps",
+        );
+        for (label, seed) in [("mono", 9), ("stereo-left", 23), ("stereo-right", 47)] {
+            let samples = voice(1.0, seed)
+                .into_iter()
+                .map(f64::from)
+                .collect::<Vec<_>>();
+            let signal = Signal {
+                samples: &samples,
+                offset: 0,
+                total: samples.len(),
+            };
+            for block in [0, 1, 2, 19, 37] {
+                let coefficients = sub_block_coefficients(&signal, block);
+                let autocorrelation = std::array::from_fn(|lag| {
+                    (0..=AR_ORDER - lag)
+                        .map(|index| coefficients[index] * coefficients[index + lag])
+                        .sum()
+                });
+                let mut local = Random(seed ^ ((block as u64) << 32));
+                let input_rhs: [f64; MAX_DECLICK_GAP] = std::array::from_fn(|_| local.noise());
+                let context = format!("{label} block {block}");
+                assert_banded_cholesky_matches_dense(
+                    &autocorrelation,
+                    &input_rhs,
+                    &gaps,
+                    &mut band,
+                    &mut rhs,
+                    &context,
+                );
+                assert_banded_cholesky_matches_dense(
+                    &autocorrelation,
+                    &input_rhs,
+                    &changing_gaps,
+                    &mut band,
+                    &mut rhs,
+                    &format!("{context} changing gaps"),
+                );
+            }
+        }
+    }
 
     struct Samples {
         data: Vec<f32>,
@@ -1209,6 +1570,83 @@ mod tests {
                     error_db(&output, &source.data)
                 );
             }
+        }
+    }
+
+    fn fnv1a64(bytes: impl IntoIterator<Item = u8>) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    #[test]
+    #[ignore = "audio optimization benchmark"]
+    fn voice_tone_optimization_benchmark() {
+        let left = voice(60.0, 9);
+        let right = voice(60.0, 10);
+        let frames = left.len();
+        let mut clean = Vec::with_capacity(frames * 2);
+        for index in 0..frames {
+            clean.push(left[index]);
+            clean.push(right[index]);
+        }
+        for rate in [10.0_f64, 40.0] {
+            let mut noisy = clean.clone();
+            let mut random = Random(0x51a7_c0de_1234_5678 ^ rate.to_bits());
+            let mut clicked = 0usize;
+            for channel in 0..2 {
+                let mut frame = 4_000;
+                let mut click_index = 0usize;
+                while frame + 200 < frames {
+                    frame += (SAMPLE_RATE / rate * (0.5 + random.next())) as usize;
+                    if frame + 200 >= frames {
+                        break;
+                    }
+                    let width = match click_index % 3 {
+                        0 => 1 + (random.next() * 6.0) as usize,
+                        1 => 1 + (random.next() * 40.0) as usize,
+                        _ => 80 + (random.next() * 45.0) as usize,
+                    };
+                    let width = width.min(DeclickStrength::Strong.max_gap() - GAP_PADDING * 2 - 1);
+                    let amplitude =
+                        (0.08 + random.next() * 0.5) * if random.next() > 0.5 { 1.0 } else { -1.0 };
+                    for offset in 0..width {
+                        let shape = 1.0 - offset as f64 / (width as f64 + 1.0);
+                        let index = (frame + offset) * 2 + channel;
+                        noisy[index] += (amplitude * shape) as f32;
+                    }
+                    clicked += 1;
+                    click_index += 1;
+                }
+            }
+            let source = Samples {
+                data: noisy,
+                channels: 2,
+            };
+            let settings = VoiceToneSettings {
+                declick: Some(DeclickStrength::Strong),
+                ..eq_only()
+            };
+            let started = std::time::Instant::now();
+            let output = render_all(settings, &source);
+            let elapsed = started.elapsed();
+            let checksum = fnv1a64(
+                output
+                    .iter()
+                    .flat_map(|value| value.to_bits().to_le_bytes()),
+            );
+            let max_abs = output
+                .iter()
+                .fold(0.0_f32, |peak, value| peak.max(value.abs()));
+            eprintln!(
+                "VOICE_TONE_BENCH rate={rate} clicks={clicked} time_ms={:.3} checksum={checksum:016x} max_abs={max_abs:.6} samples={}",
+                elapsed.as_secs_f64() * 1000.0,
+                output.len()
+            );
+            assert_eq!(output.len(), source.data.len());
         }
     }
 

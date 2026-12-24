@@ -544,12 +544,14 @@ const IOSURFACE_IMPORT_BIND_GROUPS: usize = 4;
 #[cfg(target_os = "macos")]
 struct IOSurfaceImport {
     surface: cidre::arc::R<cidre::io::Surf>,
-    device: wgpu::Device,
+    // wgpu IDs can repeat across instances after device loss. The weak
+    // reference keeps the pipeline allocation's address unique across resets.
+    pipelines: std::sync::Weak<YuvConverterPipelines>,
     width: u32,
     height: u32,
     y_view: wgpu::TextureView,
     uv_view: wgpu::TextureView,
-    bind_groups: Vec<(wgpu::BindGroupLayout, wgpu::TextureView, wgpu::BindGroup)>,
+    bind_groups: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
     last_used: u64,
 }
 
@@ -576,7 +578,7 @@ impl IOSurfaceImports {
         &self,
         device: &wgpu::Device,
         cache: &IOSurfaceTextureCache,
-        layout: &wgpu::BindGroupLayout,
+        pipelines: &Arc<YuvConverterPipelines>,
         io_surface: &cidre::io::Surf,
         width: u32,
         height: u32,
@@ -592,12 +594,15 @@ impl IOSurfaceImports {
             std::ptr::eq(entry.surface.as_ref(), io_surface)
                 && entry.width == width
                 && entry.height == height
-                && &entry.device == device
+                && std::ptr::eq(entry.pipelines.as_ptr(), Arc::as_ptr(pipelines))
         }) {
             Some(index) => index,
             None => {
                 let (y_view, uv_view) =
                     import_nv12_planes(device, cache, io_surface, width, height)?;
+                inner
+                    .entries
+                    .retain(|entry| entry.pipelines.strong_count() > 0);
                 if inner.entries.len() >= IOSURFACE_IMPORT_CAPACITY
                     && let Some(oldest) = inner
                         .entries
@@ -610,7 +615,7 @@ impl IOSurfaceImports {
                 }
                 inner.entries.push(IOSurfaceImport {
                     surface: io_surface.retained(),
-                    device: device.clone(),
+                    pipelines: Arc::downgrade(pipelines),
                     width,
                     height,
                     y_view,
@@ -623,21 +628,26 @@ impl IOSurfaceImports {
         };
         let entry = &mut inner.entries[index];
         entry.last_used = now;
-        if let Some((_, _, bind_group)) = entry
+        if let Some((_, bind_group)) = entry
             .bind_groups
             .iter()
-            .find(|(cached_layout, view, _)| cached_layout == layout && view == output_view)
+            .find(|(view, _)| view == output_view)
         {
             return Ok(bind_group.clone());
         }
-        let bind_group =
-            nv12_iosurface_bind_group(device, layout, &entry.y_view, &entry.uv_view, output_view);
+        let bind_group = nv12_iosurface_bind_group(
+            device,
+            &pipelines.nv12_bind_group_layout,
+            &entry.y_view,
+            &entry.uv_view,
+            output_view,
+        );
         if entry.bind_groups.len() >= IOSURFACE_IMPORT_BIND_GROUPS {
             entry.bind_groups.remove(0);
         }
         entry
             .bind_groups
-            .push((layout.clone(), output_view.clone(), bind_group.clone()));
+            .push((output_view.clone(), bind_group.clone()));
         Ok(bind_group)
     }
 }
@@ -1422,7 +1432,7 @@ impl YuvToRgbaConverter {
             Some(imports) => imports.bind_group(
                 device,
                 cache,
-                layout,
+                &self.pipelines,
                 io_surface,
                 width,
                 height,
@@ -2402,5 +2412,43 @@ mod iosurface_import_tests {
                 .iter()
                 .any(|entry| std::ptr::eq(entry.surface.as_ref(), newest))
         );
+    }
+
+    #[tokio::test]
+    async fn a_decoded_surface_is_reimported_after_device_loss() {
+        let Ok(first) = crate::create_shared_device().await else {
+            eprintln!("no GPU adapter available, skipping");
+            return;
+        };
+        let imports = IOSurfaceImports::default();
+        let pool = pool();
+        let buffer = pool.pixel_buf().unwrap();
+        let convert = |shared: &crate::SharedWgpuDevice, converter: &YuvToRgbaConverter| {
+            let mut encoder = shared.device.create_command_encoder(&Default::default());
+            let _source = converter
+                .convert_nv12_from_iosurface_into(
+                    &shared.device,
+                    &mut encoder,
+                    &buffer,
+                    &output_view(&shared.device),
+                    Some(&imports),
+                )
+                .unwrap();
+            shared.queue.submit([encoder.finish()]);
+            shared.device.poll(wgpu::PollType::Wait).unwrap();
+        };
+        let original = YuvToRgbaConverter::new(&first.device);
+        convert(&first, &original);
+        assert_eq!(imports.len(), 1);
+        first.device.destroy();
+
+        let second = crate::create_shared_device().await.unwrap();
+        let replacement = YuvToRgbaConverter::new(&second.device);
+        second
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        convert(&second, &replacement);
+        assert!(second.device.pop_error_scope().await.is_none());
+        assert_eq!(imports.len(), 2);
     }
 }
