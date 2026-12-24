@@ -420,6 +420,7 @@ fn a_small_temp_folder_in_memory_takes_speech_up_to_half_its_size() {
     assert!(!leaves_enough(128 * MIB, || Some(256 * MIB)));
     assert!(!leaves_enough(499 * MIB, || Some(8192 * MIB)), "a large one keeps what a disk does");
     assert!(!leaves_enough(0, || Some(0)), "one without a limit reports no size");
+    assert!(!leaves_enough(499 * MIB, || Some(0)));
     assert!(!leaves_enough(499 * MIB, || None), "a disk is left for the audio");
     assert!(leaves_enough(500 * MIB, || None));
 }

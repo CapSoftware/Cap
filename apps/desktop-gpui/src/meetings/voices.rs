@@ -156,11 +156,11 @@ fn spool() -> Option<cap_diarize::nemotron::SpoolDir> {
 
 #[cfg(target_os = "linux")]
 fn has_room(path: &std::path::Path) -> bool {
+    use super::persist::{documents_dir, meetings_dir};
     super::health::free_bytes(path).is_none_or(|free| {
         leaves_enough(free, || {
-            path.starts_with(std::env::temp_dir())
-                .then(|| crate::linux_private_temp::own_tmpfs_size(path, &super::persist::documents_dir()))
-                .flatten()
+            let audio = [documents_dir(), meetings_dir()];
+            crate::linux_private_temp::temp_tmpfs_size(path, &std::env::temp_dir(), &audio)
         })
     })
 }
@@ -171,7 +171,7 @@ fn has_room(path: &std::path::Path) -> bool {
 /// there the speech takes up to half.
 #[cfg(target_os = "linux")]
 fn leaves_enough(free: u64, tmpfs_size: impl FnOnce() -> Option<u64>) -> bool {
-    free >= super::health::LOW_DISK_BYTES || tmpfs_size().is_some_and(|size| free > size / 2)
+    free >= super::health::LOW_DISK_BYTES || tmpfs_size().is_some_and(|size| size > 0 && free > size / 2)
 }
 
 enum State {

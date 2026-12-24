@@ -46,11 +46,11 @@ pub fn on_disk(name: &str) -> io::Result<PathBuf> {
     cache_subdir(&cache, name)
 }
 
-/// The size of the tmpfs holding `path`, None on a disk or when `other` is on
-/// that tmpfs too.
-pub fn own_tmpfs_size(path: &Path, other: &Path) -> Option<u64> {
+pub fn temp_tmpfs_size(path: &Path, temp: &Path, audio: &[PathBuf]) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt as _;
-    if std::fs::metadata(path).ok()?.dev() == std::fs::metadata(other).ok()?.dev() {
+    let device = |path: &Path| std::fs::metadata(path).ok().map(|meta| meta.dev());
+    let own = device(path)?;
+    if device(temp)? != own || audio.iter().any(|dir| device(dir).is_none_or(|dev| dev == own)) {
         return None;
     }
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -222,11 +222,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_tmpfs_of_its_own_has_a_size() {
+    fn only_a_temp_tmpfs_without_the_audio_has_a_size() {
         let (shm, proc) = (Path::new("/dev/shm"), Path::new("/proc"));
-        assert!(own_tmpfs_size(shm, proc).is_some_and(|size| size > 0));
-        assert_eq!(own_tmpfs_size(shm, shm), None);
-        assert_eq!(own_tmpfs_size(proc, shm), None);
+        let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap();
+        if mounts.contains(" /dev/shm tmpfs ") {
+            assert!(temp_tmpfs_size(shm, shm, &[proc.into()]).is_some());
+        }
+        assert_eq!(temp_tmpfs_size(shm, shm, &[proc.into(), shm.into()]), None);
+        assert_eq!(temp_tmpfs_size(shm, shm, &["/missing".into()]), None);
+        assert_eq!(temp_tmpfs_size(shm, proc, &[proc.into()]), None);
+        assert_eq!(temp_tmpfs_size(proc, proc, &[shm.into()]), None);
     }
 
     #[test]

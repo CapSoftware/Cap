@@ -556,7 +556,6 @@ impl Schedule {
     }
 }
 
-/// Where an `AfterStop` runner keeps the speech instead of the temp folder.
 pub struct SpoolDir {
     pub path: PathBuf,
     /// Whether the disk holding a path can spare room for speech; asked
@@ -669,8 +668,7 @@ fn check_writable(file: &mut std::fs::File) -> std::io::Result<()> {
 }
 
 impl Spool {
-    /// In `dir`, or in the temp folder without one or when it takes no speech.
-    /// The temp folder may share that disk, so it leaves the same room.
+    /// The temp folder may share a disk with `dir`, so it leaves the same room.
     fn create(dir: Option<SpoolDir>) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -781,8 +779,7 @@ impl NemoRunner {
     }
 
     /// `lower_priority` runs on the model's thread before an `AfterStop`
-    /// pass, which then never competes with the app. `spool_dir` is where it
-    /// keeps the speech until then, the temp folder when None.
+    /// pass, which then never competes with the app.
     pub fn start_with(
         mut model: Box<dyn NemoModel>,
         schedule: Schedule,
