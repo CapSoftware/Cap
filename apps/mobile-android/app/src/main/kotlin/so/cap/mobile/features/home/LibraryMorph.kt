@@ -30,6 +30,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.util.lerp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
 import so.cap.mobile.app.LibraryLayout
 import so.cap.mobile.designsystem.CapMotion
@@ -154,6 +158,12 @@ internal class LibraryMorph(private val grid: LazyGridState) {
     val wordsAlpha: Float
         get() = if (isRunning) ((progress.value - WORDS_FROM) / WORDS_TAKE).coerceIn(0f, 1f) else 1f
 
+    /** As wide as the picture is by now, so its corners and its label keep their own size. */
+    fun widthOf(key: String, final: Int): Int {
+        val old = before?.places?.get(key)?.width ?: return final
+        return lerp(old, final.toFloat(), progress.value).roundToInt()
+    }
+
     fun show(key: String, picture: GraphicsLayer) {
         pictures[key] = picture
     }
@@ -219,7 +229,13 @@ internal fun Modifier.fliesWith(morph: LibraryMorph, key: String): Modifier {
         morph.show(key, picture)
         onDispose { morph.hide(key, picture) }
     }
-    return drawWithContent { picture.record { this@drawWithContent.drawContent() } }
+    return layout { measurable, constraints ->
+        val width = morph.widthOf(key, constraints.maxWidth)
+        val height = (width * constraints.maxHeight.toFloat() / constraints.maxWidth).roundToInt()
+        val placeable = measurable.measure(Constraints.fixed(width, height))
+        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(0, 0) }
+    }
+        .drawWithContent { picture.record { this@drawWithContent.drawContent() } }
 }
 
 internal fun Modifier.fadesWith(morph: LibraryMorph): Modifier = graphicsLayer {

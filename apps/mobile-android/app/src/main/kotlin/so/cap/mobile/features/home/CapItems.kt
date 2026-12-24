@@ -214,10 +214,7 @@ private fun PictureFrame(
                         else Modifier.capShared("cap-thumb-${entry.cap.id}")
                     ),
             progress = state.progress,
-            labels =
-                (if (morph == null) Modifier else Modifier.fadesWith(morph)).then(
-                    if (pictureKey == null) Modifier else Modifier.showsOnceLanded()
-                ),
+            labels = if (pictureKey == null) Modifier else Modifier.showsOnceLanded(),
         )
         if (state.isChosen || state.isOpen) {
             Box(Modifier.matchParentSize().border(3.dp, focus, PictureShape))
