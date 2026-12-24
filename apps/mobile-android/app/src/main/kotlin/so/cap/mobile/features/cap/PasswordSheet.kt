@@ -49,6 +49,14 @@ internal fun PasswordSheet(
         val tooLong = password.text.trim().length > CapManagement.MAX_PASSWORD
         val canSave = password.text.isNotBlank() && !tooLong && !isSaving
         val save = { if (canSave) onSave(password.text.trim().toString()) }
+        val wrong =
+            if (tooLong) {
+                pluralStringResource(
+                    R.plurals.cap_password_too_long,
+                    CapManagement.MAX_PASSWORD,
+                    CapManagement.MAX_PASSWORD,
+                )
+            } else problem?.description
         PasswordField(
             password = password,
             label =
@@ -58,16 +66,9 @@ internal fun PasswordSheet(
             contentType = ContentType.NewPassword,
             imeAction = ImeAction.Done,
             modifier = Modifier.focusRequester(focus),
+            problem = wrong,
             onSubmit = save,
         )
-        val wrong =
-            if (tooLong) {
-                pluralStringResource(
-                    R.plurals.cap_password_too_long,
-                    CapManagement.MAX_PASSWORD,
-                    CapManagement.MAX_PASSWORD,
-                )
-            } else problem?.description
         Text(
             text = wrong ?: stringResource(R.string.cap_password_footer),
             modifier =
