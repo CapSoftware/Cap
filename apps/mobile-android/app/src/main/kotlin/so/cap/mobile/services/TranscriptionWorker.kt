@@ -214,6 +214,7 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         var heard = from
         var pieces = 0
         var rate = services.speechModels.preferences.rate(model)
+        var pace: Double? = null
         started = SystemClock.elapsedRealtime()
         try {
             withContext(Dispatchers.IO) { projects.markTranscribing(projectId, heard) }
@@ -244,7 +245,8 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
                 }
                 heard = piece.until
                 pieces++
-                rate = TranscriptionEstimate.rate(elapsed, heard - from)
+                pace = TranscriptionEstimate.rate(elapsed, heard - from)
+                rate = pace ?: rate
                 val found =
                     if (pauses.isCompleted) pauses.await()
                     else before?.takeIf { it.speech.isNotEmpty() } ?: measured(spool.levels())
@@ -252,7 +254,7 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
                 publish(heard, maxOf(seconds, spool.seconds), rate)
             }
             save(pauses.await().copy(transcript = engine.transcript(words), heardUntil = null))
-            rate?.let { services.speechModels.preferences.saveRate(model, it) }
+            pace?.let { services.speechModels.preferences.saveRate(model, it) }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { marker.delete() }
         }
