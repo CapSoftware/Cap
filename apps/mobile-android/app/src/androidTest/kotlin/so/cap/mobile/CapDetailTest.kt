@@ -407,6 +407,8 @@ class CapDetailTest {
 
     @Test
     fun aCapStillUploadingPlaysFromThisPhoneUntilTheServerHasIt() {
+        open("cap://s/cap_stress")
+        player(Route.Cap("cap_stress"))
         val video = solidVideo(app, "own.mp4", 360, 640, listOf(Color.RED to 3_000L))
         val uploads = app.services.pendingUploads
         uploads.add(
@@ -424,7 +426,11 @@ class CapDetailTest {
         )
         val route = Route.Cap("cap_miami")
         try {
-            open("cap://s/cap_miami")
+            app.startActivity(
+                Intent(Intent.ACTION_VIEW, "cap://s/cap_miami".toUri())
+                    .setClass(app, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
             val own = player(route)
             val model = model(route)
 

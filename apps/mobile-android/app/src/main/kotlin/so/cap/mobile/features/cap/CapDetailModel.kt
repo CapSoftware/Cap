@@ -55,6 +55,7 @@ import so.cap.kit.TimelineMarker
 import so.cap.kit.TranscriptCue
 import so.cap.kit.TranscriptText
 import so.cap.kit.TranscriptionStatus
+import so.cap.kit.UploadPhase
 import so.cap.kit.UploadProgress
 import so.cap.kit.WebVtt
 import so.cap.kit.alone
@@ -126,7 +127,7 @@ class CapDetailModel(
     val id: CapId
         get() = target.id
 
-    val preview: CapSummary? = session.knownCap(target.id.rawValue)
+    val preview: CapSummary? = session.knownCap(target.id.rawValue) ?: leaving?.summary()
 
     val knownCap: CapSummary?
         get() = detail?.cap ?: preview
@@ -162,6 +163,28 @@ class CapDetailModel(
     /** This Cap on its way from this phone, until all of it has arrived. */
     val leaving: OutgoingCap?
         get() = outgoing?.of(id.rawValue)?.takeIf { it.userId == session.credentials.userId }
+
+    private fun OutgoingCap.summary() =
+        CapSummary(
+            id = target.id.rawValue,
+            shareUrl = api.environment.shareUrl(target.id),
+            title = title,
+            createdAt = createdAt,
+            updatedAt = createdAt,
+            ownerId = userId,
+            durationSeconds = durationSeconds,
+            thumbnailUrl = null,
+            thumbnailCacheKey = null,
+            folderId = folderId,
+            isPublic = true,
+            upload =
+                UploadProgress(
+                    phase = UploadPhase.UPLOADING,
+                    processingMessage = null,
+                    processingError = null,
+                ),
+            ownedByCurrentUser = true,
+        )
 
     val hasNetwork: Boolean
         get() = outgoing?.isOffline != true
