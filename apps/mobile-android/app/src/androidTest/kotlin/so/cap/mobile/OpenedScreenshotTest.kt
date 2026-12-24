@@ -11,6 +11,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -90,6 +91,20 @@ class OpenedScreenshotTest {
     }
 
     @Test
+    fun noOtherPageIsLaidOutWhenCapWasEndedInTheBackground() {
+        ActivityScenario.launch<MainActivity>(cap(null)).use { scenario ->
+            runBlocking {
+                app.services.screenshotAhead.start(id)
+                app.services.screenshotAhead.ready(id)
+            }
+            BroughtBack(cap(id)).use { back ->
+                scenario.recreate()
+                assertEquals(id, back.firstLaidOut())
+            }
+        }
+    }
+
+    @Test
     fun theDoorOpensItAndIsGone() {
         ActivityScenario.launch<MainActivity>(cap(null)).use { scenario ->
             scenario.moveToState(Lifecycle.State.CREATED)
@@ -134,6 +149,36 @@ class OpenedScreenshotTest {
             if (activity !is ScreenshotDoorActivity || reached != Stage.DESTROYED) return
             val content = activity.findViewById<ViewGroup>(android.R.id.content)
             opened.complete(content.childCount > 0)
+        }
+    }
+
+    /** Hands [asked] over when Android does, once Cap has its saved pages back. */
+    private inner class BroughtBack(private val asked: Intent) :
+        ActivityLifecycleCallback, AutoCloseable {
+        private val laidOut = CompletableDeferred<String?>()
+
+        init {
+            ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(this)
+        }
+
+        fun firstLaidOut(): String? = runBlocking { withTimeout(WAIT_MILLIS) { laidOut.await() } }
+
+        override fun close() =
+            ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(this)
+
+        override fun onActivityLifecycleChanged(activity: Activity, reached: Stage) {
+            if (activity !is MainActivity || reached != Stage.STARTED || laidOut.isCompleted) return
+            val root = activity.window.decorView
+            root.viewTreeObserver.addOnPreDrawListener(
+                object : ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        root.viewTreeObserver.removeOnPreDrawListener(this)
+                        laidOut.complete(id.takeIf(activity.firstFrame::shows))
+                        return true
+                    }
+                }
+            )
+            InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(activity, asked)
         }
     }
 

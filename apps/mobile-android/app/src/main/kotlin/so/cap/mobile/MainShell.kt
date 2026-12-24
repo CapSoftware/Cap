@@ -193,17 +193,16 @@ fun MainShell(
     storage: PhoneStorage,
 ) {
     val recorderLaunches = remember { RecorderLaunchRequests() }
-    val opensOn = remember {
-        listOfNotNull(
-                Route.Main,
-                (ScreenshotService.current.value as? ScreenshotState.Captured)?.let {
-                    Route.Screenshot(it.id)
-                },
-            )
-            .toTypedArray()
+    val captured = remember {
+        (ScreenshotService.current.value as? ScreenshotState.Captured)?.let {
+            Route.Screenshot(it.id)
+        }
     }
-    val backStack = rememberNavBackStack(*opensOn)
+    val backStack = rememberNavBackStack(*listOfNotNull(Route.Main, captured).toTypedArray())
     val firstFrame = LocalFirstFrame.current
+    // When Android ends Cap in the background it gives back the pages that were open, without the
+    // one asked for now, and the page on top is laid out only to be thrown away.
+    remember { if (firstFrame.held) captured?.let(backStack::openEditor) }
     val top = backStack.lastOrNull()
     val editing = top.isEditor()
     val context = LocalContext.current
