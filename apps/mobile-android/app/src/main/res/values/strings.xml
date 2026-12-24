@@ -165,7 +165,7 @@
     <string name="settings_retry">Retry</string>
     <string name="settings_privacy">Privacy policy</string>
     <string name="settings_sign_out">Sign out</string>
-    <string name="settings_sign_out_title">Sign out of Cap on this device?</string>
+    <string name="settings_sign_out_title">Sign out of Cap?</string>
     <string name="settings_terms">Terms of service</string>
     <string name="settings_upgrade">Upgrade to Cap Pro</string>
     <string name="stat_label">%1$d %2$s</string>
