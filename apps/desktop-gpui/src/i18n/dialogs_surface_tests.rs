@@ -877,6 +877,13 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::screenshot_editor::zoom_in(), "Zoom in"),
         (tr::screenshot_editor::zoom_out(), "Zoom out"),
+        (tr::screenshot_editor::lens(), "Lens"),
+        (
+            tr::screenshot_editor::lens_hint(),
+            "Drag from detail to callout · Esc to cancel",
+        ),
+        (tr::screenshot_editor::lens_shadow(), "Shadow"),
+        (tr::screenshot_editor::lens_source(), "Alt-drag source"),
         (tr::screenshot_editor::annotation::done(), "Done"),
         (tr::screenshot_editor::annotation::fill(), "Fill"),
         (tr::screenshot_editor::annotation::intensity(), "Intensity"),
