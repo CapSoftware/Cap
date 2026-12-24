@@ -641,7 +641,7 @@ fn submit_action_url(raw: &str) {
 
 #[cfg(target_os = "linux")]
 async fn wait_for_capture_visibility(cx: &mut gpui::AsyncApp) {
-    if !cx.update(|cx| crate::screenshot::CAPTURE_VISIBILITY.try_read().is_err()) {
+    if !cx.update(|_| crate::screenshot::CAPTURE_VISIBILITY.try_read().is_err()) {
         return;
     }
     tracing::info!("a private dialog is open; waiting to run the Cap action");
@@ -649,7 +649,7 @@ async fn wait_for_capture_visibility(cx: &mut gpui::AsyncApp) {
         cx.background_executor()
             .timer(std::time::Duration::from_millis(50))
             .await;
-        if !cx.update(|cx| crate::screenshot::CAPTURE_VISIBILITY.try_read().is_err()) {
+        if !cx.update(|_| crate::screenshot::CAPTURE_VISIBILITY.try_read().is_err()) {
             break;
         }
     }
