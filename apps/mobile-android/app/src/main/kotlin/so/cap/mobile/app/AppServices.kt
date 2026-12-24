@@ -27,6 +27,7 @@ import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.PendingDeletions
 import so.cap.kit.PendingUpload
 import so.cap.kit.PendingUploads
 import so.cap.kit.RecordingJob
@@ -41,6 +42,7 @@ import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.screenshot.ScreenshotAhead
 import so.cap.mobile.features.studio.StudioExports
+import so.cap.mobile.services.CapDeletionQueue
 import so.cap.mobile.services.RecorderWidgetProvider
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
@@ -111,6 +113,12 @@ class AppServices(
     private val work = lazy { WorkManager.getInstance(context) }
 
     val workManager by work
+
+    val deletions =
+        CapDeletionQueue(
+            PendingDeletions(context.noBackupFilesDir.resolve("deletions.json")),
+            workManager = { workManager },
+        )
 
     val notifications by lazy { Notifications(context) }
 

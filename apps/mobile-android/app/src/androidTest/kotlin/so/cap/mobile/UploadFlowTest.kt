@@ -41,7 +41,6 @@ import so.cap.mobile.app.MediaProbe
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
-import so.cap.mobile.services.CapDeletionWorker
 import so.cap.mobile.services.UploadActions
 import so.cap.mobile.services.UploadWorker
 
@@ -259,20 +258,14 @@ class UploadFlowTest {
         return checkNotNull(uploads.visibleJob?.capId)
     }
 
-    private fun deletion(capId: String): WorkInfo? =
-        WorkManager.getInstance(app)
-            .getWorkInfosForUniqueWork(CapDeletionWorker.workName(capId))
-            .get()
-            .singleOrNull()
-
     @Test
     fun cancellingAnUploadDeletesItsCapInWorkThatOutlivesTheNotification() {
         val capId = startAStuckUpload()
 
         UploadActions.cancelUpload(app, capId).send()
 
-        await { deletion(capId)?.state == WorkInfo.State.SUCCEEDED }
-        assertTrue(relay.requests.toString(), "DELETE /api/mobile/caps/$capId" in relay.requests)
+        await { "DELETE /api/mobile/caps/$capId" in relay.requests }
+        await { capId !in app.services.deletions.kept }
         assertNull(app.services.pendingUploads.ofCap(capId))
     }
 
@@ -284,14 +277,11 @@ class UploadFlowTest {
         try {
             UploadActions.cancelUpload(app, capId).send()
 
-            await { deletion(capId) != null }
+            await { capId in app.services.deletions.kept }
         } finally {
             queue.setWritable(true, false)
         }
-        WorkManager.getInstance(app)
-            .cancelUniqueWork(CapDeletionWorker.workName(capId))
-            .result
-            .get()
+        app.services.deletions.remove(listOf(capId))
     }
 
     @Test
