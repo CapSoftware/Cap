@@ -163,12 +163,16 @@ data class StudioProject(
     val showsCamera: Boolean
         get() = recording.camera != null && !camera.hide
 
-    /** The seconds at the end that show the way to Stop, unless they are too much to be only that. */
+    /**
+     * The seconds at the end that show the way to Stop, unless they are too much to be only that.
+     */
     private val wayToStop: EditRange?
         get() =
             recording.closing
                 ?.let { EditRange(it, recording.duration) }
-                ?.takeIf { it.duration <= minOf(Studio.LONGEST_WAY_TO_STOP, recording.duration / 2) }
+                ?.takeIf {
+                    it.duration <= minOf(Studio.LONGEST_WAY_TO_STOP, recording.duration / 2)
+                }
 
     /** Once, before anything is edited. The end stays in the recording and can be pulled back. */
     fun leavingOutTheEnd(): StudioProject {
