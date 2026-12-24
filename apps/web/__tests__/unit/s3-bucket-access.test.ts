@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as S3 from "@aws-sdk/client-s3";
+import * as S3Presigner from "@aws-sdk/s3-request-presigner";
 import * as HttpServerRequest from "@effect/platform/HttpServerRequest";
 import { Effect, Exit } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,6 +11,12 @@ import {
 	getRequestAccessibleS3Endpoint,
 } from "../../../../packages/web-backend/src/S3Buckets/S3BucketAccess";
 import { S3BucketClientProvider } from "../../../../packages/web-backend/src/S3Buckets/S3BucketClientProvider";
+import {
+	tryFastPresignGetObject,
+	tryFastPresignPutObject,
+	tryFastPresignUploadPart,
+} from "../../../../packages/web-backend/src/S3Buckets/s3-presign";
+import { attachmentContentDisposition } from "../../../../packages/web-backend/src/Storage/content-disposition";
 
 describe("getRequestAccessibleS3Endpoint", () => {
 	it("replaces a loopback endpoint host for a private network request", () => {
@@ -563,5 +570,436 @@ describe("multipart upload listing", () => {
 			"developer/app-1/video-1/video",
 		);
 		expect(url.searchParams.get("upload-id-marker")).toBe("upload-1");
+	});
+});
+
+describe("fast SigV4 presign parity with AWS SDK", () => {
+	const signingDate = new Date("2026-06-15T12:34:56Z");
+	const baseCredentials = {
+		accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+		secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+	};
+	const sessionCredentials = {
+		...baseCredentials,
+		sessionToken: "FwoGZXIvYXdzE/+==example",
+	};
+	const clientConfigs: ReadonlyArray<
+		readonly [string, S3.S3ClientConfig, string]
+	> = [
+		[
+			"path-style",
+			{
+				region: "us-east-1",
+				credentials: baseCredentials,
+				endpoint: "https://storage.example.com",
+				forcePathStyle: true,
+			},
+			"capso",
+		],
+		[
+			"custom port and path",
+			{
+				region: "us-east-1",
+				credentials: baseCredentials,
+				endpoint: "http://10.0.0.42:9000/prefix",
+				forcePathStyle: true,
+			},
+			"capso",
+		],
+		[
+			"r2 vhost",
+			{
+				region: "auto",
+				credentials: baseCredentials,
+				endpoint: "https://acct.r2.cloudflarestorage.com",
+				forcePathStyle: false,
+			},
+			"capso",
+		],
+		[
+			"r2 dotted bucket",
+			{
+				region: "auto",
+				credentials: baseCredentials,
+				endpoint: "https://acct.r2.cloudflarestorage.com",
+				forcePathStyle: false,
+			},
+			"my.cap.bucket",
+		],
+		[
+			"aws default endpoint",
+			{
+				region: "eu-west-1",
+				credentials: baseCredentials,
+			},
+			"capso",
+		],
+		[
+			"aws session token",
+			{
+				region: "us-east-1",
+				credentials: sessionCredentials,
+			},
+			"capso",
+		],
+	];
+
+	const keys = [
+		"owner/video/segments/video/segment_000.m4s",
+		"/leading/slash//double/./dot/../parent/a+b c~d!e'f(g)h*i/café.mp4",
+	];
+	const dispositionFileNames = [
+		"simple.mp4",
+		'café "clip" (1)\'s *final* !.mp4',
+	];
+
+	for (const [label, config, bucket] of clientConfigs) {
+		it(`matches SDK byte-for-byte for ${label}`, async () => {
+			const client = new S3.S3Client(config);
+			try {
+				for (const key of keys) {
+					const sdkGet = await S3Presigner.getSignedUrl(
+						client,
+						new S3.GetObjectCommand({ Bucket: bucket, Key: key }),
+						{ expiresIn: 3600, signingDate },
+					);
+					const fastGet = await tryFastPresignGetObject(
+						client,
+						bucket,
+						key,
+						3600,
+						{ expiresIn: 3600, signingDate },
+					);
+					expect(fastGet).toBe(sdkGet);
+				}
+
+				for (const fileName of dispositionFileNames) {
+					const disposition = attachmentContentDisposition(fileName);
+					const sdkDownload = await S3Presigner.getSignedUrl(
+						client,
+						new S3.GetObjectCommand({
+							Bucket: bucket,
+							Key: keys[0],
+							ResponseContentDisposition: disposition,
+						}),
+						{ expiresIn: 3600, signingDate },
+					);
+					const fastDownload = await tryFastPresignGetObject(
+						client,
+						bucket,
+						keys[0] as string,
+						3600,
+						{ expiresIn: 3600, signingDate },
+						disposition,
+					);
+					expect(fastDownload).toBe(sdkDownload);
+				}
+
+				const sdkPutUnsigned = await S3Presigner.getSignedUrl(
+					client,
+					new S3.PutObjectCommand({
+						Bucket: bucket,
+						Key: keys[1],
+						ContentType: "video/mp4",
+						CacheControl: "public, max-age=31536000",
+					}),
+					{ expiresIn: 1800, signingDate },
+				);
+				const fastPutUnsigned = await tryFastPresignPutObject(
+					client,
+					bucket,
+					keys[1] as string,
+					3600,
+					{
+						ContentType: "video/mp4",
+						CacheControl: "public, max-age=31536000",
+					},
+					{ expiresIn: 1800, signingDate },
+				);
+				expect(fastPutUnsigned).toBe(sdkPutUnsigned);
+
+				const sdkPutSignedCt = await S3Presigner.getSignedUrl(
+					client,
+					new S3.PutObjectCommand({
+						Bucket: bucket,
+						Key: keys[0],
+						ContentType: "video/mp4",
+						ContentLength: 4096,
+					}),
+					{
+						expiresIn: 1800,
+						signingDate,
+						signableHeaders: new Set(["content-type"]),
+					},
+				);
+				const fastPutSignedCt = await tryFastPresignPutObject(
+					client,
+					bucket,
+					keys[0] as string,
+					3600,
+					{ ContentType: "video/mp4", ContentLength: 4096 },
+					{
+						expiresIn: 1800,
+						signingDate,
+						signableHeaders: new Set(["content-type"]),
+					},
+				);
+				expect(fastPutSignedCt).toBe(sdkPutSignedCt);
+
+				const sdkUploadPart = await S3Presigner.getSignedUrl(
+					client,
+					new S3.UploadPartCommand({
+						Bucket: bucket,
+						Key: keys[0],
+						UploadId: "upload/id+1",
+						PartNumber: 7,
+						ContentMD5: "1B2M2Y8AsgTpgAmY7PhCfg==",
+					}),
+					{ expiresIn: 3600, signingDate },
+				);
+				const fastUploadPart = await tryFastPresignUploadPart(
+					client,
+					bucket,
+					keys[0] as string,
+					"upload/id+1",
+					7,
+					3600,
+					{ ContentMD5: "1B2M2Y8AsgTpgAmY7PhCfg==" },
+					{ expiresIn: 3600, signingDate },
+				);
+				expect(fastUploadPart).toBe(sdkUploadPart);
+
+				const sdkUploadPartNoMd5 = await S3Presigner.getSignedUrl(
+					client,
+					new S3.UploadPartCommand({
+						Bucket: bucket,
+						Key: keys[0],
+						UploadId: "upload-2",
+						PartNumber: 1,
+					}),
+					{ expiresIn: 3600, signingDate },
+				);
+				const fastUploadPartNoMd5 = await tryFastPresignUploadPart(
+					client,
+					bucket,
+					keys[0] as string,
+					"upload-2",
+					1,
+					3600,
+					undefined,
+					{ expiresIn: 3600, signingDate },
+				);
+				expect(fastUploadPartNoMd5).toBe(sdkUploadPartNoMd5);
+			} finally {
+				client.destroy();
+			}
+		});
+	}
+
+	it("returns null to fall back on unsupported options and keeps SDK errors", async () => {
+		const client = new S3.S3Client({
+			region: "us-east-1",
+			credentials: baseCredentials,
+			endpoint: "https://storage.example.com",
+			forcePathStyle: true,
+		});
+		const access = await Effect.runPromise(
+			createS3BucketAccess.pipe(
+				Effect.provideService(S3BucketClientProvider, {
+					bucket: "capso",
+					getInternal: Effect.succeed(client),
+					getPublic: Effect.succeed(client),
+					isPathStyle: true,
+				}),
+			),
+		);
+		try {
+			expect(
+				await tryFastPresignPutObject(client, "capso", "k", 3600, {
+					Metadata: { a: "1" },
+				}),
+			).toBeNull();
+			expect(
+				await tryFastPresignPutObject(client, "capso", "k", 3600, {
+					ServerSideEncryption: "AES256",
+				}),
+			).toBeNull();
+			expect(
+				await tryFastPresignPutObject(client, "capso", "k", 3600, undefined, {
+					signableHeaders: new Set(["content-type"]),
+				}),
+			).toBeNull();
+			expect(
+				await tryFastPresignGetObject(client, "capso", "k", 3600, {
+					signingRegion: "us-west-2",
+				}),
+			).toBeNull();
+			expect(
+				await tryFastPresignGetObject(client, "capso", "k", 3600, {
+					expiresIn: 604_801,
+				}),
+			).toBeNull();
+
+			let sdkError: unknown;
+			try {
+				await S3Presigner.getSignedUrl(
+					client,
+					new S3.GetObjectCommand({ Bucket: "capso", Key: "k" }),
+					{ expiresIn: 604_801 },
+				);
+			} catch (error) {
+				sdkError = error;
+			}
+			const exit = await Effect.runPromiseExit(
+				access.getSignedObjectUrl("k", { expiresIn: 604_801 }),
+			);
+			expect(Exit.isFailure(exit)).toBe(true);
+			if (!Exit.isFailure(exit)) throw new Error("Expected failure exit");
+			expect(exit.cause._tag).toBe("Fail");
+			if (exit.cause._tag !== "Fail") throw new Error("Expected Fail cause");
+			expect(String((exit.cause.error as { cause: Error }).cause.message)).toBe(
+				(sdkError as Error).message,
+			);
+
+			for (const dateInput of [1_750_000_000, "1750000000", "0"] as const) {
+				const sdkUrl = await S3Presigner.getSignedUrl(
+					client,
+					new S3.GetObjectCommand({ Bucket: "capso", Key: "k" }),
+					{ expiresIn: 3600, signingDate: dateInput },
+				);
+				const fastUrl = await tryFastPresignGetObject(
+					client,
+					"capso",
+					"k",
+					3600,
+					{ expiresIn: 3600, signingDate: dateInput },
+				);
+				expect(fastUrl).toBe(sdkUrl);
+			}
+			expect(
+				await tryFastPresignGetObject(client, "capso", "k", 3600, {
+					expiresIn: 3600,
+					signingDate: "",
+				}),
+			).toBeNull();
+			const emptyDateExit = await Effect.runPromiseExit(
+				access.getSignedObjectUrl("k", { expiresIn: 3600, signingDate: "" }),
+			);
+			expect(Exit.isFailure(emptyDateExit)).toBe(true);
+
+			const sdkDefaultOmittedExpires = await S3Presigner.getSignedUrl(
+				client,
+				new S3.GetObjectCommand({ Bucket: "capso", Key: "k" }),
+				{ signingDate },
+			);
+			const fastDefaultOmittedExpires = await tryFastPresignGetObject(
+				client,
+				"capso",
+				"k",
+				3600,
+				{ signingDate },
+			);
+			expect(fastDefaultOmittedExpires).toBe(sdkDefaultOmittedExpires);
+			expect(fastDefaultOmittedExpires).toContain("X-Amz-Expires=900");
+
+			const sdkPutOmittedExpires = await S3Presigner.getSignedUrl(
+				client,
+				new S3.PutObjectCommand({
+					Bucket: "capso",
+					Key: "k",
+					ContentType: "video/mp4",
+				}),
+				{ signingDate, signableHeaders: new Set(["content-type"]) },
+			);
+			const fastPutOmittedExpires = await tryFastPresignPutObject(
+				client,
+				"capso",
+				"k",
+				3600,
+				{ ContentType: "video/mp4" },
+				{ signingDate, signableHeaders: new Set(["content-type"]) },
+			);
+			expect(fastPutOmittedExpires).toBe(sdkPutOmittedExpires);
+			expect(fastPutOmittedExpires).toContain("X-Amz-Expires=900");
+
+			const sdkGetUndefinedExpires = await S3Presigner.getSignedUrl(
+				client,
+				new S3.GetObjectCommand({ Bucket: "capso", Key: "k" }),
+				{ expiresIn: undefined, signingDate },
+			);
+			const fastGetUndefinedExpires = await tryFastPresignGetObject(
+				client,
+				"capso",
+				"k",
+				3600,
+				{ expiresIn: undefined, signingDate },
+			);
+			expect(fastGetUndefinedExpires).toBe(sdkGetUndefinedExpires);
+			expect(fastGetUndefinedExpires).toContain("X-Amz-Expires=3600");
+
+			const sdkPutUndefinedExpires = await S3Presigner.getSignedUrl(
+				client,
+				new S3.PutObjectCommand({
+					Bucket: "capso",
+					Key: "k",
+					ContentType: "video/mp4",
+				}),
+				{
+					expiresIn: undefined,
+					signingDate,
+					signableHeaders: new Set(["content-type"]),
+				},
+			);
+			const fastPutUndefinedExpires = await tryFastPresignPutObject(
+				client,
+				"capso",
+				"k",
+				3600,
+				{ ContentType: "video/mp4" },
+				{
+					expiresIn: undefined,
+					signingDate,
+					signableHeaders: new Set(["content-type"]),
+				},
+			);
+			expect(fastPutUndefinedExpires).toBe(sdkPutUndefinedExpires);
+			expect(fastPutUndefinedExpires).toContain("X-Amz-Expires=3600");
+		} finally {
+			client.destroy();
+		}
+	});
+
+	it("updates signing key when credentials rotate", async () => {
+		let current = baseCredentials;
+		const client = new S3.S3Client({
+			region: "us-east-1",
+			endpoint: "https://storage.example.com",
+			forcePathStyle: true,
+			credentials: baseCredentials,
+		});
+		client.config.credentials = async () => current;
+		try {
+			const first = await tryFastPresignGetObject(client, "capso", "k", 3600, {
+				expiresIn: 3600,
+				signingDate,
+			});
+			current = {
+				accessKeyId: "AKIAROTATEDEXAMPLE",
+				secretAccessKey: "rotatedSecretKeyExample1234567890",
+			};
+			const second = await tryFastPresignGetObject(client, "capso", "k", 3600, {
+				expiresIn: 3600,
+				signingDate,
+			});
+			const sdkSecond = await S3Presigner.getSignedUrl(
+				client,
+				new S3.GetObjectCommand({ Bucket: "capso", Key: "k" }),
+				{ expiresIn: 3600, signingDate },
+			);
+			expect(first).toContain("AKIAIOSFODNN7EXAMPLE");
+			expect(second).toBe(sdkSecond);
+		} finally {
+			client.destroy();
+		}
 	});
 });
