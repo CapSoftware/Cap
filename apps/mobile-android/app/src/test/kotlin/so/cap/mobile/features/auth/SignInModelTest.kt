@@ -854,13 +854,37 @@ class SignInModelTest {
         model.noteOnline(false)
 
         assertTrue(model.offline)
+        assertEquals(0, model.offlineTries)
+        assertNull(model.startProvider("google"))
         assertNull(model.startProvider("google"))
         assertNull(model.activity)
+        assertEquals(2, model.offlineTries)
         assertTrue(requests.isEmpty())
 
         model.noteOnline(true)
+        assertEquals(0, model.offlineTries)
         asked.await()
         assertNotNull(model.startProvider("google"))
+    }
+
+    @Test
+    fun whatFailedForWantOfAConnectionIsForgottenOnceBack() = runBlocking {
+        val model = model { json("{}") }
+        checkNotNull(server).close()
+        model.email.setTextAndPlaceCursorAtEnd("maya@cap.so")
+
+        checkNotNull(model.sendCode()).join()
+        val offline = model.errorMessage
+        assertNotNull(offline)
+
+        model.noteOnline(false)
+        checkNotNull(model.sendCode()).join()
+        assertNull(model.errorMessage)
+        assertEquals(1, model.offlineTries)
+
+        model.noteOnline(true)
+        assertNull(model.errorMessage)
+        assertEquals(0, model.offlineTries)
     }
 
     @Test
