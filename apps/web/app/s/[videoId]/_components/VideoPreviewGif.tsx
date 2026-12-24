@@ -3,12 +3,13 @@
 import type { Video } from "@cap/web-domain";
 import clsx from "clsx";
 import Image from "next/image";
-import { useEffect, useState } from "react";
-import { whenPlayable } from "./when-playable";
+import { type RefObject, useEffect, useState } from "react";
 
 interface VideoPreviewGifProps {
 	videoId: Video.VideoId;
+	videoRef: RefObject<HTMLVideoElement | null>;
 	visible: boolean;
+	preload?: boolean;
 	className?: string;
 }
 
@@ -16,29 +17,20 @@ function getPreviewGifSrc(videoId: Video.VideoId) {
 	return `/api/video/preview?videoId=${encodeURIComponent(videoId)}&fallback=none`;
 }
 
-// Often a few hundred kilobytes and only ever shown over a loaded video, so it
-// is not fetched until there is one: earlier, it delays the video on slow lines.
 export function VideoPreviewGif({
 	videoId,
+	videoRef,
 	visible,
+	preload = visible,
 	className,
 }: VideoPreviewGifProps) {
-	const [playable, setPlayable] = useState(false);
-
-	useEffect(() => {
-		let active = true;
-		void whenPlayable().then(() => active && setPlayable(true));
-		return () => {
-			active = false;
-		};
-	}, []);
-
-	if (!visible || !playable) return null;
+	if (!preload && !visible) return null;
 
 	return (
 		<PreviewGifImage
 			key={videoId}
 			videoId={videoId}
+			videoRef={videoRef}
 			visible={visible}
 			className={className}
 		/>
@@ -47,6 +39,7 @@ export function VideoPreviewGif({
 
 function PreviewGifImage({
 	videoId,
+	videoRef,
 	visible,
 	className,
 }: VideoPreviewGifProps) {
@@ -54,7 +47,29 @@ function PreviewGifImage({
 		"loading",
 	);
 
-	if (status === "error") return null;
+	// Often a few hundred kilobytes and only shown over a loaded video, so it
+	// waits for the first frame. "suspend" is a browser that stops before one,
+	// to save data: the connection is free then, too.
+	const [videoFirst, setVideoFirst] = useState(true);
+	useEffect(() => {
+		const video = videoRef.current;
+		if (!videoFirst || !visible || !video) return;
+		const done = () => setVideoFirst(false);
+		if (
+			video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA ||
+			video.networkState === HTMLMediaElement.NETWORK_IDLE
+		) {
+			done();
+			return;
+		}
+		const events = ["loadeddata", "canplay", "suspend"];
+		for (const event of events) video.addEventListener(event, done);
+		return () => {
+			for (const event of events) video.removeEventListener(event, done);
+		};
+	}, [videoFirst, videoRef, visible]);
+
+	if (videoFirst || status === "error") return null;
 
 	return (
 		<Image
