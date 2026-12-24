@@ -19,6 +19,7 @@ import {
 	type ImportRequest,
 	runLoomImport,
 } from "../../loom-importer/job";
+import { selectHlsTracks } from "../../loom-importer/streaming";
 
 const SIGNATURE = "Policy=signed&Signature=s&Key-Pair-Id=k";
 const LOOM_ID = "006c0b2f77f9465fb8b020d1031652d1";
@@ -394,6 +395,14 @@ describe("runLoomImport", () => {
 		);
 		await cp(audioOnly, join(root, "hls-audio-gap"), { recursive: true });
 		await rm(join(root, "hls-audio-gap", "audio-001.ts"));
+		await cp(audioOnly, join(root, "hls-empty-video"), { recursive: true });
+		await writeFile(join(root, "hls-empty-video", "video.m3u8"), emptyPlaylist);
+		await cp(hls, join(root, "hls-empty-top"), { recursive: true });
+		const variants = selectHlsTracks(
+			await readFile(join(hls, "master.m3u8"), "utf8"),
+		);
+		if (!variants) throw new Error("The HLS fixture has no variants");
+		await writeFile(join(root, "hls-empty-top", variants.video), emptyPlaylist);
 		const lateVideo = join(root, "hls-late-video");
 		await mkdir(lateVideo);
 		for (const [name, args] of [
@@ -1052,6 +1061,29 @@ describe("runLoomImport", () => {
 		).toBe(false);
 	}, 60_000);
 
+	test("imports the audio when the video rendition has no segments", async () => {
+		const job = await run(
+			request(
+				"hls-empty-video",
+				`${base}/media/hls-empty-video/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata).toMatchObject({
+			width: 1280,
+			height: 720,
+			videoCodec: "h264",
+			audioCodec: "aac",
+		});
+		expect(job?.metadata?.duration).toBeCloseTo(7, 0);
+		expect(
+			sourceRequests.some(
+				(path) =>
+					path.startsWith("/media/hls-empty-video/") && path.includes("video-"),
+			),
+		).toBe(false);
+	});
+
 	test("imports video that starts several seconds after the audio", async () => {
 		const job = await run(
 			request(
@@ -1078,7 +1110,18 @@ describe("runLoomImport", () => {
 		).toBeCloseTo(6, 1);
 	});
 
-	test("still fails when the video rendition has no segments", async () => {
+	test("fails instead of dropping the picture when a lower variant has video", async () => {
+		const job = await run(
+			request(
+				"hls-empty-top",
+				`${base}/media/hls-empty-top/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("error");
+		expect(job?.error).toContain("HLS playlist has no media segments");
+	});
+
+	test("still fails when no rendition has segments", async () => {
 		const job = await run(
 			request("hls-empty", `${base}/media/hls-empty/master.m3u8?${SIGNATURE}`),
 		);

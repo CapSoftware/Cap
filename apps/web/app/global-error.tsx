@@ -4,15 +4,15 @@ import NextError from "next/error";
 import { useEffect } from "react";
 import { untilLoaded } from "@/lib/until-loaded";
 
+const loadSentry = () => import("@/lib/sentry-browser");
+
 export default function GlobalError({
 	error,
 }: {
 	error: Error & { digest?: string };
 }) {
 	useEffect(() => {
-		void untilLoaded(() => import("@/lib/sentry-browser")).then(
-			({ reportError }) => reportError(error),
-		);
+		void untilLoaded(loadSentry).then(({ reportError }) => reportError(error));
 	}, [error]);
 
 	return (
