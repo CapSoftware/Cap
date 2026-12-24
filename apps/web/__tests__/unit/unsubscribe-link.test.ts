@@ -13,17 +13,7 @@ import {
 	isUnsubscribeToken,
 	unsubscribeUrl,
 } from "@cap/database/emails/unsubscribe";
-import {
-	hasUnsubscribed,
-	unsubscribeFromMarketing,
-} from "@/lib/marketing-consent";
-
-const loops = (contacts: unknown[]) => {
-	const request = vi.fn(async (path: string) =>
-		path.startsWith("contacts/find") ? contacts : { success: true },
-	);
-	return { api: { request } as never, request };
-};
+import { unsubscribeFromMarketing } from "@/lib/marketing-consent";
 
 describe("unsubscribe link", () => {
 	it("works for its own address only", () => {
@@ -40,22 +30,13 @@ describe("unsubscribe link", () => {
 	});
 
 	it("unsubscribes the contact in Loops", async () => {
-		const { api, request } = loops([]);
+		const request = vi.fn(async () => ({ success: true }));
+		const api = { request } as never;
 		expect(await unsubscribeFromMarketing("ana@example.com", api)).toBe(true);
 		expect(request).toHaveBeenCalledExactlyOnceWith("contacts/update", "PUT", {
 			email: "ana@example.com",
 			subscribed: false,
 		});
 		expect(await unsubscribeFromMarketing("ana@example.com", null)).toBe(false);
-	});
-
-	it.each([
-		[[{ subscribed: false }], true],
-		[[{ subscribed: true }], false],
-		[[], false],
-	])("reads the contact's choice from %j", async (contacts, expected) => {
-		expect(await hasUnsubscribed("ana@example.com", loops(contacts).api)).toBe(
-			expected,
-		);
 	});
 });

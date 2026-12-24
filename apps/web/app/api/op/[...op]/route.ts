@@ -21,6 +21,8 @@ export const maxDuration = 10;
 
 const handler = createRouteHandler(apiUrl ? { apiUrl } : undefined);
 
+const UNSUBSCRIBE_LINK = /((?:\/|%2F)unsubscribe(?:\?|%3F))[^"\\\s]*/gi;
+
 export const GET = handler.GET;
 
 export async function POST(request: NextRequest) {
@@ -29,7 +31,7 @@ export async function POST(request: NextRequest) {
 		new NextRequest(request.url, {
 			method: "POST",
 			headers: request.headers,
-			body: withoutGiftSecrets(body),
+			body: withoutGiftSecrets(body).replace(UNSUBSCRIBE_LINK, "$1hidden"),
 		}),
 	);
 }

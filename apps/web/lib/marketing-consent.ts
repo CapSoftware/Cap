@@ -34,22 +34,6 @@ export const consentFromContacts = (
 		: "unsubscribed";
 };
 
-const findContacts = async (email: string, api: LoopsClient) => {
-	const contacts = await api.request<LoopsContact[]>(
-		`contacts/find?email=${encodeURIComponent(email)}`,
-	);
-	return Array.isArray(contacts) ? contacts : [];
-};
-
-export async function hasUnsubscribed(
-	email: string,
-	api: LoopsClient | null = loopsClient(),
-) {
-	if (!api) return false;
-	const contacts = await findContacts(email, api);
-	return contacts.some((contact) => contact.subscribed === false);
-}
-
 export async function unsubscribeFromMarketing(
 	email: string,
 	api: LoopsClient | null = loopsClient(),
@@ -64,8 +48,11 @@ export async function marketingConsent(
 	api: LoopsClient | null = loopsClient(),
 ): Promise<MarketingConsent> {
 	if (!api) return "unknown";
+	const contacts = await api.request<LoopsContact[]>(
+		`contacts/find?email=${encodeURIComponent(email)}`,
+	);
 	return consentFromContacts(
-		await findContacts(email, api),
+		Array.isArray(contacts) ? contacts : [],
 		process.env.LOOPS_MAILING_LIST_ID?.trim() || undefined,
 	);
 }
