@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { type ButtonHTMLAttributes, createElement } from "react";
+import { act, type ButtonHTMLAttributes, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trackEvent } from "@/app/utils/analytics";
@@ -65,11 +65,6 @@ function withoutDuration(
 	});
 	return seeks;
 }
-
-const nextSeeked = (video: HTMLVideoElement) =>
-	new Promise((resolve) =>
-		video.addEventListener("seeked", resolve, { once: true }),
-	);
 
 describe("resolveMediaDuration", () => {
 	afterEach(() => {
@@ -169,6 +164,24 @@ describe("resolveMediaDuration", () => {
 		await assertion;
 	});
 
+	it.each([
+		["finding the duration", REAL_DURATION],
+		["finding nothing usable", 0],
+	])("clears its timer and listeners after %s", async (_, found) => {
+		vi.useFakeTimers();
+		const video = document.createElement("video");
+		withoutDuration(video, { found });
+		const add = vi.spyOn(video, "addEventListener");
+		const remove = vi.spyOn(video, "removeEventListener");
+		const result = resolveMediaDuration(video).catch(() => null);
+		await vi.advanceTimersByTimeAsync(10);
+		await result;
+		expect(vi.getTimerCount()).toBe(0);
+		for (const [type, listener] of add.mock.calls) {
+			expect(remove).toHaveBeenCalledWith(type, listener);
+		}
+	});
+
 	it("does nothing if it is already aborted", async () => {
 		const video = document.createElement("video");
 		const seeks = withoutDuration(video);
@@ -241,7 +254,8 @@ describe("tools given a WebM without a duration", () => {
 	}
 
 	beforeEach(() => {
-		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 		vi.stubGlobal("MediaRecorder", Recorder);
 		vi.stubGlobal("requestAnimationFrame", () => 1);
 		vi.stubGlobal("cancelAnimationFrame", vi.fn());
@@ -289,8 +303,8 @@ describe("tools given a WebM without a duration", () => {
 		root = createRoot(container);
 	});
 
-	afterEach(() => {
-		root.unmount();
+	afterEach(async () => {
+		await act(async () => root.unmount());
 		container.remove();
 		URL.createObjectURL = originalCreate;
 		URL.revokeObjectURL = originalRevoke;
@@ -311,62 +325,65 @@ describe("tools given a WebM without a duration", () => {
 	const fileInput = () =>
 		container.querySelector<HTMLInputElement>("input[type=file]");
 
-	const open = async (tool: typeof SpeedController | typeof TrimmingTool) => {
-		root.render(createElement(tool));
-		await vi.waitFor(() => expect(fileInput()).not.toBeNull());
-	};
+	const open = (tool: typeof SpeedController | typeof TrimmingTool) =>
+		act(async () => root.render(createElement(tool)));
 
-	const selectFile = (name = "recording.webm") => {
+	const fire = (video: HTMLVideoElement, type: string) =>
+		act(async () => video.dispatchEvent(new Event(type)));
+
+	const advance = (ms = 100) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+	const selectFile = async (name = "recording.webm") => {
 		const input = fileInput();
 		if (!input) throw new Error("Missing file input");
 		Object.defineProperty(input, "files", {
 			configurable: true,
 			value: [new File(["webm"], name, { type: "video/webm" })],
 		});
-		input.dispatchEvent(new Event("change", { bubbles: true }));
+		await act(async () =>
+			input.dispatchEvent(new Event("change", { bubbles: true })),
+		);
 	};
 
 	const openInTrimTool = async () => {
 		await open(TrimmingTool);
-		selectFile();
+		await selectFile();
+		await advance();
 		const preview = container.querySelector("video") as HTMLVideoElement;
-		await vi.waitFor(() =>
-			expect(preview.getAttribute("src")).toBe("blob:tool-1"),
-		);
+		expect(preview.getAttribute("src")).toBe("blob:tool-1");
 		return preview;
 	};
 
 	const selectInSpeedTool = async (name: string) => {
 		const count = createdVideos.length;
-		selectFile(name);
-		return await vi.waitFor(() => {
-			const probe = createdVideos[count];
-			if (probe?.preload !== "metadata") throw new Error("Missing probe");
-			return probe;
-		});
+		await selectFile(name);
+		const probe = createdVideos
+			.slice(count)
+			.find(({ preload }) => preload === "metadata");
+		if (!probe) throw new Error("Missing probe");
+		return probe;
 	};
 
 	const processInSpeedTool = async () => {
 		await open(SpeedController);
-		selectFile();
-		await vi.waitFor(() =>
-			expect(container.textContent).toContain("recording.webm"),
+		const probe = await selectInSpeedTool("recording.webm");
+		const button = Array.from(container.querySelectorAll("button")).find(
+			({ textContent }) => textContent?.includes("Speed Up Video"),
 		);
-		Array.from(container.querySelectorAll("button"))
-			.find((button) => button.textContent?.includes("Speed Up Video"))
-			?.click();
-		return createdVideos.findLast(
-			(video) => video.preload !== "metadata",
-		) as HTMLVideoElement;
+		await act(async () => button?.click());
+		const video = createdVideos.at(-1);
+		if (!video || video === probe) throw new Error("Missing video");
+		return { probe, video };
 	};
 
 	it("lets the trim tool open it instead of loading forever", async () => {
 		const preview = await openInTrimTool();
-		preview.dispatchEvent(new Event("loadedmetadata"));
+		await fire(preview, "loadedmetadata");
+		expect(container.textContent).toContain("Loading video...");
 
-		await vi.waitFor(() =>
-			expect(container.textContent).toContain("Duration: 0:03"),
-		);
+		await advance();
+		expect(container.textContent).toContain("Duration: 0:03");
+		expect(container.textContent).toContain("Selected segment: 0:00 to 0:03");
 		expect(container.textContent).not.toContain("Loading video...");
 		expect(preview.currentTime).toBe(0);
 	});
@@ -377,35 +394,30 @@ describe("tools given a WebM without a duration", () => {
 	])("lets the trim tool try another file when %s", async (_, duration) => {
 		const preview = await openInTrimTool();
 		withoutDuration(preview, { duration, found: 0 });
-		preview.dispatchEvent(new Event("loadedmetadata"));
-
-		await vi.waitFor(() =>
-			expect(container.textContent).toContain(
-				"Could not read the video's length. Please try a different file.",
-			),
+		await fire(preview, "loadedmetadata");
+		await advance();
+		expect(container.textContent).toContain(
+			"Could not read the video's length. Please try a different file.",
 		);
 		expect(container.textContent).not.toContain("Loading video...");
 		expect(unloaded).toContain(preview);
 		expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:tool-1");
 
-		selectFile("another.webm");
-		await vi.waitFor(() =>
-			expect(preview.getAttribute("src")).toBe("blob:tool-2"),
-		);
+		await selectFile("another.webm");
+		await advance();
+		expect(preview.getAttribute("src")).toBe("blob:tool-2");
 		withoutDuration(preview);
-		preview.dispatchEvent(new Event("loadedmetadata"));
-		await vi.waitFor(() =>
-			expect(container.textContent).toContain("Duration: 0:03"),
-		);
+		await fire(preview, "loadedmetadata");
+		await advance();
+		expect(container.textContent).toContain("Duration: 0:03");
 	});
 
 	it("keeps the trim tool's own message when the video fails to load", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => {});
 		const preview = await openInTrimTool();
-		preview.dispatchEvent(new Event("loadedmetadata"));
-		preview.dispatchEvent(new Event("error"));
-
-		await vi.waitFor(() => expect(fileInput()).not.toBeNull());
+		await fire(preview, "loadedmetadata");
+		await fire(preview, "error");
+		expect(fileInput()).not.toBeNull();
 		expect(container.textContent).toContain(
 			"Failed to load video. Please try a different file or format.",
 		);
@@ -413,22 +425,23 @@ describe("tools given a WebM without a duration", () => {
 
 	it("stops the trim tool reading the duration when it unmounts", async () => {
 		const preview = await openInTrimTool();
-		preview.dispatchEvent(new Event("loadedmetadata"));
-		root.unmount();
+		await fire(preview, "loadedmetadata");
+		expect(preview.seeking).toBe(true);
+		await act(async () => root.unmount());
 
-		await nextSeeked(preview);
+		await advance();
+		expect(preview.seeking).toBe(false);
 		expect(seeksByVideo.get(preview)).toEqual([PAST_THE_END]);
 	});
 
 	it("shows the speed tool its real duration", async () => {
 		await open(SpeedController);
 		const probe = await selectInSpeedTool("recording.webm");
-		probe.dispatchEvent(new Event("loadedmetadata"));
-
-		await vi.waitFor(() =>
-			expect(container.textContent).toContain("Duration: 0:03"),
-		);
+		await fire(probe, "loadedmetadata");
+		await advance();
+		expect(container.textContent).toContain("Duration: 0:03");
 		expect(container.textContent).toContain("Estimated output duration: 0:02");
+		expect(unloaded).toContain(probe);
 	});
 
 	it.each([
@@ -436,19 +449,15 @@ describe("tools given a WebM without a duration", () => {
 		["seeking finds 0", Number.POSITIVE_INFINITY],
 	])("has the speed tool report a file when %s", async (_, duration) => {
 		vi.spyOn(console, "error").mockImplementation(() => {});
-		const video = await processInSpeedTool();
-		const probe = createdVideos.find(({ preload }) => preload === "metadata");
-		if (!probe) throw new Error("Missing probe");
+		const { probe, video } = await processInSpeedTool();
 		for (const element of [probe, video]) {
 			withoutDuration(element, { duration, found: 0 });
 		}
-		probe.dispatchEvent(new Event("loadedmetadata"));
-		video.dispatchEvent(new Event("canplay"));
-
-		await vi.waitFor(() =>
-			expect(container.textContent).toContain(
-				"Processing failed: Could not read the video's duration",
-			),
+		await fire(probe, "loadedmetadata");
+		await fire(video, "canplay");
+		await advance();
+		expect(container.textContent).toContain(
+			"Processing failed: Could not read the video's duration",
 		);
 		expect(container.textContent).toContain("Resolution: 320x180");
 		expect(container.textContent).not.toMatch(/duration:/i);
@@ -459,22 +468,25 @@ describe("tools given a WebM without a duration", () => {
 	it("stops the speed tool reading a file once another replaces it", async () => {
 		await open(SpeedController);
 		const first = await selectInSpeedTool("first.webm");
-		first.dispatchEvent(new Event("loadedmetadata"));
-		const firstSeeked = nextSeeked(first);
+		await fire(first, "loadedmetadata");
+		expect(first.seeking).toBe(true);
 		await selectInSpeedTool("second.webm");
 		expect(unloaded).toContain(first);
 
-		await firstSeeked;
+		await advance();
+		expect(first.seeking).toBe(false);
 		expect(seeksByVideo.get(first)).toEqual([PAST_THE_END]);
-		expect(container.textContent).not.toContain("Duration:");
+		expect(container.textContent).not.toContain("Resolution:");
 	});
 
 	it("doesn't start recording or report a failure if the speed tool unmounts first", async () => {
-		const video = await processInSpeedTool();
-		video.dispatchEvent(new Event("canplay"));
-		root.unmount();
+		const { video } = await processInSpeedTool();
+		await fire(video, "canplay");
+		expect(video.seeking).toBe(true);
+		await act(async () => root.unmount());
 
-		await nextSeeked(video);
+		await advance();
+		expect(video.seeking).toBe(false);
 		expect(seeksByVideo.get(video)).toEqual([PAST_THE_END]);
 		expect(Recorder.instances).toHaveLength(0);
 		expect(vi.mocked(trackEvent).mock.calls.map(([name]) => name)).toEqual([
@@ -484,24 +496,20 @@ describe("tools given a WebM without a duration", () => {
 	});
 
 	it("keeps the speed tool to one recording until the video ends", async () => {
-		const video = await processInSpeedTool();
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		video.dispatchEvent(new Event("canplay"));
+		const { video } = await processInSpeedTool();
+		await fire(video, "canplay");
 		// Seeking to read the duration makes the browser fire canplay again.
-		video.dispatchEvent(new Event("canplay"));
-		await vi.advanceTimersByTimeAsync(100);
-		video.dispatchEvent(new Event("canplay"));
-		await vi.advanceTimersByTimeAsync((REAL_DURATION / 1.5) * 1000);
+		await fire(video, "canplay");
+		await advance();
+		await fire(video, "canplay");
+		await advance((REAL_DURATION / 1.5) * 1000);
 		expect(Recorder.instances).toHaveLength(1);
 		expect(Recorder.instances[0]?.state).toBe("recording");
 		expect(video.currentTime).toBe(0);
 
-		video.dispatchEvent(new Event("ended"));
-		await vi.advanceTimersByTimeAsync(500);
-		vi.useRealTimers();
-		await vi.waitFor(() =>
-			expect(container.textContent).toContain("Download 1.5x Video"),
-		);
+		await fire(video, "ended");
+		await advance(500);
+		expect(container.textContent).toContain("Download 1.5x Video");
 		expect(Recorder.instances).toHaveLength(1);
 	});
 });
