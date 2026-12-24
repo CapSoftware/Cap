@@ -212,7 +212,7 @@ internal fun RecordScreen(
     var oneApp by rememberSaveable {
         mutableStateOf(selection.oneApp && SharedScreen.canBeOneApp)
     }
-    val shared = if (oneApp) SharedScreen.ONE_APP else SharedScreen.WHOLE
+    fun shared() = if (oneApp) SharedScreen.ONE_APP else SharedScreen.WHOLE
     var withOverlay by rememberSaveable { mutableStateOf(false) }
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var overlayFlow by
@@ -345,8 +345,8 @@ internal fun RecordScreen(
                 overlayGranted = Settings.canDrawOverlays(context)
                 withOverlay = step.overlay
                 when (overlayFor) {
-                    CaptureMode.INSTANT -> consent.launch(shared)
-                    CaptureMode.STUDIO -> studioConsent.launch(shared)
+                    CaptureMode.INSTANT -> consent.launch(shared())
+                    CaptureMode.STUDIO -> studioConsent.launch(shared())
                     else -> Unit
                 }
                 overlayFor = null

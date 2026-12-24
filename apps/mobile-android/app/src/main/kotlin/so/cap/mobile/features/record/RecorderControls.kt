@@ -22,6 +22,9 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -957,9 +960,15 @@ private const val FEW_SECONDS = 10 * 60
 @Composable
 private fun rememberSpaceLeft(idle: Boolean, kind: RecordingKind): SpaceLeft? {
     val context = LocalContext.current
+    // Room is made outside Cap, so it is measured again on the way back.
+    val resumed =
+        LocalLifecycleOwner.current.lifecycle
+            .currentStateAsState()
+            .value
+            .isAtLeast(Lifecycle.State.RESUMED)
     val left by
-        produceState<SpaceLeft?>(null, idle, kind) {
-            if (!idle) return@produceState
+        produceState<SpaceLeft?>(null, idle && resumed, kind) {
+            if (!idle || !resumed) return@produceState
             value =
                 withContext(Dispatchers.IO) {
                     RecordingReadiness.spaceLeft(context, kind).takeIf { it.seconds < FEW_SECONDS }

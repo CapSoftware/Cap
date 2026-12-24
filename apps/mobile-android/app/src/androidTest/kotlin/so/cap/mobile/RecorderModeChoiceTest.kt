@@ -16,10 +16,16 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -133,6 +139,28 @@ class RecorderModeChoiceTest {
     }
 
     @Test
+    fun androidIsAskedForWhatHomeSays() {
+        assumeTrue(SharedScreen.canBeOneApp)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        for (permission in
+            listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)) {
+            instrumentation.uiAutomation.grantRuntimePermission(app.packageName, permission)
+        }
+        val device = UiDevice.getInstance(instrumentation)
+        launch()
+        for ((source, asked) in
+            listOf("SCREEN" to ENTIRE_SCREEN, "ONE_APP" to SINGLE_APP, "SCREEN" to ENTIRE_SCREEN)) {
+            compose.onNode(hasTestTag("recording-source")).performClick()
+            compose.onNode(hasTestTag("source-$source")).performClick()
+            compose.onNode(hasContentDescription("Start recording")).performClick()
+            compose.waitForIdle()
+            assertNotNull(source, device.wait(Until.findObject(By.text(asked)), UI_TIMEOUT))
+            device.pressBack()
+            assertTrue(device.wait(Until.gone(By.text(asked)), UI_TIMEOUT))
+        }
+    }
+
+    @Test
     fun oneAppIsKeptForNextTimeAndLeavesTheFloatingCameraOut() {
         assumeTrue(SharedScreen.canBeOneApp)
         InstrumentationRegistry.getInstrumentation()
@@ -227,5 +255,9 @@ class RecorderModeChoiceTest {
 
     private companion object {
         const val UI_TIMEOUT = 15_000L
+        val SINGLE_APP: Pattern =
+            Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
+        val ENTIRE_SCREEN: Pattern =
+            Pattern.compile("(Share )?(Entire|Full) screen", Pattern.CASE_INSENSITIVE)
     }
 }

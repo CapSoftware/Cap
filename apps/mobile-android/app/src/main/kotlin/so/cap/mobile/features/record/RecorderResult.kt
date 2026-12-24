@@ -15,10 +15,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +53,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -60,12 +69,14 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -370,6 +381,7 @@ private fun ResultInfo(
 
 private fun resultTitle() = CapType.panelHeading.copy(fontSize = CapType.control.fontSize * 1.375f)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TitleField(title: String, editable: Boolean, onRename: (String) -> Unit) {
     val colors = CapTheme.colors
@@ -379,6 +391,13 @@ private fun TitleField(title: String, editable: Boolean, onRename: (String) -> U
     var focused by remember { mutableStateOf(false) }
     val rename = stringResource(R.string.after_rename)
     LaunchedEffect(title) { if (!focused) draft.setTextAndPlaceCursorAtEnd(title) }
+    // Putting the keyboard away is being done, and so is Enter on a real one.
+    val keyboard = WindowInsets.isImeVisible
+    var typing by remember { mutableStateOf(false) }
+    LaunchedEffect(focused, keyboard) {
+        if (typing && focused && !keyboard) focus.clearFocus()
+        typing = focused && keyboard
+    }
     fun save() {
         val wanted = draft.text.toString().trim()
         if (wanted.isEmpty()) draft.setTextAndPlaceCursorAtEnd(title)
@@ -386,60 +405,62 @@ private fun TitleField(title: String, editable: Boolean, onRename: (String) -> U
     }
     // A tap would put the cursor in the middle of the old name, which is what someone renaming
     // wants to replace, so the first tap goes to the row and selects all of it.
-    Box {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            BasicTextField(
-                draft,
-                enabled = editable,
-                inputTransformation = OneLine,
-                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = TITLE_LINES),
-                textStyle =
-                    resultTitle()
-                        .merge(
-                            TextStyle(
-                                color = colors.onCanvas,
-                                textAlign = TextAlign.Center,
-                                lineBreak = LineBreak.Heading,
-                            )
-                        ),
-                cursorBrush = SolidColor(colors.link),
-                keyboardOptions =
-                    KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Sentences,
-                        imeAction = ImeAction.Done,
+    var lines by remember { mutableStateOf<TextLayoutResult?>(null) }
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        BasicTextField(
+            draft,
+            enabled = editable,
+            onTextLayout = { result -> lines = result() },
+            inputTransformation = OneLine,
+            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = TITLE_LINES),
+            textStyle =
+                resultTitle()
+                    .merge(
+                        TextStyle(
+                            color = colors.onCanvas,
+                            textAlign = TextAlign.Center,
+                            lineBreak = LineBreak.Heading,
+                        )
                     ),
-                onKeyboardAction = { focus.clearFocus() },
-                modifier =
-                    Modifier.weight(1f, fill = false)
-                        .width(IntrinsicSize.Max)
-                        .focusRequester(requester)
-                        .testTag("afterRename")
-                        .semantics { if (editable) contentDescription = rename }
-                        .onFocusChanged {
-                            if (focused && !it.isFocused) save()
-                            if (!focused && it.isFocused) draft.edit { selectAll() }
-                            focused = it.isFocused
-                        },
-                decorator = { field ->
-                    Box(
-                        Modifier.widthIn(min = 48.dp).heightIn(min = 40.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        field()
+            cursorBrush = SolidColor(colors.link),
+            keyboardOptions =
+                KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    imeAction = ImeAction.Done,
+                ),
+            onKeyboardAction = { focus.clearFocus() },
+            modifier =
+                Modifier.padding(horizontal = 26.dp)
+                    .width(IntrinsicSize.Max)
+                    .focusRequester(requester)
+                    .onPreviewKeyEvent {
+                        val enter = it.key == Key.Enter || it.key == Key.NumPadEnter
+                        if (enter && it.type == KeyEventType.KeyDown) focus.clearFocus()
+                        enter
                     }
-                },
+                    .testTag("afterRename")
+                    .semantics { if (editable) contentDescription = rename }
+                    .onFocusChanged {
+                        if (focused && !it.isFocused) save()
+                        if (!focused && it.isFocused) draft.edit { selectAll() }
+                        focused = it.isFocused
+                    },
+            decorator = { field ->
+                Box(
+                    Modifier.widthIn(min = 48.dp).heightIn(min = 40.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    field()
+                }
+            },
+        )
+        if (editable && !focused) {
+            Icon(
+                painterResource(CapIcons.Edit),
+                null,
+                Modifier.matchParentSize().behindTheLastWord { lines },
+                tint = colors.onCanvasSecondary,
             )
-            if (editable && !focused) {
-                Icon(
-                    painterResource(CapIcons.Edit),
-                    null,
-                    Modifier.size(18.dp),
-                    tint = colors.onCanvasSecondary,
-                )
-            }
         }
         if (editable && !focused) {
             Box(
@@ -455,6 +476,24 @@ private fun TitleField(title: String, editable: Boolean, onRename: (String) -> U
         }
     }
 }
+
+/** The name stays in the middle of the page; the pencil hangs on its end, on whatever line. */
+private fun Modifier.behindTheLastWord(lines: () -> TextLayoutResult?): Modifier =
+    layout { measurable, constraints ->
+        val side = 18.dp.roundToPx()
+        val icon = measurable.measure(Constraints.fixed(side, side))
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            val text = lines() ?: return@layout
+            val last = text.lineCount - 1
+            val left = (constraints.maxWidth - text.size.width) / 2f
+            val top = (constraints.maxHeight - text.size.height) / 2f
+            val middle = (text.getLineTop(last) + text.getLineBottom(last)) / 2f
+            icon.place(
+                (left + text.getLineRight(last) + 6.dp.toPx()).roundToInt(),
+                (top + middle - side / 2f).roundToInt(),
+            )
+        }
+    }
 
 /** It wraps to fit, but a name has no line breaks of its own. */
 private val OneLine = InputTransformation {

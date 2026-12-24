@@ -20,7 +20,7 @@
     <string name="recorder_open_library">Open the library</string>
     <string name="recorder_latest_cap">Latest Cap: %1$s</string>
     <string name="recorder_instant_caption">Uploads as you record.</string>
-    <string name="recorder_offline_caption">Sends when you\'re online</string>
+    <string name="recorder_offline_caption">Sends when you\'re online.</string>
     <plurals name="recordings_waiting">
         <item quantity="one">%1$d recording waiting to send</item>
         <item quantity="other">%1$d recordings waiting to send</item>
