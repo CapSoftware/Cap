@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -31,22 +34,41 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.rememberCapHaptics
 
+/** The one comment under a finger, and how far it has been pulled. */
+@Stable
+internal class PulledComment {
+    private var id: String? by mutableStateOf(null)
+    private var threadId: String? by mutableStateOf(null)
+    private var shift: State<Float>? by mutableStateOf(null)
+
+    fun pull(id: String, threadId: String, shift: State<Float>) {
+        this.id = id
+        this.threadId = threadId
+        this.shift = shift
+    }
+
+    fun shift(id: String): Float = shift?.value?.takeIf { this.id == id } ?: 0f
+
+    fun threadShift(threadId: String): Float =
+        shift?.value?.takeIf { this.threadId == threadId } ?: 0f
+}
+
 @Composable
 internal fun SwipeToReply(
     enabled: Boolean,
+    onPull: (State<Float>) -> Unit,
     onReply: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val haptics = rememberCapHaptics()
     val scope = rememberCoroutineScope()
     val threshold = with(LocalDensity.current) { THRESHOLD.toPx() }
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var pulled by remember { mutableFloatStateOf(0f) }
     val shown = remember { Animatable(0f) }
     val pulling by remember { derivedStateOf { shown.value > 0f } }
     val drag = rememberDraggableState { delta ->
         val before = pulled
-        pulled = (pulled + if (rtl) -delta else delta).coerceAtLeast(0f)
+        pulled = (pulled + delta).coerceAtLeast(0f)
         if ((before < threshold) != (pulled < threshold)) haptics.detent()
         scope.launch { shown.snapTo(resisted(pulled, threshold)) }
     }
@@ -55,6 +77,8 @@ internal fun SwipeToReply(
             drag,
             Orientation.Horizontal,
             enabled = enabled,
+            onDragStarted = { onPull(shown.asState()) },
+            reverseDirection = LocalLayoutDirection.current == LayoutDirection.Rtl,
             onDragStopped = {
                 if (pulled >= threshold) onReply()
                 pulled = 0f
@@ -63,10 +87,14 @@ internal fun SwipeToReply(
         )
     ) {
         if (pulling) ReplyBadge(threshold, Modifier.align(Alignment.CenterStart)) { shown.value }
-        Box(Modifier.graphicsLayer { translationX = if (rtl) -shown.value else shown.value }) {
-            content()
-        }
+        Box(Modifier.pulledBy { shown.value }) { content() }
     }
+}
+
+@Composable
+internal fun Modifier.pulledBy(shift: () -> Float): Modifier {
+    val ahead = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+    return graphicsLayer { translationX = shift() * ahead }
 }
 
 @Composable

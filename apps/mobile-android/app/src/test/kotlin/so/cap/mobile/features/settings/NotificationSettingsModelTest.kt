@@ -289,7 +289,7 @@ class NotificationSettingsModelTest {
     }
 
     @Test
-    fun onlyAFailedFirstLoadShowsTheError() = runBlocking {
+    fun aFailedLoadIsRememberedBesideWhatWasLoadedBefore() = runBlocking {
         val model = model()
         refusesReads = true
         model.load().join()
@@ -303,7 +303,7 @@ class NotificationSettingsModelTest {
 
         refusesReads = true
         model.load().join()
-        assertNull(model.loadError)
+        assertEquals(CapApiError.Server(500), model.loadError)
         assertEquals(preferences(), model.preferences)
     }
 

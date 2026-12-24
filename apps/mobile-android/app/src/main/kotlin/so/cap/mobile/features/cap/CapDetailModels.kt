@@ -156,7 +156,7 @@ class CapDetailModels(
                                 resumedAt = watched,
                                 autoplay = wasPlaying ?: shouldAutoplay(entry),
                                 aspect = failed?.videoAspect,
-                                onPresented = { nowPlaying.attach(application, it) },
+                                onAnnounced = { nowPlaying.attach(application, it) },
                                 onFailed = model::reportPlaybackFailure,
                             )
                         entry.hasAutoplayed = true

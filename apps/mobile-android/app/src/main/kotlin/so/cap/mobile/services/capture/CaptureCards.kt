@@ -59,6 +59,7 @@ import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.capLink
 import so.cap.mobile.app.capOnScreen
+import so.cap.mobile.app.decodedFrame
 import so.cap.mobile.app.online
 import so.cap.mobile.app.studioIntent
 import so.cap.mobile.designsystem.CapHaptics
@@ -235,8 +236,12 @@ class CaptureCards(
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(video.path)
-            retriever
-                .getFrameAtTime((at * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+            decodedFrame {
+                retriever.getFrameAtTime(
+                    (at * 1_000_000).toLong(),
+                    MediaMetadataRetriever.OPTION_CLOSEST,
+                )
+            }
                 ?.let {
                     val scale = FRAME_PIXELS.toFloat() / minOf(it.width, it.height)
                     it.scale((it.width * scale).roundToInt(), (it.height * scale).roundToInt())

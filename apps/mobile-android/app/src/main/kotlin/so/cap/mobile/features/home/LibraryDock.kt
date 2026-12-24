@@ -87,7 +87,7 @@ internal fun LibraryDock(
             else -> DockMode.REST
         }
     Row(
-        modifier.widthIn(max = 560.dp).fillMaxWidth(),
+        modifier.widthIn(max = DOCK_WIDTH).fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -101,8 +101,8 @@ internal fun LibraryDock(
                 targetState = mode,
                 contentKey = { it == DockMode.CHOOSE },
                 transitionSpec = {
-                    (fadeIn(CapMotion.fade()) + scaleIn(CapMotion.snappy(), 0.94f)).togetherWith(
-                        fadeOut(CapMotion.fade()) + scaleOut(CapMotion.snappy(), 0.94f)
+                    (wordsCome() + scaleIn(CapMotion.snappy(), 0.94f)).togetherWith(
+                        wordsGo() + scaleOut(CapMotion.snappy(), 0.94f)
                     )
                 },
             ) { shown ->
@@ -132,6 +132,7 @@ internal fun LibraryDock(
 }
 
 internal val DOCK_HEIGHT = 56.dp
+internal val DOCK_WIDTH = 560.dp
 private val DockShape = RoundedCornerShape(DOCK_HEIGHT / 2)
 
 private val so.cap.mobile.designsystem.CapColors.dock: Color

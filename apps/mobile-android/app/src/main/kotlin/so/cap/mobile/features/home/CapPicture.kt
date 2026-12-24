@@ -1,6 +1,9 @@
 package so.cap.mobile.features.home
 
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -50,6 +54,7 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.LocalCapSharedVisibility
 import so.cap.mobile.designsystem.RemoteImage
 import so.cap.mobile.designsystem.RemoteImageRequest
 import so.cap.mobile.designsystem.monospacedDigit
@@ -127,6 +132,18 @@ internal fun pictureEdge() =
 
 internal val PictureShape = RoundedCornerShape(CapTheme.thumbnailRadius)
 
+// A folder's pictures have no words on them. They come once the picture is in its place on the
+// page.
+@Composable
+internal fun Modifier.showsOnceLanded(): Modifier {
+    val page = LocalCapSharedVisibility.current?.transition ?: return this
+    val shown by
+        page.animateFloat({ tween(LABEL_MILLIS, LANDS_AFTER_MILLIS) }, label = "labels") {
+            if (it == EnterExitState.PreEnter) 0f else 1f
+        }
+    return graphicsLayer { alpha = shown }
+}
+
 @Composable
 private fun PictureLabels(cap: CapSummary, progress: CapProgress?, modifier: Modifier) {
     val duration = CapFormat.duration(cap.durationSeconds)
@@ -184,16 +201,18 @@ internal fun PictureLabel(
     }
 }
 
-// What has arrived is clear and the rest is still under the veil, so the picture itself is the
-// progress bar.
+// A line along the lower edge. White under the blue, so that it shows on any picture.
 @Composable
 internal fun Modifier.pictureProgress(progress: CapProgress?): Modifier {
     val shown by shownFraction(progress)
-    if (progress == null) return this
+    if (progress == null || progress.failed) return this
+    val done = CapTheme.colors.blue
     return drawWithContent {
         drawContent()
-        val done = if (progress.failed) 0f else size.width * shown
-        drawRect(Veil, topLeft = Offset(done, 0f), size = Size(size.width - done, size.height))
+        val line = 4.dp.toPx()
+        val top = Offset(0f, size.height - line)
+        drawRect(Color.White.copy(alpha = 0.8f), top, Size(size.width, line))
+        drawRect(done, top, Size(size.width * shown, line))
     }
 }
 
@@ -254,5 +273,6 @@ internal fun DrawScope.drawMinuteDial(
     }
 }
 
+private const val LANDS_AFTER_MILLIS = 260
+private const val LABEL_MILLIS = 120
 private val LabelScrim = Color(0xFF05070B).copy(alpha = 0.72f)
-private val Veil = Color(0xFF05070B).copy(alpha = 0.56f)

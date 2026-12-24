@@ -24,6 +24,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CopyOnWriteArrayList
@@ -213,7 +214,7 @@ class CapMenuTest {
 
         assertTrue(model.cap.isPublic)
         assertEquals(emptyList<String>(), shownToasts.toList())
-        compose.onNode(hasText("Organisation")).assertIsDisplayed()
+        compose.onNode(hasText("Organisation · ", substring = true)).assertIsDisplayed()
     }
 
     @Test
@@ -333,6 +334,24 @@ class CapMenuTest {
     }
 
     @Test
+    fun cancelAndBackLeaveThePasswordForTheRestOfTheShareSheet() {
+        open("cap_london")
+
+        togglePassword()
+        compose.onNode(hasText(passwordFooter)).assertIsDisplayed()
+        assertFalse(shareSheetIsOpen())
+        compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
+        compose.onNode(hasText("Copy link")).assertIsDisplayed()
+
+        togglePassword()
+        compose.onNode(hasText(passwordFooter)).assertIsDisplayed()
+        Espresso.closeSoftKeyboard()
+        Espresso.pressBack()
+        compose.onNode(hasText("Copy link")).assertIsDisplayed()
+        compose.onNode(hasText(passwordFooter)).assertDoesNotExist()
+    }
+
+    @Test
     fun aRefusedTitleStaysInTheSheetWithWhatWentWrong() {
         relay.refuses = setOf("PATCH /api/mobile/caps/cap_london/title")
         val model = open("cap_london")
@@ -347,6 +366,10 @@ class CapMenuTest {
         compose.onNode(field).assertTextEquals("Roadmap")
         assertEquals(original, model.cap.title)
         assertEquals(emptyList<String>(), shownToasts.toList())
+
+        checkNotNull(scenario).recreate()
+        compose.onNode(hasText(refused)).assertIsDisplayed()
+        compose.onNode(field).assertTextEquals("Roadmap")
 
         relay.refuses = emptySet()
         compose.onNode(hasText("Save") and hasClickAction()).performClick()
@@ -410,7 +433,7 @@ class CapMenuTest {
     }
 
     @Test
-    fun aPasswordSavedWhileTheScreenIsRecreatedClosesTheSheet() {
+    fun aPasswordSavedWhileTheScreenIsRecreatedGoesBackToTheShareSheet() {
         val hold = FixtureRelay.Hold()
         relay.passwordHold = hold
         val model = open("cap_london")
@@ -427,6 +450,7 @@ class CapMenuTest {
         await { model.cap.isProtected && !model.management.savingPassword }
 
         compose.onNode(hasText(passwordFooter)).assertDoesNotExist()
+        compose.onNode(hasText("Change password")).assertIsDisplayed()
     }
 
     @Test

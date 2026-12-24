@@ -139,15 +139,22 @@ private fun ChannelRow(channel: NotificationChannel, allowed: Boolean) {
 private fun AccountActivity(model: NotificationSettingsModel) {
     val preferences = model.preferences
     val failure = model.loadError
+    val offline = preferences != null && isOffline(failure)
+    LoadWhenOnline(preferences != null && failure != null) { model.load() }
     SettingsGroup(
         title = stringResource(R.string.notifications_group_account),
-        note = model.error ?: stringResource(R.string.notifications_group_account_note),
+        note =
+            model.error
+                ?: stringResource(
+                    if (offline) R.string.settings_last_loaded
+                    else R.string.notifications_group_account_note
+                ),
     ) {
         when {
             preferences != null -> {
                 ContentMark("settings-notifications")
                 activity.forEach { (kind, title) ->
-                    SettingsSwitch(stringResource(title), preferences[kind]) {
+                    SettingsSwitch(stringResource(title), preferences[kind], enabled = !offline) {
                         model.set(kind, it)
                     }
                 }
