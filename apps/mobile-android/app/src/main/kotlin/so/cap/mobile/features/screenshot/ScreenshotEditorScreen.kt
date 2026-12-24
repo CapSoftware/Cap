@@ -74,6 +74,7 @@ import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.toastsStandHere
 
 /** What leaves the editor. Each starts at once and reports back through a toast. */
 class ScreenshotOutput(
@@ -122,7 +123,11 @@ fun ScreenshotEditorScreen(
                 val side = if (maxWidth >= WIDER) 392.dp else 328.dp
                 EditorLayout(side.takeIf { aside }, Modifier.imePadding()) {
                     Header(model, onClose, undo, redo, output)
-                    Box(Modifier.zIndex(1f)) {
+                    Box(
+                        (if (aside) Modifier.toastsStandHere(inside = true) else Modifier).zIndex(
+                            1f
+                        )
+                    ) {
                         ScreenshotStage(model, images)
                         StageNote(undone) { undone = null }
                     }
@@ -342,7 +347,9 @@ private fun Dock(
     roomy: Boolean,
 ) {
     Column(
-        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+        (if (aside) Modifier else Modifier.toastsStandHere())
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 4.dp),
         Arrangement.spacedBy(if (aside) 8.dp else 2.dp),
         Alignment.CenterHorizontally,
     ) {

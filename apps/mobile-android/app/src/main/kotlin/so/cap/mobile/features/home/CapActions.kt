@@ -84,10 +84,13 @@ internal fun copyCapLinks(context: Context, caps: List<CapSummary>, toasts: Toas
     val urls = caps.mapNotNull { SafeUrl.web(it.shareUrl) }
     if (urls.isEmpty()) return
     copyText(context, urls.joinToString("\n"))
-    toasts.show(
-        context.resources.getQuantityString(R.plurals.library_links_copied, urls.size, urls.size),
-        CapIcons.Link,
-    )
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        val copied = R.plurals.library_links_copied
+        toasts.show(
+            context.resources.getQuantityString(copied, urls.size, urls.size),
+            CapIcons.Link,
+        )
+    }
 }
 
 private fun copyText(context: Context, text: String) {

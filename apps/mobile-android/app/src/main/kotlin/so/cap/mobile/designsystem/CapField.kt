@@ -150,7 +150,7 @@ fun CapField(
                         if (state.text.isEmpty() && placeholder != null) {
                             Text(
                                 text = placeholder,
-                                modifier = Modifier.clearAndSetSemantics {},
+                                modifier = Modifier.clearOfCursor().clearAndSetSemantics {},
                                 color = colors.onCanvasSecondary,
                                 style = CapType.reading,
                             )
@@ -182,3 +182,8 @@ fun CapField(
         }
     }
 }
+
+private val CURSOR_WIDTH = 2.dp
+
+/** Keeps the words an empty field shows beside its cursor, not under it. */
+fun Modifier.clearOfCursor() = padding(start = CURSOR_WIDTH + 1.dp)

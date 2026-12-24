@@ -72,7 +72,7 @@ private fun askForTile(context: Context, firstRun: FirstRunPreferences, onAdded:
     context.getSystemService(StatusBarManager::class.java).requestAddTileService(
         ComponentName(context, RecorderTileService::class.java),
         context.getString(R.string.tile_cap),
-        Icon.createWithResource(context, R.drawable.ic_cap_tile),
+        Icon.createWithResource(context, R.drawable.ic_notification),
         context.mainExecutor,
     ) { answer ->
         if (
