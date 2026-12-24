@@ -243,7 +243,8 @@ export const Caps = ({
 		mutationFn: Effect.fn(function* (id: Video.VideoId) {
 			yield* rpc.VideoDelete(id);
 		}),
-		onSuccess: () => {
+		onSuccess: (_data: unknown, id: Video.VideoId) => {
+			setSelectedCaps((current) => current.filter((cap) => cap !== id));
 			toast.success("Cap deleted successfully");
 			router.refresh();
 		},
@@ -409,13 +410,7 @@ export const Caps = ({
 												key={video.id}
 												cap={video}
 												analytics={videoAnalytics ?? 0}
-												onDelete={() => {
-													if (selectedCaps.length > 0) {
-														deleteCaps(selectedCaps);
-													} else {
-														deleteCap(video.id);
-													}
-												}}
+												onDelete={() => deleteCap(video.id)}
 												userId={user?.id}
 												isLoadingAnalytics={isLoadingAnalytics}
 												isSelected={selectedCaps.includes(video.id)}
