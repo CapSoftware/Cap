@@ -271,6 +271,23 @@ class ExportEngineTest {
         }
     }
 
+    @Test
+    fun soundThatStartsBeforeItsVideoIsCopiedFromItsFirstPacket() {
+        val early = export(project(listOf(EditRange(1.234, 7.9))), "early")
+        assertTrue(samples(early, "audio/").first().first < 0)
+
+        val clips = listOf(EditRange(0.0, 2.503), EditRange(3.507, 6.6))
+        val out = export(project(clips, length = 6.666), "early-cut", early)
+
+        val before = heard(early)
+        val after = heard(out)
+        for (frame in 0 until (2.4 * RATE).roundToInt()) {
+            assertEquals("$frame", before[frame], after[frame])
+        }
+        assertEquals(5.596, seconds(out, "audio/"), ENCODER_DELAY)
+        assertEquals(440.0, pitch(after, 3.0, 5.4), 12.0)
+    }
+
     private fun assertMoments(out: File, clips: List<EditRange>) {
         MediaMetadataRetriever().use { reader ->
             reader.setDataSource(out.path)
@@ -335,7 +352,11 @@ class ExportEngineTest {
             background = BackgroundConfiguration(padding = padding, rounding = 0.0),
         )
 
-    private fun export(project: StudioProject, name: String): File {
+    private fun export(
+        project: StudioProject,
+        name: String,
+        recording: File = this.recording,
+    ): File {
         val out = File(app.cacheDir, "$name.mp4")
         val result = CompletableDeferred<StudioExportResult>()
         val scope = MainScope()

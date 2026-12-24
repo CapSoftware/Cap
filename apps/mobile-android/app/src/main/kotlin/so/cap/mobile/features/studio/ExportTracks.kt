@@ -25,9 +25,20 @@ internal interface Packets {
 /** One track of a recording, read in the order it is stored. */
 internal class TrackReader
 private constructor(
-    private val extractor: MediaExtractor,
-    val format: MediaFormat,
+    private val file: File,
+    private val track: Int,
+    private var extractor: MediaExtractor,
 ) : Packets, Closeable {
+    /**
+     * Samples have times that already say where their sound starts. A decoder that is also told how
+     * much of it to skip would do so again after every move.
+     */
+    val format: MediaFormat =
+        extractor.getTrackFormat(track).apply {
+            removeKey(MediaFormat.KEY_ENCODER_DELAY)
+            removeKey(MediaFormat.KEY_ENCODER_PADDING)
+        }
+
     override val timeUs: Long
         get() = extractor.sampleTime
 
@@ -47,7 +58,17 @@ private constructor(
         extractor.advance()
     }
 
-    override fun seek(timeUs: Long) = extractor.seekTo(timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+    /** An extractor doesn't move to a time before zero, but it starts with the first sample. */
+    override fun seek(timeUs: Long) {
+        if (timeUs >= 0) {
+            extractor.seekTo(timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        } else {
+            extractor.release()
+            extractor = MediaExtractor()
+            extractor.setDataSource(file.path)
+            extractor.selectTrack(track)
+        }
+    }
 
     override fun close() = extractor.release()
 
@@ -60,7 +81,7 @@ private constructor(
                     val format = extractor.getTrackFormat(track)
                     if (format.getString(MediaFormat.KEY_MIME)?.startsWith(kind) != true) continue
                     extractor.selectTrack(track)
-                    return TrackReader(extractor, format)
+                    return TrackReader(file, track, extractor)
                 }
             } catch (error: IOException) {
                 extractor.release()

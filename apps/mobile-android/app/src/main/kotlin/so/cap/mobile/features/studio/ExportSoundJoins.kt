@@ -78,6 +78,7 @@ internal class JoinedSound(
                 recording.seek(microseconds(start + from.toLong() * SoundPlan.PACKET))
                 while (!recording.ended && !isAt(from)) recording.advance()
             }
+            check(!recording.ended) { "Packet $from is missing" }
             packet.clear()
             packet.limit(recording.read(packet).coerceAtLeast(0))
             recording.advance()

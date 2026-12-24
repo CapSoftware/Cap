@@ -235,7 +235,7 @@ internal class SoundDecoder(private val reader: Packets, format: MediaFormat) : 
     private fun moveTo(frame: Long) {
         if (position < 0 && frame < rate / 2) return
         if (heldData != null) drop(0)
-        reader.seek((frame - HISTORY * PACKET).coerceAtLeast(0) * 1_000_000 / rate)
+        reader.seek((frame - HISTORY * PACKET) * 1_000_000 / rate)
         codec.flush()
         fed = false
         ended = false
