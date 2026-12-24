@@ -11,6 +11,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -34,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import so.cap.kit.PlaybackKind
+import so.cap.kit.RemoteBytes
 
 @OptIn(UnstableApi::class)
 object WatchedCache {
@@ -52,6 +54,21 @@ object WatchedCache {
                     StandaloneDatabaseProvider(context.applicationContext),
                 )
                 .also { cache = it }
+
+    /** What is here of a video that was played as one file, for the editor to start from. */
+    fun kept(context: Context, id: String, version: Long): RemoteBytes.Kept? {
+        val watched = get(context)
+        val key = key(id, version)
+        val length = ContentMetadata.getContentLength(watched.getContentMetadata(key))
+        if (length <= 0) return null
+        val pieces =
+            watched.getCachedSpans(key).mapNotNull { span ->
+                span.file?.let { RemoteBytes.Piece(span.position, span.length, it) }
+            }
+        return RemoteBytes.Kept(length, pieces)
+    }
+
+    internal fun key(id: String, version: Long?) = "$id:$version"
 
     fun clear(context: Context) {
         val watched = get(context)
@@ -111,7 +128,7 @@ internal class PlayerEngine(private val context: Context, client: OkHttpClient) 
     }
 
     fun source(id: String, version: Long?, url: String, kind: PlaybackKind, item: MediaItem) =
-        mediaSource("$id:$version", version != null, url, kind, item)
+        mediaSource(WatchedCache.key(id, version), version != null, url, kind, item)
 
     private fun mediaSource(
         prefix: String,
