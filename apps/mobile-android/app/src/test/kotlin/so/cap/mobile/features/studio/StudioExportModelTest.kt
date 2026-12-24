@@ -60,6 +60,15 @@ class StudioExportModelTest {
     }
 
     @Test
+    fun aFinishedVideoIsSentOnce() {
+        exports.open()
+        exports.start(ExportDestination.LINK) { StudioExportHandle {} }
+        exports.finished(listOf(folder.newFile("sent.mp4")))
+        assertEquals(ExportDestination.LINK, exports.takeDestination())
+        assertNull(exports.takeDestination())
+    }
+
+    @Test
     fun aVideoSavedWithItsEditorClosedIsNotSavedAgain() {
         val request =
             StudioExportRequest(
