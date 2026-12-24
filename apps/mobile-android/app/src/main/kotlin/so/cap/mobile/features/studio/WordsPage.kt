@@ -6,7 +6,6 @@ import android.graphics.Typeface
 import android.text.TextPaint
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -43,7 +42,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
@@ -69,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.res.ResourcesCompat
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.collectLatest
 import so.cap.kit.FlowBand
@@ -114,8 +113,11 @@ internal class WordsStyle(
     private val second = with(density) { 118.dp.toPx() } * density.fontScale
     private val shortest = with(density) { 8.dp.toPx() }
     val spacing = with(density) { 20.dp.toPx() }
-    val metrics =
-        FlowMetrics(width, words().measureText(" "), fold.width + with(density) { 10.dp.toPx() })
+    private val besideFold = with(density) { 5.dp.toPx() }
+    val metrics = FlowMetrics(width, words().measureText(" "), fold.width + besideFold * 2)
+
+    /** Where the hand rests at a cut: between its mark and the next word, clear of the dots. */
+    val restsBeside = besideFold / 2
     val baseline = words().run { (line - fontMetrics.descent - fontMetrics.ascent) / 2 }
 
     fun words() =
@@ -196,6 +198,7 @@ internal class WordsColors(
     val picked: Color,
     val found: Color,
     val hand: Color,
+    val canvas: Color,
 )
 
 @Composable
@@ -211,6 +214,7 @@ internal fun wordsColors() =
             picked = action,
             found = link.copy(alpha = 0.28f),
             hand = playhead,
+            canvas = canvas,
         )
     }
 
@@ -309,8 +313,29 @@ internal class WordsPageState(
         pull = 0f
     }
 
-    val isBetweenLines: Boolean
-        get() = abs(toWholeLine()) > 1f
+    /** The two ends of what is picked by hand, each with the top of the line it is on. */
+    fun Density.ends(): List<Pair<Offset, Float>> {
+        val picked = words.selection?.takeIf { words.fixing == null } ?: return emptyList()
+        val out = HANDLE_OUT.toPx()
+        return listOfNotNull(
+            at(picked.first)?.let { (band, top) ->
+                Offset(margin + band.left - out, top) to top
+            },
+            at(picked.last, last = true)?.let { (band, top) ->
+                Offset(margin + band.right + out, top + view.style.line) to top
+            },
+        )
+    }
+
+    private fun at(token: Int, last: Boolean = false): Pair<FlowBand, Float>? {
+        val picked = words.selection ?: return null
+        val paragraph = view.page.paragraphOf(token)
+        val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == paragraph }
+        val bands = view.flows.getOrNull(paragraph)?.bands(picked).orEmpty()
+        val band = (if (last) bands.lastOrNull() else bands.firstOrNull()) ?: return null
+        val top = item?.let { it.offset - list.layoutInfo.viewportStartOffset } ?: return null
+        return band to top + band.line * view.style.line
+    }
 
     /** How far the page is from having a whole line at its top. */
     fun toWholeLine(): Float {
@@ -391,7 +416,9 @@ internal fun WordsPage(
         if (words.suggestion != null) words.picked.firstOrNull()?.let { state.reveal(it.first) }
     }
     LazyColumn(
-        modifier.testTag("studio-words-page").fadedEdges(state, covered).pointerInput(state) {
+        modifier.testTag("studio-words-page").wholeLines(state, covered, colors).pointerInput(
+            state
+        ) {
             awaitEachGesture {
                 pickWords(state, editor) {
                     haptics.tick()
@@ -417,48 +444,48 @@ private class WholeLines(private val state: WordsPageState) : SnapLayoutInfoProv
     }
 }
 
-/** Lines go out of sight softly, so none is ever cut through. */
-@Composable
-private fun Modifier.fadedEdges(state: WordsPageState, covered: () -> Int): Modifier {
-    val canvas = CapTheme.colors.canvas
-    val list = state.list
-    // Closing the keyboard can leave the page between two lines.
-    val between by
-        remember(state) { derivedStateOf { !list.isScrollInProgress && state.isBetweenLines } }
-    val deeper by animateDpAsState(if (between) 20.dp else 0.dp)
-    return drawWithContent {
-        drawContent()
-        val soft =
-            arrayOf(0f to canvas, 0.3f to canvas.copy(alpha = 0.86f), 1f to canvas.copy(alpha = 0f))
-        val above = (TOP_FADE + deeper).toPx()
-        val scrolled =
-            if (list.firstVisibleItemIndex > 0) 1f
-            else (list.firstVisibleItemScrollOffset / above).coerceAtMost(1f)
-        if (scrolled > 0f)
-            drawRect(
-                Brush.verticalGradient(*soft, startY = 0f, endY = above),
-                size = Size(size.width, above),
-                alpha = scrolled,
-            )
-        val foot = size.height - covered()
-        val below = minOf(FOOT_FADE.toPx(), foot * 0.24f)
-        val info = list.layoutInfo
-        val last = info.visibleItemsInfo.lastOrNull()
-        val hidden =
-            if (last == null || last.index < info.totalItemsCount - 1) 1f
-            else {
-                val end = last.offset + last.size + info.afterContentPadding
-                ((end - info.viewportEndOffset) / below).coerceIn(0f, 1f)
-            }
-        if (hidden > 0f)
-            drawRect(
-                Brush.verticalGradient(*soft, startY = foot, endY = foot - below),
-                Offset(0f, foot - below),
-                Size(size.width, below),
-                alpha = hidden,
-            )
-        drawRect(canvas, Offset(0f, foot), Size(size.width, size.height - foot))
+/**
+ * Every line is shown or hidden whole, with its marking, so none is ever cut through. The last one
+ * that fits is faint while there is more below it.
+ */
+private fun Modifier.wholeLines(
+    state: WordsPageState,
+    covered: () -> Int,
+    colors: WordsColors,
+): Modifier = drawWithContent {
+    drawContent()
+    val info = state.list.layoutInfo
+    val line = state.view.style.line
+    val foot = size.height - covered()
+    val last = info.visibleItemsInfo.lastOrNull() ?: return@drawWithContent
+    val more =
+        if (last.index < info.totalItemsCount - 1) 1f
+        else {
+            val end = last.offset + last.size + info.afterContentPadding
+            ((end - info.viewportEndOffset) / (line * CLEAR)).coerceIn(0f, 1f)
+        }
+    fun shown(top: Float) =
+        minOf(1 + (top / line - CLEAR_TOP) / SOFT, atFoot(foot - top - line, line, more))
+            .coerceIn(0f, 1f)
+    for (item in info.visibleItemsInfo) {
+        val start = (item.offset - info.viewportStartOffset).toFloat()
+        for (row in 0 until ceil(item.size / line).toInt()) {
+            val top = start + row * line
+            if (top + line <= 0f || top >= foot) continue
+            val hidden = 1 - shown(top)
+            if (hidden > 0f)
+                drawRect(colors.canvas, Offset(0f, top), Size(size.width, line), alpha = hidden)
+        }
     }
+    drawRect(colors.canvas, Offset(0f, foot), Size(size.width, size.height - foot))
+    with(state) { ends() }.forEach { (at, top) -> handle(at, colors, shown(top)) }
+}
+
+private fun atFoot(room: Float, line: Float, more: Float): Float {
+    val faint =
+        if (room < 0f) FAINT_LINE * (1 + room / line / SOFT)
+        else FAINT_LINE + (1 - FAINT_LINE) * ((room / line - CLEAR) / SOFT_CLEAR).coerceIn(0f, 1f)
+    return 1 - more * (1 - faint.coerceAtLeast(0f))
 }
 
 /** Sideways picks words and up or down scrolls, so neither has to wait for the other. */
@@ -563,9 +590,8 @@ private class ParagraphMotion(view: WordsView, flow: WordFlow) {
     val lines: Float
         get() = fold?.steps?.lines(time.value) ?: flow.lines.toFloat()
 
-    /** What is left of the marking under words that were just cut. */
-    val waning: Float
-        get() = if (fold == null) 1f else (1 - time.value / WANE).coerceAtLeast(0f)
+    /** The marking goes with the words that are being cut. */
+    fun marking(picked: List<FlowBand>): List<FlowBand> = fold?.steps?.cutting(time.value) ?: picked
 
     fun boxes(): List<FoldedBox> =
         fold?.steps?.at(time.value) ?: flow.boxes.map { FoldedBox(it, 1f) }
@@ -579,8 +605,8 @@ private class ParagraphMotion(view: WordsView, flow: WordFlow) {
     }
 
     private fun place(box: FlowBox, through: Float): Offset {
-        val at = if (box.cut) 0.5f else through
-        val x = if (flow.rightToLeft) box.right - box.width * at else box.left + box.width * at
+        val along = if (box.cut) box.width - view.style.restsBeside else box.width * through
+        val x = if (flow.rightToLeft) box.right - along else box.left + along
         return Offset(x, box.line.toFloat())
     }
 
@@ -637,15 +663,6 @@ private fun Paragraph(
             if (picked.isEmpty()) CapMotion.fade() else snap(),
             label = "words picked",
         )
-    val ends by
-        remember(flow) {
-            derivedStateOf {
-                val selection = words.selection
-                val bands = selection?.let { flow.bandsIn(paragraph, it) }.orEmpty()
-                bands.firstOrNull()?.takeIf { selection!!.first in paragraph } to
-                    bands.lastOrNull()?.takeIf { selection!!.last in paragraph }
-            }
-        }
     val ink = remember(style) { WordsInk(style) }
     val text = remember(view.page, paragraph) { view.page.text(paragraph) }
     val cutLabel = stringResource(R.string.words_cut_paragraph)
@@ -709,24 +726,13 @@ private fun Paragraph(
                             band(band, style.line, if (strong) colors.mark else colors.found)
                         }
                     }
-                    lastPicked.value.forEach {
-                        band(it, style.line, colors.picked, marked * motion.waning)
-                    }
+                    if (marked > 0f)
+                        motion.marking(lastPicked.value).forEach {
+                            band(it, style.line, colors.picked, marked)
+                        }
                 }
                 drawContent()
                 translate(margin) {
-                    if (!motion.isMoving) {
-                        ends.first?.let {
-                            handle(it.left - HANDLE_OUT.toPx(), it.line * style.line, colors)
-                        }
-                        ends.second?.let {
-                            handle(
-                                it.right + HANDLE_OUT.toPx(),
-                                (it.line + 1) * style.line,
-                                colors,
-                            )
-                        }
-                    }
                     here?.let { hand(it, motion, editor, style, colors) }
                 }
             }
@@ -778,9 +784,9 @@ private fun DrawScope.band(band: FlowBand, line: Float, color: Color, alpha: Flo
 }
 
 /** On the corner of the marking, clear of the first and last letters. */
-private fun DrawScope.handle(x: Float, y: Float, colors: WordsColors) {
-    drawCircle(Color.White, 6.5.dp.toPx(), Offset(x, y))
-    drawCircle(colors.picked, 4.dp.toPx(), Offset(x, y))
+private fun DrawScope.handle(at: Offset, colors: WordsColors, alpha: Float) {
+    drawCircle(Color.White, 6.5.dp.toPx(), at, alpha)
+    drawCircle(colors.picked, 4.dp.toPx(), at, alpha)
 }
 
 private fun DrawScope.hand(
@@ -891,12 +897,17 @@ private fun DrawScope.word(
 }
 
 private const val SCROLL_LINES = 9f
-private const val WANE = 0.26f
 private const val HURRY_MILLIS = 90
 private val BAND_REACH = 2.5.dp
 private val HANDLE_OUT = 4.5.dp
-private val TOP_FADE = 16.dp
-private val FOOT_FADE = 40.dp
+private const val FAINT_LINE = 0.38f
+
+// In lines: how far a line goes while it appears, and how much room below it means it isn't the
+// last one that fits.
+private const val SOFT = 0.12f
+private const val CLEAR = 0.85f
+private const val SOFT_CLEAR = 0.3f
+private const val CLEAR_TOP = 0.02f
 private val DARK_ON_FOUND = Color(0xFF081A3D)
 private val HANDLE_REACH = 24.dp
 private val MARK_REACH = 14.dp

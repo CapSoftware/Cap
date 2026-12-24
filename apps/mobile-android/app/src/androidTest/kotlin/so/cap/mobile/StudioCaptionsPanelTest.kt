@@ -7,11 +7,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
@@ -120,6 +122,23 @@ class StudioCaptionsPanelTest {
         action.performClick()
 
         compose.runOnIdle { assertEquals(listOf("data", "stop"), calls) }
+    }
+
+    @Test
+    fun aSilentRecordingOffersNoStyles() {
+        state =
+            CaptionsState(
+                emptyList(),
+                StudioSpeech.State.Idle,
+                SpeechModelStatus.Absent,
+                1,
+                false,
+            )
+        showCaptions()
+
+        compose.onNodeWithText("No words were heard in this recording.").assertIsDisplayed()
+        compose.onNodeWithTag("studio-captions-style-off").assertDoesNotExist()
+        compose.onNodeWithTag("studio-captions-style-plain").assertDoesNotExist()
     }
 
     private fun project() =

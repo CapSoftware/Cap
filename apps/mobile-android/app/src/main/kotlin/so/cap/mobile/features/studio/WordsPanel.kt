@@ -13,7 +13,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -30,7 +29,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -54,12 +52,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -435,7 +431,7 @@ private fun RowScope.SearchField(words: WordsModel) {
         )
         if (words.matches.size > 1) {
             EditorIcon(
-                CapIcons.ArrowUp,
+                CapIcons.ChevronUp,
                 stringResource(R.string.words_search_previous),
                 true,
             ) {
@@ -555,39 +551,13 @@ private fun AskBar(text: String, action: String, onAction: () -> Unit) {
     }
 }
 
+/** Each suggestion has a side of its own, so taking it and undoing it are in the same place. */
 @Composable
 private fun ReadyBar(words: WordsModel) {
-    val scroll = rememberScrollState()
-    val canvas = CapTheme.colors.canvas
-    Row(
-        Modifier.fillMaxWidth()
-            .offset(x = (-4).dp)
-            .drawWithContent {
-                drawContent()
-                val soft = 32.dp.toPx()
-                val hidden = listOf(canvas, canvas.copy(alpha = 0f))
-                if (scroll.canScrollBackward)
-                    drawRect(Brush.horizontalGradient(hidden, endX = soft))
-                if (scroll.canScrollForward)
-                    drawRect(
-                        Brush.horizontalGradient(
-                            hidden,
-                            startX = size.width,
-                            endX = size.width - soft,
-                        )
-                    )
-            }
-            .horizontalScroll(scroll),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    FlowRow(
+        Modifier.fillMaxWidth().offset(x = (-4).dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Suggestions(words)
-    }
-}
-
-/** What is still to do comes first, because a narrow phone can't show both whole. */
-@Composable
-private fun Suggestions(words: WordsModel) {
-    val fillers: @Composable () -> Unit = {
         Suggestion(
             words.fillers.size,
             words.cutFillers.size,
@@ -597,8 +567,6 @@ private fun Suggestions(words: WordsModel) {
             { words.pick(WordsModel.Suggestion.FILLERS) },
             { words.restore(WordsModel.Suggestion.FILLERS) },
         )
-    }
-    val pauses: @Composable () -> Unit = {
         Suggestion(
             words.pauses.size,
             words.cutPauses.size,
@@ -608,10 +576,6 @@ private fun Suggestions(words: WordsModel) {
             { words.pick(WordsModel.Suggestion.PAUSES) },
             { words.restore(WordsModel.Suggestion.PAUSES) },
         )
-    }
-    val pausesFirst = words.fillers.isEmpty() && words.pauses.isNotEmpty()
-    for (suggestion in if (pausesFirst) listOf(pauses, fillers) else listOf(fillers, pauses)) {
-        suggestion()
     }
 }
 
@@ -725,13 +689,8 @@ private fun PickedBar(words: WordsModel, editor: StudioEditorModel, onCut: () ->
 @Composable
 private fun ColumnScope.FixBar(words: WordsModel) {
     val token = words.fixing ?: return
-    val heard = words.page.tokens[token].text
-    val typed =
-        remember(token) {
-            val first = heard.indexOfFirst(Char::isLetterOrDigit).coerceAtLeast(0)
-            val last = heard.indexOfLast(Char::isLetterOrDigit).takeIf { it >= 0 }
-            TextFieldState(heard, TextRange(first, last?.plus(1) ?: heard.length))
-        }
+    val heard = remember(token) { SpokenPage.bare(words.page.tokens[token].text) }
+    val typed = remember(token) { TextFieldState(heard, TextRange(0, heard.length)) }
     val same = remember(words.page, token) { words.sameWords(token).size }
     val focus = remember { FocusRequester() }
     LaunchedEffect(focus) { focus.requestFocus() }

@@ -6,13 +6,12 @@
     <string name="captions_move_down">Move captions down</string>
     <string name="captions_off">Off</string>
     <string name="captions_edit_words">Edit words</string>
-    <string name="captions_writing">Writing your captions, %1$d%%. You can keep editing.</string>
+    <string name="captions_writing">Writing your captions, %1$d%%</string>
     <string name="captions_hearing">Listening to your recording</string>
     <string name="captions_no_speech">No words were heard in this recording.</string>
     <string name="captions_first_time">Needs to download %1$s, once</string>
-    <string name="captions_fetching">Getting ready, %1$d%% of %2$s. This happens once.</string>
-    <string name="captions_waiting">Waiting for Wi-Fi to download %1$s.</string>
-    <string name="captions_fetch_failed">The download stopped. Check your connection.</string>
+    <string name="captions_fetching">Getting ready, %1$d%% of %2$s</string>
+    <string name="captions_fetch_failed">The download stopped.</string>
     <string name="captions_stop">Stop</string>
     <string name="captions_sample_first">Like</string>
     <string name="captions_sample_second">this</string>
@@ -36,8 +35,8 @@
         <item quantity="one">About %d minute left</item>
         <item quantity="other">About %d minutes left</item>
     </plurals>
-    <string name="captions_failed">Transcription didn’t finish. Try again.</string>
-    <string name="captions_failed_last_time">Transcription stopped unexpectedly last time. Try again.</string>
+    <string name="captions_failed">Transcription didn’t finish.</string>
+    <string name="captions_failed_last_time">Transcription stopped unexpectedly last time.</string>
     <string name="captions_no_audio">This recording has no audio.</string>
     <string name="captions_unsupported">On-device transcription isn’t supported on this device. Cap still transcribes your video after you upload it.</string>
     <string name="settings_captions_model_ready">Ready</string>
