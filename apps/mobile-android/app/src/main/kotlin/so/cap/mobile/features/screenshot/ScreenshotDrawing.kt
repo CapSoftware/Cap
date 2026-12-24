@@ -42,6 +42,8 @@ import so.cap.kit.ScreenshotRect
 import so.cap.kit.StatusBarLayout
 import so.cap.kit.StatusBars
 import so.cap.kit.StudioLayout
+import so.cap.kit.layer
+import so.cap.kit.solid
 import so.cap.mobile.features.studio.SkyClouds
 import so.cap.mobile.features.studio.Wallpaper
 import so.cap.mobile.features.studio.drawBackground
@@ -84,7 +86,6 @@ class ScreenshotScene(
     private val whole: PictureSource = picture,
 ) {
     private val marks = MarkPainter(text, project, images)
-    private val order = project.drawingOrder
     private val display = geometry.display
     private val card =
         Path().apply {
@@ -108,35 +109,72 @@ class ScreenshotScene(
         )
 
     fun DrawScope.drawAll(seen: Rect) {
-        drawBelow(seen, null)
+        drawBase(seen)
+        onCard { for (piece in pieces(project.annotations)) piece.run { draw() } }
         drawHole()
     }
 
-    fun DrawScope.drawBelow(seen: Rect, id: String?) {
+    /** The picture in its frame, with nothing on it. */
+    fun DrawScope.drawBase(seen: Rect) {
         drawBackdrop()
-        onCard {
-            drawPicture(seen)
-            drawMarks(order.subList(0, order.live(id).first))
+        onCard { drawPicture(seen) }
+    }
+
+    /** What [drawBase] would take from the picture, to tell whether it has to be drawn again. */
+    fun parts(seen: Rect): List<Bitmap> = parts(whole, rows(seen))
+
+    private fun parts(from: PictureSource, rows: ClosedRange<Double>): List<Bitmap> =
+        from(rows.start, rows.endInclusive).map { it.bitmap }
+
+    /** Everything on the picture from the lowest to the highest. */
+    fun pieces(marks: List<Annotation>): List<Piece> {
+        val order = marks.sortedBy { it.type.layer }
+        val covers = order.filter { it.type == AnnotationType.MASK }
+        val lights = order.filter { it.type == AnnotationType.SPOTLIGHT }
+        val around = listOf(geometry.visible, cleanBar, project.barColor)
+        var steps = 0
+        return order.mapNotNull { mark ->
+            when (mark.type) {
+                AnnotationType.MASK ->
+                    Piece(mark, listOf(mark, around), { reach(mark) }) { drawMask(mark) }
+                AnnotationType.SPOTLIGHT ->
+                    if (mark !== lights.first()) null
+                    else
+                        Piece(lights, listOf(lights, around), { geometry.visible.toRect() }) {
+                            drawSpotlights(lights)
+                        }
+                AnnotationType.MAGNIFIER -> {
+                    val seen = parts(picture, magnified(mark))
+                    Piece(mark, listOf(mark, covers, around, seen), { reach(mark) }) {
+                        drawMagnifier(mark, covers)
+                    }
+                }
+                AnnotationType.STEP -> {
+                    val number = ++steps
+                    Piece(mark, listOf(mark, number), { reach(mark) }) { drawMark(mark, number) }
+                }
+                else -> Piece(mark, mark, { reach(mark) }) { drawMark(mark, 0) }
+            }
         }
     }
 
-    fun DrawScope.drawLive(id: String, hidden: String?) = onCard {
-        drawMarks(order.slice(order.live(id)).filter { it.id != hidden })
-    }
+    private fun reach(mark: Annotation): Rect = this.marks.reach(mark)
 
-    fun DrawScope.drawAbove(id: String?) {
-        val rest = order.subList(order.live(id).last + 1, order.size)
-        if (rest.isNotEmpty()) onCard { drawMarks(rest) }
-        drawHole()
-    }
+    private fun DrawScope.drawMark(mark: Annotation, step: Int) =
+        with(this@ScreenshotScene.marks) { draw(mark, step) }
 
-    private fun DrawScope.drawHole() {
+    fun DrawScope.drawHole() {
         if (geometry.device == null || !style.punchHole) return
         val hole = geometry.punchHole(project) ?: return
         clipPath(card) { drawPunchHole(hole) }
     }
 
-    private fun DrawScope.onCard(block: DrawScope.() -> Unit) {
+    fun DrawScope.onCard(block: DrawScope.() -> Unit) = clipped(ClipOp.Intersect, block)
+
+    /** What hangs over the picture's edge and won't be in the file. */
+    fun DrawScope.offCard(block: DrawScope.() -> Unit) = clipped(ClipOp.Difference, block)
+
+    private fun DrawScope.clipped(op: ClipOp, block: DrawScope.() -> Unit) {
         val inner: DrawScope.() -> Unit = {
             translate(
                 (display.x - geometry.visible.x).toFloat(),
@@ -151,10 +189,11 @@ class ScreenshotScene(
                 display.y.toFloat(),
                 display.right.toFloat(),
                 display.bottom.toFloat(),
+                op,
             ) {
                 inner()
             }
-        } else clipPath(card) { inner() }
+        } else clipPath(card, op) { inner() }
     }
 
     private fun DrawScope.drawBackdrop() {
@@ -199,17 +238,20 @@ class ScreenshotScene(
     }
 
     private fun DrawScope.drawPicture(seen: Rect) {
-        val visible = geometry.visible
-        val shift = visible.y - display.y / geometry.scale
-        val top = max(visible.y, seen.top / geometry.scale + shift)
-        val bottom = min(visible.bottom, seen.bottom / geometry.scale + shift)
-        drawSlices(whole, top, bottom)
+        drawSlices(whole, rows(seen))
         drawCleanBar()
     }
 
-    private fun DrawScope.drawSlices(source: PictureSource, top: Double, bottom: Double) {
+    private fun rows(seen: Rect): ClosedRange<Double> {
+        val visible = geometry.visible
+        val shift = visible.y - display.y / geometry.scale
+        val top = max(visible.y, seen.top / geometry.scale + shift)
+        return top..min(visible.bottom, seen.bottom / geometry.scale + shift)
+    }
+
+    private fun DrawScope.drawSlices(source: PictureSource, rows: ClosedRange<Double>) {
         drawIntoCanvas { canvas ->
-            for (slice in source(top, bottom)) {
+            for (slice in source(rows.start, rows.endInclusive)) {
                 canvas.nativeCanvas.drawBitmap(
                     slice.bitmap,
                     null,
@@ -227,29 +269,6 @@ class ScreenshotScene(
 
     private fun DrawScope.drawCleanBar() {
         cleanBar?.let { drawStatusBar(it, project.barColor, text) }
-    }
-
-    private fun DrawScope.drawMarks(marks: List<Annotation>) {
-        val spotlights = marks.filter { it.type == AnnotationType.SPOTLIGHT }
-        val bar = project.statusBar?.bar
-        var lit = false
-        for (mark in marks) {
-            when (mark.type) {
-                AnnotationType.MASK -> {
-                    drawMask(mark)
-                    val covered = mark.bounds
-                    if (bar != null && covered.y < bar.bottom && covered.bottom > bar.y)
-                        drawCleanBar()
-                }
-                AnnotationType.SPOTLIGHT ->
-                    if (!lit) {
-                        lit = true
-                        drawSpotlights(spotlights)
-                    }
-                AnnotationType.MAGNIFIER -> drawMagnifier(mark)
-                else -> with(this@ScreenshotScene.marks) { draw(mark) }
-            }
-        }
     }
 
     private fun DrawScope.drawMask(mark: Annotation) {
@@ -272,6 +291,8 @@ class ScreenshotScene(
                 )
             }
         }
+        val bar = project.statusBar?.bar ?: return
+        if (box.y < bar.bottom && box.bottom > bar.y) drawCleanBar()
     }
 
     private fun DrawScope.drawSpotlights(spotlights: List<Annotation>) {
@@ -296,7 +317,13 @@ class ScreenshotScene(
     private fun rounded(box: ScreenshotRect, radius: Float): Path =
         Path().apply { addRoundRect(RoundRect(box.toRect(), CornerRadius(radius))) }
 
-    private fun DrawScope.drawMagnifier(mark: Annotation) {
+    private fun magnified(mark: Annotation): ClosedRange<Double> {
+        val box = mark.bounds
+        val reach = min(box.width, box.height) / 2 / mark.zoom
+        return box.centre.y - reach - 1..box.centre.y + reach + 1
+    }
+
+    private fun DrawScope.drawMagnifier(mark: Annotation, covers: List<Annotation>) {
         val box = mark.bounds
         val centre = Offset(box.centre.x.toFloat(), box.centre.y.toFloat())
         val radius = min(box.width, box.height).toFloat() / 2
@@ -305,7 +332,6 @@ class ScreenshotScene(
         with(marks) { drawLensShade(centre, radius) }
         clipPath(glass) {
             scale(zoom, centre) {
-                val reach = radius / zoom
                 val visible = geometry.visible
                 clipRect(
                     visible.x.toFloat(),
@@ -313,9 +339,9 @@ class ScreenshotScene(
                     visible.right.toFloat(),
                     visible.bottom.toFloat(),
                 ) {
-                    drawSlices(picture, centre.y - reach - 1.0, centre.y + reach + 1.0)
+                    drawSlices(picture, magnified(mark))
                     drawCleanBar()
-                    drawMarks(order.filter { it.type == AnnotationType.MASK })
+                    for (cover in covers) drawMask(cover)
                 }
             }
         }
@@ -339,32 +365,26 @@ class ScreenshotScene(
     }
 }
 
-// What has to be drawn again when the mark in hand moves. All spotlights share one shade, and a
-// magnifier shows the covers below it.
-private fun List<Annotation>.live(id: String?): IntRange {
-    val index = indexOfFirst { it.id == id }
-    if (index < 0) return size until size
-    return when (get(index).type) {
-        AnnotationType.SPOTLIGHT ->
-            indexOfFirst { it.type == AnnotationType.SPOTLIGHT }..indexOfLast {
-                    it.type == AnnotationType.SPOTLIGHT
-                }
-        AnnotationType.MASK -> index..lastIndex
-        else -> index..index
-    }
-}
+/** One thing on the picture. It has to be drawn again only when [made] is no longer equal. */
+class Piece(
+    val marks: List<Annotation>,
+    val made: Any,
+    val reach: () -> Rect,
+    val draw: DrawScope.() -> Unit,
+) {
+    constructor(
+        mark: Annotation,
+        made: Any,
+        reach: () -> Rect,
+        draw: DrawScope.() -> Unit,
+    ) : this(listOf(mark), made, reach, draw)
 
-// Equal for as long as only the mark in hand changes, so everything around it stays drawn.
-fun ScreenshotProject.around(id: String?): ScreenshotProject {
-    val order = drawingOrder
-    val live = order.live(id).mapTo(HashSet()) { order[it].id }
-    if (live.isEmpty()) return this
-    return copy(
-        annotations =
-            annotations.map {
-                if (it.id in live) Annotation(it.id, it.type, 0.0, 0.0, 0.0, 0.0) else it
-            }
-    )
+    val id = marks.first().id
+
+    /** Solid marks lie on top. The rest are mixed into the picture below them. */
+    val solid = marks.first().type.solid
+
+    fun holds(id: String) = marks.any { it.id == id }
 }
 
 fun ScreenshotRect.toRect(): Rect =

@@ -1,14 +1,21 @@
 package so.cap.mobile.features.screenshot
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
@@ -22,6 +29,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +53,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -57,16 +65,18 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
@@ -84,6 +94,7 @@ import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
 import so.cap.kit.BoxHandle
+import so.cap.kit.Snap
 import so.cap.kit.end
 import so.cap.kit.handle
 import so.cap.kit.linear
@@ -91,8 +102,10 @@ import so.cap.kit.middle
 import so.cap.kit.round
 import so.cap.kit.start
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
 
 // A picture as dark as the stage would otherwise have no end.
 @Composable
@@ -111,7 +124,7 @@ fun PictureEdge(viewport: ScreenshotViewport, shown: () -> Rect) {
 @Composable
 fun SelectionOverlay(model: ScreenshotEditorModel, viewport: ScreenshotViewport) {
     Canvas(Modifier.fillMaxSize()) {
-        val guides = model.guides
+        val guides = if (model.leaving) Snap.NONE else model.guides
         guides.x?.let {
             val x = viewport.toStage(it, 0.0).x
             drawLine(Guide, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
@@ -242,6 +255,47 @@ fun BoxScope.Loupe(
     }
 }
 
+/** Says at the finger what letting go will do, from the moment it would. */
+@Composable
+fun LetGo(model: ScreenshotEditorModel, hand: Hand) {
+    AnimatedVisibility(
+        model.leaving,
+        Modifier.layout { measurable, constraints ->
+            val cue = measurable.measure(Constraints())
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                val lift = CUE_LIFT.roundToPx()
+                val edge = 8.dp.roundToPx()
+                val finger = hand.finger
+                val x = finger.x.roundToInt() - cue.width / 2
+                val over = finger.y.roundToInt() - lift - cue.height
+                val room = max(edge, constraints.maxWidth - cue.width - edge)
+                cue.place(
+                    x.coerceIn(edge, room),
+                    if (over >= edge) over else finger.y.roundToInt() + lift,
+                )
+            }
+        },
+        enter = scaleIn(CapMotion.snappy(), 0.8f),
+        exit = fadeOut(CapMotion.fade()) + scaleOut(CapMotion.snappy(), 0.8f),
+    ) {
+        Row(
+            Modifier.background(CapTheme.colors.tray, CircleShape)
+                .border(1.dp, CapTheme.colors.hairline, CircleShape)
+                .padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            Arrangement.spacedBy(6.dp),
+            Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(CapIcons.Delete), null, Modifier.size(20.dp), Color.White)
+            Text(
+                stringResource(R.string.screenshot_let_go),
+                color = Color.White,
+                style = CapType.secondary,
+            )
+        }
+    }
+}
+
 // Typed where it will be, at the size it will be. The field is laid out in picture pixels and
 // scaled like the picture, so nothing moves when typing ends.
 @Composable
@@ -296,13 +350,7 @@ fun WordsField(model: ScreenshotEditorModel, mark: Annotation, viewport: Screens
                     .semantics { contentDescription = label }
                     .drawBehind {
                         val drawn = layout() ?: return@drawBehind
-                        val rim = max(1f, (fontSize(mark) * TEXT_RIM).toFloat())
-                        drawText(
-                            drawn,
-                            rimColour(mark.strokeColor),
-                            drawStyle =
-                                Stroke(rim * 2, join = StrokeJoin.Round, cap = StrokeCap.Round),
-                        )
+                        drawWordsRim(drawn, Offset.Zero, mark)
                     },
         )
     }
@@ -569,6 +617,7 @@ fun BoxScope.PictureRail(viewport: ScreenshotViewport) {
 }
 
 private val Guide = Color(0xFF4785FF)
+private val CUE_LIFT = 44.dp
 private const val LOUPE_ZOOM = 2f
 private const val CARET = 1.3
 private const val NUDGE = 12.0

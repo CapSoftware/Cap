@@ -26,7 +26,7 @@ data class ShotView(val x: Float, val y: Float, val scale: Float)
 // Where the picture is on the stage. It is measured from the picture's own corner, so a frame or a
 // crop can change around it without the picture jumping.
 class ScreenshotViewport {
-    private val view = Animatable(ShotView(0f, 0f, 1f), CONVERTER, THRESHOLD)
+    private var view by mutableStateOf(Animatable(ShotView(0f, 0f, 1f), CONVERTER, THRESHOLD))
     private var content = Rect.Zero
     private var margin = 0f
     private var zoomed = false
@@ -75,6 +75,15 @@ class ScreenshotViewport {
 
     val portion: Float
         get() = stage.height / (content.height * scale + 2 * margin)
+
+    /** Has the picture in its place on the very first frame, before anything can be animated. */
+    fun begin(content: Rect, stage: Size, margin: Float) {
+        if (this.stage != Size.Zero || content.isEmpty || stage.minDimension <= 0f) return
+        this.content = content
+        this.margin = margin
+        this.stage = stage
+        view = Animatable(rest(), CONVERTER, THRESHOLD)
+    }
 
     // Typing keeps the picture at the size it has, and so does a person's own zoom. Only a picture
     // that was resting follows the space it is given.
@@ -142,23 +151,7 @@ class ScreenshotViewport {
             }
     }
 
-    // A long page opens as wide as the screen with its top in view. Shrunk to fit it would be a
-    // ribbon nobody can read.
-    private fun rest(): ShotView {
-        val whole = whole()
-        val wide = (stage.width - 2 * margin) / content.width
-        val long = content.height > content.width * LONG
-        val scale = if (long && whole < wide * RIBBON) wide else whole
-        return clamped(
-                ShotView(
-                    (stage.width - content.width * scale) / 2 - content.left * scale,
-                    max(margin, (stage.height - content.height * scale) / 2) - content.top * scale,
-                    scale,
-                )
-            )
-            // On whole pixels, so fine lines in the picture are as sharp as they can be.
-            .let { it.copy(x = round(it.x), y = round(it.y)) }
-    }
+    private fun rest(): ShotView = resting(content, stage, margin)
 
     // Cropping or framing a long page halfway down it stays halfway down it.
     private fun kept(place: Float, middle: Float): ShotView {
@@ -169,27 +162,11 @@ class ScreenshotViewport {
         return clamped(rest.copy(y = y)).let { it.copy(y = round(it.y)) }
     }
 
-    private fun whole(): Float =
-        min(
-            (stage.width - 2 * margin) / content.width,
-            (stage.height - 2 * margin) / content.height,
-        )
+    private fun whole(): Float = whole(content, stage, margin)
 
     private fun most(): Float = max(rest().scale * 8f, CLOSEST)
 
-    private fun clamped(to: ShotView): ShotView {
-        fun axis(at: Float, from: Float, size: Float, room: Float): Float {
-            val start = from * to.scale
-            val length = size * to.scale
-            if (length <= room - 2 * margin) return (room - length) / 2 - start
-            return at.coerceIn(room - margin - length - start, margin - start)
-        }
-        return ShotView(
-            axis(to.x, content.left, content.width, stage.width),
-            axis(to.y, content.top, content.height, stage.height),
-            to.scale,
-        )
-    }
+    private fun clamped(to: ShotView): ShotView = to.clamped(content, stage, margin)
 
     suspend fun move(around: Offset, pan: Offset, zoom: Float) {
         take()
@@ -266,8 +243,6 @@ class ScreenshotViewport {
     }
 
     private companion object {
-        const val LONG = 3f
-        const val RIBBON = 0.42f
         const val AT_END = 0.002f
         const val CLOSEST = 4f
         const val PULL = 0.35f
@@ -280,3 +255,43 @@ class ScreenshotViewport {
             )
     }
 }
+
+// A long page opens as wide as the screen with its top in view. Shrunk to fit it would be a ribbon
+// nobody can read.
+fun resting(content: Rect, stage: Size, margin: Float): ShotView {
+    val whole = whole(content, stage, margin)
+    val wide = (stage.width - 2 * margin) / content.width
+    val long = content.height > content.width * LONG
+    val scale = if (long && whole < wide * RIBBON) wide else whole
+    return ShotView(
+            (stage.width - content.width * scale) / 2 - content.left * scale,
+            max(margin, (stage.height - content.height * scale) / 2) - content.top * scale,
+            scale,
+        )
+        .clamped(content, stage, margin)
+        // On whole pixels, so fine lines in the picture are as sharp as they can be.
+        .let { it.copy(x = round(it.x), y = round(it.y)) }
+}
+
+private fun whole(content: Rect, stage: Size, margin: Float): Float =
+    min(
+        (stage.width - 2 * margin) / content.width,
+        (stage.height - 2 * margin) / content.height,
+    )
+
+private fun ShotView.clamped(content: Rect, stage: Size, margin: Float): ShotView {
+    fun axis(at: Float, from: Float, size: Float, room: Float): Float {
+        val start = from * scale
+        val length = size * scale
+        if (length <= room - 2 * margin) return (room - length) / 2 - start
+        return at.coerceIn(room - margin - length - start, margin - start)
+    }
+    return ShotView(
+        axis(x, content.left, content.width, stage.width),
+        axis(y, content.top, content.height, stage.height),
+        scale,
+    )
+}
+
+private const val LONG = 3f
+private const val RIBBON = 0.42f
