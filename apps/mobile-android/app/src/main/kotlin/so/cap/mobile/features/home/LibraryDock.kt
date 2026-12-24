@@ -87,7 +87,7 @@ internal fun LibraryDock(
             else -> DockMode.REST
         }
     Row(
-        modifier.widthIn(max = 560.dp).fillMaxWidth(),
+        modifier.widthIn(max = DOCK_WIDTH).fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -132,6 +132,7 @@ internal fun LibraryDock(
 }
 
 internal val DOCK_HEIGHT = 56.dp
+internal val DOCK_WIDTH = 560.dp
 private val DockShape = RoundedCornerShape(DOCK_HEIGHT / 2)
 
 private val so.cap.mobile.designsystem.CapColors.dock: Color

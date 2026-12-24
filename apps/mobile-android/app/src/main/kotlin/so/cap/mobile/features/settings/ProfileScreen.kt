@@ -19,7 +19,14 @@ import so.cap.mobile.designsystem.Avatar
 @Composable
 fun ProfileScreen(session: SessionModel, onDelete: () -> Unit, onBack: (() -> Unit)?) {
     val user = session.bootstrap?.user?.takeIf { it.id == session.credentials.userId }
-    SettingsPage(stringResource(R.string.profile_title), onBack) {
+    val offline = isOffline(session.bootstrapError)
+    LoadWhenOnline(session.bootstrapError != null) { session.refreshBootstrap() }
+    SettingsPage(
+        stringResource(R.string.profile_title),
+        onBack,
+        onRefresh = { session.reloadBootstrap().join() },
+        offline = offline && user != null,
+    ) {
         if (user == null) {
             AccountUnavailable(session)
             return@SettingsPage
@@ -59,6 +66,7 @@ fun ProfileScreen(session: SessionModel, onDelete: () -> Unit, onBack: (() -> Un
                 round = true,
                 local = model.photo,
                 working = model.isUpdatingImage,
+                enabled = !offline,
                 toasts = session.toasts,
                 onUse = { photo ->
                     model.updateImage(
@@ -83,6 +91,7 @@ fun ProfileScreen(session: SessionModel, onDelete: () -> Unit, onBack: (() -> Un
                     stringResource(R.string.profile_first_name),
                     first,
                     words,
+                    locked = offline,
                     onCommit = save,
                 )
                 SettingsField(
@@ -90,6 +99,7 @@ fun ProfileScreen(session: SessionModel, onDelete: () -> Unit, onBack: (() -> Un
                     last,
                     words,
                     placeholder = stringResource(R.string.profile_last_name_hint),
+                    locked = offline,
                     onCommit = save,
                 )
             }
