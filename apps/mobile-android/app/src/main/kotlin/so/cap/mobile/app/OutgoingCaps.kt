@@ -67,14 +67,14 @@ class OutgoingCaps(
 
     /**
      * A frame of it, for the time before the server has made one. [id] is the recording's own, or
-     * its Cap's.
+     * its Cap's. It has the shape of a tile, or the [whole] picture's own.
      */
-    suspend fun picture(id: String): Bitmap? =
+    suspend fun picture(id: String, whole: Boolean = false): Bitmap? =
         withContext(Dispatchers.IO) {
             val video =
                 jobOf(id)?.let(recordings::picture)
                     ?: importOf(id)?.takeUnless { it.isImage }?.let { File(it.sourceFile) }
-            video?.let { videoFrame(it, atSeconds = 0.0, PICTURE_WIDTH) } ?: art.of(id)
+            video?.let { videoFrame(it, atSeconds = 0.0, PICTURE_WIDTH, whole) } ?: art.of(id)
         }
 
     /** The whole of it, for as long as every part is still here. */

@@ -1,5 +1,6 @@
 package so.cap.mobile.features.cap
 
+import android.graphics.Bitmap
 import androidx.annotation.StringRes
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -56,7 +57,10 @@ import so.cap.kit.TranscriptText
 import so.cap.kit.TranscriptionStatus
 import so.cap.kit.UploadProgress
 import so.cap.kit.WebVtt
+import so.cap.kit.alone
 import so.cap.mobile.R
+import so.cap.mobile.app.OutgoingCap
+import so.cap.mobile.app.OutgoingCaps
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
@@ -70,6 +74,7 @@ class CapDetailModel(
     private val session: SessionModel,
     private val scope: CoroutineScope,
     private val edits: CommentEdits = CommentEdits(),
+    private val outgoing: OutgoingCaps? = null,
 ) {
     init {
         edits.pages += this
@@ -143,6 +148,26 @@ class CapDetailModel(
 
     var playbackFailed by mutableStateOf(false)
         private set
+
+    /** The video is this phone's own, because the server doesn't have all of it yet. */
+    val playsOwnFilm: Boolean
+        get() = mediaUrl?.startsWith(ON_THIS_PHONE) == true
+
+    private var ownFilmFailed = false
+
+    /** A frame from this phone, for a Cap the server has no picture of yet. */
+    var ownPicture: Bitmap? by mutableStateOf(null)
+        private set
+
+    /** This Cap on its way from this phone, until all of it has arrived. */
+    val leaving: OutgoingCap?
+        get() = outgoing?.of(id.rawValue)?.takeIf { it.userId == session.credentials.userId }
+
+    val hasNetwork: Boolean
+        get() = outgoing?.isOffline != true
+
+    internal val length: Double?
+        get() = knownCap?.durationSeconds ?: leaving?.durationSeconds
 
     var transcript: Transcript by mutableStateOf(Transcript.Idle)
         private set
@@ -289,7 +314,16 @@ class CapDetailModel(
 
     /** The server can't be reached, but the Cap is one this phone knows. */
     val isOutOfReach: Boolean
-        get() = preview != null && (content as? Content.Unavailable)?.error == CapApiError.Offline
+        get() = preview != null && isOffline
+
+    val isOffline: Boolean
+        get() = (content as? Content.Unavailable)?.error == CapApiError.Offline
+
+    private val previewAlone = preview?.alone()
+
+    /** What there is to show: the server's answer, or what this phone knows until there is one. */
+    val known: CapDetail?
+        get() = detail ?: previewAlone?.takeIf { isOutOfReach || playsOwnFilm }
 
     private val viewer: CapViewer
         get() = detail?.viewer ?: CapViewer()
@@ -399,26 +433,31 @@ class CapDetailModel(
         val asked = edits.count
         val early =
             preview
-                ?.takeIf { it.isPlayable && mediaUrl == null }
+                ?.takeIf { mediaUrl == null }
                 ?.let {
-                    scope.launch { requestPlayback() }
+                    scope.launch { if (it.isPlayable) requestPlayback() else attachOwnFilm() }
                 }
+        scope.launch { findOwnPicture() }
         val fresh =
             try {
                 fetch()
             } catch (failure: CapApiException) {
                 early?.cancel()
-                mediaUrl = null
+                val staysHere = failure.error == CapApiError.Offline && attachOwnFilm()
+                if (!staysHere) mediaUrl = null
                 content =
                     if (failure.error == CapApiError.Forbidden) accessContent()
                     else Content.Unavailable(failure.error)
                 return
             }
         apply(fresh, asked)
+        scope.launch { findOwnPicture() }
         restoreFailedComments()
         early?.join()
         if (mediaUrl == null) {
             attachPlaybackIfNeeded(fresh)
+        } else if (playsOwnFilm) {
+            refreshTranscript(fresh, attached = true)
         } else {
             playNewestVersion(fresh.cap)
             loadTranscriptIfNeeded()
@@ -513,9 +552,10 @@ class CapDetailModel(
                     show(fresh, asked)
                     attachPlaybackIfNeeded(fresh)
                     if (
-                        transcript is Transcript.Unavailable &&
-                            (statusChanged ||
-                                fresh.transcriptionStatus == TranscriptionStatus.COMPLETE)
+                        playsOwnFilm ||
+                            transcript is Transcript.Unavailable &&
+                                (statusChanged ||
+                                    fresh.transcriptionStatus == TranscriptionStatus.COMPLETE)
                     ) {
                         refreshTranscript(fresh, attached)
                     }
@@ -540,8 +580,29 @@ class CapDetailModel(
             if (detail.cap.isProcessing) return
             awaitingNewVersion = false
         }
+        if (detail.cap.isProcessing && attachOwnFilm()) {
+            loadTranscriptIfNeeded()
+            return
+        }
         if (!requestPlayback()) playbackFailed = hasPlayback || !detail.cap.isProcessing
         loadTranscriptIfNeeded()
+    }
+
+    private suspend fun attachOwnFilm(): Boolean {
+        if (playsOwnFilm) return true
+        if (!isOwner || ownFilmFailed) return false
+        val film = outgoing?.film(id.rawValue) ?: return false
+        mediaKind = film.kind
+        mediaVersion = null
+        mediaUrl = film.uri.toString()
+        playbackFailed = false
+        playbackAttempt += 1
+        return true
+    }
+
+    private suspend fun findOwnPicture() {
+        if (ownPicture != null || !isOwner || knownCap?.thumbnailUrl != null) return
+        ownPicture = outgoing?.picture(id.rawValue, whole = true)
     }
 
     private suspend fun requestPlayback(): Boolean {
@@ -1051,8 +1112,21 @@ class CapDetailModel(
         }
     }
 
+    /**
+     * The files leave this phone once the server has them all, so the server has the video then.
+     */
     fun reportPlaybackFailure() {
-        playbackFailed = true
+        if (!playsOwnFilm) {
+            playbackFailed = true
+            return
+        }
+        ownFilmFailed = true
+        mediaUrl = null
+        if (detail == null) return
+        scope.launch {
+            refresh().join()
+            playbackFailed = mediaUrl == null && detail?.cap?.isProcessing != true
+        }
     }
 
     fun retry(): Job {
@@ -1091,7 +1165,8 @@ class CapDetailModel(
         if (
             attached &&
                 transcriptUrl == null &&
-                fresh.transcriptionStatus == TranscriptionStatus.COMPLETE
+                (fresh.transcriptionStatus == TranscriptionStatus.COMPLETE ||
+                    !hasPlayback && !fresh.cap.isProcessing)
         ) {
             refetchTranscriptUrl()
         }
@@ -1102,12 +1177,14 @@ class CapDetailModel(
     private suspend fun refetchTranscriptUrl() {
         try {
             transcriptUrl = api.playback(id).transcriptUrl
+            hasPlayback = true
         } catch (_: CapApiException) {}
     }
 
     companion object {
         val UNDO_WINDOW = ToastCenter.ACTION_DURATION
         private val DRAFT_PAUSE = 400.milliseconds
+        private const val ON_THIS_PHONE = "file:"
         private const val DEFAULT_REACTION = "👍"
         private const val UNDO = "Undo"
         private const val COMMENT_DELETED = "Comment deleted"

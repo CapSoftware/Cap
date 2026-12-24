@@ -1,6 +1,7 @@
 package so.cap.mobile.features.cap
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import coil3.Image as LoadedImage
 import coil3.ImageLoader
+import coil3.asImage
 import coil3.compose.asPainter
 import coil3.disk.DiskCache
 import coil3.request.CachePolicy
@@ -49,7 +51,7 @@ internal class Poster(image: LoadedImage?) {
 }
 
 @Composable
-internal fun rememberPoster(id: CapId, cap: CapSummary?): Poster {
+internal fun rememberPoster(id: CapId, cap: CapSummary?, own: Bitmap?): Poster {
     val loader = LocalImageLoader.current
     val context = LocalContext.current
     val width = LocalWindowInfo.current.containerSize.width
@@ -58,10 +60,11 @@ internal fun rememberPoster(id: CapId, cap: CapSummary?): Poster {
     val key = cap?.pictureKey ?: "cap-thumbnail:${id.rawValue}:latest"
     val address = if (cap != null) cap.thumbnailUrl else "/api/mobile/caps/${id.rawValue}/thumbnail"
     val url = SafeUrl.media(address, LocalCapEnvironment.current)
-    val poster = remember(id) { Poster(loader?.drawn(key)) }
-    LaunchedEffect(poster, loader, url, key, width) {
+    val poster = remember(id) { Poster(loader?.drawn(key) ?: own?.asImage()) }
+    LaunchedEffect(poster, loader, url, key, width, own) {
+        if (own != null && poster.image == null) poster.image = own.asImage()
         if (loader == null || url == null) {
-            poster.failed = cap != null
+            poster.failed = cap != null && own == null
             return@LaunchedEffect
         }
         val size = thumbnailBucket(width.toFloat())
