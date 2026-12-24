@@ -1,6 +1,12 @@
 package so.cap.mobile.features.cap
 
-import android.graphics.Rect
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.layout.Box
@@ -9,26 +15,43 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.keepScreenOn
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ScrollAxisRange
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.verticalScrollAxisRange
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
+import kotlin.math.max
+import kotlinx.coroutines.flow.collectLatest
 import so.cap.kit.CapDetail
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
-import so.cap.mobile.designsystem.capShared
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.LocalCapSharedScope
+import so.cap.mobile.designsystem.LocalCapSharedVisibility
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun Stage(
     model: CapDetailModel,
@@ -36,6 +59,7 @@ internal fun Stage(
     detail: CapDetail?,
     viewer: ViewerState,
     poster: Poster,
+    picture: PictureView?,
     aspect: () -> Float,
     canPull: Boolean,
     onReply: (() -> Unit)?,
@@ -45,14 +69,25 @@ internal fun Stage(
     val pull = rememberPullBack()
     val ratio = aspect()
     val title = model.knownCap?.title.orEmpty()
+    val enlarge = stringResource(R.string.player_fullscreen)
     if (player != null) PresentedEffect(player)
     // The thumbnail is rarely the frame the video starts on, so it melts into it.
     val moving = player?.hasFrame == true
     val cover =
         animateFloatAsState(if (moving) 0f else 1f, if (moving) CapMotion.fade() else snap())
     val covered by remember { derivedStateOf { cover.value > 0f } }
+    var stageWidth by remember { mutableIntStateOf(0) }
+    // Pictures that fly between pages are drawn over everything, the captions too.
+    val shared = LocalCapSharedScope.current
+    val leaving = pageLeaving()
+    val overlay = rememberComesBack {
+        shared?.isTransitionActive == true ||
+            player?.isPictureInPicture == true ||
+            !viewer.isSettled
+    }
     Box(
         Modifier.fillMaxSize()
+            .onSizeChanged { stageWidth = it.width }
             .then(if (player?.isPlaying == true) Modifier.keepScreenOn() else Modifier)
             .semantics { if (player != null) contentDescription = label },
         contentAlignment = Alignment.Center,
@@ -60,42 +95,46 @@ internal fun Stage(
         Box(
             Modifier.then(
                     if (!canPull || viewer.showsStrip || viewer.isFull) Modifier
-                    else Modifier.capShared("cap-thumb-${model.id.rawValue}")
+                    else Modifier.stageShared("cap-thumb-${model.id.rawValue}")
                 )
-                .aspectRatio(ratio)
-                .stagePicture(viewer)
+                .then(
+                    when {
+                        picture == null -> Modifier.aspectRatio(ratio).stagePicture(viewer)
+                        viewer.isFull -> Modifier
+                        else -> Modifier.aspectRatio(ratio)
+                    }
+                )
         ) {
             if (player != null) VideoSurface(player)
-            if (covered) {
+            if (picture != null) {
+                PictureCanvas(picture, poster, viewer, { stageWidth })
+            } else if (covered || leaving.value > 0f) {
                 PosterImage(
                     poster,
-                    Modifier.graphicsLayer { alpha = cover.value },
-                    contentDescription = title.takeIf { detail?.viewer?.isScreenshot == true },
+                    Modifier.graphicsLayer { alpha = max(cover.value, melted(leaving.value)) },
                 )
             }
         }
         val captions = model.captions
         if (player != null && player.hasFrame && captions != null && !viewer.showsStrip) {
-            val raised = player.controls.visible && !player.isScrubbing
-            val lift =
-                when {
-                    viewer.isFull && (raised || player.isScrubbing) -> ViewerSizes.timeline + 16.dp
-                    raised -> 56.dp
-                    else -> 0.dp
-                }
             CaptionOverlay(
                 player,
                 captions,
                 ratio,
-                lift,
-                buttons = viewer.isFull && raised,
-                crowded = (raised || player.isScrubbing) && !viewer.isFull,
+                isFull = viewer.isFull,
+                presence = overlay,
             )
         }
-        if (!viewer.isStrip) BurstLayer(model, ratio)
+        if (!viewer.isStrip && player?.isPictureInPicture != true) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = overlay() }) {
+                BurstLayer(model, ratio)
+            }
+        }
         Box(
             Modifier.fillMaxSize()
-                .clearAndSetSemantics {}
+                .clearAndSetSemantics {
+                    if (picture != null) reads(picture, viewer, title, enlarge)
+                }
                 .stageGestures(
                     player,
                     viewer,
@@ -103,24 +142,31 @@ internal fun Stage(
                     pull,
                     aspect,
                     canPull,
+                    picture,
                 ) {
                     player?.controls?.toggle()
+                    if (viewer.isFull) picture?.run { showsBar = !showsBar } else picture?.open()
                 }
         )
         if (player == null) {
             StageStatus(model, detail, poster.failed)
+            if (picture != null) PictureBar(picture, viewer, title)
         } else if (!player.isPictureInPicture) {
             SkipRipple(touch)
             PlayerOverlay(
                 player,
                 viewer,
                 title,
+                ratio,
                 hasCaptions = captions != null,
+                presence = overlay,
                 onReply = onReply,
             )
         }
     }
 }
+
+internal val STAGE_CORNER = CapTheme.thumbnailRadius
 
 internal val CapDetail.chaptersShown
     get() = if (viewer.settings.disableChapters) emptyList() else chapters
@@ -131,9 +177,94 @@ private fun Modifier.stagePicture(viewer: ViewerState): Modifier = graphicsLayer
     scaleY = zoom.scale
     translationX = zoom.x
     translationY = zoom.y
-    if (viewer.showsStrip) {
+    // A picture with room beside it keeps the corners of its thumbnail.
+    val beside = viewer.openBeside && viewer.fullness < 1f
+    if (viewer.showsStrip || beside) {
+        val corner = if (beside) viewer.corner(size.width, STAGE_CORNER.toPx()) else 0f
         clip = true
-        shape = RoundedCornerShape((28 * viewer.shrunk).dp)
+        shape = RoundedCornerShape(max(corner, (28 * viewer.shrunk).dp.toPx()))
+    }
+}
+
+/**
+ * The picture that is playing stays on top of the thumbnail it flies to, and melts into it on the
+ * way.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun Modifier.stageShared(key: Any): Modifier {
+    val shared = LocalCapSharedScope.current ?: return this
+    val visibility = LocalCapSharedVisibility.current ?: return this
+    val shape = RoundedCornerShape(STAGE_CORNER)
+    return with(shared) {
+        this@stageShared.sharedBounds(
+            sharedContentState = rememberSharedContentState(key),
+            animatedVisibilityScope = visibility,
+            enter = EnterTransition.None,
+            exit = ExitTransition.None,
+            boundsTransform = { _, _ -> CapMotion.smooth(Rect(1f, 1f, 1f, 1f)) },
+            resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+            clipInOverlayDuringTransition = OverlayClip(shape),
+            zIndexInOverlay = 1f,
+        )
+    }
+}
+
+/** Two pictures at once are hard to look at, so they only mix when the flight is nearly over. */
+private fun melted(leaving: Float): Float = ((leaving - 0.7f) / 0.25f).coerceIn(0f, 1f)
+
+/** 0 on the page and 1 once it has gone, moved by the finger that pulls it away. */
+@Composable
+private fun pageLeaving(): State<Float> {
+    val visibility = LocalCapSharedVisibility.current ?: return rememberUpdatedState(0f)
+    return visibility.transition.animateFloat(
+        transitionSpec = { CapMotion.smooth(0.001f) },
+        label = "leaving",
+    ) {
+        if (it == EnterExitState.PostExit) 1f else 0f
+    }
+}
+
+/** 0 from the very frame [isGone] turns true, and back up to 1 once it is over. */
+@Composable
+private fun rememberComesBack(isGone: () -> Boolean): () -> Float {
+    val gone by rememberUpdatedState(isGone)
+    val presence = remember { Animatable(if (isGone()) 0f else 1f) }
+    LaunchedEffect(presence) {
+        snapshotFlow { gone() }
+            .collectLatest {
+                if (it) presence.snapTo(0f) else presence.animateTo(1f, CapMotion.fade())
+            }
+    }
+    return remember(presence) { { if (gone()) 0f else presence.value } }
+}
+
+private fun SemanticsPropertyReceiver.reads(
+    picture: PictureView,
+    viewer: ViewerState,
+    title: String,
+    enlarge: String,
+) {
+    contentDescription = title
+    role = Role.Image
+    if (!viewer.isFull) {
+        onClick(enlarge) {
+            picture.open()
+            true
+        }
+    }
+    if (!picture.isPage) return
+    val frame = picture.frameFor(viewer.isFull)
+    verticalScrollAxisRange =
+        ScrollAxisRange(
+            { -viewer.zoom.y },
+            { frame.spare(viewer.zoom.scale) },
+        )
+    scrollBy { _, distance ->
+        val before = viewer.zoom.y
+        viewer.fit(frame)
+        viewer.zoomTo(viewer.zoom.pinched(1f, 0f, 0f, 0f, -distance, frame))
+        viewer.zoom.y != before
     }
 }
 
@@ -148,28 +279,4 @@ private fun PresentedEffect(player: CapPlayer) {
             player.dismissed()
         }
     }
-}
-
-@Composable
-private fun VideoSurface(player: CapPlayer) {
-    val pictureInPicture = LocalPictureInPicture.current
-    VideoTexture(
-        player,
-        modifier =
-            Modifier.fillMaxSize()
-                .clearAndSetSemantics {}
-                .onGloballyPositioned { coordinates ->
-                    if (player.isPictureInPicture) return@onGloballyPositioned
-                    val bounds = coordinates.boundsInWindow()
-                    pictureInPicture?.placed(
-                        player,
-                        Rect(
-                            bounds.left.roundToInt(),
-                            bounds.top.roundToInt(),
-                            bounds.right.roundToInt(),
-                            bounds.bottom.roundToInt(),
-                        ),
-                    )
-                },
-    )
 }

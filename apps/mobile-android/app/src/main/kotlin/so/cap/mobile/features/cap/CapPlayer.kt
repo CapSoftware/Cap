@@ -1,7 +1,7 @@
 package so.cap.mobile.features.cap
 
+import android.media.MediaFormat
 import android.os.SystemClock
-import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -24,6 +25,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -72,11 +74,13 @@ internal constructor(
 
     val player: ExoPlayer = lease.player
 
+    internal val screen = lease.screen
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
 
     private var presentations = 0
-    private var lastPicture = 0L
+    private var hasPicture = false
     private var released = false
     private var playsWhenPresented = autoplay
 
@@ -161,6 +165,8 @@ internal constructor(
     private var shown = start ?: 0.0
     private var inexact = false
 
+    private val watcher = MovementWatcher()
+
     private val listener =
         object : Player.Listener {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -179,7 +185,7 @@ internal constructor(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 wantsToPlay = playWhenReady
-                if (!playWhenReady && lastPicture != 0L) hasFrame = true
+                if (!playWhenReady && hasPicture) hasFrame = true
                 isBuffering = playWhenReady && player.playbackState == Player.STATE_BUFFERING
                 updateControls()
             }
@@ -202,6 +208,8 @@ internal constructor(
             }
 
             override fun onRenderedFirstFrame() {
+                hasPicture = true
+                if (!wantsToPlay) hasFrame = true
                 if (isScrubbing) frameLanded()
             }
 
@@ -242,6 +250,7 @@ internal constructor(
 
     init {
         player.addListener(listener)
+        player.setVideoFrameMetadataListener(watcher)
         player.setPlaybackSpeed(speed)
         val item =
             MediaItem.Builder()
@@ -330,22 +339,26 @@ internal constructor(
         }
     }
 
-    fun showOn(surface: Surface) {
-        if (!released) player.setVideoSurface(surface)
-    }
-
-    fun leave(surface: Surface) {
-        hasFrame = false
-        lastPicture = 0L
-        player.clearVideoSurface(surface)
-    }
-
     // The first picture stands still until the sound starts, and so does the thumbnail over it. A
     // video that is about to play is only shown once it moves.
-    fun pictureShown(stamp: Long) {
-        val moved = lastPicture != 0L && stamp != lastPicture
-        lastPicture = stamp
-        if (moved || !wantsToPlay) hasFrame = true
+    private inner class MovementWatcher : VideoFrameMetadataListener {
+        private var first = C.TIME_UNSET
+
+        override fun onVideoFrameAboutToBeRendered(
+            presentationTimeUs: Long,
+            releaseTimeNs: Long,
+            format: Format,
+            mediaFormat: MediaFormat?,
+        ) {
+            if (first == C.TIME_UNSET) {
+                first = presentationTimeUs
+            } else if (presentationTimeUs != first) {
+                scope.launch(Dispatchers.Main) {
+                    player.clearVideoFrameMetadataListener(this@MovementWatcher)
+                    hasFrame = true
+                }
+            }
+        }
     }
 
     fun togglePlay() {
@@ -475,6 +488,7 @@ internal constructor(
         if (released) return
         if (duration != null) savePosition()
         released = true
+        player.clearVideoFrameMetadataListener(watcher)
         scope.cancel()
         player.removeListener(listener)
         engine.recycle(lease)
