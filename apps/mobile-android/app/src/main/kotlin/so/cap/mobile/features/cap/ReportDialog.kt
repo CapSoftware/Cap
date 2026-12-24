@@ -4,7 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import so.cap.kit.CapApiError
@@ -22,7 +22,7 @@ internal fun ReportDialog(
     onDismiss: () -> Unit,
 ) {
     val sending = rememberSheetTask()
-    var chosen by remember { mutableStateOf<ContentReportReason?>(null) }
+    var chosen by rememberSaveable { mutableStateOf<ContentReportReason?>(null) }
     CapSheet(
         onDismiss = onDismiss,
         title = stringResource(R.string.cap_report_title),

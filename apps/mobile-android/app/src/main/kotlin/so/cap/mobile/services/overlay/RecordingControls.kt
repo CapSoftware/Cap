@@ -308,7 +308,7 @@ internal class RecordingControls(
 
     /**
      * Counts over the screen that has the same controls too, and returns once the countdown and its
-     * Cancel are on the screen.
+     * Cancel can be read there.
      */
     suspend fun takeOver() {
         val arriving = CompletableDeferred<Unit>()
@@ -593,7 +593,9 @@ internal class RecordingControls(
             base.root.visibility = View.GONE
             dropSheet()
         }
-        if (!moving && arriving != null) arrive()
+        // The slide may still have a few pixels to go once the words can be read.
+        val readable = state == State.COUNT && !late && notice.settled
+        if (arriving != null && (readable || !moving)) arrive()
         if (!moving && !face.gesture.dragging) tell(outline { it.value }.takeUnless { absent })
         return moving
     }

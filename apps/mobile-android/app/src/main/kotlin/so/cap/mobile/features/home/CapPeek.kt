@@ -286,7 +286,8 @@ private fun PeekPanel(
         Modifier.graphicsLayer {
                 val shown = ((peek.lift.value - 0.5f) / 0.5f).coerceIn(0f, 1f)
                 val pulled = (peek.drag.value.getDistance() / 240.dp.toPx()).coerceIn(0f, 1f)
-                alpha = shown * (1f - pulled)
+                // Solid early, or its words would mix with those behind it.
+                alpha = (shown * 3f).coerceAtMost(1f) * (1f - pulled)
                 scaleX = 0.94f + 0.06f * shown
                 scaleY = scaleX
                 transformOrigin = TransformOrigin(0.5f, 0f)

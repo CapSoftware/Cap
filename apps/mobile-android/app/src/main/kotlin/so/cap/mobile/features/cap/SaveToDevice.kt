@@ -15,10 +15,14 @@ import kotlinx.coroutines.runInterruptible
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import so.cap.kit.CapSummary
+import so.cap.mobile.R
 
 class DeviceVideos(private val context: Context) {
     val scratch: File
         get() = context.cacheDir
+
+    val savedMessage: String
+        get() = context.getString(R.string.cap_saved_to_phone)
 
     suspend fun add(file: File, displayName: String) =
         context.addMedia(
@@ -31,6 +35,9 @@ class DeviceVideos(private val context: Context) {
 }
 
 class DevicePictures(private val context: Context, private val images: ImageLoader) {
+    val savedMessage: String
+        get() = context.getString(R.string.cap_saved_to_phone)
+
     suspend fun add(cap: CapSummary, url: String) {
         val original =
             images.original(context, url, cap.pictureKey)
