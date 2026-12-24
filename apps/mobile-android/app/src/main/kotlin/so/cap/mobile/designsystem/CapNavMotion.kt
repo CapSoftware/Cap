@@ -28,6 +28,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retainRetainedValuesStoreRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -119,6 +120,17 @@ object CapNavMotion {
     private const val OPENED_SCALE = 0.97f
     private const val FOLLOW_MILLIS = 300
     private const val AWAY_MILLIS = 100
+}
+
+// What a page holds with `retain` stays while another page covers it, and goes when it is closed.
+@Composable
+internal fun <T : Any> rememberKeptPageDecorator(): NavEntryDecorator<T> {
+    val pages = retainRetainedValuesStoreRegistry()
+    return remember(pages) {
+        NavEntryDecorator(onPop = pages::clearChild) { entry ->
+            pages.LocalRetainedValuesStoreProvider(entry.contentKey) { entry.Content() }
+        }
+    }
 }
 
 // Pages share one canvas colour, so without an edge the page on top has no visible boundary while

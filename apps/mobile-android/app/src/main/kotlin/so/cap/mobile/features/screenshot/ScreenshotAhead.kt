@@ -38,25 +38,26 @@ class ScreenshotAhead(context: Context, private val projects: ScreenshotProjects
     internal val preferences by lazy { ScreenshotPreferences(context) }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var read: Read? by mutableStateOf(null)
-
-    /** The screenshot that was asked for, until its page takes it. */
-    val wanted: String?
-        get() = read?.id
+    private var read: Read? = null
 
     fun start(id: String) {
         read = Read(id)
     }
 
     /** Waits for it, but not for long: a page of 30,000 rows can finish on its page. */
-    suspend fun ready() {
-        withTimeoutOrNull(LONGEST_WAIT) { read?.await() }
+    suspend fun ready(id: String) {
+        withTimeoutOrNull(LONGEST_WAIT) { read?.takeIf { it.id == id }?.await() }
     }
 
     internal fun take(id: String): Read {
         val taken = read?.takeIf { it.id == id } ?: Read(id)
         read = null
         return taken
+    }
+
+    /** For a page that still has its edit, which is newer than what was read. */
+    internal fun forget() {
+        read = null
     }
 
     private fun open(id: String): Opening {

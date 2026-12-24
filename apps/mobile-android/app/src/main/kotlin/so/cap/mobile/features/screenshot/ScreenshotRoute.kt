@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -77,12 +78,19 @@ fun ScreenshotRoute(
     toasts: ToastCenter,
     onClose: () -> Unit,
 ) {
+    val app = LocalContext.current.applicationContext
     val firstFrame = LocalFirstFrame.current
-    val read = remember(id) { ahead.take(id) }
-    val whole = remember(read) { read.opening != Opening.Reading || firstFrame.held }
+    // Kept while a Cap or a recording covers the page, so the edit is still there on the way back.
+    val read = retain { ahead.take(id) }
+    val whole = remember { read.opening != Opening.Reading || firstFrame.held }
+    var deleted by remember { mutableStateOf(false) }
+    LaunchedEffect(id) {
+        ahead.forget()
+        deleted = withContext(Dispatchers.IO) { projects.load(id) } == null
+    }
     CapMediaTheme {
         Box(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) {
-            val found = read.opening
+            val found = if (deleted) Opening.Missing else read.opening
             AnimatedVisibility(
                 found != Opening.Reading,
                 enter = if (whole) EnterTransition.None else fadeIn(CapMotion.smooth()),
@@ -91,12 +99,41 @@ fun ScreenshotRoute(
                 ReportDrawn()
                 firstFrame.Shows(id)
                 if (found is Opening.Ready)
-                    ScreenshotSession(found, ahead.preferences, projects, uploads, toasts, onClose)
+                    ScreenshotSession(
+                        retain { screenshotModel(app, found, ahead.preferences, projects, toasts) },
+                        found.images,
+                        projects,
+                        uploads,
+                        toasts,
+                        onClose,
+                    )
                 else MissingScreenshot(onClose)
             }
         }
     }
 }
+
+private fun screenshotModel(
+    app: Context,
+    opened: Opening.Ready,
+    preferences: ScreenshotPreferences,
+    projects: ScreenshotProjects,
+    toasts: ToastCenter,
+): ScreenshotEditorModel {
+    val text = exportTextMeasurer(app)
+    return ScreenshotEditorModel(
+        opened.project,
+        opened.images.map,
+        opened.taste,
+        onChange = {
+            projects.saveLater(it) { toasts.failed(app.getString(R.string.studio_save_failed)) }
+        },
+        onTaste = { preferences.taste = it },
+        measureText = { mark, edited -> wordsSize(text, mark, edited) },
+    )
+}
+
+private fun ToastCenter.failed(message: String) = show(message, CapIcons.Warning, Toast.Style.Error)
 
 @Composable
 private fun MissingScreenshot(onClose: () -> Unit) = CapMediaTheme {
@@ -190,8 +227,8 @@ private class ScreenshotFiles(
 
 @Composable
 private fun ScreenshotSession(
-    opened: Opening.Ready,
-    preferences: ScreenshotPreferences,
+    model: ScreenshotEditorModel,
+    images: ScreenshotImages,
     projects: ScreenshotProjects,
     uploads: UploadCenter,
     toasts: ToastCenter,
@@ -200,22 +237,8 @@ private fun ScreenshotSession(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    fun failed(message: Int) =
-        toasts.show(resources.getString(message), CapIcons.Warning, Toast.Style.Error)
-    val model = remember {
-        val text = exportTextMeasurer(context)
-        ScreenshotEditorModel(
-            opened.project,
-            opened.images.map,
-            opened.taste,
-            onChange = { projects.saveLater(it) { failed(R.string.studio_save_failed) } },
-            onTaste = { preferences.taste = it },
-            measureText = { mark, project -> wordsSize(text, mark, project) },
-        )
-    }
-    val files = remember {
-        ScreenshotFiles(context, projects, opened.images)
-    }
+    fun failed(message: Int) = toasts.failed(resources.getString(message))
+    val files = remember { ScreenshotFiles(context, projects, images) }
     // Words still being typed count as a mark too, however the page is left.
     LifecycleStartEffect(files) {
         onStopOrDispose {
@@ -236,15 +259,16 @@ private fun ScreenshotSession(
             }
     }
     // Read ahead, so the first look at the frames has nothing to wait for.
-    LaunchedEffect(opened) {
+    LaunchedEffect(images) {
+        val project = model.project
         withContext(Dispatchers.Default) {
-            opened.images.small
+            images.small
             ScreenshotLooks.all(
-                    opened.project.visibleTrack,
-                    opened.images.map.palette,
-                    opened.project.background.device,
+                    project.visibleTrack,
+                    images.map.palette,
+                    project.background.device,
                 )
-                .forEach { opened.project.copy(background = it.background).wallpaper(context) }
+                .forEach { project.copy(background = it.background).wallpaper(context) }
         }
     }
     var waiting by remember { mutableStateOf(false) }
@@ -270,7 +294,7 @@ private fun ScreenshotSession(
     }
     ScreenshotEditorScreen(
         model,
-        opened.images,
+        images,
         onClose = {
             model.finishText()
             onClose()
@@ -294,7 +318,7 @@ private fun ScreenshotSession(
                             UploadSource.Files,
                             null,
                             copyShareLink = true,
-                            title = resources.takenTitle(projects.takenAt(opened.project.id)),
+                            title = resources.takenTitle(projects.takenAt(model.project.id)),
                         )
                         withContext(Dispatchers.IO) {
                             try {
@@ -308,7 +332,7 @@ private fun ScreenshotSession(
                     }
                 },
                 fitsJpeg = {
-                    ScreenshotExport(context, model.project, opened.images, null).fitsJpeg
+                    ScreenshotExport(context, model.project, images, null).fitsJpeg
                 },
                 busy = waiting,
             ),

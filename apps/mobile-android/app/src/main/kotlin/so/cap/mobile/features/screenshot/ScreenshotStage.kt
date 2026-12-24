@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -70,7 +71,7 @@ fun ScreenshotStage(
     val haptics = rememberCapHaptics()
     val scope = rememberCoroutineScope()
     val text = remember(context) { exportTextMeasurer(context) }
-    val viewport = remember { ScreenshotViewport() }
+    val viewport = retain { ScreenshotViewport() }
     var size by remember { mutableStateOf(Size.Zero) }
     val hand = remember { Hand() }
 
@@ -126,7 +127,7 @@ fun ScreenshotStage(
     val margin = with(density) { (if (cropping) CROP_MARGIN else MARGIN).toPx() }
     val typing = model.editingText != null
     LaunchedEffect(content, size, margin, typing) {
-        viewport.show(content, size, margin, typing, scope)
+        if (size != Size.Zero) viewport.show(content, size, margin, typing, scope)
     }
 
     LaunchedEffect(images) {

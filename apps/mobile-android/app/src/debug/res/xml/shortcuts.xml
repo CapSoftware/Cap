@@ -9,7 +9,11 @@
             android:action="android.intent.action.VIEW"
             android:data="cap://record/instant/start"
             android:targetClass="so.cap.mobile.services.RecorderStartActivity"
-            android:targetPackage="so.cap.mobile.debug" />
+            android:targetPackage="so.cap.mobile.debug">
+            <extra
+                android:name="so.cap.mobile.from-launcher"
+                android:value="true" />
+        </intent>
     </shortcut>
     <shortcut
         android:icon="@mipmap/ic_shortcut_studio"
@@ -20,7 +24,11 @@
             android:action="android.intent.action.VIEW"
             android:data="cap://record/studio/start"
             android:targetClass="so.cap.mobile.services.RecorderStartActivity"
-            android:targetPackage="so.cap.mobile.debug" />
+            android:targetPackage="so.cap.mobile.debug">
+            <extra
+                android:name="so.cap.mobile.from-launcher"
+                android:value="true" />
+        </intent>
     </shortcut>
     <shortcut
         android:icon="@mipmap/ic_shortcut_screenshot"
@@ -31,7 +39,11 @@
             android:action="android.intent.action.VIEW"
             android:data="cap://record/screenshot/start"
             android:targetClass="so.cap.mobile.services.RecorderStartActivity"
-            android:targetPackage="so.cap.mobile.debug" />
+            android:targetPackage="so.cap.mobile.debug">
+            <extra
+                android:name="so.cap.mobile.from-launcher"
+                android:value="true" />
+        </intent>
     </shortcut>
     <share-target android:targetClass="so.cap.mobile.features.sharein.ShareInActivity">
         <data android:mimeType="video/*" />

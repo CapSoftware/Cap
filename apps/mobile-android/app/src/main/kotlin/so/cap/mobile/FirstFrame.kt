@@ -38,16 +38,12 @@ class FirstFrame {
         )
     }
 
-    fun release() {
-        held = false
-    }
-
     /** Called by the page itself, once it has everything it shows. */
     @Composable
     fun Shows(page: String) =
         DisposableEffect(page) {
             shown = page
-            release()
+            held = false
             onDispose { if (shown == page) shown = null }
         }
 

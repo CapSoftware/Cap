@@ -26,6 +26,7 @@ import so.cap.kit.BubbleLayout
 import so.cap.kit.BubbleSpot
 import so.cap.kit.OverlayArea
 import so.cap.kit.OverlayBounds
+import so.cap.kit.OverlayRoom
 import so.cap.kit.SpringSpec
 import so.cap.kit.SpringValue
 import so.cap.media.CameraCapture
@@ -40,13 +41,11 @@ internal class CameraBubble(
     private val actions: Actions,
 ) {
     interface Actions {
-        fun moved()
-
         fun settled(spot: BubbleSpot, round: Boolean)
 
         fun lifted()
 
-        fun pull(x: Float, y: Float): PointF?
+        fun pull(x: Float, y: Float, reach: Float): PointF?
 
         fun putAway()
 
@@ -70,11 +69,15 @@ internal class CameraBubble(
     private var preview: Surface? = null
     private var area = OverlayArea(0, 0, 1, 1, style.density.toDouble())
     private var room: OverlayBounds? = null
+    private var controls: OverlayBounds? = null
     private var spot = BubbleSpot.DEFAULT
     private var round = true
 
     var open = false
         private set
+
+    val held
+        get() = frame.busy
 
     val bounds: OverlayBounds?
         get() {
@@ -93,16 +96,9 @@ internal class CameraBubble(
         frame.visibility = View.GONE
     }
 
-    fun add(
-        spot: BubbleSpot,
-        round: Boolean,
-        area: OverlayArea,
-        room: OverlayBounds?,
-    ): Boolean {
-        this.room = room
+    fun add(spot: BubbleSpot, round: Boolean): Boolean {
         this.spot = spot
         this.round = round
-        this.area = area
         corner.snapTo(if (round) CIRCLE else ROUNDED)
         return window.add()
     }
@@ -165,10 +161,15 @@ internal class CameraBubble(
         loop.start()
     }
 
-    fun relayout(area: OverlayArea, room: OverlayBounds?) {
+    /** Makes way for the [controls], or waits in the [room] Cap's own recording screen leaves. */
+    fun relayout(area: OverlayArea, controls: OverlayBounds?, room: OverlayBounds?) {
         this.area = area
+        this.controls = controls
         this.room = room
-        if (open && !frame.busy) settle()
+        if (!open || held) return
+        if (midX.settled && midY.settled)
+            for (mid in listOf(midX, midY)) mid.spec = SpringSpec.SNAPPY
+        settle()
     }
 
     fun rotate() {
@@ -190,7 +191,8 @@ internal class CameraBubble(
     }
 
     private fun place() =
-        room?.let { BubbleLayout.rest(spot, area, it) } ?: BubbleLayout.place(spot, area)
+        room?.let { BubbleLayout.rest(spot, area, it) }
+            ?: OverlayRoom.giveWay(BubbleLayout.place(spot, area), area, controls)
 
     private fun settle(velocityX: Double = midX.velocity, velocityY: Double = midY.velocity) {
         val placed = place()
@@ -198,7 +200,6 @@ internal class CameraBubble(
         midX.moveTo(placed.x + placed.size / 2.0, velocityX)
         midY.moveTo(placed.y + placed.size / 2.0, velocityY)
         loop.start()
-        actions.moved()
     }
 
     private fun step(seconds: Double): Boolean {
@@ -396,14 +397,14 @@ internal class CameraBubble(
         override fun dragged(byX: Float, byY: Float) {
             var toX = startX + byX
             var toY = startY + byY
-            val pull = actions.pull(toX.toFloat(), toY.toFloat())
+            val pull = actions.pull(toX.toFloat(), toY.toFloat(), size.value.toFloat() / 2)
             if ((pull != null) != pulled) {
                 pulled = pull != null
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             }
             if (pull != null) {
                 toX += (pull.x - toX) * PULL
-                toY += (pull.y - toY) * PULL
+                toY = minOf(toY + (pull.y - toY) * PULL, pull.y.toDouble())
             }
             midX.snapTo(toX)
             midY.snapTo(toY)
@@ -425,8 +426,9 @@ internal class CameraBubble(
                     velocityY.toDouble(),
                     area,
                 )
-            // The room it waits in can be smaller than it is.
-            spot = if (room == null) landed else landed.copy(size = spot.size)
+            // It can be smaller than its own size for a while, where it has to make way.
+            spot = landed.copy(size = spot.size)
+            for (mid in listOf(midX, midY)) mid.spec = SpringSpec.THROWN
             settle(velocityX.toDouble(), velocityY.toDouble())
             actions.settled(spot, round)
         }

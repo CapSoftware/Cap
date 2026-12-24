@@ -196,45 +196,29 @@ fun MainShell(
     val editing = top.isEditor()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val studioRecording by StudioRecordingService.current.collectAsState()
-    LaunchedEffect(studioRecording, editing) {
+    LaunchedEffect(studioRecording) {
         val saved =
             StudioRecordingService.current.onceOpened(lifecycle) as? StudioRecordingState.Saved
                 ?: return@LaunchedEffect
-        val destination = Route.Studio(saved.projectId)
-        if (backStack.lastOrNull().isEditor() && backStack.lastOrNull() != destination) {
-            return@LaunchedEffect
-        }
         StudioRecordingService.opened(saved.projectId)
-        if (backStack.lastOrNull() != destination) backStack.add(destination)
+        backStack.openEditor(Route.Studio(saved.projectId))
     }
     val screenshot by ScreenshotService.current.collectAsState()
-    LaunchedEffect(screenshot, editing, screenshotAhead.wanted) {
+    LaunchedEffect(screenshot) {
         val captured =
             ScreenshotService.current.onceOpened(lifecycle) as? ScreenshotState.Captured
                 ?: return@LaunchedEffect
-        val destination = Route.Screenshot(captured.id)
-        val inFront = backStack.lastOrNull()
-        // One that was just taken waits for the work in front. One that was asked for goes over
-        // another screenshot, whose marks are kept as they are made.
-        val waits = inFront !is Route.Screenshot || screenshotAhead.wanted != captured.id
-        if (inFront.isEditor() && inFront != destination && waits) {
-            firstFrame.release()
-            return@LaunchedEffect
-        }
-        if (!firstFrame.held && screenshotAhead.wanted == captured.id) screenshotAhead.ready()
+        if (!firstFrame.held) screenshotAhead.ready(captured.id)
         ScreenshotService.opened(captured.id)
-        if (inFront != destination) {
-            backStack.remove(destination)
-            backStack.add(destination)
-        }
+        backStack.openEditor(Route.Screenshot(captured.id))
     }
     val scope = rememberCoroutineScope()
     fun openScreenshot(id: String) {
         val from = backStack.lastOrNull()
         scope.launch {
             screenshotAhead.start(id)
-            screenshotAhead.ready()
-            if (backStack.lastOrNull() == from) backStack.add(Route.Screenshot(id))
+            screenshotAhead.ready(id)
+            if (backStack.lastOrNull() == from) backStack.openEditor(Route.Screenshot(id))
         }
     }
     LifecycleStartEffect(studioProjects) {
@@ -284,23 +268,26 @@ fun MainShell(
         darkStatusBar = darkBars || capInFront,
         darkNavigationBar = darkBars || (capInFront && navigationBarIsAtTheSide()),
     )
-    val deferShare = editing || waitingForInput || afterItem != null || captureBlocksShare
+    val deferShare = waitingForInput || afterItem != null || captureBlocksShare
     LaunchedEffect(shareLink, deferShare) {
         val link = shareLink ?: return@LaunchedEffect
         linkSheetOpen = false
-        if (!deferShare && backStack.openShareLink(link)) onShareLinkOpened()
+        if (deferShare) return@LaunchedEffect
+        backStack.openShareLink(link)
+        onShareLinkOpened()
     }
 
     LaunchedEffect(recorderLaunch) {
         val launch = recorderLaunch ?: return@LaunchedEffect
         onRecorderLaunchOpened()
-        if (linkSheetOpen || waitingForInput || afterItem != null || !backStack.openRecorder()) {
+        if (linkSheetOpen || waitingForInput || afterItem != null) {
             session.toasts.show(
                 "Close this screen before recording.",
                 CapIcons.Warning,
                 Toast.Style.Info,
             )
         } else {
+            backStack.openRecorder()
             recorderLaunches.offer(launch)
         }
     }
@@ -394,7 +381,7 @@ fun MainShell(
         remember(backStack) {
             SettingsLinks(
                 openCap = { backStack.add(Route.Cap(it)) },
-                openProject = { backStack.add(Route.Studio(it)) },
+                openProject = { backStack.openEditor(Route.Studio(it)) },
                 openScreenshot = ::openScreenshot,
                 signOut = { signOut() },
             )
@@ -437,7 +424,7 @@ fun MainShell(
                                     backStack.openLibrary()
                                 }
                             },
-                            onOpenStudio = { id -> backStack.add(Route.Studio(id)) },
+                            onOpenStudio = { id -> backStack.openEditor(Route.Studio(id)) },
                             onOpenScreenshot = ::openScreenshot,
                             onOpenCap = { id -> backStack.add(Route.Cap(id)) },
                             failedRecordings = recordings.failedRecordings,
@@ -497,7 +484,7 @@ fun MainShell(
                             onBack = { backStack.popCurrent(route) },
                             onEdit = { state ->
                                 if (backStack.lastOrNull() == route) {
-                                    backStack.add(
+                                    backStack.openEdit(
                                         Route.Edit(
                                             route.id,
                                             model.detail?.cap?.title.orEmpty(),
@@ -707,28 +694,40 @@ internal fun MutableList<NavKey>.syncLibraryOrganization(
     return current
 }
 
-internal fun MutableList<NavKey>.openShareLink(target: ShareTarget): Boolean {
-    if (lastOrNull().isEditor()) return false
+internal fun MutableList<NavKey>.openShareLink(target: ShareTarget) {
     val route = target.toCapRoute()
     if (lastOrNull() is Route.Cap) this[lastIndex] = route
     else openCap(route, twoPane = canSplitLibrary())
-    return true
 }
 
-internal fun MutableList<NavKey>.openRecorder(folderId: String? = null): Boolean {
-    if (lastOrNull().isEditor()) return false
+// An edit stays where it is under whatever opens after it, so Back always leads to it. Only its
+// own Close takes it out.
+private fun List<NavKey>.lastEditor() = indexOfLast { it.isEditor() }
+
+internal fun MutableList<NavKey>.openEditor(route: Route) {
+    if (lastOrNull() == route) return
+    remove(route)
+    add(route)
+}
+
+internal fun MutableList<NavKey>.openEdit(route: Route.Edit) {
+    val open = indexOfLast { it is Route.Edit && it.id == route.id }
+    if (open >= 0) subList(open + 1, size).clear() else add(route)
+}
+
+internal fun MutableList<NavKey>.openRecorder(folderId: String? = null) {
     val recorder = indexOfLast { it is Route.Record }
+    val editor = lastEditor()
     when {
-        recorder >= 0 -> subList(recorder + 1, size).clear()
-        Route.Caps in this -> add(Route.Record(folderId))
+        recorder > editor -> subList(recorder + 1, size).clear()
+        editor >= 0 || Route.Caps in this -> add(Route.Record(folderId))
         else -> subList(1, size).clear()
     }
-    return true
 }
 
 internal fun MutableList<NavKey>.openLibrary() {
-    val library = indexOf(Route.Caps)
-    if (library < 0) add(Route.Caps) else subList(library + 1, size).clear()
+    val library = lastIndexOf(Route.Caps)
+    if (library > lastEditor()) subList(library + 1, size).clear() else add(Route.Caps)
 }
 
 @Composable
