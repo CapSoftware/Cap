@@ -59,6 +59,7 @@ import {
 } from "../lib/media-common";
 import {
 	getTimeoutMs as getEditRenderTimeoutMs,
+	MAX_OUTPUT_FPS,
 	renderEditedVideo,
 } from "../lib/media-edit";
 import {
@@ -1575,7 +1576,8 @@ async function isMp4File(path: string): Promise<boolean> {
 
 // Whoever asked for the edit rejects an output that is not as long as
 // keepRanges or that has no frame rate, and a render always plays in a
-// browser, so a source that falls short of either is still rendered.
+// browser, so a source that falls short of either is still rendered. So is
+// one with a higher frame rate than a render, as its H.264 level can be higher.
 async function canCopyEditSource(
 	path: string,
 	metadata: VideoMetadata,
@@ -1591,6 +1593,7 @@ async function canCopyEditSource(
 		metadata.width > 0 &&
 		metadata.height > 0 &&
 		metadata.fps > 0 &&
+		metadata.fps <= MAX_OUTPUT_FPS &&
 		(metadata.audioCodec === "aac" || !sourceHasAudio(metadata)) &&
 		(await isMp4File(path)) &&
 		(await isBrowserPlayableH264(path, metadata, abortSignal))

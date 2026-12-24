@@ -298,6 +298,11 @@ beforeAll(async () => {
 			encodeAtLevel52("scale=1920:1080,setsar=1,fps=120"),
 		],
 		[
+			"restore-1080p-240fps-level-5.2.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			encodeAtLevel52("scale=1920:1080,setsar=1,fps=240"),
+		],
+		[
 			"restore-1440p-level-5.2.mp4",
 			TEST_VIDEO_WITH_AUDIO,
 			encodeAtLevel52("scale=2560:1440"),
@@ -2068,6 +2073,11 @@ describe("media routes real-world integration tests", () => {
 		[
 			"is for 720p H.264 at 120 fps above the level phones play",
 			"restore-720p-120fps-level-5.2.mp4",
+			[[0, 1]],
+		],
+		[
+			"is for a source faster than a render",
+			"restore-1080p-240fps-level-5.2.mp4",
 			[[0, 1]],
 		],
 	])("still renders a copy request that %s", async (_label, name, ranges) => {
