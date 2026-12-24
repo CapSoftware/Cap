@@ -58,11 +58,6 @@ const faqs = [
 		question: "Is there a file size limit?",
 		answer: "The converter accepts MKV files up to 500 MB.",
 	},
-	{
-		question: "Which browsers does the converter work in?",
-		answer:
-			"The converter uses your browser's WebCodecs support. If your browser does not support WebCodecs, the converter asks you to use Chrome or Edge.",
-	},
 ];
 
 const breadcrumbSchema = createBreadcrumbSchema([
