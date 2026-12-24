@@ -132,6 +132,8 @@ export interface NewSpaceFormProps {
 	} | null;
 }
 
+const MAX_ICON_BYTES = 1024 * 1024;
+
 const formSchema = z.object({
 	name: z
 		.string()
@@ -215,6 +217,7 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 	}, [space, form]);
 
 	const [selectedFile, setSelectedFile] = useState<File | null>(null);
+	const [iconRemoved, setIconRemoved] = useState(false);
 	const [isUploading, setIsUploading] = useState(false);
 	const { activeOrganization, user, setUpgradeModalOpen } =
 		useDashboardContext();
@@ -265,19 +268,8 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 	};
 
 	const handleFileChange = (file: File | null) => {
-		if (file) {
-			// Validate file size (1MB = 1024 * 1024 bytes)
-			if (file.size > 1024 * 1024) {
-				toast.error("File size must be less than 1MB");
-				return;
-			}
-			// Validate file type
-			if (!file.type.startsWith("image/")) {
-				toast.error("File must be an image");
-				return;
-			}
-		}
 		setSelectedFile(file);
+		setIconRemoved(file === null);
 	};
 
 	return (
@@ -333,8 +325,7 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 									? "set"
 									: "keep";
 							formData.append("passwordAction", passwordAction);
-							// If the user removed the icon, send a removeIcon flag
-							if (selectedFile === null && space.iconUrl) {
+							if (iconRemoved && space.iconUrl) {
 								formData.append("removeIcon", "true");
 							}
 							const result = await updateSpace(formData);
@@ -357,6 +348,7 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 
 						form.reset();
 						setSelectedFile(null);
+						setIconRemoved(false);
 						props.onSpaceCreated();
 					} catch (error) {
 						console.error(
@@ -418,6 +410,7 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 										name="icon"
 										initialPreviewUrl={space?.iconUrl || null}
 										notDraggingClassName="hover:bg-gray-3"
+										maxFileSizeBytes={MAX_ICON_BYTES}
 										onChange={handleFileChange}
 										disabled={isUploading}
 										isLoading={isUploading}
