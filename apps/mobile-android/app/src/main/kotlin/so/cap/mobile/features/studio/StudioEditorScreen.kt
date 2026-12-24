@@ -137,6 +137,8 @@ fun StudioEditorScreen(
             else -> onClose()
         }
     }
+    // The cross leaves whatever is open. A tool has its own way back.
+    val leave = if (export.isOpen && !exporting) export::dismiss else onClose
     BackHandler(onBack = back)
     val statusBarPreview = remember { mutableStateOf(false) }
     val tray =
@@ -191,7 +193,7 @@ fun StudioEditorScreen(
                 Row(Modifier.fillMaxSize()) {
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         if (!plan.beside)
-                            Header(model, export, back, onExport, Modifier.height(header))
+                            Header(model, export, leave, onExport, Modifier.height(header))
                         Box(Modifier.weight(1f).fillMaxWidth().testTag("studio-preview")) {
                             Stage(
                                 model,
@@ -226,7 +228,7 @@ fun StudioEditorScreen(
                     }
                     if (plan.beside) {
                         Column(Modifier.width(plan.pane).fillMaxHeight()) {
-                            Header(model, export, back, onExport, Modifier.height(plan.header))
+                            Header(model, export, leave, onExport, Modifier.height(plan.header))
                             if (plan.filmBesidePicture) SideFilm(plan.timeline, slots.timeline)
                             val settled = if (plan.filmBesidePicture) plan.underFilm else 0.dp
                             bench(Modifier.fillMaxWidth().weight(1f).atLeast(settled))
@@ -500,7 +502,7 @@ private fun Bench(
                     .pointerInput(Unit) {}
                     .testTag("studio-panel")
             when {
-                exports -> slots.export(fill.testTag("studio-export-panel"))
+                exports -> slots.export(fill)
                 shown == StudioEditorModel.Tool.BACKGROUND ->
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
@@ -517,7 +519,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
     val timing = LocalAccessibilityManager.current
     LaunchedEffect(note) {
         if (note == null) return@LaunchedEffect
-        val offers = note is StudioEditorModel.Note.ZoomsAdded
+        val offers = note is StudioEditorModel.Note.Prepared
         val millis = if (offers) NOTE_MILLIS else SAID_MILLIS
         delay(
             timing?.calculateRecommendedTimeoutMillis(
@@ -545,7 +547,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 2 },
     ) {
         val failed = onRetrySave != null
-        val offers = failed || last is StudioEditorModel.Note.ZoomsAdded
+        val offers = failed || last is StudioEditorModel.Note.Prepared
         Row(
             Modifier.clip(RoundedCornerShape(12.dp))
                 .background(CapTheme.colors.panel)
@@ -558,12 +560,22 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 if (failed) stringResource(R.string.studio_save_failed)
                 else
                     when (val shown = last) {
-                        is StudioEditorModel.Note.ZoomsAdded ->
-                            pluralStringResource(
-                                R.plurals.studio_zooms_added,
-                                shown.count,
-                                shown.count,
-                            )
+                        is StudioEditorModel.Note.Prepared ->
+                            when {
+                                shown.zooms == 0 -> stringResource(R.string.studio_end_left_out)
+                                shown.endLeftOut ->
+                                    pluralStringResource(
+                                        R.plurals.studio_zooms_added_end_left_out,
+                                        shown.zooms,
+                                        shown.zooms,
+                                    )
+                                else ->
+                                    pluralStringResource(
+                                        R.plurals.studio_zooms_added,
+                                        shown.zooms,
+                                        shown.zooms,
+                                    )
+                            }
                         else -> ""
                     }
             Text(

@@ -108,7 +108,9 @@ class AppServices(
 
     val pendingUploads = PendingUploads(context.noBackupFilesDir.resolve("uploads"))
 
-    val workManager by lazy { WorkManager.getInstance(context) }
+    private val work = lazy { WorkManager.getInstance(context) }
+
+    val workManager by work
 
     val notifications by lazy { Notifications(context) }
 
@@ -121,7 +123,7 @@ class AppServices(
         )
 
     val studioExports: StudioExports by lazy {
-        StudioExports(context, studioProjects, notifications, workManager, uploadCenter)
+        StudioExports(context, studioProjects, notifications, work, uploadCenter)
     }
 
     val screenshotProjects =

@@ -120,6 +120,47 @@ class FirstRunTest {
     }
 
     @Test
+    fun backFromSettingsWithTheMicrophoneStillOffKeepsTheWayBackToThem() {
+        goToSettingsForTheMicrophone()
+
+        comeBackFromSettings()
+
+        compose.onNode(hasText("Microphone is off for Cap")).assertIsDisplayed()
+        compose.onNode(hasText("Open Settings")).assertIsEnabled()
+        compose.onNode(hasText("Not now")).assertIsEnabled()
+        compose.onNode(hasText("Allow microphone")).assertDoesNotExist()
+    }
+
+    @Test
+    fun backFromSettingsWithTheMicrophoneOnCarriesOnRecording() {
+        goToSettingsForTheMicrophone()
+
+        app.deniedRuntimePermissions = emptySet()
+        comeBackFromSettings()
+
+        compose.onNode(hasText("Microphone is off for Cap")).assertDoesNotExist()
+        assertNotNull(device.wait(Until.findObject(By.text(CONSENT)), WAIT_MILLIS))
+    }
+
+    private fun goToSettingsForTheMicrophone() {
+        allowNotifications()
+        app.services.firstRun.setPermissionMemory(
+            Manifest.permission.RECORD_AUDIO,
+            PermissionMemory.Blocked,
+        )
+        launchBeforeTheFirstRecording()
+        compose.onNode(record).performClick()
+        compose.onNode(hasText("Open Settings")).performClick()
+        assertTrue(device.wait(Until.gone(By.pkg(app.packageName)), WAIT_MILLIS))
+    }
+
+    private fun comeBackFromSettings() {
+        device.pressBack()
+        assertTrue(device.wait(Until.hasObject(By.pkg(app.packageName)), WAIT_MILLIS))
+        compose.waitForIdle()
+    }
+
+    @Test
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.TIRAMISU)
     fun notNowBringsTheNextQuestionIntoView() {
         app.deniedRuntimePermissions =
