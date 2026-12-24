@@ -101,11 +101,8 @@ private class HideDrag(
     private var raw by mutableStateOf<HideBox?>(null)
     private var target: HideBox? = null
 
-    val box: HideBox?
+    private val box: HideBox?
         get() = raw?.grown(pull.value)
-
-    val holding: String?
-        get() = if (raw == null) null else id
 
     fun begin(area: HiddenArea?, held: HideGrip?, start: HideBox) {
         finish()
@@ -223,6 +220,7 @@ private class HideDrag(
 internal fun HideStage(
     editor: StudioEditorModel,
     hide: HideModel,
+    stills: HideStills,
     frame: StudioFrame,
     modifier: Modifier = Modifier,
 ) {
@@ -324,11 +322,12 @@ internal fun HideStage(
     ) {
         TextHints(hide, display, visible.isEmpty() && !editor.isPlaying)
         visible.forEachIndexed { index, (area, box) ->
-            val held = drag.holding == area.id || (drag.box != null && area.id == hide.selected)
+            // The picture is painted a moment after the finger moves. The outline waits for it.
+            val painted = stills.painted.firstOrNull { it.area.id == area.id }?.box
             HiddenOutline(
                 hide = hide,
                 area = area,
-                place = display.placed(if (held) drag.box ?: box else box),
+                place = display.placed(painted ?: box),
                 selected = area.id == hide.selected && !editor.isPlaying,
                 quiet = editor.isPlaying,
                 number = index + 1,

@@ -47,6 +47,10 @@ class HideStills(scope: CoroutineScope, first: StillFrame?, areas: List<HiddenAr
     var shown: ImageBitmap? by mutableStateOf(first?.takeIf { it.covers(areas).isEmpty() }?.drawn)
         private set
 
+    /** What is covered in [shown], which can be a moment behind what a finger has asked for. */
+    var painted: List<HideCover> by mutableStateOf(emptyList())
+        private set
+
     private class Request(val still: StillFrame, val covers: List<HideCover>)
 
     private val requests = Channel<Request>(Channel.CONFLATED)
@@ -69,7 +73,9 @@ class HideStills(scope: CoroutineScope, first: StillFrame?, areas: List<HiddenAr
                                 null
                             }
                         }
-                    if (asked == generation) shown = picture?.asImageBitmap()
+                    if (asked != generation) continue
+                    shown = picture?.asImageBitmap()
+                    painted = if (picture == null) emptyList() else request.covers
                 }
             } finally {
                 withContext(NonCancellable + thread) { painter?.close() }
@@ -87,6 +93,7 @@ class HideStills(scope: CoroutineScope, first: StillFrame?, areas: List<HiddenAr
         generation++
         requests.tryReceive()
         shown = still?.drawn
+        painted = emptyList()
     }
 
     private fun StillFrame.covers(areas: List<HiddenArea>) = Hiding.covers(areas, time, time)
