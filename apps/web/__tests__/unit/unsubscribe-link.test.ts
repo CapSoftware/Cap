@@ -18,7 +18,9 @@ import { unsubscribeFromMarketing } from "@/lib/marketing-consent";
 describe("unsubscribe link", () => {
 	it("works for its own address only", () => {
 		const url = new URL(unsubscribeUrl("Ana+cap@example.com"));
-		expect(url.origin + url.pathname).toBe("https://cap.test/unsubscribe");
+		expect(url.origin + url.pathname).toBe(
+			"https://cap.test/api/email/unsubscribe",
+		);
 		const email = url.searchParams.get("email") ?? "";
 		const token = url.searchParams.get("token") ?? "";
 

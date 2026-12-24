@@ -11,7 +11,7 @@ const sign = (
 		.digest("base64url");
 
 export const unsubscribeUrl = (email: string) =>
-	`${serverEnv().WEB_URL}/unsubscribe?${new URLSearchParams({ email, token: sign(email) })}`;
+	`${serverEnv().WEB_URL}/api/email/unsubscribe?${new URLSearchParams({ email, token: sign(email) })}`;
 
 export const isUnsubscribeToken = (email: string, token: string) =>
 	serverSecrets("email-unsubscribe").verify.some((key) => {
