@@ -854,9 +854,10 @@ export const POST = async (req: Request) => {
 				}
 
 				// A retried checkout can arrive after its plan has already ended.
+				const purchasedSeats = seatCount([subscription]);
 				const inviteQuota = ENDED_SUBSCRIPTION_STATUSES.has(subscription.status)
 					? 1
-					: seatCount([subscription]);
+					: purchasedSeats;
 				const isOnBoarding = session.metadata?.isOnBoarding === "true";
 
 				console.log("Updating user in database with:", {
@@ -892,7 +893,7 @@ export const POST = async (req: Request) => {
 					subscription_status: subscription.status,
 					invite_quota: inviteQuota,
 					price_id: subscription.items.data[0]?.price.id,
-					quantity: inviteQuota,
+					quantity: purchasedSeats,
 					is_onboarding: session.metadata?.isOnBoarding === "true",
 					platform:
 						session.metadata?.platform === "desktop" ||
