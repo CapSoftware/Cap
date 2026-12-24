@@ -407,6 +407,26 @@ describe("progressive prefetch", () => {
 	});
 });
 
+test("stops without writing when the web app has cancelled it", async () => {
+	startUpload("prefetch-cancelled");
+	objects.set("/cancelled/cancel", new TextEncoder().encode("cancelled"));
+	const outcome = await runProgressivePrefetch(
+		{
+			videoId: "video-cancelled",
+			userId: "user",
+			inputExtension: ".webm",
+			partUrls: partUrls("prefetch-cancelled"),
+			outputPresignedUrl: `${server.url}cancelled/output.mp4`,
+			manifestPresignedUrl: `${server.url}cancelled/manifest.json`,
+			cancelPresignedUrl: `${server.url}cancelled/cancel`,
+		},
+		AbortSignal.timeout(4_000),
+		{ pollIntervalMs: 1 },
+	);
+	expect(outcome).toMatchObject({ outcome: "failed", reason: "cancelled" });
+	expect(manifest("/cancelled/manifest.json")).toBeNull();
+});
+
 describe("validateVideoInput on a stream", () => {
 	function streamOf(bytes: Uint8Array) {
 		return new ReadableStream<Uint8Array>({

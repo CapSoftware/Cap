@@ -62,6 +62,7 @@ export const prefetchRequestSchema = z.object({
 	partUrls: z.array(z.string().url()).min(1).max(MAX_PREFETCH_PARTS),
 	outputPresignedUrl: z.string().url(),
 	manifestPresignedUrl: z.string().url(),
+	cancelPresignedUrl: z.string().url().optional(),
 	...processingFields,
 });
 
@@ -127,6 +128,20 @@ function requestedLength(maxOutputSeconds: number | undefined) {
 	return maxOutputSeconds
 		? encodeCapForRequestedLength(maxOutputSeconds)
 		: undefined;
+}
+
+// The web app writes the cancel object when processing fails. A 404 means no cancel.
+async function isCancelled(url: string | undefined): Promise<boolean> {
+	if (!url) return false;
+	try {
+		const response = await fetchMedia(url, {
+			signal: AbortSignal.timeout(5_000),
+		});
+		await response.body?.cancel();
+		return response.status === 200;
+	} catch {
+		return false;
+	}
 }
 
 async function putManifest(
@@ -270,9 +285,11 @@ export async function runProgressivePrefetch(
 	options: { pollIntervalMs?: number; onSourceComplete?: () => void } = {},
 ): Promise<PrefetchOutcome> {
 	const startedAt = performance.now();
+	const cancelled = new AbortController();
 	const lifetime = AbortSignal.any([
 		signal,
 		AbortSignal.timeout(PREFETCH_LIFETIME_MS),
+		cancelled.signal,
 	]);
 	const source = await createTempFile(
 		normalizeVideoInputExtension(request.inputExtension),
@@ -294,20 +311,31 @@ export async function runProgressivePrefetch(
 	// manifest, so a late heartbeat cannot replace it.
 	let beating = Promise.resolve();
 	let sourceComplete = false;
+	const checkCancel = async () => {
+		if (await isCancelled(request.cancelPresignedUrl)) cancelled.abort();
+	};
 	const beat = () => {
-		beating = beating.then(() =>
-			putManifest(
+		beating = beating.then(async () => {
+			// After a cancel, no more writes: a late write would recreate the files.
+			if (cancelled.signal.aborted) return;
+			await putManifest(
 				request.manifestPresignedUrl,
 				{ state: "running", heartbeatAt: Date.now(), sourceComplete },
 				lifetime,
-			).catch(() => {}),
-		);
+			).catch(() => {});
+		});
 		return beating;
 	};
+	await checkCancel();
 	await beat();
 	const heartbeat = setInterval(() => void beat(), HEARTBEAT_INTERVAL_MS);
+	const cancelWatch = setInterval(
+		() => void checkCancel(),
+		HEARTBEAT_INTERVAL_MS,
+	);
 	const stopHeartbeat = async () => {
 		clearInterval(heartbeat);
+		clearInterval(cancelWatch);
 		await beating;
 	};
 
@@ -408,6 +436,13 @@ export async function runProgressivePrefetch(
 					? error.message.slice(0, 200)
 					: String(error);
 		await stopHeartbeat();
+		if (cancelled.signal.aborted) {
+			return {
+				outcome: "failed",
+				reason: "cancelled",
+				durationMs: performance.now() - startedAt,
+			};
+		}
 		await putManifest(request.manifestPresignedUrl, {
 			state: "failed",
 			reason,
@@ -419,6 +454,7 @@ export async function runProgressivePrefetch(
 		};
 	} finally {
 		clearInterval(heartbeat);
+		clearInterval(cancelWatch);
 		await endWriter().catch(() => {});
 		const active = encoder as SpeculativeEncoder | null;
 		if (active) {
