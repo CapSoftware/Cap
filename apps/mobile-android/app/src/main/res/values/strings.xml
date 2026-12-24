@@ -246,7 +246,7 @@
     <string name="sign_in_continue_email">Continue with email</string>
     <string name="sign_in_email_app_unavailable">No email app found. Open your inbox in a browser.</string>
     <string name="sign_in_email_label">Email address</string>
-    <string name="sign_in_email_placeholder">name@example.com</string>
+    <string name="sign_in_email_placeholder">you@example.com</string>
     <string name="sign_in_email_subtitle">We\'ll send you a six-digit code.</string>
     <string name="sign_in_email_title">What\'s your email?</string>
     <string name="sign_in_google">Continue with Google</string>
