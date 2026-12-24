@@ -1,0 +1,134 @@
+package so.cap.mobile.app
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
+import java.io.File
+import java.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import so.cap.kit.PendingUploads
+import so.cap.kit.PlaybackKind
+import so.cap.kit.RecordingUploads
+import so.cap.kit.UnsentRecording
+
+/** A Cap that is on its way from this phone. It has no [capId] until the server has made one. */
+@Immutable
+data class OutgoingCap(
+    val id: String,
+    val userId: String,
+    val capId: String?,
+    val folderId: String?,
+    val title: String,
+    val createdAt: Instant,
+    val durationSeconds: Double?,
+    val fraction: Double,
+    /** There is no network to send it over. */
+    val isWaiting: Boolean,
+    val failure: String?,
+)
+
+/** A video on this phone, as the player takes it. */
+@Immutable data class OutgoingFilm(val uri: Uri, val kind: PlaybackKind)
+
+/** What was made here and is not all on the server yet. This phone can show it and play it. */
+class OutgoingCaps(
+    private val recordings: RecordingUploads,
+    private val imports: PendingUploads,
+    private val jobs: () -> List<UploadJob>,
+    private val art: NoticeArt,
+    online: Flow<Boolean>,
+    scope: CoroutineScope,
+) {
+    private var unsent: List<UnsentRecording> by mutableStateOf(emptyList())
+
+    var isOffline: Boolean by mutableStateOf(false)
+        private set
+
+    init {
+        scope.launch { recordings.unsent.collect { unsent = it } }
+        scope.launch { online.collect { isOffline = !it } }
+    }
+
+    val items: List<OutgoingCap>
+        get() = unsent.map { it.outgoing() }
+
+    /** What is behind [capId], while the server doesn't have all of it. */
+    fun of(capId: String): OutgoingCap? =
+        unsent.firstOrNull { it.job.capId == capId }?.outgoing()
+            ?: jobs().firstOrNull { it.capId == capId && it.isActive }?.outgoing(capId)
+
+    /**
+     * A frame of it, for the time before the server has made one. [id] is the recording's own, or
+     * its Cap's.
+     */
+    suspend fun picture(id: String): Bitmap? =
+        withContext(Dispatchers.IO) {
+            val video =
+                jobOf(id)?.let(recordings::picture)
+                    ?: importOf(id)?.takeUnless { it.isImage }?.let { File(it.sourceFile) }
+            video?.let { videoFrame(it, atSeconds = 0.0, PICTURE_WIDTH) } ?: art.of(id)
+        }
+
+    /** The whole of it, for as long as every part is still here. */
+    suspend fun film(id: String): OutgoingFilm? =
+        withContext(Dispatchers.IO) {
+            val job = jobOf(id)
+            if (job != null) {
+                recordings.film(job)?.let { OutgoingFilm(it.toUri(), PlaybackKind.HLS) }
+            } else {
+                importOf(id)
+                    ?.takeUnless { it.isImage }
+                    ?.let { File(it.sourceFile) }
+                    ?.takeIf { it.isFile }
+                    ?.let { OutgoingFilm(it.toUri(), PlaybackKind.MP4) }
+            }
+        }
+
+    private fun jobOf(id: String): String? =
+        recordings.jobs.firstOrNull { it.id == id || it.capId == id }?.id
+
+    private fun importOf(id: String) = imports.records.firstOrNull { it.capId == id }
+
+    private fun UploadJob.outgoing(capId: String): OutgoingCap? {
+        val record = importOf(capId) ?: return null
+        return OutgoingCap(
+            id = capId,
+            userId = record.userId,
+            capId = capId,
+            folderId = null,
+            title = fileName,
+            createdAt = record.createdAt,
+            durationSeconds = null,
+            fraction = fraction,
+            isWaiting = isOffline,
+            failure = null,
+        )
+    }
+
+    private fun UnsentRecording.outgoing() =
+        OutgoingCap(
+            id = job.id,
+            userId = job.userId,
+            capId = job.capId,
+            folderId = job.folderId,
+            title = job.title,
+            createdAt = job.createdAt,
+            durationSeconds = job.durationSeconds,
+            fraction =
+                if (job.totalBytes > 0) job.uploadedBytes.toDouble() / job.totalBytes else 0.0,
+            isWaiting = job.failure == null && (isOffline || waitingForNetwork),
+            failure = job.failure,
+        )
+
+    companion object {
+        internal const val PICTURE_WIDTH = 1080
+    }
+}

@@ -186,16 +186,22 @@ object CapFormat {
         val past = value < 0
         val name =
             when (unit) {
-                ChronoUnit.YEARS -> "yr."
-                ChronoUnit.MONTHS -> "mo."
-                ChronoUnit.WEEKS -> "wk."
+                ChronoUnit.YEARS -> "yr"
+                ChronoUnit.MONTHS -> "mo"
+                ChronoUnit.WEEKS -> "wk"
                 ChronoUnit.DAYS -> "days"
-                ChronoUnit.HOURS -> "hr."
-                else -> "min."
+                ChronoUnit.HOURS -> "hr"
+                else -> "min"
             }
         if (count == 1L && unit == ChronoUnit.DAYS) return if (past) "yesterday" else "tomorrow"
         if (count == 1L && unit != ChronoUnit.HOURS && unit != ChronoUnit.MINUTES) {
-            return if (past) "last $name" else "next $name"
+            val whole =
+                when (unit) {
+                    ChronoUnit.YEARS -> "year"
+                    ChronoUnit.MONTHS -> "month"
+                    else -> "week"
+                }
+            return if (past) "last $whole" else "next $whole"
         }
         return if (past) "$count $name ago" else "in $count $name"
     }

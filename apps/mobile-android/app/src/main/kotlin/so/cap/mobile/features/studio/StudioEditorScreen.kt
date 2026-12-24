@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -405,6 +407,8 @@ private fun Bench(
     val tool = model.tool
     val over = tool?.takeIf { it.tray != StudioTraySize.ROW }
     val covered = export.isOpen || over != null
+    // A tray slides in from a little below its place, and the tools would show through the gap.
+    val uncovered = animateFloatAsState(if (covered) 0f else 1f, CapMotion.fade(), label = "bench")
     val rest =
         when {
             tool == StudioEditorModel.Tool.ZOOM -> BenchRow.Zooms
@@ -417,6 +421,7 @@ private fun Bench(
         Column(
             Modifier.align(if (plan.beside) Alignment.TopCenter else Alignment.BottomCenter)
                 .fillMaxWidth()
+                .graphicsLayer { alpha = uncovered.value }
                 .then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)
         ) {
             if (!plan.beside) slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
@@ -480,7 +485,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
     val timing = LocalAccessibilityManager.current
     LaunchedEffect(note) {
         if (note == null) return@LaunchedEffect
-        val offers = note is StudioEditorModel.Note.ZoomsAdded
+        val offers = note is StudioEditorModel.Note.Prepared
         val millis = if (offers) NOTE_MILLIS else SAID_MILLIS
         delay(
             timing?.calculateRecommendedTimeoutMillis(
@@ -505,7 +510,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 2 },
     ) {
         val failed = onRetrySave != null
-        val offers = failed || last is StudioEditorModel.Note.ZoomsAdded
+        val offers = failed || last is StudioEditorModel.Note.Prepared
         Row(
             Modifier.clip(RoundedCornerShape(12.dp))
                 .background(CapTheme.colors.panel)
@@ -518,12 +523,22 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 if (failed) stringResource(R.string.studio_save_failed)
                 else
                     when (val shown = last) {
-                        is StudioEditorModel.Note.ZoomsAdded ->
-                            pluralStringResource(
-                                R.plurals.studio_zooms_added,
-                                shown.count,
-                                shown.count,
-                            )
+                        is StudioEditorModel.Note.Prepared ->
+                            when {
+                                shown.zooms == 0 -> stringResource(R.string.studio_end_left_out)
+                                shown.endLeftOut ->
+                                    pluralStringResource(
+                                        R.plurals.studio_zooms_added_end_left_out,
+                                        shown.zooms,
+                                        shown.zooms,
+                                    )
+                                else ->
+                                    pluralStringResource(
+                                        R.plurals.studio_zooms_added,
+                                        shown.zooms,
+                                        shown.zooms,
+                                    )
+                            }
                         is StudioEditorModel.Note.Undone ->
                             stringResource(
                                 R.string.timeline_undone,

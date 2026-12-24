@@ -31,6 +31,8 @@ fun HomeScreen(
     onOpenFolder: (Folder, LibraryScope) -> Unit,
     onOpenCap: (CapId) -> Unit,
     onAdd: (AddAction) -> Unit,
+    phone: LibraryPhone,
+    onOpenUnsent: (String) -> Unit,
     onClose: (() -> Unit)? = null,
 ) {
     val add: (AddAction) -> Unit = { action ->
@@ -60,6 +62,8 @@ fun HomeScreen(
                     onOpenCap = onOpenCap,
                     onAdd = add,
                     onClose = onClose,
+                    onOpenUnsent = onOpenUnsent,
+                    phone = phone.takeIf { libraryKey.scope == LibraryScope.Personal },
                 )
             }
         } else {

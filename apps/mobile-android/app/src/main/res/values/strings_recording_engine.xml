@@ -11,7 +11,12 @@
     <string name="recording_ended_space">Recording stopped because your phone is almost full.</string>
     <string name="recording_ended_encoder">Recording stopped because the video encoder failed.</string>
     <string name="recording_ended_write">Recording stopped because the video couldn\'t be saved.</string>
-    <string name="recording_ended_space_saved">Stopped because your phone is almost full. Your recording is saved in Cap.</string>
+    <string name="recording_cut_space">Your phone ran out of space, so the recording stopped at %1$s. It\'s saved.</string>
+    <string name="recording_cut_limit">The recording stopped at %1$s, the free plan limit. It\'s saved.</string>
+    <string name="recording_cut_locked">The screen turned off, so the recording stopped at %1$s. It\'s saved.</string>
+    <string name="recording_cut_encoder">Your phone stopped encoding video, so the recording stopped at %1$s. It\'s saved.</string>
+    <string name="recording_cut_write">Cap couldn\'t write any more of the recording, so it ends at %1$s. It\'s saved.</string>
+    <string name="recording_cut_closed">Cap closed while you were recording, so it ends at %1$s. It\'s saved.</string>
 
     <string name="recording_quiet_label">Do Not Disturb</string>
     <string name="recording_quiet_detail">Silence calls and notifications</string>
