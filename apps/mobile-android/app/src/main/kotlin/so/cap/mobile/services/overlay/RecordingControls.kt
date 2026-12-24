@@ -25,6 +25,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import kotlin.math.roundToInt
 import so.cap.kit.DockLayout
@@ -1068,7 +1069,7 @@ internal class RecordingControls(
         }
 
         private fun reaches(view: View): Boolean {
-            if (view.visibility == GONE) return true
+            if (view.isGone) return true
             val x = translationX + view.translationX
             val y = translationY + view.translationY
             return view.width > 0 &&
