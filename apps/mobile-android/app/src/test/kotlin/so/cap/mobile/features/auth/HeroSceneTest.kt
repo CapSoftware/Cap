@@ -43,8 +43,8 @@ class HeroSceneTest {
     }
 
     @Test
-    fun theArcStartsOnTheDialAndEndsFlatWithoutChangingLength() {
-        val arc = UnrollingArc(100f, 100f, 80f, rulerY = 120f)
+    fun theArcStartsOnTheDialAndStretchesEvenlyIntoTheRuler() {
+        val arc = UnrollingArc(100f, 100f, 80f, rulerY = 120f, rulerLength = 240f)
         for (second in 0..20) {
             arc.moveTo(second.toFloat(), 0f)
             val angle = second * 6f * PI.toFloat() / 180f
@@ -53,8 +53,10 @@ class HeroSceneTest {
             assertEquals(angle, arc.angle, 0.001f)
             arc.moveTo(second.toFloat(), 1f)
             assertEquals(120f, arc.y, 0.001f)
-            assertEquals(100f + (second / 20f - 0.5f) * arc.length, arc.x, 0.01f)
+            assertEquals(100f + (second / 20f - 0.5f) * 240f, arc.x, 0.01f)
         }
+        assertEquals(80f * DIAL_SWEEP, arc.length(0f), 0.001f)
+        assertEquals(240f, arc.length(1f), 0.001f)
         for (step in 0..10) {
             arc.moveTo(0f, step / 10f)
             var x = arc.x
@@ -66,7 +68,7 @@ class HeroSceneTest {
                 x = arc.x
                 y = arc.y
             }
-            assertEquals(arc.length, length, 0.05f)
+            assertEquals(arc.length(step / 10f), length, 0.05f)
         }
     }
 }

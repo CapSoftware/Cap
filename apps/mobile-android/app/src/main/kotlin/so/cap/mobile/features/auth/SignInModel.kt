@@ -93,6 +93,10 @@ class SignInModel(
     var offline by mutableStateOf(false)
         private set
 
+    /** Each try without a connection, so the screen can answer every one of them. */
+    var offlineTries by mutableIntStateOf(0)
+        private set
+
     var resendRemaining: Int by mutableIntStateOf(0)
         private set
 
@@ -182,7 +186,10 @@ class SignInModel(
     fun noteOnline(online: Boolean) {
         val returned = offline && online
         offline = !online
-        if (returned) loadConfig()
+        if (!returned) return
+        offlineTries = 0
+        if (errorMessage == CapApiError.Offline.description) errorMessage = null
+        loadConfig()
     }
 
     /** Time passes without the countdown while the phone sleeps. */
@@ -287,13 +294,17 @@ class SignInModel(
     }
 
     fun startProvider(provider: String): String? {
-        if (activity != null || offline) return null
+        if (activity != null) return null
         providerCancelled = false
+        errorMessage = null
+        if (offline) {
+            offlineTries++
+            return null
+        }
         val state = AuthCallback.newState()
         activity = Activity.Provider(provider)
         pendingState = state
         onProviderPending(Pending(provider, state))
-        errorMessage = null
         return api.sessionRequestUrl(provider, state)
     }
 
@@ -374,7 +385,7 @@ class SignInModel(
                 request()
             } catch (error: CapApiException) {
                 onFailure(error.error)
-                errorMessage = message(error.error, context)
+                if (offline) offlineTries++ else errorMessage = message(error.error, context)
             } finally {
                 if (!signedIn) this@SignInModel.activity = null
             }
