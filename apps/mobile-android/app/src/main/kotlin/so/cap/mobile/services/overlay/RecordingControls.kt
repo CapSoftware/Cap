@@ -144,6 +144,9 @@ internal class RecordingControls(
 
     // The shape waits for what is on it to go before it changes.
     private var late = false
+
+    // The dial's own window can't show a bigger shape, so nothing grows until the other one is up.
+    private var unready = false
     private var openedAt = 0L
     private var beats = 0
     private var level = 0f
@@ -367,6 +370,7 @@ internal class RecordingControls(
         state = home()
         groups.forEach { it.live(false) }
         late = false
+        unready = false
         shown.moveTo(0.0)
         for (edge in listOf(left, top)) edge.moveTo(-half * SHRUNK)
         for (edge in listOf(right, bottom)) edge.moveTo(half * SHRUNK)
@@ -395,6 +399,8 @@ internal class RecordingControls(
         if (absent) return
         if (next == State.CARD && state != State.CARD) openedAt = SystemClock.uptimeMillis()
         state = next
+        val opens = groupOf(next)?.host === sheet
+        unready = opens && (unready || !sheet.root.isVisible)
         for (group in groups) group.live(group === groupOf(next))
         face.contentDescription =
             context.getString(
@@ -405,7 +411,7 @@ internal class RecordingControls(
             if (next == State.COUNT) View.IMPORTANT_FOR_ACCESSIBILITY_NO
             else View.IMPORTANT_FOR_ACCESSIBILITY_YES
         settle()
-        if (groupOf(next)?.host === sheet) openSheet()
+        if (opens) openSheet()
         rest()
         actions.reshaped()
     }
@@ -447,7 +453,7 @@ internal class RecordingControls(
     }
 
     private fun reshape() {
-        late = groups.any { it.leaving }
+        late = unready || groups.any { it.leaving }
         if (late) return
         opensUp = place().up
         val onRight = spot.side == OverlaySide.RIGHT
@@ -621,6 +627,7 @@ internal class RecordingControls(
         sheet.onceDrawn {
             if (sheet.root.isVisible && !closing) {
                 base.bare = true
+                unready = false
                 sync()
             }
         }
@@ -1002,16 +1009,11 @@ internal class RecordingControls(
             // Winds up to the twelve while it counts down, and runs on from there.
             val hand = if (counting) 60_000 - startsIn % 60_000 else elapsed % 60_000
             val seconds = hand / 1_000f
-            val away = thin.value.toFloat().coerceIn(0f, 1f)
             painter.face(canvas, side / 2f, side / 2f, time, seconds, paused, uncovered())
             bar.set(base.shape)
             bar.offset(-translationX, -translationY)
             val slim = this@RecordingControls.style.dp(SLIVER_WIDTH)
-            if (bar.width() > slim) {
-                if (spot.side == OverlaySide.RIGHT) bar.right = bar.left + slim
-                else bar.left = bar.right - slim
-            }
-            painter.sliver(canvas, bar, seconds, (away * 2 - 1).coerceIn(0f, 1f))
+            painter.sliver(canvas, bar, seconds, (2 - bar.width() / slim).coerceIn(0f, 1f))
         }
     }
 
