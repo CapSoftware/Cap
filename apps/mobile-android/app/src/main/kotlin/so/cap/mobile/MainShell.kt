@@ -29,7 +29,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -688,9 +687,7 @@ fun MainShell(
                 onDiscardFailedRecording = recordings::discardFailed,
             )
         }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            ToastHost(session.toasts)
-        }
+        ToastHost(session.toasts)
         RuntimePermissionPrimeSheet(notificationPermissions)
     }
 }

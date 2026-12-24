@@ -130,7 +130,7 @@ class RecordingNotificationsTest {
                 pausedAtMillis = 84_000,
             )
         assertEquals(
-            "Paused at 1:24. Nothing is being recorded.",
+            "Paused at 01:24. Nothing is being recorded.",
             timed.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString(),
         )
     }

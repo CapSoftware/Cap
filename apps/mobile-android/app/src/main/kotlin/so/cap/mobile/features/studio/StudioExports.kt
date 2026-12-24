@@ -123,9 +123,11 @@ class StudioExports(
     private val context: Context,
     private val projects: StudioProjects,
     private val notifications: Notifications,
-    private val work: WorkManager,
+    work: Lazy<WorkManager>,
     private val uploads: UploadCenter,
 ) {
+    // Home follows an export from its first frame, long before there is any work to hand over.
+    private val work by work
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     // One at a time, so a request is written before it is removed.

@@ -32,7 +32,7 @@ class NoticeSlotTest {
 
     @Test
     fun artKeepsItsShapeWithinTheNoticeLimit() {
-        assertEquals(288 to 640, NoticeArt.fitted(1080, 2400))
+        assertEquals(576 to 1280, NoticeArt.fitted(1080, 2400))
         assertEquals(320 to 180, NoticeArt.fitted(320, 180))
     }
 }

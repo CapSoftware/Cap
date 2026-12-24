@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import androidx.core.graphics.createBitmap
 import androidx.lifecycle.Lifecycle
@@ -22,6 +23,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.mobile.features.screenshot.ScreenshotDoorActivity
 import so.cap.mobile.services.ScreenshotService
 
 /** A screenshot opened from its notice is on the first frame Cap draws, with no page before it. */
@@ -84,6 +86,54 @@ class OpenedScreenshotTest {
                     assertEquals(id, next.page())
                 }
             }
+        }
+    }
+
+    @Test
+    fun theDoorOpensItAndIsGone() {
+        ActivityScenario.launch<MainActivity>(cap(null)).use { scenario ->
+            scenario.moveToState(Lifecycle.State.CREATED)
+            FirstDrawn(Stage.RESTARTED).use { first ->
+                Doors().use { doors ->
+                    app.startActivity(door())
+                    assertEquals(id, first.page())
+                    assertEquals(true, doors.closed())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun theDoorIsNeverSeenOverCapItself() {
+        ActivityScenario.launch<MainActivity>(cap(null)).use { scenario ->
+            Doors().use { doors ->
+                app.startActivity(door())
+                assertEquals(false, doors.closed())
+            }
+            scenario.onActivity { assertEquals(false, it.isFinishing) }
+        }
+    }
+
+    private fun door() =
+        ScreenshotDoorActivity.intent(app, id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    /** Whether the door had anything on it by the time it was gone. */
+    private class Doors : ActivityLifecycleCallback, AutoCloseable {
+        private val opened = CompletableDeferred<Boolean>()
+
+        init {
+            ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(this)
+        }
+
+        fun closed(): Boolean = runBlocking { withTimeout(WAIT_MILLIS) { opened.await() } }
+
+        override fun close() =
+            ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(this)
+
+        override fun onActivityLifecycleChanged(activity: Activity, reached: Stage) {
+            if (activity !is ScreenshotDoorActivity || reached != Stage.DESTROYED) return
+            val content = activity.findViewById<ViewGroup>(android.R.id.content)
+            opened.complete(content.childCount > 0)
         }
     }
 

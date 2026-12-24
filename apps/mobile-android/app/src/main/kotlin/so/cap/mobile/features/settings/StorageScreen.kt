@@ -172,11 +172,12 @@ internal fun StorageContent(
                 stringResource(R.string.storage_temporary),
                 value = fileSize(use.temporaryBytes),
             )
-            SettingsAction(
-                stringResource(R.string.storage_clear),
-                enabled = !clearing && use.temporaryBytes > 0,
-                onClick = onClear,
-            )
+            if (clearing || use.temporaryBytes >= WORTH_CLEARING)
+                SettingsAction(
+                    stringResource(R.string.storage_clear),
+                    enabled = !clearing,
+                    onClick = onClear,
+                )
         }
         Projects(use, onOpenProject) { deleting = it }
         Screenshots(use, onOpenScreenshot) { deleting = it }
@@ -327,3 +328,4 @@ private const val THUMBNAIL_PIXELS = 160
 private const val FIRST_KEPT = 5
 private const val MORE_KEPT = 20
 private const val UNFINISHED_NOISE = 4_096L
+private const val WORTH_CLEARING = 1_000_000L

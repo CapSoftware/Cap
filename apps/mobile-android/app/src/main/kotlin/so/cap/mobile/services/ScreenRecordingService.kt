@@ -95,7 +95,8 @@ class ScreenCaptureConsent : ActivityResultContract<SharedScreen, Intent?>() {
 sealed interface ScreenRecordingState {
     data object Idle : ScreenRecordingState
 
-    data class Counting(val recordingAt: Long) : ScreenRecordingState
+    /** [floats] when the countdown stands over other apps, with its own Cancel. */
+    data class Counting(val recordingAt: Long, val floats: Boolean = false) : ScreenRecordingState
 
     data class Recording(
         override val startedAt: Long,
@@ -179,7 +180,6 @@ class ScreenRecordingService : Service() {
     private var projection: MediaProjection? = null
     private var handedToUpload = false
     private var recording: Recording? = null
-    private var uploadFailure: String? = null
     private var writerFailure: SegmentWriterException.Reason? = null
     private var live: LiveRecording? = null
     private var clock = RecordingClock(0)
@@ -206,7 +206,6 @@ class ScreenRecordingService : Service() {
             ACTION_START -> start(intent)
             ACTION_STOP -> stop(ScreenRecordingStop.APP)
             ACTION_STOP_FROM_NOTIFICATION -> stop(ScreenRecordingStop.NOTIFICATION)
-            ACTION_UPLOAD_FAILED -> uploadFailed(intent)
             ACTION_DISCARD -> discard()
             ACTION_CANCEL_COUNTDOWN -> cancelCountdown()
             ACTION_TOGGLE_PAUSE -> togglePause()
@@ -231,7 +230,6 @@ class ScreenRecordingService : Service() {
         }
         val live = LiveRecordings.begin(RecordingKind.INSTANT)
         this.live = live
-        uploadFailure = null
         writerFailure = null
         val seconds = intent.getIntExtra(EXTRA_COUNTDOWN, 0).seconds
         val recordingAt = System.currentTimeMillis() + seconds.inWholeMilliseconds
@@ -263,8 +261,8 @@ class ScreenRecordingService : Service() {
         val projection = project(intent) ?: return fail(RecordingBlocker.CONSENT_LOST)
         if (countdown.counts) {
             live.recordingAt = recordingAt
-            state.value = ScreenRecordingState.Counting(recordingAt)
             if (intent.getBooleanExtra(EXTRA_OVERLAY, false)) overlay = overlay(live)
+            state.value = ScreenRecordingState.Counting(recordingAt, floats = overlay != null)
         }
         preparing = scope.launch {
             var prepared: Prepared? = null
@@ -363,6 +361,7 @@ class ScreenRecordingService : Service() {
                 directory,
                 RecordingReadiness.forecast(RecordingKind.INSTANT, bitrate),
                 scope,
+                oneApp = intent.getBooleanExtra(EXTRA_ONE_APP, false),
                 onNoSpace = { stop(ScreenRecordingStop.NO_SPACE) },
             )
         val illustration = Illustration(job.id, feed.cap)
@@ -563,12 +562,6 @@ class ScreenRecordingService : Service() {
         overlay = null
     }
 
-    private fun uploadFailed(intent: Intent) {
-        if (recording?.job?.id != intent.getStringExtra(EXTRA_JOB)) return
-        uploadFailure = intent.getStringExtra(EXTRA_MESSAGE)
-        stop(ScreenRecordingStop.FAILED)
-    }
-
     private fun stop(reason: ScreenRecordingStop) {
         val current = recording
         when {
@@ -645,17 +638,16 @@ class ScreenRecordingService : Service() {
                     .explained { RecordingReadiness.spaceLeft(this@ScreenRecordingService, KIND) }
             }
         val kept = concludeScreenRecording(uploads, services.api, job.id, duration, end.cut)
-        val finished = uploads.job(job.id)
+        val refused = uploads.job(job.id)?.phase == RecordingJob.Phase.FAILED
         if (kept) services.recordingCoordinator.screenRecordingStopped(job.id)
         current.feed.stop()
         LiveRecordings.end(current.feed.live, end, kept)
-        val failure = uploadFailure ?: finished?.failure
-        handedToUpload = kept && failure == null
-        if (failure != null) {
-            notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
-        } else if (kept) {
-            services.captureCards.recording(job.id, duration, cutShort = end.cut != null) {
-                services.recordingCoordinator.copied(job.id)
+        handedToUpload = kept && !refused
+        if (kept) {
+            if (!refused) {
+                services.captureCards.recording(job.id, duration, cutShort = end.cut != null) {
+                    services.recordingCoordinator.copied(job.id)
+                }
             }
         } else if (
             capOnScreen() &&
@@ -724,15 +716,13 @@ class ScreenRecordingService : Service() {
         private const val EXTRA_OVERLAY = "overlay"
         private const val EXTRA_QUALITY = "quality"
         private const val EXTRA_FPS = "fps"
-        private const val ACTION_UPLOAD_FAILED = "so.cap.mobile.screen-recording.upload-failed"
         private const val ACTION_DISCARD = "so.cap.mobile.screen-recording.discard"
         private const val ACTION_CANCEL_COUNTDOWN =
             "so.cap.mobile.screen-recording.cancel-countdown"
         private const val EXTRA_COUNTDOWN = "countdown"
         private const val EXTRA_COUNTDOWN_SEEN = "countdown-seen"
+        private const val EXTRA_ONE_APP = "one-app"
         private const val EXTRA_FOLDER = "folder"
-        private const val EXTRA_JOB = "job"
-        private const val EXTRA_MESSAGE = "message"
         private const val NOTIFICATION_ID = Notifications.CAPTURE
         private const val SAVED_NOTIFICATION_ID = 4
 
@@ -755,6 +745,7 @@ class ScreenRecordingService : Service() {
             framesPerSecond: Int,
             countdownSeconds: Int,
             countdownSeen: Boolean = true,
+            oneApp: Boolean = false,
         ) {
             if (countdownSeconds > 0) countdownRequested.set(true)
             context.startForegroundService(
@@ -769,6 +760,7 @@ class ScreenRecordingService : Service() {
                     .putExtra(EXTRA_FPS, framesPerSecond)
                     .putExtra(EXTRA_COUNTDOWN, countdownSeconds)
                     .putExtra(EXTRA_COUNTDOWN_SEEN, countdownSeen)
+                    .putExtra(EXTRA_ONE_APP, oneApp)
             )
         }
 
@@ -835,16 +827,6 @@ class ScreenRecordingService : Service() {
                     .setAction(ACTION_STOP_FROM_NOTIFICATION),
                 PendingIntent.FLAG_IMMUTABLE,
             )
-
-        fun uploadFailed(context: Context, jobId: String, message: String) {
-            if (state.value == ScreenRecordingState.Idle) return
-            context.startService(
-                Intent(context, ScreenRecordingService::class.java)
-                    .setAction(ACTION_UPLOAD_FAILED)
-                    .putExtra(EXTRA_JOB, jobId)
-                    .putExtra(EXTRA_MESSAGE, message)
-            )
-        }
     }
 }
 

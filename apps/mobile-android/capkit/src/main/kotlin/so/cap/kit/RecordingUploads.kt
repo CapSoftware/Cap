@@ -401,6 +401,7 @@ class RecordingUploads(
                         recordedBytes = job.totalBytes,
                         bytesPerSecond = speeds[jobId]?.bytesPerSecond(),
                         waitingForNetwork = jobId in waiting,
+                        refused = job.phase == RecordingJob.Phase.FAILED,
                     )
                 }
             }
@@ -751,6 +752,7 @@ class RecordingUploads(
                 problem == RecordingProblem.CAP_GONE -> RecordingError.CapGone.description
                 problem == RecordingProblem.PLAN -> RecordingError.NoSpace.description
                 error == CapApiError.Forbidden -> RecordingError.NoAccess.description
+                error == CapApiError.NotFound -> RecordingError.NotTaken.description
                 else -> error.description
             }
         fail(jobId, problem, message)
@@ -789,6 +791,7 @@ class RecordingUploads(
                     .also { saved[jobId] = it }
             }
         persistNow(jobId)
+        transferChanged()
         send(RecordingUploadEvent.Failed(failed, message))
     }
 
