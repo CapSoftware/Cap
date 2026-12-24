@@ -10,7 +10,6 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.media.MediaMetadataRetriever
 import android.os.Build
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -397,10 +396,7 @@ class CaptureCards(
                                 ::landed,
                             )
                         }
-                        .apply {
-                            params.width = WindowManager.LayoutParams.MATCH_PARENT
-                            params.height = WindowManager.LayoutParams.MATCH_PARENT
-                        }
+                        .apply { cover(overlay) }
                 }
 
         fun open(): Boolean {

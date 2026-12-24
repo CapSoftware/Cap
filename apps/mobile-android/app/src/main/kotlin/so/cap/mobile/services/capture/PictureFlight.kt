@@ -1,7 +1,6 @@
 package so.cap.mobile.services.capture
 
 import android.content.Context
-import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -45,10 +44,7 @@ internal class PictureFlight(
                     }
                 }
             }
-            .apply {
-                params.width = WindowManager.LayoutParams.MATCH_PARENT
-                params.height = WindowManager.LayoutParams.MATCH_PARENT
-            }
+            .apply { cover(context) }
 
     /** Returns once the picture is there to be seen, still where the card has it. */
     suspend fun open(): Boolean {

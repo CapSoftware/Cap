@@ -93,6 +93,19 @@ internal class ComposeOverlay(
         root.addView(ComposeView(context).apply { setContent(content) })
     }
 
+    /** Takes the whole screen, under the system's bars too, so what is in it is where it says. */
+    fun cover(context: Context) {
+        params.width = WindowManager.LayoutParams.MATCH_PARENT
+        params.height = WindowManager.LayoutParams.MATCH_PARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return
+        // Android 10 ends such a window at the bars unless it is told how large to be.
+        val screen = CapturedScreen.of(context, statusBar = 0).size
+        params.width = screen.width
+        params.height = screen.height
+        params.gravity = Gravity.TOP or Gravity.LEFT
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+    }
+
     fun open(): Boolean {
         registry.currentState = Lifecycle.State.RESUMED
         return try {
