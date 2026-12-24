@@ -7,9 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.media.MediaMetadataRetriever
 import android.os.Build
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -23,7 +23,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toComposeRect
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.core.graphics.scale
 import androidx.core.net.toUri
@@ -32,6 +34,7 @@ import java.io.IOException
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -52,9 +55,11 @@ import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.RecentRecording
+import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.capLink
 import so.cap.mobile.app.capOnScreen
+import so.cap.mobile.app.online
 import so.cap.mobile.app.studioIntent
 import so.cap.mobile.designsystem.CapHaptics
 import so.cap.mobile.designsystem.CapIcons
@@ -78,12 +83,25 @@ class CaptureCards(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main)
     private var current: Shown? = null
+    private val app
+        get() = context.applicationContext as CapApplication
 
-    /** [saved] is the project the picture ends up in, or null if it couldn't be kept. */
-    fun screenshot(picture: Bitmap, saved: Deferred<String?>): Boolean {
+    private val services
+        get() = app.services
+
+    /**
+     * [place] is where on the screen the picture was taken, under a [statusBar] that tall. [saved]
+     * is the project it ends up in, or null if it couldn't be kept.
+     */
+    fun screenshot(
+        picture: Bitmap,
+        place: Rect,
+        statusBar: Int,
+        saved: Deferred<String?>,
+    ): Boolean {
         picture.setHasMipMap(true)
         val state = CardState(picture.asImageBitmap())
-        return show(state) { card ->
+        return show(state, place.toComposeRect()) { card ->
             val exported = { act: suspend (File) -> Unit ->
                 scope.launch {
                     val id = saved.await() ?: return@launch card.close()
@@ -146,10 +164,7 @@ class CaptureCards(
                 onOpen = {
                     scope.launch {
                         val id = saved.await() ?: return@launch card.close()
-                        card.leaveFor(
-                            ScreenshotDoorActivity.intent(context, id)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+                        card.edit(id, statusBar)
                     }
                 },
                 onDismissed = {
@@ -160,34 +175,36 @@ class CaptureCards(
     }
 
     /**
-     * An Instant recording. [copied] is the recording once its link is on the clipboard, which can
-     * be a while after it ends, and is never when the phone is offline. If it was [cutShort], the
-     * notice that says why is the only one.
+     * An Instant recording, which goes on uploading: [recent] is how far it is. Its link can be on
+     * the clipboard a while after it ends, and never is when the phone is offline. If it was
+     * [cutShort], the notice that says why is the only one.
      */
     suspend fun recording(
         jobId: String,
         seconds: Double,
         cutShort: Boolean,
-        copied: () -> RecentRecording?,
+        recent: () -> RecentRecording?,
     ): Boolean {
         val picture = notices.picture(jobId)
         val length = CapFormat.timestamp(seconds)
-        val post = { cap: RecentRecording? ->
+        val copied = { recent()?.takeIf { it.linkCopied } }
+        val post = { cap: RecentRecording?, online: Boolean ->
             val share = cap?.shareUrl?.let(::shareLink)
-            notices.recording(picture, length, status(cap), open(cap, home()), share)
+            val status = context.getString(status(recent(), online))
+            notices.recording(picture, length, status, open(cap, home()), share)
         }
         val notice: suspend () -> Unit = {
             val now = copied()
-            post(now)
+            post(now, context.online().first())
             if (now == null) {
                 withTimeoutOrNull(CaptureNotices.RECORDING_MILLIS) {
                         snapshotFlow(copied).filterNotNull().first()
                     }
                     ?.takeIf { notices.showsRecording() }
-                    ?.let(post)
+                    ?.let { post(it, true) }
             }
         }
-        val shown = recording(picture, length, home(), copied) { if (!cutShort) notice() }
+        val shown = recording(picture, length, home(), recent) { if (!cutShort) notice() }
         if (!shown && !cutShort && !context.capOnScreen()) scope.launch { notice() }
         return shown
     }
@@ -206,7 +223,7 @@ class CaptureCards(
             picture,
             CapFormat.timestamp(seconds),
             studioIntent(context, projectId),
-            copied = { null },
+            recent = null,
             hidden,
         )
 
@@ -235,49 +252,65 @@ class CaptureCards(
         picture: Bitmap?,
         length: String,
         unlinked: Intent,
-        copied: () -> RecentRecording?,
+        recent: (() -> RecentRecording?)?,
         hidden: suspend () -> Unit,
-    ): Boolean =
-        show(CardState(picture?.asImageBitmap(), length)) { card ->
-            card.scope.launch {
-                val linked = snapshotFlow(copied).filterNotNull().first()
-                card.linked(recordingText(card, linked, unlinked))
+    ): Boolean {
+        val copied = { recent?.invoke()?.takeIf { it.linkCopied } }
+        return show(CardState(picture?.asImageBitmap(), length)) { card ->
+            val online = mutableStateOf(true)
+            val text = { cap: RecentRecording? ->
+                recordingText(card, cap, unlinked, sends = recent != null) {
+                    status(recent?.invoke(), online.value)
+                }
             }
+            card.scope.launch { context.online().collect { online.value = it } }
+            card.scope.launch { card.linked(text(snapshotFlow(copied).filterNotNull().first())) }
             scope.launch { if (card.hidden()) hidden() }
-            recordingText(card, copied(), unlinked)
+            text(copied())
         }
+    }
 
-    private fun recordingText(card: Shown, cap: RecentRecording?, unlinked: Intent): CardText {
+    /** A recording that [sends] itself has a link to share in a while, so there is room for it. */
+    private fun recordingText(
+        card: Shown,
+        cap: RecentRecording?,
+        unlinked: Intent,
+        sends: Boolean,
+        status: () -> Int,
+    ): CardText {
         val openIt = { card.leaveFor(open(cap, unlinked).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         return CardText(
             title = context.getString(R.string.capture_card_recording),
             openLabel = context.getString(R.string.capture_card_open_recording),
-            status = status(cap),
+            status = { CardStatus(status(), STATUSES) },
             actions =
                 listOfNotNull(
                     CardAction(
-                        CapIcons.Play,
+                        CapIcons.External,
                         context.getString(R.string.capture_card_open),
                         run = openIt,
                     ),
-                    cap?.shareUrl?.let {
-                        CardAction(
+                    CardAction(
                             CapIcons.Share,
                             context.getString(R.string.capture_card_share),
+                            ready = cap?.shareUrl != null,
                         ) {
-                            card.leaveFor(shareLink(it))
+                            cap?.shareUrl?.let { card.leaveFor(shareLink(it)) }
                         }
-                    },
+                        .takeIf { sends },
                 ),
             reached = 1,
             onOpen = openIt,
         )
     }
 
-    private fun status(cap: RecentRecording?): String =
-        context.getString(
-            if (cap != null) R.string.capture_card_link_copied else R.string.capture_card_on_phone
-        )
+    private fun status(recent: RecentRecording?, online: Boolean): Int =
+        when {
+            recent?.linkCopied == true -> R.string.capture_card_link_copied
+            recent?.status !is RecentStatus.Uploading -> R.string.capture_card_on_phone
+            online -> R.string.capture_card_uploading
+            else -> R.string.capture_card_waiting
+        }
 
     private fun open(cap: RecentRecording?, unlinked: Intent): Intent =
         cap?.capId?.let(CapId::parse)?.let {
@@ -296,11 +329,15 @@ class CaptureCards(
 
     suspend fun dismiss() = withContext(Dispatchers.Main.immediate) { current?.close() ?: Unit }
 
-    private fun show(state: CardState, text: (Shown) -> CardText): Boolean {
+    private fun show(
+        state: CardState,
+        place: ComposeRect? = null,
+        text: (Shown) -> CardText,
+    ): Boolean {
         val overlay = if (context.capOnScreen()) null else overlayContext(context)
         if (overlay == null) return false
         current?.close()
-        val card = Shown(overlay, state, text)
+        val card = Shown(overlay, state, place, text)
         current = card
         return card.open().also { if (!it) card.close() }
     }
@@ -309,16 +346,19 @@ class CaptureCards(
         val title: String,
         val openLabel: String,
         val actions: List<CardAction>,
-        val status: String? = null,
+        val status: @Composable () -> CardStatus? = { null },
         /** The action that swiping up takes. */
         val reached: Int = 0,
         val onOpen: () -> Unit,
         val onDismissed: () -> Unit = {},
-    )
+    ) {
+        val reachedAction = actions.getOrNull(reached)?.takeIf { it.ready }
+    }
 
     private inner class Shown(
         private val overlay: Context,
         private val state: CardState,
+        taken: ComposeRect?,
         text: (Shown) -> CardText,
     ) : CardHand, ComponentCallbacks {
         val scope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main)
@@ -340,9 +380,9 @@ class CaptureCards(
                         state,
                         this.text.title,
                         this.text.openLabel,
-                        this.text.status,
+                        this.text.status(),
                         this.text.actions,
-                        this.text.actions.getOrNull(this.text.reached),
+                        this.text.reachedAction,
                         this.text.onOpen,
                         ::keep,
                         ::dismiss,
@@ -352,15 +392,18 @@ class CaptureCards(
 
         private val stage =
             state.picture
-                ?.takeIf { moves && state.length == null }
+                ?.takeIf { moves && taken != null }
                 ?.let { picture ->
                     ComposeOverlay(overlay, STAGE_TITLE) {
-                            CaptureStage(picture, { state.spot }, ::landed)
+                            CaptureStage(
+                                picture,
+                                checkNotNull(taken),
+                                { state.spot },
+                                ::openUp,
+                                ::landed,
+                            )
                         }
-                        .apply {
-                            params.width = WindowManager.LayoutParams.MATCH_PARENT
-                            params.height = WindowManager.LayoutParams.MATCH_PARENT
-                        }
+                        .apply { cover(overlay) }
                 }
 
         fun open(): Boolean {
@@ -369,14 +412,17 @@ class CaptureCards(
             context.registerComponentCallbacks(this)
             haptics = CapHaptics(card.root)
             haptics.confirm()
-            if (stage?.open() != true) landed()
+            if (stage?.open() != true) {
+                openUp()
+                landed()
+            }
             scope.launch { goWhenCapOpens() }
             return true
         }
 
         /** Cap says the same as the card, which would only cover it. */
         private suspend fun goWhenCapOpens() {
-            (context.applicationContext as CapApplication).window.inFront.first { it }
+            app.window.inFront.first { it }
             if (!left) leave()
         }
 
@@ -395,11 +441,14 @@ class CaptureCards(
         private fun landed() {
             state.landed = true
             card.root.afterDrawn { stage?.close() }
+            run()
+        }
+
+        private fun openUp() {
             scope.launch {
-                if (moves) state.opened.animateTo(1f, CapMotion.smooth())
+                if (moves) state.opened.animateTo(1f, CapMotion.snappy())
                 else state.opened.snapTo(1f)
             }
-            run()
         }
 
         private fun run() {
@@ -452,6 +501,8 @@ class CaptureCards(
             val cap = intent.component?.packageName == context.packageName
             scope.launch {
                 if (cap) {
+                    // What is beside the picture has no part in what comes next.
+                    scope.launch { state.rest.animateTo(0f, CapMotion.fade()) }
                     withTimeoutOrNull(COVERED_MILLIS) {
                         context.nextDrawn {
                             context.startActivity(intent, growing().toBundle())
@@ -464,15 +515,78 @@ class CaptureCards(
             }
         }
 
+        /**
+         * The picture goes to its place in the editor by itself and Cap starts under it. Where that
+         * place can't be known before the editor is laid out, the editor grows from it.
+         */
+        fun edit(id: String, statusBar: Int) {
+            if (left) return
+            val door =
+                ScreenshotDoorActivity.intent(context, id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val flight = flight(statusBar) ?: return leaveFor(door)
+            left = true
+            timer?.cancel()
+            services.screenshotAhead.start(id)
+            scope.launch {
+                try {
+                    if (!flight.open()) {
+                        left = false
+                        return@launch leaveFor(door)
+                    }
+                    state.landed = false
+                    scope.launch { state.rest.animateTo(0f, CapMotion.fade()) }
+                    val near = CompletableDeferred<Unit>()
+                    val editor = scope.launch {
+                        near.await()
+                        withTimeoutOrNull(COVERED_MILLIS) {
+                            context.nextDrawn {
+                                context.startActivity(
+                                    door
+                                        .setClass(context, MainActivity::class.java)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                                )
+                            }
+                        }
+                    }
+                    flight.fly { near.complete(Unit) }
+                    editor.join()
+                    flight.land()
+                } finally {
+                    flight.close()
+                    close()
+                }
+            }
+        }
+
+        private fun flight(statusBar: Int): PictureFlight? {
+            val picture = state.picture
+            val spot = state.spot
+            val now = overlay.resources.configuration
+            val upright = now.orientation == Configuration.ORIENTATION_PORTRAIT
+            val told = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || statusBar > 0
+            return if (
+                picture == null ||
+                    spot == null ||
+                    !moves ||
+                    !upright ||
+                    !told ||
+                    now.fontScale > 1f ||
+                    services.vault.credentials == null
+            )
+                null
+            else PictureFlight(overlay, picture, spot, statusBar)
+        }
+
         private fun growing(): ActivityOptions {
-            val margin = (CARD_MARGIN.value * density).roundToInt()
             val root = card.root
+            val at = IntArray(2).also(root::getLocationOnScreen)
+            val picture = state.spot ?: ComposeRect(0f, 0f, 1f, 1f)
             return ActivityOptions.makeScaleUpAnimation(
                 root,
-                margin,
-                margin,
-                root.width - margin * 2,
-                root.height - margin * 2,
+                picture.left.roundToInt() - at[0],
+                picture.top.roundToInt() - at[1],
+                picture.width.roundToInt(),
+                picture.height.roundToInt(),
             )
         }
 
@@ -486,6 +600,8 @@ class CaptureCards(
 
         /** Whether the app in front has hidden the card, in which case the card is closed. */
         suspend fun hidden(): Boolean {
+            // A busy phone can take seconds to show it, and until then it looks hidden too.
+            withTimeoutOrNull(LANDED_MILLIS) { snapshotFlow { state.landed }.first { it } }
             delay(HIDDEN_AFTER_MILLIS)
             if (closed || !overlaysHidden()) return false
             close()
@@ -526,7 +642,7 @@ class CaptureCards(
         override fun dragged(byX: Float, byY: Float) {
             if (state.done != null) return
             dragged = Offset(byX, byY)
-            val reaching = byY < -REACH * density && -byY > byX
+            val reaching = text.reachedAction != null && byY < -REACH * density && -byY > byX
             if (reaching != state.reaching) {
                 state.reaching = reaching
                 if (reaching) haptics.detent()
@@ -542,7 +658,7 @@ class CaptureCards(
 
         override fun released(velocityX: Float, velocityY: Float) {
             if (closed || state.done != null) return
-            val action = text.actions.getOrNull(text.reached)
+            val action = text.reachedAction
             if (state.reaching && action != null) {
                 state.reaching = false
                 back()
@@ -605,11 +721,19 @@ class CaptureCards(
     private companion object {
         const val TITLE = "Cap capture"
         const val STAGE_TITLE = "Cap capture picture"
+        val STATUSES =
+            listOf(
+                R.string.capture_card_link_copied,
+                R.string.capture_card_uploading,
+                R.string.capture_card_waiting,
+                R.string.capture_card_on_phone,
+            )
         const val FRAME_PIXELS = 720
         const val TIME_MILLIS = 6_000
         const val DONE_MILLIS = 700L
         const val FAILED_MILLIS = 2_500L
-        const val HIDDEN_AFTER_MILLIS = 1_000L
+        const val LANDED_MILLIS = 3_000L
+        const val HIDDEN_AFTER_MILLIS = 700L
         const val COVERED_MILLIS = 1_500L
         const val EDGE = 12f
         const val CLIPBOARD = 100f

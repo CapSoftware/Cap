@@ -44,7 +44,7 @@ internal sealed interface PageStep {
 }
 
 /** Where Cap's own control is on the screen, and how to tell whether it can be seen there. */
-internal class ControlPlace(val top: Int, val marks: List<ControlMark>)
+internal class ControlPlace(val top: Int, val middle: Int, val marks: List<ControlMark>)
 
 /** A pixel of the control, and how far each channel may be from [colour]. */
 internal class ControlMark(val x: Int, val y: Int, val colour: Int, val near: Int)
@@ -82,6 +82,7 @@ internal class PageRecorder(
     private var control: ControlPlace? = null
     private var controlSeen: CompletableDeferred<Boolean>? = null
     private var last: CompletableDeferred<Unit>? = null
+    private var covered: IntArray? = null
     private var lostSince = 0L
     private var ended = false
 
@@ -113,11 +114,37 @@ internal class PageRecorder(
     suspend fun finish() {
         val taken = CompletableDeferred<Unit>()
         work.post {
+            covered = held?.let(::across)
             last = taken
             // The screen may have nothing more to draw, and it is only good without the control.
-            held?.let(::look)
+            held?.let { look(it) }
         }
-        withTimeoutOrNull(LAST_MILLIS) { taken.await() }
+        if (withTimeoutOrNull(LAST_MILLIS) { taken.await() } != null) return
+        // What was under the control can have its colours in the very same places, as Cap's own
+        // screens do. By now it has gone if anything there has changed.
+        val checked = CompletableDeferred<Unit>()
+        work.post {
+            held?.takeIf { last != null && uncovered(it) }?.let { look(it, uncovered = true) }
+            checked.complete(Unit)
+        }
+        checked.await()
+    }
+
+    /** The pixels of [image] straight across the middle of the control. */
+    private fun across(image: Image): IntArray? {
+        val control = control ?: return null
+        val plane = image.planes[0]
+        val row = IntArray(area.width())
+        val pixels = plane.buffer.asIntBuffer()
+        pixels.position(control.middle * plane.rowStride / 4 + area.left)
+        pixels.get(row)
+        return row
+    }
+
+    private fun uncovered(image: Image): Boolean {
+        val before = covered ?: return false
+        val now = across(image) ?: return false
+        return now.indices.count { now[it] != before[it] } > now.size / CHANGED
     }
 
     /** Stops watching. Returns the page, which has to be closed, or null if there is none. */
@@ -149,13 +176,13 @@ internal class PageRecorder(
         work.postDelayed(settled, STILL_MILLIS)
     }
 
-    private fun look(image: Image) {
+    private fun look(image: Image, uncovered: Boolean = false) {
         val plane = image.planes[0]
         val pixels = plane.buffer.asIntBuffer()
         val stride = plane.rowStride / 4
         val visible = control?.let { shows(it, pixels, stride) } ?: false
         val ending = last
-        if (ending != null && visible) return
+        if (ending != null && visible && !uncovered) return
         val now =
             take
                 ?: Take(control?.takeIf { visible }?.let { it.top - area.top } ?: area.height())
@@ -164,8 +191,8 @@ internal class PageRecorder(
         controlSeen = null
         val usable = if (ending != null) area.height() else now.page.usable
         val frame =
-            ScrollFrame.of(screen.width, usable) { row, into ->
-                pixels.position((row + area.top) * stride)
+            ScrollFrame.of(area.width(), usable) { row, into ->
+                pixels.position((row + area.top) * stride + area.left)
                 pixels.get(into)
             }
         val before = earlier
@@ -201,7 +228,8 @@ internal class PageRecorder(
         val rowBytes = plane.rowStride
         try {
             if (step.restarted) take.spool.clear()
-            step.copies.forEach { take.spool.write(it, pixels, area.top * rowBytes, rowBytes) }
+            val corner = area.top * rowBytes + area.left * plane.pixelStride
+            step.copies.forEach { take.spool.write(it, pixels, corner, rowBytes) }
         } catch (_: IOException) {
             ended = true
             main.post { onStep(PageStep.Failed) }
@@ -266,11 +294,11 @@ internal class PageRecorder(
     /** The rows of [copy] at the strip's size, each pixel the average of a few. */
     private fun small(copy: PageCopy, pixels: IntBuffer, stride: Int): SmallRows {
         val width = strip.first
-        val across = screen.width.toFloat() / width
+        val across = area.width().toFloat() / width
         val top = ceil(copy.pageTop / smallStep).toInt()
         val end = ceil((copy.pageTop + copy.rows) / smallStep).toInt()
         val out = IntArray(maxOf(0, end - top) * width)
-        val row = IntArray(screen.width)
+        val row = IntArray(area.width())
         val sums = IntArray(width * 3)
         for (y in top until end) {
             sums.fill(0)
@@ -278,7 +306,7 @@ internal class PageRecorder(
                 val pageRow = ((y + part.toFloat() / PARTS) * smallStep).toInt()
                 val from =
                     (pageRow - copy.pageTop).coerceIn(0, copy.rows - 1) + copy.frameTop + area.top
-                pixels.position(from * stride)
+                pixels.position(from * stride + area.left)
                 pixels.get(row)
                 for (x in 0 until width) {
                     for (sample in 0 until PARTS) {
@@ -304,7 +332,7 @@ internal class PageRecorder(
     /** One page: where its rows go, their pixels, and those the person hasn't been shown yet. */
     private inner class Take(usable: Int) {
         val page = ScrollStitcher(usable)
-        val spool = PageSpool(File.createTempFile("page", ".rows", folder), screen.width)
+        val spool = PageSpool(File.createTempFile("page", ".rows", folder), area.width())
         val unseen = mutableListOf<SmallRows>()
     }
 
@@ -320,6 +348,9 @@ internal class PageRecorder(
         const val PULL_MILLIS = 1_500L
         const val START_MILLIS = 2_000L
         const val LAST_MILLIS = 700L
+
+        /** One pixel in this many is more than what is left of an animation on the control. */
+        const val CHANGED = 40
 
         /** Where red, green and blue are in a captured pixel, and in a colour. */
         val CHANNELS = listOf(0 to 16, 8 to 8, 16 to 0)

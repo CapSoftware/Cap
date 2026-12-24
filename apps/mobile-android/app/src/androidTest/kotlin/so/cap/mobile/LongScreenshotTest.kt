@@ -4,9 +4,13 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
+import android.view.Display
+import android.view.WindowInsets
+import android.view.WindowManager
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -148,6 +152,21 @@ class LongScreenshotTest {
     }
 
     @Test
+    fun turningTheScreenOffKeepsThePageSoFar() {
+        startOverSettings()
+        scroll()
+
+        try {
+            device.sleep()
+            val project = captured()
+            assertTrue("${project.height}", project.height > device.displayHeight)
+        } finally {
+            device.wakeUp()
+            shell("wm dismiss-keyguard")
+        }
+    }
+
+    @Test
     fun turningThePhoneBeforeItStartsTakesThePageThatWay() {
         overlay(allowed = false)
         start()
@@ -159,7 +178,7 @@ class LongScreenshotTest {
 
             notice().actions.first().actionIntent.send()
 
-            assertEquals(device.displayWidth, captured().width)
+            assertEquals(device.displayWidth - besideThePage(), captured().width)
         } finally {
             device.setOrientationNatural()
             device.unfreezeRotation()
@@ -248,12 +267,29 @@ class LongScreenshotTest {
                 it.extras.getCharSequence(Notification.EXTRA_TITLE) == "Scroll down the page"
             }
 
+    /** What a cutout and the system's bars take from the sides, which is no part of a page. */
+    private fun besideThePage(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0
+        val insets =
+            app.createDisplayContext(
+                    app.getSystemService(DisplayManager::class.java)
+                        .getDisplay(Display.DEFAULT_DISPLAY)
+                )
+                .getSystemService(WindowManager::class.java)
+                .maximumWindowMetrics
+                .windowInsets
+                .getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        return insets.left + insets.right
+    }
+
     private fun overlay(allowed: Boolean) {
         val mode = if (allowed) "allow" else "deny"
+        shell("appops set ${app.packageName} SYSTEM_ALERT_WINDOW $mode")
+    }
+
+    private fun shell(command: String) {
         ParcelFileDescriptor.AutoCloseInputStream(
-                instrumentation.uiAutomation.executeShellCommand(
-                    "appops set ${app.packageName} SYSTEM_ALERT_WINDOW $mode"
-                )
+                instrumentation.uiAutomation.executeShellCommand(command)
             )
             .use { it.readBytes() }
     }

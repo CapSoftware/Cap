@@ -1,8 +1,10 @@
 package so.cap.mobile
 
+import android.graphics.Bitmap
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -22,6 +24,7 @@ import androidx.test.uiautomator.UiDevice
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -225,6 +228,35 @@ class RecorderSurfaceUiTest {
                 "Sign in to see your Caps here.",
                 root.requireViewById<TextView>(R.id.widget_no_caps).text.toString(),
             )
+        }
+    }
+
+    @Test
+    fun aCapWithoutAPictureNeverShowsThePictureOfTheCapBeforeIt() {
+        compose.runOnIdle {
+            val context = compose.activity
+            val idle = recorderSurfaceState(emptyList(), null)
+            val shape = WidgetShape(WidgetLayout.Recents, starts = 3, details = true, caps = 1)
+            val picture = Bitmap.createBitmap(72, 42, Bitmap.Config.ARGB_8888)
+            val pictured = LatestCap(cap("cap_old", "Standup"), picture)
+            val root =
+                RecorderWidget(context, idle, listOf(pictured), signedIn = true)
+                    .views(shape)
+                    .apply(context, FrameLayout(context))
+            val rows = root.requireViewById<ViewGroup>(R.id.widget_caps)
+            fun shown() =
+                rows.getChildAt(0).requireViewById<ImageView>(R.id.widget_cap_picture).drawable
+            assertNotNull(shown())
+
+            val newer = LatestCap(cap("cap_new", "Retro"), picture = null)
+            RecorderWidget(context, idle, listOf(newer, pictured), signedIn = true)
+                .views(shape)
+                .reapply(context, root)
+            assertEquals(
+                "Retro",
+                rows.getChildAt(0).requireViewById<TextView>(R.id.widget_cap_title).text.toString(),
+            )
+            assertNull(shown())
         }
     }
 
