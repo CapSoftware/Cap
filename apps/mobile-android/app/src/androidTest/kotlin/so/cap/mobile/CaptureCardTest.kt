@@ -83,7 +83,7 @@ class CaptureCardTest {
     @Test
     fun aScreenshotLeavesACardThatSavesThePicture() {
         overlay(allowed = true)
-        val before = publicImages()
+        val before = publicImages().size
         takeScreenshot()
 
         card("Share")
@@ -91,7 +91,9 @@ class CaptureCardTest {
         card("Save").click()
 
         gone(By.desc(EDIT))
-        assertEquals(before + 1, publicImages())
+        assertEquals(before + 1, publicImages().size)
+        val name = publicImages().last()
+        assertTrue(name, name.matches(Regex("""Screenshot_\d{8}-\d{6}( \(\d+\))?\.png""")))
         assertEquals(ScreenshotState.Idle, ScreenshotService.current.value)
     }
 
@@ -122,7 +124,7 @@ class CaptureCardTest {
     @Test
     fun aScreenshotIsANotificationWithTheSameActionsWithoutTheOverlay() {
         overlay(allowed = false)
-        val before = publicImages()
+        val before = publicImages().size
         takeScreenshot()
 
         val notice = posted("Your screenshot is ready")
@@ -134,7 +136,7 @@ class CaptureCardTest {
 
         notice.actions.last().actionIntent.send()
         posted("Saved to Pictures/Cap")
-        assertEquals(before + 1, publicImages())
+        assertEquals(before + 1, publicImages().size)
     }
 
     @Test
@@ -244,17 +246,22 @@ class CaptureCardTest {
         awaiting { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
     }
 
-    private fun publicImages(): Int =
+    private fun publicImages(): List<String> =
         checkNotNull(
                 app.contentResolver.query(
                     MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
-                    arrayOf(MediaStore.MediaColumns._ID),
+                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
                     "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?",
                     arrayOf(app.packageName),
-                    null,
+                    MediaStore.MediaColumns._ID,
                 )
             )
-            .use { it.count }
+            .use { rows ->
+                List(rows.count) {
+                    rows.moveToPosition(it)
+                    rows.getString(0)
+                }
+            }
 
     private fun overlay(allowed: Boolean) {
         val mode = if (allowed) "allow" else "deny"
