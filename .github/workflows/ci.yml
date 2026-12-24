@@ -168,6 +168,10 @@ jobs:
           bun run --cwd packages/sdk-embed test
           bun run --cwd packages/sdk-embed typecheck
 
+      - name: Test worktree cleanup
+        if: ${{ !cancelled() }}
+        run: node --test scripts/prune-worktree-targets.test.mjs
+
   ios:
     name: iOS
     needs: changes
