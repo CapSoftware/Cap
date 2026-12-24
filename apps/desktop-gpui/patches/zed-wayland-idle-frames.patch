@@ -50,7 +50,18 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      layer_shell::{Anchor, LayerShellNotSupportedError},
      popup::PopupOptions,
      px, size,
-@@ -229,6 +229,120 @@
+@@ -114,6 +114,10 @@
+     !presented && !buffer_attached && render_owed
+ }
+ 
++/// How long a window with work left waits for the frame callback of a commit
++/// that changed no pixels before it runs the frame anyway.
++const EMPTY_COMMIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum VisibilityPhase {
+     Visible,
+@@ -229,6 +233,155 @@
      }
  }
  
@@ -68,6 +79,8 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
 +    /// A frame is queued on the executor instead of waiting for a callback.
 +    scheduled: bool,
 +    running: bool,
++    /// A timer is running for a callback that may never come.
++    watched: bool,
 +    generation: u64,
 +    awaited: Option<AwaitedCallback>,
 +}
@@ -156,10 +169,43 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
 +        }
 +    }
 +
++    /// The next frame hangs on a callback that some compositors never send.
++    fn may_stall(&self) -> bool {
++        self.awaited == Some(AwaitedCallback::EmptyCommit) && (!self.paused || self.owed)
++    }
++
++    /// Returns the callback to watch, unless a timer is already running.
++    fn watch(&mut self) -> Option<u64> {
++        if self.watched || !self.may_stall() {
++            return None;
++        }
++        self.watched = true;
++        Some(self.generation)
++    }
++
++    fn watch_expired(&mut self, watched: u64) -> ExpiredWatch {
++        self.watched = self.may_stall() && self.generation != watched;
++        if self.watched {
++            ExpiredWatch::Newer(self.generation)
++        } else if self.may_stall() {
++            ExpiredWatch::Stalled
++        } else {
++            ExpiredWatch::Answered
++        }
++    }
++
 +    /// The compositor may never answer a callback of an unmapped surface.
 +    fn unmapped(&mut self) {
 +        self.awaited = None;
 +    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum ExpiredWatch {
++    Answered,
++    Stalled,
++    /// A later frame is now the one waiting.
++    Newer(u64),
 +}
 +
 +#[derive(Clone, Debug)]
@@ -171,7 +217,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
  #[derive(Clone, Debug)]
  pub(crate) struct VisibilitySync {
      pub surface: ObjectId,
-@@ -692,6 +806,7 @@
+@@ -692,6 +845,7 @@
  pub struct WaylandWindowStatePtr {
      state: Rc<RefCell<WaylandWindowState>>,
      callbacks: Rc<RefCell<Callbacks>>,
@@ -179,7 +225,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
  }
  
  impl WaylandWindowState {
-@@ -1059,6 +1174,7 @@
+@@ -1059,6 +1213,7 @@
                  target_output,
              )?)),
              callbacks: Rc::new(RefCell::new(Callbacks::default())),
@@ -187,7 +233,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          });
  
          // Kick things off
-@@ -1184,6 +1300,7 @@
+@@ -1184,6 +1339,7 @@
                  state.surface.attach(None, 0, 0);
                  state.surface.commit();
                  state.buffer_attached = false;
@@ -195,7 +241,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
                  state.visibility.phase = VisibilityPhase::Unmapping(transition);
                  Self::visibility_sync(&state, transition, false);
              })
-@@ -1316,6 +1433,38 @@
+@@ -1316,6 +1472,38 @@
          self.advance_visibility();
      }
  
@@ -234,7 +280,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      pub fn frame(&self) {
          let mut state = self.state.borrow_mut();
          if !state
-@@ -1325,7 +1474,11 @@
+@@ -1325,7 +1513,11 @@
          {
              return;
          }
@@ -247,15 +293,50 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          state.resize_throttle = false;
          let force_render = state.force_render_after_recovery;
          state.force_render_after_recovery = false;
-@@ -1339,6 +1492,7 @@
+@@ -1339,6 +1531,42 @@
              });
              self.update_ime_enabled();
          }
++        drop(cb);
 +        self.update_frame_loop(FrameLoop::end_frame);
++        self.watch_empty_commit();
++    }
++
++    fn watch_empty_commit(&self) {
++        let state = self.state.borrow();
++        // Before the first buffer, `completed_frame` retries on its own.
++        if !state.buffer_attached {
++            return;
++        }
++        let Some(mut watched) = self.update_frame_loop(FrameLoop::watch) else {
++            return;
++        };
++        let background = state
++            .client
++            .get_client()
++            .borrow()
++            .common
++            .background_executor
++            .clone();
++        let foreground = state.globals.executor.clone();
++        drop(state);
++        let window = self.clone();
++        foreground
++            .spawn(async move {
++                loop {
++                    background.timer(EMPTY_COMMIT_TIMEOUT).await;
++                    match window.update_frame_loop(|frame_loop| frame_loop.watch_expired(watched)) {
++                        ExpiredWatch::Answered => return,
++                        ExpiredWatch::Stalled => return window.frame(),
++                        ExpiredWatch::Newer(callback) => watched = callback,
++                    }
++                }
++            })
++            .detach();
      }
  
      fn update_ime_enabled(&self) {
-@@ -1401,6 +1555,9 @@
+@@ -1401,6 +1629,9 @@
                      // Limit interactive resizes to once per vblank
                      if configure.resizing && state.resize_throttle {
                          state.surface_state.ack_configure(serial);
@@ -265,7 +346,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
                          return;
                      } else if configure.resizing {
                          state.resize_throttle = true;
-@@ -1490,6 +1647,10 @@
+@@ -1490,6 +1721,10 @@
                  state.acknowledged_first_configure = true;
                  drop(state);
                  self.frame();
@@ -276,7 +357,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
              }
          }
      }
-@@ -1839,6 +2000,7 @@
+@@ -1839,6 +2074,7 @@
                      .set_destination(f32::from(size.width) as i32, f32::from(size.height) as i32);
              }
          }
@@ -284,7 +365,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      }
  
      pub fn resize(&self, size: Size<Pixels>) {
-@@ -2068,7 +2230,10 @@
+@@ -2068,7 +2304,10 @@
          state
              .globals
              .executor
@@ -296,7 +377,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
              .detach();
      }
  
-@@ -2264,6 +2429,7 @@
+@@ -2264,6 +2503,7 @@
          state.acknowledged_first_configure = false;
          state.surface.attach(None, 0, 0);
          state.surface.commit();
@@ -304,7 +385,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          true
      }
  
-@@ -2297,6 +2463,7 @@
+@@ -2297,6 +2537,7 @@
          let mut state = self.borrow_mut();
          state.background_appearance = background_appearance;
          update_window(state);
@@ -312,7 +393,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      }
  
      fn background_appearance(&self) -> WindowBackgroundAppearance {
-@@ -2349,6 +2516,35 @@
+@@ -2349,6 +2590,35 @@
          self.0.callbacks.borrow_mut().request_frame = Some(callback);
      }
  
@@ -348,7 +429,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
          self.0.callbacks.borrow_mut().input = Some(callback);
      }
-@@ -2417,11 +2613,15 @@
+@@ -2417,11 +2687,15 @@
              }
  
              state.force_render_after_recovery = true;
@@ -364,7 +445,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          if state.renderer_presented
              && let VisibilityPhase::Configuring(transition) = state.visibility.phase
          {
-@@ -2429,12 +2629,12 @@
+@@ -2429,12 +2703,12 @@
              WaylandWindowStatePtr::visibility_sync(&state, transition, true);
          }
  
@@ -382,7 +463,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          }
      }
  
-@@ -2612,6 +2812,7 @@
+@@ -2612,6 +2886,7 @@
                  update_window(state);
              }
          }
@@ -390,7 +471,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      }
  
      fn window_controls(&self) -> WindowControls {
-@@ -2624,6 +2825,7 @@
+@@ -2624,6 +2899,7 @@
              state.client_inset = Some(inset);
              state.update_size_constraints();
              update_window(state);
@@ -398,13 +479,13 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          }
      }
  
-@@ -2941,6 +3143,133 @@
+@@ -2941,6 +3217,181 @@
      }
  }
  
 +#[cfg(test)]
 +mod frame_loop_tests {
-+    use super::FrameLoop;
++    use super::{ExpiredWatch, FrameLoop};
 +
 +    /// A window that drew, then went idle and let its last callback go by.
 +    fn idle() -> FrameLoop {
@@ -516,6 +597,54 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
 +        frame_loop.pause();
 +        frame_loop.end_frame();
 +        assert!(frame_loop.callback_done(callback));
++    }
++
++    #[test]
++    fn work_left_after_an_unanswered_empty_commit_still_runs() {
++        let mut frame_loop = idle();
++        let unanswered = frame_loop.begin_frame();
++        assert!(!frame_loop.resume());
++        frame_loop.end_frame();
++        assert_eq!(frame_loop.watch(), Some(unanswered));
++        assert_eq!(frame_loop.watch(), None);
++        assert_eq!(frame_loop.watch_expired(unanswered), ExpiredWatch::Stalled);
++        frame(&mut frame_loop, false);
++        assert!(frame_loop.watch().is_some());
++    }
++
++    #[test]
++    fn a_draw_that_presented_nothing_is_retried_without_a_callback() {
++        let mut frame_loop = idle();
++        let unanswered = frame_loop.begin_frame();
++        frame_loop.owe_frame();
++        frame_loop.pause();
++        frame_loop.end_frame();
++        assert_eq!(frame_loop.watch(), Some(unanswered));
++        assert_eq!(frame_loop.watch_expired(unanswered), ExpiredWatch::Stalled);
++    }
++
++    #[test]
++    fn a_timer_follows_the_newest_empty_commit_and_ends_when_the_window_idles() {
++        let mut frame_loop = FrameLoop::default();
++        let first = frame(&mut frame_loop, false);
++        assert_eq!(frame_loop.watch(), Some(first));
++        assert!(frame_loop.callback_done(first));
++        let second = frame(&mut frame_loop, false);
++        assert_eq!(frame_loop.watch(), None);
++        assert_eq!(frame_loop.watch_expired(first), ExpiredWatch::Newer(second));
++        frame_loop.pause();
++        assert_eq!(frame_loop.watch_expired(second), ExpiredWatch::Answered);
++    }
++
++    #[test]
++    fn idle_windows_and_drawn_frames_need_no_timer() {
++        assert_eq!(idle().watch(), None);
++        let mut paused = idle();
++        frame(&mut paused, false);
++        assert_eq!(paused.watch(), None);
++        let mut drawing = FrameLoop::default();
++        frame(&mut drawing, true);
++        assert_eq!(drawing.watch(), None);
 +    }
 +
 +    #[test]
