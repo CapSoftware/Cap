@@ -248,6 +248,52 @@ mod mac {
     }
 }
 
+pub fn follow_row(
+    shown: &[gpui::SharedString],
+    now: &[crate::ui::MenuItem],
+    index: usize,
+) -> Option<usize> {
+    let label = shown.get(index)?;
+    if now.get(index).is_some_and(|item| &item.label == label) {
+        return Some(index);
+    }
+    let mut rows = now
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| &item.label == label);
+    match (rows.next(), rows.next()) {
+        (Some((row, _)), None) => Some(row),
+        _ => None,
+    }
+}
+
+pub fn shown_labels(items: &[crate::ui::MenuItem]) -> Vec<gpui::SharedString> {
+    items.iter().map(|item| item.label.clone()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::MenuItem;
+
+    fn items(labels: &[&str]) -> Vec<MenuItem> {
+        labels
+            .iter()
+            .map(|label| MenuItem::new(label.to_string(), false))
+            .collect()
+    }
+
+    #[test]
+    fn a_pick_follows_its_label_when_the_list_changes() {
+        let shown = shown_labels(&items(&["Auto", "A", "B"]));
+        assert_eq!(follow_row(&shown, &items(&["Auto", "A", "B"]), 2), Some(2));
+        assert_eq!(follow_row(&shown, &items(&["Auto", "B"]), 2), Some(1));
+        assert_eq!(follow_row(&shown, &items(&["Auto", "B"]), 1), None);
+        assert_eq!(follow_row(&shown, &items(&["Auto", "A", "A"]), 1), Some(1));
+        assert_eq!(follow_row(&shown, &items(&["A", "Auto", "A"]), 1), None);
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn show_select_popup(
     _window: &mut Window,

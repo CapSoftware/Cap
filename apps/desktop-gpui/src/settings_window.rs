@@ -1842,12 +1842,20 @@ impl SettingsWindow {
     ) {
         let items = self.prepare_menu_items(kind, cx);
         let settings = cx.weak_entity();
+        let shown = crate::platform::popup_menu::shown_labels(&items);
         if crate::platform::popup_menu::show_select_popup(
             window,
             trigger_bounds,
             &items,
             move |index, window, cx| {
-                let _ = settings.update(cx, |this, cx| this.choose(kind, index, window, cx));
+                let _ = settings.update(cx, |this, cx| {
+                    let now = this.prepare_menu_items(kind, cx);
+                    if let Some(index) =
+                        crate::platform::popup_menu::follow_row(&shown, &now, index)
+                    {
+                        this.choose(kind, index, window, cx);
+                    }
+                });
             },
             cx,
         ) {
@@ -2900,8 +2908,11 @@ impl SettingsWindow {
 
         let children = if empty_library {
             vec![
-                self.empty_library_message(Page::Recordings.icon(), tr::settings::recordings::empty_library())
-                    .into_any_element(),
+                self.empty_library_message(
+                    Page::Recordings.icon(),
+                    tr::settings::recordings::empty_library(),
+                )
+                .into_any_element(),
             ]
         } else {
             vec![
@@ -6251,8 +6262,8 @@ fn shows_main_window_start_row() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 
-mod screenshot_output_page;
 mod annotate_page;
+mod screenshot_output_page;
 
 /// Pairs each listed screenshot with the image its row already had, when that
 /// image is of the same thumbnail file and version (an edit saved since makes
@@ -6307,7 +6318,6 @@ fn bitrate_mbps_at(fraction: f32) -> u32 {
         store::MAX_STUDIO_VIDEO_BITRATE_MBPS,
     )
 }
-
 
 /// Linux names the tray plainly when the desktop has none (GNOME without
 /// the AppIndicator extension), so a missing icon is never a mystery.

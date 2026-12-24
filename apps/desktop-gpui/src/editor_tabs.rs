@@ -1315,13 +1315,19 @@ impl EditorWindow {
     ) {
         let items = self.sidebar_menu_items(kind);
         let editor = cx.weak_entity();
+        let shown = crate::platform::popup_menu::shown_labels(&items);
         if crate::platform::popup_menu::show_select_popup(
             window,
             trigger_bounds,
             &items,
             move |index, window, cx| {
                 let _ = editor.update(cx, |this, cx| {
-                    this.choose_sidebar_menu(kind, index, window, cx);
+                    let now = this.sidebar_menu_items(kind);
+                    if let Some(index) =
+                        crate::platform::popup_menu::follow_row(&shown, &now, index)
+                    {
+                        this.choose_sidebar_menu(kind, index, window, cx);
+                    }
                 });
             },
             cx,
@@ -6825,9 +6831,8 @@ mod tests {
                 .unwrap();
         }
         let project_path = project.path().to_path_buf();
-        let (editor, cx) = cx.add_window_view(move |window, cx| {
-            EditorWindow::new(project_path.clone(), window, cx)
-        });
+        let (editor, cx) = cx
+            .add_window_view(move |window, cx| EditorWindow::new(project_path.clone(), window, cx));
         cx.run_until_parked();
         let source = |relative: &str| gpui::Resource::Path(project.path().join(relative).into());
         let show = |picture: Option<&str>, cx: &mut gpui::VisualTestContext| {
