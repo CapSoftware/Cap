@@ -57,7 +57,7 @@ class CapDeletionWorker(context: Context, parameters: WorkerParameters) :
         val owner = inputData.getString(OWNER) ?: return Result.failure()
         val services = (applicationContext as CapApplication).services
         try {
-            services.pendingUploads.remove(capId)
+            services.pendingUploads.ofCap(capId)?.let { services.pendingUploads.remove(it.id) }
         } catch (_: IOException) {
             return Result.retry()
         }

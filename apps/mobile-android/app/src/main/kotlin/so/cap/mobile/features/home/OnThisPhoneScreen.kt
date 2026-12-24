@@ -286,7 +286,7 @@ private fun PhoneCaption(
             color = CapTheme.colors.onCanvas,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            style = CapType.control,
+            style = CapType.control.balanced(),
         )
         Text(
             detail,

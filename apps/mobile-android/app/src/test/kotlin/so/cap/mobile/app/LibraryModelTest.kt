@@ -295,6 +295,21 @@ class LibraryModelTest {
     }
 
     @Test
+    fun aSavedPageThatIsBehindShowsUntilThePrefetchGetsThrough() = runBlocking {
+        val key = root.copy(folderId = "folder_launch")
+        remember("a", key = key)
+        var online = false
+        val model = model(key) { if (online) page("b", "a") else json("{}", status = 503) }
+
+        checkNotNull(model.prefetch(expected = 2)).join()
+        assertEquals(listOf("a"), model.ids)
+        online = true
+        checkNotNull(model.prefetch(expected = 2)).join()
+
+        assertEquals(listOf("b", "a"), model.ids)
+    }
+
+    @Test
     fun aPrefetchThatFailsSaysNothing() = runBlocking {
         val model = model(root.copy(folderId = "folder_launch")) { json("{}", status = 500) }
 

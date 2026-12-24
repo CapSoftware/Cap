@@ -54,6 +54,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.PendingUpload
+import so.cap.kit.StagedFile
+import so.cap.kit.UploadCreated
+import so.cap.kit.UploadTarget
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.features.cap.CapDetailModel
 import so.cap.mobile.features.cap.CapDetailModels
@@ -414,19 +417,24 @@ class CapDetailTest {
         player(Route.Cap("cap_stress"))
         val video = solidVideo(app, "own.mp4", 360, 640, listOf(Color.RED to 3_000L))
         val uploads = app.services.pendingUploads
-        uploads.add(
+        val pending =
             PendingUpload(
-                capId = "cap_miami",
-                shareUrl = "https://cap.so/s/cap_miami",
-                rawFileKey = "user_richie/cap_miami/raw-upload.mp4",
-                contentLength = video.length(),
-                title = "Uploading from Photos",
                 userId = "user_richie",
+                organizationId = null,
+                folderId = null,
+                title = "Uploading from Photos",
                 isImage = false,
-                sourceFile = video.path,
-                temporaryBody = null,
+                pickedFrom = "content://media/picked/1",
+                file = StagedFile(video.path, "Video.mp4", "video/mp4", video.length()),
+                cap =
+                    UploadCreated(
+                        "cap_miami",
+                        "https://cap.so/s/cap_miami",
+                        "user_richie/cap_miami/raw-upload.mp4",
+                        UploadTarget.Put("https://cap.so/none", emptyMap()),
+                    ),
             )
-        )
+        uploads.add(pending)
         val route = Route.Cap("cap_miami")
         try {
             app.startActivity(
@@ -443,7 +451,7 @@ class CapDetailTest {
             compose.onNode(hasText("Processing video")).assertDoesNotExist()
             assertFalse("GET /api/mobile/caps/cap_miami/playback" in relay.requests)
 
-            uploads.remove("cap_miami")
+            uploads.remove(pending.id)
             checkNotNull(scenario).onActivity { model.reportPlaybackFailure() }
             await { models.player(route).let { it != null && it !== own && it.duration != null } }
 

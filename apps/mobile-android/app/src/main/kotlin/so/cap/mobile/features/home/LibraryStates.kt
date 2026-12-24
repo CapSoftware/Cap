@@ -1,5 +1,6 @@
 package so.cap.mobile.features.home
 
+import android.text.format.Formatter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -164,8 +166,9 @@ internal fun UploadTile(
     job: UploadJob,
     ownFrame: ImageBitmap?,
     isOffline: Boolean,
+    onRetry: () -> Unit,
     onChooseFile: (() -> Unit)?,
-    onDismiss: () -> Unit,
+    onGiveUp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val phase = job.phase
@@ -179,23 +182,51 @@ internal fun UploadTile(
             is UploadPhase.Done -> CapProgress(1f)
         }
     val percent = ((phase as? UploadPhase.Uploading)?.fraction ?: 0.0) * 100
+    val kept = job.keptBytes
     val status =
-        when (phase) {
-            UploadPhase.Preparing ->
-                if (isOffline) stringResource(R.string.library_waiting_for_network)
-                else stringResource(R.string.library_preparing_upload)
-            is UploadPhase.Uploading ->
-                if (isOffline) stringResource(R.string.library_waiting_for_network)
-                else stringResource(R.string.upload_uploading_detail, percent.toInt())
-            UploadPhase.Finishing -> stringResource(R.string.upload_finishing)
-            is UploadPhase.Done -> stringResource(R.string.upload_done)
-            is UploadPhase.Failed -> stringResource(R.string.library_upload_failed, phase.message)
+        when {
+            phase is UploadPhase.Failed ->
+                stringResource(R.string.library_upload_failed, phase.message)
+            phase is UploadPhase.Done -> stringResource(R.string.upload_done)
+            isOffline && kept != null ->
+                stringResource(
+                    R.string.library_waiting_kept,
+                    Formatter.formatShortFileSize(LocalContext.current, kept),
+                )
+            job.isHeldUp -> stringResource(R.string.library_held_up)
+            phase is UploadPhase.Uploading ->
+                stringResource(R.string.upload_uploading_detail, percent.toInt())
+            phase == UploadPhase.Finishing -> stringResource(R.string.upload_finishing)
+            else -> stringResource(R.string.library_preparing_upload)
         }
     if (failed != null) {
-        FailedUpload(job.fileName, status, ownFrame, onChooseFile, onDismiss, modifier)
+        FailedUpload(
+            job.fileName,
+            status,
+            ownFrame,
+            if (job.canRetry) R.string.home_try_again to onRetry
+            else onChooseFile?.let { R.string.library_pick_again to it },
+            onGiveUp,
+            modifier,
+        )
         return
     }
-    LeavingTile(job.fileName, status, ownFrame, progress.takeUnless { isOffline }, modifier)
+    val isWaiting = isOffline || job.isHeldUp
+    LeavingTile(
+        job.fileName,
+        status,
+        ownFrame,
+        progress.takeUnless { isWaiting },
+        modifier,
+        actions =
+            if (!isWaiting) null
+            else
+                ({
+                    if (!isOffline)
+                        LibraryTextButton(stringResource(R.string.home_try_again), onRetry)
+                    LibraryTextButton(stringResource(R.string.library_upload_give_up), onGiveUp)
+                }),
+    )
 }
 
 /** A recording made with no network: Cap has no page for it yet, but it is all here. */
@@ -228,6 +259,7 @@ private fun LeavingTile(
     modifier: Modifier,
     durationSeconds: Double? = null,
     hasFailed: Boolean = false,
+    actions: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier.fillMaxWidth()) {
         Box(
@@ -249,7 +281,7 @@ private fun LeavingTile(
             title,
             Modifier.padding(top = 8.dp),
             color = CapTheme.colors.onCanvas,
-            style = CapType.rowTitle,
+            style = CapType.rowTitle.balanced(),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -259,6 +291,9 @@ private fun LeavingTile(
             color = if (hasFailed) CapTheme.colors.warning else CapTheme.colors.onCanvasSecondary,
             style = CapType.secondary,
         )
+        if (actions != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { actions() }
+        }
     }
 }
 
@@ -281,7 +316,7 @@ private fun FailedUpload(
     name: String,
     status: String,
     ownFrame: ImageBitmap?,
-    onChooseFile: (() -> Unit)?,
+    action: Pair<Int, () -> Unit>?,
     onDismiss: () -> Unit,
     modifier: Modifier,
 ) {
@@ -293,7 +328,7 @@ private fun FailedUpload(
             Text(
                 name,
                 color = CapTheme.colors.onCanvas,
-                style = CapType.control,
+                style = CapType.control.balanced(),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -304,9 +339,7 @@ private fun FailedUpload(
                 style = CapType.secondary,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                if (onChooseFile != null) {
-                    LibraryTextButton(stringResource(R.string.library_pick_again), onChooseFile)
-                }
+                if (action != null) LibraryTextButton(stringResource(action.first), action.second)
                 LibraryTextButton(stringResource(R.string.upload_dismiss), onDismiss)
             }
         }
