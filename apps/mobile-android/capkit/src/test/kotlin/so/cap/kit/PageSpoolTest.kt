@@ -41,6 +41,7 @@ class PageSpoolTest {
         val file = folder.newFile("page")
         val frame = frame(8, 10)
         val spool = PageSpool(file, 8)
+        assertFalse(file.exists())
 
         spool.write(PageCopy(0, 4, 0), frame, 0, ROW)
         spool.write(PageCopy(5, 3, -3), frame, 0, ROW)
@@ -49,7 +50,6 @@ class PageSpoolTest {
         assertEquals(listOf(5, 6, 7, 0, 9, 2, 3), rows(spool, -3, 4))
         assertThrows(IOException::class.java) { spool.rgb(-4, 4) }
         spool.close()
-        assertFalse(file.exists())
     }
 
     @Test
