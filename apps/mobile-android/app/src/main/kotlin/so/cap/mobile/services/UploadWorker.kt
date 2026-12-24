@@ -219,7 +219,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             if (record.isImage) notifications.art.saveImage(cap.id, picked)
             else notifications.art.saveVideo(cap.id, picked)
         }
-        if (made.linkCopied) copyLink(cap.shareUrl)
+        if (made.linkCopied && !made.copiedTogether) copyLink(cap.shareUrl)
         setProgress(workDataOf(FRACTION to 0.0))
         live?.update(made.liveState(LivePhase.Uploading), force = true)
         return made

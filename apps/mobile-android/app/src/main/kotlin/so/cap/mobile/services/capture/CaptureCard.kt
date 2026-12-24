@@ -128,7 +128,7 @@ internal fun CaptureCard(
                 val open = state.opened.value
                 alpha = if (state.landed || open > 0f) 1f - state.leaving.value else 0f
                 translationX = state.leaving.value * 24.dp.toPx()
-                shadowElevation = 10.dp.toPx() * open.coerceIn(0f, 1f) * state.rest.value
+                shadowElevation = 6.dp.toPx() * open.coerceIn(0f, 1f) * state.rest.value
                 shape = OpeningShape(open, picture)
                 clip = true
             }
@@ -216,7 +216,7 @@ private fun CardPicture(state: CardState, label: String, onOpen: () -> Unit) {
             }
             .graphicsLayer { alpha = if (state.landed) 1f else 0f }
             .clip(shape)
-            .background(colors.viewer)
+            .then(if (picture == null) Modifier.background(colors.viewer) else Modifier)
             .border(1.dp, colors.onCanvas.copy(alpha = 0.10f), shape)
             .clickable(role = Role.Button, onClick = onOpen)
             .semantics { contentDescription = label }
