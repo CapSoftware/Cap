@@ -340,6 +340,7 @@ class ScreenRecordingService : Service() {
                 directory,
                 RecordingReadiness.forecast(RecordingKind.INSTANT, bitrate),
                 scope,
+                oneApp = intent.getBooleanExtra(EXTRA_ONE_APP, false),
                 onNoSpace = { stop(ScreenRecordingStop.NO_SPACE) },
             )
         val illustration = Illustration(job.id, feed.cap)
@@ -707,6 +708,7 @@ class ScreenRecordingService : Service() {
             "so.cap.mobile.screen-recording.cancel-countdown"
         private const val EXTRA_COUNTDOWN = "countdown"
         private const val EXTRA_COUNTDOWN_SEEN = "countdown-seen"
+        private const val EXTRA_ONE_APP = "one-app"
         private const val EXTRA_FOLDER = "folder"
         private const val EXTRA_JOB = "job"
         private const val EXTRA_MESSAGE = "message"
@@ -732,6 +734,7 @@ class ScreenRecordingService : Service() {
             framesPerSecond: Int,
             countdownSeconds: Int,
             countdownSeen: Boolean = true,
+            oneApp: Boolean = false,
         ) {
             if (countdownSeconds > 0) countdownRequested.set(true)
             context.startForegroundService(
@@ -746,6 +749,7 @@ class ScreenRecordingService : Service() {
                     .putExtra(EXTRA_FPS, framesPerSecond)
                     .putExtra(EXTRA_COUNTDOWN, countdownSeconds)
                     .putExtra(EXTRA_COUNTDOWN_SEEN, countdownSeen)
+                    .putExtra(EXTRA_ONE_APP, oneApp)
             )
         }
 

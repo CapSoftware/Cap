@@ -146,7 +146,7 @@ class RecordingEngineTest {
             countdownSeconds = countdownSeconds,
         )
 
-    private fun startStudio(countdownSeconds: Int = 0) =
+    private fun startStudio(countdownSeconds: Int = 0, oneApp: Boolean = false) =
         StudioRecordingService.start(
             app,
             consent(),
@@ -157,6 +157,7 @@ class RecordingEngineTest {
             quality = 720,
             framesPerSecond = 30,
             countdownSeconds = countdownSeconds,
+            oneApp = oneApp,
         )
 
     private fun <T> within(block: suspend () -> T): T = runBlocking {
@@ -362,6 +363,25 @@ class RecordingEngineTest {
             )
         } finally {
             device.pressBack()
+        }
+    }
+
+    @Test
+    fun onlyARecordingOfTheWholeScreenHasCapInItsPicture() {
+        for (oneApp in listOf(false, true)) {
+            startStudio(oneApp = oneApp)
+            val live = within { LiveRecordings.current.filterNotNull().first() }
+            within { live.reaches(RecordingStage.RECORDING) }
+            within { snapshotFlow { live.transfer.recordedBytes }.first { it > A_FRAGMENT } }
+            StudioRecordingService.stop(app)
+            within { StudioRecordingService.current.first { it is StudioRecordingState.Saved } }
+
+            val project = app.services.studioProjects.all().single()
+            assertEquals(oneApp, project.recording.cap.screens.isEmpty())
+            StudioRecordingService.opened(project.id)
+            app.services.studioProjects.delete(project.id)
+            within { StudioRecordingService.current.first { it == StudioRecordingState.Idle } }
+            within { LiveRecordings.current.first { it == null } }
         }
     }
 
