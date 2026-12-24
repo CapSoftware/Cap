@@ -57,6 +57,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import so.cap.kit.CaptionTrack
 import so.cap.kit.SafeUrl
+import so.cap.kit.SpokenWord
 import so.cap.kit.StudioProject
 import so.cap.kit.ZoomSegment
 import so.cap.kit.fixedWith
@@ -401,7 +402,12 @@ private fun StudioSession(
                     CaptionsRow(
                         model,
                         CaptionsState(
-                            speech.analysis?.transcript?.words,
+                            speech.analysis?.let {
+                                it.transcript?.words
+                                    ?: emptyList<SpokenWord>().takeIf { _ ->
+                                        it.speech.isEmpty()
+                                    }
+                            },
                             speech.state,
                             modelStatus,
                             speechModels.model.bytes,
