@@ -21,13 +21,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -39,7 +37,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
@@ -51,7 +49,6 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.capIconSize
 
 // A date at the end of a title stays together on its own line.
 internal fun TextStyle.balanced() = copy(lineBreak = LineBreak.Heading)
@@ -66,17 +63,27 @@ internal fun CapCaption(
     titleStyle: TextStyle = CapType.control,
     marks: List<IntRange> = emptyList(),
     status: String? = null,
+    place: String? = null,
+    besideTitle: Dp = 0.dp,
 ) {
     val title = cap.title.ifEmpty { stringResource(R.string.cap_untitled) }
     Column(modifier) {
         Text(
             text = marked(title, marks),
+            modifier = Modifier.padding(end = besideTitle),
             color = CapTheme.colors.onCanvas,
             maxLines = titleLines,
             overflow = TextOverflow.Ellipsis,
             style = titleStyle.balanced(),
         )
-        CaptionDetail(cap, stamp, owned, Modifier.padding(top = 1.dp), status = status)
+        CaptionDetail(
+            cap,
+            stamp,
+            owned,
+            Modifier.padding(top = 1.dp),
+            status = status,
+            place = place,
+        )
     }
 }
 
@@ -88,6 +95,7 @@ internal fun CaptionDetail(
     modifier: Modifier = Modifier,
     style: TextStyle = CapType.caption,
     status: String? = null,
+    place: String? = null,
 ) {
     val colors = CapTheme.colors
     val shown = status ?: uploadDetail(cap)
@@ -102,82 +110,29 @@ internal fun CaptionDetail(
         )
         return
     }
-    val access = CapAccess.of(cap)
-    val isOpen = access == CapAccess.Public
-    val more = captionMore(cap, owned)
-    // Who can open it is already the state of the whole card.
-    val spoken = stamp + more.orEmpty()
-    AccessLine(
-        modifier.clearAndSetSemantics { text = AnnotatedString(spoken) },
-        content = {
-            Icon(
-                painterResource(access.icon),
-                contentDescription = null,
-                modifier = Modifier.size(capIconSize(14.dp)),
-                tint = if (isOpen) colors.onCanvasSecondary else colors.onCanvas,
-            )
-            Text(
-                if (isOpen) "" else stringResource(access.label),
-                color = colors.onCanvas,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = style,
-            )
-            Text(
-                if (isOpen) stamp else " · $stamp",
-                color = colors.onCanvasSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = style,
-            )
-            Text(
-                more.orEmpty(),
-                color = colors.onCanvasSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = style,
-            )
-        },
+    CapFacts(
+        access = CapAccess.of(cap),
+        name = place ?: cap.ownerName.takeIf { !owned && it.isNotEmpty() },
+        made = stamp,
+        views =
+            if (cap.viewCount == 0) null
+            else
+                pluralStringResource(
+                    R.plurals.library_views,
+                    cap.viewCount,
+                    CapFormat.count(cap.viewCount),
+                ),
+        modifier = modifier,
+        style = style,
     )
-}
-
-// A narrow card has no room for everything. Who can open it always shows, then the time, then the
-// views. A word cut in half says nothing, so what doesn't fit is left out; only a name may end in
-// dots.
-@Composable
-private fun AccessLine(modifier: Modifier, content: @Composable () -> Unit) {
-    Layout(content = content, modifier = modifier) { (icon, word, stamp, more), constraints ->
-        val gap = 4.dp.roundToPx()
-        val mark = icon.measure(Constraints())
-        var left = (constraints.maxWidth - mark.width - gap).coerceAtLeast(0)
-        val said = word.measure(Constraints(maxWidth = left))
-        left -= said.width
-        val time =
-            if (said.width == 0 || stamp.maxIntrinsicWidth(Constraints.Infinity) <= left)
-                stamp.measure(Constraints(maxWidth = left))
-            else null
-        left -= time?.width ?: left
-        val rest =
-            if (more.maxIntrinsicWidth(Constraints.Infinity) <= left || left >= 72.dp.roundToPx())
-                more.measure(Constraints(maxWidth = left))
-            else null
-        val height = maxOf(mark.height, said.height, time?.height ?: 0)
-        layout(constraints.maxWidth, height) {
-            var x = 0
-            mark.placeRelative(x, (height - mark.height) / 2)
-            x += mark.width + gap
-            for (part in listOfNotNull(said, time, rest)) {
-                part.placeRelative(x, (height - part.height) / 2)
-                x += part.width
-            }
-        }
-    }
 }
 
 @Composable
 internal fun marked(text: String, marks: List<IntRange>): AnnotatedString {
     val colors = CapTheme.colors
-    val style = SpanStyle(color = colors.link, background = colors.blueSoft.copy(alpha = 0.28f))
+    val tint =
+        if (colors.isDark) colors.blue.copy(alpha = 0.5f) else colors.blueSoft.copy(alpha = 0.28f)
+    val style = SpanStyle(color = colors.link, background = tint)
     return remember(text, marks, style) {
         buildAnnotatedString {
             append(text)
@@ -194,20 +149,6 @@ private fun uploadDetail(cap: CapSummary): String? {
         else -> null
     }
 }
-
-@Composable
-private fun captionMore(cap: CapSummary, owned: Boolean): String? =
-    when {
-        !owned && cap.ownerName.isNotEmpty() -> " · ${cap.ownerName}"
-        cap.viewCount == 0 -> null
-        else ->
-            " · " +
-                pluralStringResource(
-                    R.plurals.library_views,
-                    cap.viewCount,
-                    CapFormat.count(cap.viewCount),
-                )
-    }
 
 @Composable
 internal fun CopyLinkButton(title: String, onCopy: () -> Unit, modifier: Modifier = Modifier) {

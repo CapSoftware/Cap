@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -252,6 +253,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val queue = UploadQueue(scope, services.vault)
+    private val stopped = mutableMapOf<String, Job>()
     private var attached: SessionModel? = null
     private val session: SessionModel?
         get() = attached?.takeIf { it.credentials == services.vault.credentials }
@@ -341,6 +343,42 @@ class UploadCenter(private val services: AppServices, context: Context) {
         }
         notifications.cancel(record.id)
         notifications.cancel(Notifications.uploadId(record.id))
+    }
+
+    /**
+     * Stops it at once. True while it can still go on with [resume]: that is over when the message
+     * with Undo is gone, and then it's given up.
+     */
+    fun stop(job: UploadJob): Boolean {
+        queue.forget(job)
+        val record = uploads.of(job.id) ?: return false
+        if (record.file == null) {
+            scope.launch { giveUp(record) }
+            return false
+        }
+        stopped[record.id] = scope.launch {
+            services.workManager.cancelUniqueWork(UploadWorker.workName(record.id)).await()
+            notifications.cancel(record.id)
+            notifications.cancel(Notifications.uploadId(record.id))
+            val reason = applicationContext.getString(R.string.library_you_stopped)
+            withContext(Dispatchers.IO) {
+                try {
+                    uploads.update(record.id) { it.copy(failure = reason) }
+                } catch (_: IOException) {}
+            }
+            delay(CapDeletions.UNDO_WINDOW)
+            stopped.remove(record.id)
+            giveUp(record)
+        }
+        return true
+    }
+
+    fun resume(id: String) {
+        val stopping = stopped.remove(id) ?: return
+        scope.launch {
+            stopping.cancelAndJoin()
+            retry(id)
+        }
     }
 
     /** Goes again now, with what Cap kept of it. */

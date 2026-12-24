@@ -87,6 +87,8 @@ internal class LibraryEntry(
     val cap: CapSummary,
     val stamp: String,
     val isWide: Boolean,
+    /** The folder it was found in. */
+    val place: String? = null,
 ) {
     val key: String
         get() = "cap:${cap.id}"
@@ -114,12 +116,12 @@ internal fun libraryGroups(
     if (caps.isEmpty()) return emptyList()
     if (!byTime) {
         val entries = caps.map { (id, cap) ->
-            val stamp = timeline.stamp(cap.createdAt)
             LibraryEntry(
                 id,
                 cap,
-                place(cap)?.let { "$stamp · $it" } ?: stamp,
+                timeline.stamp(cap.createdAt),
                 isWide = false,
+                place = place(cap),
             )
         }
         return listOf(LibraryGroup(period = null, name = null, entries))
