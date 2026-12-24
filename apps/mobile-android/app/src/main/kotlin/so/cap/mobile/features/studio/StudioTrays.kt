@@ -600,7 +600,7 @@ internal fun ZoomTray(
                         enabled = !model.isPlaying && project.addingZoom(model.outputTime) != null,
                         onClick = model::addZoom,
                     ),
-                    width = 76.dp,
+                    width = null,
                 )
             }
             if (project.zoomSegments.isNotEmpty())
