@@ -186,22 +186,30 @@ fn persist_segment_input_events(
             crate::cursor::write_atomically(path, &[events.as_bytes()]).map_err(anyhow::Error::from)
         })
         .with_context(|| format!("Could not save cursor events to {}", path.display()));
+        if result.is_ok() {
+            crate::cursor::remove_cursor_journal_for_output(path);
+        }
         accumulate_finalization_error(failure, result);
     }
 
-    if !response.keyboard_presses.is_empty()
-        && let Some(path) = keyboard_path
-    {
-        let result = KeyboardEvents {
-            presses: response.keyboard_presses,
+    if let Some(path) = keyboard_path {
+        if !response.keyboard_presses.is_empty() {
+            let result = KeyboardEvents {
+                presses: response.keyboard_presses,
+            }
+            .to_bytes()
+            .map_err(anyhow::Error::msg)
+            .and_then(|bytes| {
+                crate::cursor::write_atomically(path, &[&bytes]).map_err(anyhow::Error::from)
+            })
+            .with_context(|| format!("Could not save keyboard events to {}", path.display()));
+            if result.is_ok() {
+                crate::cursor::remove_keyboard_journal_for_output(path);
+            }
+            accumulate_finalization_error(failure, result);
+        } else {
+            crate::cursor::remove_keyboard_journal_for_output(path);
         }
-        .to_bytes()
-        .map_err(anyhow::Error::msg)
-        .and_then(|bytes| {
-            crate::cursor::write_atomically(path, &[&bytes]).map_err(anyhow::Error::from)
-        })
-        .with_context(|| format!("Could not save keyboard events to {}", path.display()));
-        accumulate_finalization_error(failure, result);
     }
 
     (response.cursors, response.next_cursor_id)
@@ -721,12 +729,24 @@ impl Actor {
                 camera_input: self.segment_factory.live_camera.take(),
             });
         }
+        let input_event_paths = pipeline.cursor.as_ref().map(|cursor| {
+            cursor.actor.defer_final_persist();
+            (
+                cursor.output_path.clone(),
+                cursor.keyboard_output_path.clone(),
+            )
+        });
         #[cfg(windows)]
         let stopped = pipeline
             .stop_with_late_stop(late_stop.map(|late_stop| (late_stop, self.recording_dir.clone())))
             .await;
         #[cfg(not(windows))]
         let stopped = pipeline.stop().await;
+        if stopped.is_err()
+            && let Some((cursor, keyboard)) = input_event_paths
+        {
+            crate::cursor::fold_journals_of_outputs(cursor.as_deref(), keyboard.as_deref());
+        }
         #[cfg(windows)]
         let stopped = stopped.map_err(|error| self.preserve_windows_stop_failure(error));
         let PipelineStopOutcome {
