@@ -488,10 +488,12 @@ async function copyAndVerifyObjects({
 	payload,
 	item,
 	allowDestinationSuperset,
+	allowEmptySource,
 }: {
 	payload: ContentTransferPayload;
 	item: ContentTransferVideoPlan;
 	allowDestinationSuperset: boolean;
+	allowEmptySource: boolean;
 }) {
 	const listed = await listObjectsForOwner({
 		videoId: item.videoId,
@@ -508,7 +510,10 @@ async function copyAndVerifyObjects({
 		storageIntegrationId: item.storageIntegrationId,
 	});
 	if (listed.objects.length === 0) {
-		if (allowDestinationSuperset && destination.objects.length > 0) {
+		if (
+			allowEmptySource ||
+			(allowDestinationSuperset && destination.objects.length > 0)
+		) {
 			return {
 				...listed,
 				copiedObjects: 0,
@@ -580,6 +585,7 @@ async function getCurrentVideo(item: ContentTransferVideoPlan) {
 			storageIntegrationOrganizationId: Db.storageIntegrations.organizationId,
 			uploadPhase: Db.videoUploads.phase,
 			source: Db.videos.source,
+			isNote: Db.videos.isNote,
 		})
 		.from(Db.videos)
 		.leftJoin(Db.s3Buckets, eq(Db.videos.bucket, Db.s3Buckets.id))
@@ -647,6 +653,7 @@ export async function transferOneVideo(
 					payload,
 					item,
 					allowDestinationSuperset: !ownerChanged,
+					allowEmptySource: current.isNote,
 				})
 			: null;
 
@@ -806,6 +813,12 @@ export async function transferOneVideo(
 			.where(eq(Db.videos.id, videoId));
 
 		if (item.sourceOwnerId !== payload.targetUserId) {
+			// The document id stays, so the app of the person who shared the note
+			// still learns that it is shared.
+			await tx
+				.update(Db.videoNotes)
+				.set({ ownerId: targetUserId })
+				.where(eq(Db.videoNotes.videoId, videoId));
 			await tx
 				.update(Db.videoUploads)
 				.set({

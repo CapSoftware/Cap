@@ -82,7 +82,7 @@ export function payerCacheFresh(
 const paidSince = (users: number) =>
 	`CASE v.ownerId ${Array.from({ length: users }, () => "WHEN ? THEN ?").join(" ")} END`;
 
-const recentRecording = `v.isScreenshot = 0 AND v.createdAt >= ? AND ${completedVideo}`;
+const recentRecording = `v.isScreenshot = 0 AND v.isNote = 0 AND v.createdAt >= ? AND ${completedVideo}`;
 
 // Only the owner and updatedAt bounds sit in WHERE, so the owner_updated_id_idx
 // range is the only usable plan. With the screenshot and createdAt filters

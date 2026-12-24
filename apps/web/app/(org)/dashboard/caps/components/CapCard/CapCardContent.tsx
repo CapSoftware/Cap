@@ -1,7 +1,7 @@
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { editDate } from "@/actions/videos/edit-date";
 import { editTitle } from "@/actions/videos/edit-title";
@@ -49,6 +49,17 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	const draftRef = useRef(cap.name);
 	const editingRef = useRef(false);
 
+	// A new name from outside replaces the draft unless the owner changed it.
+	const lastName = useRef(cap.name);
+	useEffect(() => {
+		const untouched = draftRef.current === lastName.current;
+		lastName.current = cap.name;
+		setSavedTitle(cap.name);
+		if (editingRef.current && !untouched) return;
+		draftRef.current = cap.name;
+		setTitle(cap.name);
+	}, [cap.name]);
+
 	const setEditing = (value: boolean) => {
 		editingRef.current = value;
 		setIsEditing(value);
@@ -70,7 +81,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		try {
 			await editTitle(cap.id, next);
 			setSavedTitle(next);
-			toast.success("Video title updated");
+			toast.success(cap.isNote ? "Title updated" : "Video title updated");
 			if (!editingRef.current || draftRef.current.trim() === next) {
 				setDraft(next);
 				setEditing(false);
@@ -138,7 +149,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 
 		try {
 			await editDate(cap.id, selectedDate.toISOString());
-			toast.success("Video date updated");
+			toast.success(cap.isNote ? "Date updated" : "Video date updated");
 			setIsDateEditing(false);
 			router.refresh();
 		} catch (error) {

@@ -598,6 +598,7 @@ const video = (
 	options: {
 		viewed?: boolean;
 		screenshot?: boolean;
+		note?: boolean;
 		updatedAt?: string;
 		unfinished?: boolean;
 	} = {},
@@ -605,6 +606,7 @@ const video = (
 	id,
 	ownerId,
 	options.screenshot ? "1" : "0",
+	options.note ? "1" : "0",
 	options.unfinished ? "0" : "30",
 	options.unfinished
 		? '{"type":"webMP4"}'
@@ -644,6 +646,7 @@ const tables: Record<string, [string[], Row[]]> = {
 			"id",
 			"ownerId",
 			"isScreenshot",
+			"isNote",
 			"duration",
 			"source",
 			"jobStatus",
@@ -659,6 +662,7 @@ const tables: Record<string, [string[], Row[]]> = {
 			video("after-shot", "fresh", "2026-12-15 10:00:00", {
 				screenshot: true,
 			}),
+			video("after-note", "fresh", "2026-12-15 09:00:00", { note: true }),
 			video("ancient", "fresh", "2026-01-01 10:00:00", {
 				updatedAt: "2026-12-14 09:00:00",
 			}),

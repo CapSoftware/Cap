@@ -295,8 +295,46 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 			},
 		);
 
+		const deleteObjects = Effect.fn("Videos.deleteObjects")(function* (
+			video: Video.Video,
+			bucket: Effect.Effect.Success<
+				ReturnType<typeof storage.getAccessForVideo>
+			>[0],
+		) {
+			const prefix = `${video.ownerId}/${video.id}/`;
+
+			let continuationToken: string | undefined;
+			const seenTokens = new Set<string>();
+			do {
+				const listedObjects = yield* bucket.listObjects({
+					prefix,
+					continuationToken,
+				});
+				continuationToken = yield* nextObjectPage(listedObjects, seenTokens);
+				if (listedObjects.Contents?.length) {
+					if (
+						listedObjects.Contents.some(
+							(content) => !content.Key?.startsWith(prefix),
+						)
+					) {
+						return yield* Effect.fail(
+							new StorageDomain.StorageError({
+								cause: new Error(
+									"Storage returned an unexpected recording key",
+								),
+							}),
+						);
+					}
+					yield* bucket.deleteObjects(
+						listedObjects.Contents.map((content) => ({ Key: content.Key })),
+					);
+				}
+			} while (continuationToken);
+		});
+
 		const getThumbnailURLForVideo = Effect.fn("Videos.getThumbnailURLForVideo")(
 			function* (video: Video.Video) {
+				if (video.isNote) return Option.none<string>();
 				const [bucket] = yield* storage.getAccessForVideo(video);
 				const customThumbnail = getCustomThumbnailKey({
 					id: video.id,
@@ -416,39 +454,26 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 					return yield* Effect.fail(new Video.NotFoundError());
 				const [video] = maybeVideo.value;
 
+				if (video.isNote) {
+					yield* repo.delete(video.id, video.ownerId);
+					yield* Effect.flatMap(storage.getAccessForVideo(video), ([bucket]) =>
+						deleteObjects(video, bucket),
+					).pipe(
+						Effect.catchAllCause((cause) =>
+							Effect.logError(
+								`Files of note ${video.id} were not removed`,
+								cause,
+							),
+						),
+					);
+					return;
+				}
+
 				const [bucket] = yield* storage.getAccessForVideo(video);
 
 				yield* repo.prepareDelete(video.id, video.ownerId);
 
-				const prefix = `${video.ownerId}/${video.id}/`;
-
-				let continuationToken: string | undefined;
-				const seenTokens = new Set<string>();
-				do {
-					const listedObjects = yield* bucket.listObjects({
-						prefix,
-						continuationToken,
-					});
-					continuationToken = yield* nextObjectPage(listedObjects, seenTokens);
-					if (listedObjects.Contents?.length) {
-						if (
-							listedObjects.Contents.some(
-								(content) => !content.Key?.startsWith(prefix),
-							)
-						) {
-							return yield* Effect.fail(
-								new StorageDomain.StorageError({
-									cause: new Error(
-										"Storage returned an unexpected recording key",
-									),
-								}),
-							);
-						}
-						yield* bucket.deleteObjects(
-							listedObjects.Contents.map((content) => ({ Key: content.Key })),
-						);
-					}
-				} while (continuationToken);
+				yield* deleteObjects(video, bucket);
 				yield* repo.delete(video.id, video.ownerId);
 				yield* Effect.log(`Deleted video ${video.id}`);
 			}),
@@ -464,6 +489,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				if (Option.isNone(maybeVideo))
 					return yield* Effect.fail(new Video.NotFoundError());
 				const [video, password] = maybeVideo.value;
+				if (video.isNote) return yield* Effect.fail(new Video.NotFoundError());
 
 				const [row] = yield* db.use((db) =>
 					db
@@ -893,6 +919,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				if (Option.isNone(maybeVideo))
 					return yield* Effect.fail(new Video.NotFoundError());
 				const [video] = maybeVideo.value;
+				if (video.isNote) return Option.none();
 
 				const [bucket] = yield* storage.getAccessForVideo(video);
 				const [videoRow] = yield* db.use((db) =>

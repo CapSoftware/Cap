@@ -5,7 +5,15 @@ import { Context, Effect } from "effect";
 import { type ComponentProps, isValidElement, type ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ query: vi.fn(), userId: "viewer" }));
+const mocks = vi.hoisted(() => ({
+	query: vi.fn(),
+	userId: "viewer",
+	note: false,
+	access: "allowed" as "allowed" | "private" | "password",
+	ownerIsPro: true,
+	overLinkLimit: false,
+	transcriptOff: false,
+}));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@cap/database", async () => {
@@ -24,7 +32,10 @@ vi.mock("@cap/env", () => ({
 	serverEnv: () => ({}),
 }));
 vi.mock("@cap/ui", () => ({ Logo: () => null }));
-vi.mock("@cap/utils", () => ({ userIsPro: () => true }));
+vi.mock("@cap/utils", () => ({ userIsPro: () => mocks.ownerIsPro }));
+vi.mock("@/lib/shareable-link-quota", () => ({
+	isVideoOverShareableLinkLimit: async () => mocks.overLinkLimit,
+}));
 vi.mock("@cap/web-backend", async () => {
 	const { Context, Effect } = await import("effect");
 	const { resolveEffectiveVideoRules } = await import(
@@ -48,7 +59,15 @@ vi.mock("@/lib/server", async () => {
 		runPromise: <A, E>(effect: Effect.Effect<A, E, unknown>) =>
 			effect.pipe(
 				Effect.provideService(Context.GenericTag("SharePerfPolicy"), {
-					canViewLoaded: () => Effect.void,
+					canViewLoaded: () =>
+						mocks.access === "allowed"
+							? Effect.void
+							: Effect.fail({
+									_tag:
+										mocks.access === "private"
+											? "PolicyDenied"
+											: "VerifyVideoPasswordError",
+								}),
 				}),
 				Effect.provideService(Context.GenericTag("SharePerfDatabase"), {
 					use: <T>(callback: (client: ReturnType<typeof db>) => Promise<T>) =>
@@ -87,6 +106,7 @@ vi.mock("@/lib/share-playback", () => ({
 vi.mock("@/lib/share-web-url", () => ({
 	resolveShareWebUrl: vi.fn(),
 	resolveForeignShareRedirect: async () => null,
+	resolveRestrictedShareRedirect: async () => null,
 }));
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: vi.fn() }));
 vi.mock("@/utils/flags", () => ({ isAiGenerationEnabled: async () => true }));
@@ -100,6 +120,7 @@ vi.mock("@/app/s/[videoId]/_components/ShareHeader", () => ({
 	ShareHeader: () => null,
 }));
 vi.mock("@/app/s/[videoId]/Share", () => ({ Share: () => null }));
+vi.mock("@/app/s/[videoId]/NoteShare", () => ({ NoteShare: () => null }));
 
 import type { ShareHeader } from "@/app/s/[videoId]/_components/ShareHeader";
 import ShareVideoPage from "@/app/s/[videoId]/page";
@@ -128,6 +149,24 @@ const recording = {
 	transcriptionStatus: "COMPLETE",
 };
 
+const NOTE_TEXT = "NOTE-TEXT-acquisition-of-initech";
+const TURN_TEXT = "TURN-TEXT-the-board-has-not-been-told";
+const sharedNote = {
+	...recording,
+	isNote: 1,
+	source: { type: "local" },
+	metadata: null,
+	transcriptionStatus: "SKIPPED",
+};
+const noteContent = {
+	summaryMarkdown: `## Summary\n\n${NOTE_TEXT}`,
+	notesMarkdown: NOTE_TEXT,
+	transcript: [{ speaker: "Sam", startMs: 0, text: TURN_TEXT }],
+	participants: ["Sam"],
+	meetingStartedAt: createdAt,
+	updatedAt: "2026-10-21 09:30:00",
+};
+
 function project(
 	query: string,
 	tables: Record<string, Record<string, unknown>>,
@@ -150,7 +189,14 @@ function rowsFor(query: string) {
 	) {
 		return [
 			project(query, {
-				videos: recording,
+				videos: mocks.note
+					? {
+							...sharedNote,
+							settings: mocks.transcriptOff
+								? { disableTranscript: true }
+								: null,
+						}
+					: recording,
 				users: { id: "owner", name: "Owner", email: "owner@example.com" },
 				organizations: organization,
 				shared_videos: { organizationId: "shared-org" },
@@ -230,6 +276,17 @@ function rowsFor(query: string) {
 	}
 	if (query.includes("from `space_members`")) return [["space-member"]];
 	if (query.includes("from `video_edits`")) return [];
+	if (query.includes("from `video_notes`"))
+		return [
+			[
+				noteContent.summaryMarkdown,
+				noteContent.notesMarkdown,
+				1,
+				noteContent.participants,
+				noteContent.meetingStartedAt,
+				noteContent.updatedAt,
+			],
+		];
 	if (query.includes("from `video_viewer_grants`")) return [[0]];
 	throw new Error(`Unexpected query: ${query}`);
 }
@@ -267,6 +324,11 @@ async function loadPage() {
 beforeEach(() => {
 	mocks.query.mockReset();
 	mocks.userId = "viewer";
+	mocks.note = false;
+	mocks.access = "allowed";
+	mocks.ownerIsPro = true;
+	mocks.overLinkLimit = false;
+	mocks.transcriptOff = false;
 });
 
 describe("share page database round trips", () => {
@@ -344,4 +406,103 @@ describe("share page database round trips", () => {
 			);
 		},
 	);
+});
+
+describe("share page note content", () => {
+	const noteQueries = () =>
+		mocks.query.mock.calls
+			.map(([query]) => String(query))
+			.filter((query) => query.includes("`video_notes`"));
+
+	const openNote = (access: typeof mocks.access) => {
+		mocks.note = true;
+		mocks.access = access;
+		mocks.query.mockImplementation(async (query: string) => {
+			try {
+				return { rows: rowsFor(query) };
+			} catch {
+				return { rows: [] };
+			}
+		});
+		return ShareVideoPage({
+			params: Promise.resolve({ videoId: recording.id }),
+			searchParams: Promise.resolve({}),
+		}) as Promise<ReactElement<Record<string, unknown>>>;
+	};
+
+	it.each(["private", "password"] as const)(
+		"never reads the text of a %s note the viewer cannot open",
+		async (access) => {
+			const page = await openNote(access);
+
+			expect(noteQueries()).toEqual([]);
+			expect(JSON.stringify(page)).not.toContain(NOTE_TEXT);
+			expect(page.props).toMatchObject({ isNote: true });
+		},
+	);
+
+	const renderNote = async () => {
+		const page = await openNote("allowed");
+		const authorized = page.props.children as ReactElement;
+		const content = (await (
+			authorized.type as (props: unknown) => Promise<unknown>
+		)(authorized.props)) as ReactElement<{
+			children: ReactElement<{
+				document: ReactElement;
+				hasTranscript: boolean;
+				transcriptVersion: number;
+			}>;
+		}>;
+		return content.props.children.props;
+	};
+
+	it("reads the note only for a viewer the policy lets in", async () => {
+		const shell = await renderNote();
+
+		expect(noteQueries()).toHaveLength(1);
+		expect(JSON.stringify(shell.document.props)).toContain(NOTE_TEXT);
+		expect(shell.hasTranscript).toBe(true);
+	});
+
+	it("learns that a transcript exists without reading its turns", async () => {
+		const shell = await renderNote();
+		const [query = ""] = noteQueries();
+		const selected = query.slice(7, query.indexOf(" from "));
+
+		expect(selected).toContain("JSON_LENGTH(");
+		expect(selected.replace(/JSON_LENGTH\([^)]*\)/g, "")).not.toContain(
+			"transcript",
+		);
+		expect(shell.hasTranscript).toBe(true);
+		expect(JSON.stringify(shell)).not.toContain(TURN_TEXT);
+	});
+
+	it("gives the transcript tab the version of the note it was rendered from", async () => {
+		const first = await renderNote();
+		noteContent.updatedAt = "2026-10-22 14:00:00";
+		const second = await renderNote();
+
+		expect(first.transcriptVersion).toBeGreaterThan(0);
+		expect(second.transcriptVersion).toBeGreaterThan(first.transcriptVersion);
+	});
+
+	it("hides the transcript tab when the cap turns the transcript off", async () => {
+		mocks.transcriptOff = true;
+
+		const shell = await renderNote();
+
+		expect(shell.hasTranscript).toBe(false);
+		expect(JSON.stringify(shell.document.props)).toContain(NOTE_TEXT);
+	});
+
+	it("holds back a note that is over the owner's free link allowance", async () => {
+		mocks.ownerIsPro = false;
+		mocks.overLinkLimit = true;
+
+		const shell = await renderNote();
+
+		expect(shell.document.props).toEqual({ isOwner: false });
+		expect(shell.hasTranscript).toBe(false);
+		expect(JSON.stringify(shell)).not.toContain(NOTE_TEXT);
+	});
 });

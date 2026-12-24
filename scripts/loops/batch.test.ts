@@ -180,6 +180,7 @@ const tables: Record<string, [string[], Row[]]> = {
 			"id",
 			"ownerId",
 			"isScreenshot",
+			"isNote",
 			"duration",
 			"source",
 			"jobStatus",
@@ -192,6 +193,7 @@ const tables: Record<string, [string[], Row[]]> = {
 				"v-legacy-private",
 				"legacy",
 				"0",
+				"0",
 				"12",
 				'{"type":"MediaConvert"}',
 				null,
@@ -202,6 +204,7 @@ const tables: Record<string, [string[], Row[]]> = {
 			[
 				"v-legacy-public",
 				"legacy",
+				"0",
 				"0",
 				"30",
 				'{"type":"MediaConvert"}',
@@ -214,6 +217,7 @@ const tables: Record<string, [string[], Row[]]> = {
 				"v-recent-shared",
 				"recent",
 				"0",
+				"0",
 				"45",
 				'{"type":"desktopMP4","outputKey":"recent/v/result.mp4"}',
 				null,
@@ -224,6 +228,7 @@ const tables: Record<string, [string[], Row[]]> = {
 			[
 				"v-recent-uploading",
 				"recent",
+				"0",
 				"0",
 				"20",
 				'{"type":"webMP4"}',
@@ -237,6 +242,7 @@ const tables: Record<string, [string[], Row[]]> = {
 				"recent",
 				"1",
 				"0",
+				"0",
 				'{"type":"desktopMP4"}',
 				null,
 				"2026-10-04 10:00:00",
@@ -246,6 +252,7 @@ const tables: Record<string, [string[], Row[]]> = {
 			[
 				"v-team",
 				"team",
+				"0",
 				"0",
 				"15",
 				'{"type":"desktopMP4","outputKey":"team/v/result.mp4"}',
@@ -257,6 +264,7 @@ const tables: Record<string, [string[], Row[]]> = {
 			[
 				"v-mixed",
 				"MIXEDCASE",
+				"0",
 				"0",
 				"9",
 				'{"type":"desktopSegments"}',

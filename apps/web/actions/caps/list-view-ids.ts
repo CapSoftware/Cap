@@ -12,6 +12,8 @@ import type { Organisation, Space, Video } from "@cap/web-domain";
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import { getOrganizationAccess } from "@/actions/organization/authorization";
 import { getSpaceAccess } from "@/actions/organization/space-authorization";
+import { CAP_KINDS } from "@/lib/cap-kind";
+import { capKindCondition, capKindIndexHint } from "@/lib/cap-kind-query";
 import { canManageOrganizationMembers } from "@/lib/permissions/roles";
 import {
 	MAX_SELECT_ALL_ITEMS,
@@ -33,10 +35,17 @@ export async function listCapIdsInView(
 
 	if (view.type === "personal" || view.type === "archived") {
 		if (!user.activeOrganizationId) return { ids: [], truncated: false };
+		if (
+			view.type === "personal" &&
+			view.kind !== undefined &&
+			!CAP_KINDS.includes(view.kind)
+		)
+			throw new Error("Invalid view");
 		const isArchivedView = view.type === "archived";
+		const kind = view.type === "personal" ? view.kind : undefined;
 		const rows = await db()
 			.select({ id: videos.id })
-			.from(videos)
+			.from(videos, kind ? capKindIndexHint : undefined)
 			.innerJoin(organizations, eq(videos.orgId, organizations.id))
 			.where(
 				and(
@@ -46,6 +55,7 @@ export async function listCapIdsInView(
 					isArchivedView
 						? isNotNull(videos.archivedAt)
 						: and(isNull(videos.folderId), isNull(videos.archivedAt)),
+					kind ? capKindCondition(kind) : undefined,
 				),
 			)
 			.orderBy(

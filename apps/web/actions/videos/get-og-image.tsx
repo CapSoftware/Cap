@@ -15,6 +15,7 @@ import { eq } from "drizzle-orm";
 import { Cause, Effect, Exit, Option } from "effect";
 import { extractPosterFrameDataUri } from "@/lib/og/poster-frame";
 import { renderVideoOg, renderVideoOgStatus } from "@/lib/og/video-og";
+import { isOrganizationDeleted } from "@/lib/organization-deleted";
 import { runPromise, runPromiseExit } from "@/lib/server";
 import { decodeStorageVideo } from "@/lib/video-storage";
 
@@ -32,6 +33,14 @@ export async function generateVideoOgImage(
 	if (video.public === false) return renderVideoOgStatus("locked");
 	const access = await anonymousViewAccess(video);
 	if (access !== "allowed") return renderVideoOgStatus(access);
+
+	if (video.isNote && (await isOrganizationDeleted(video.orgId)))
+		return renderVideoOgStatus("not-found");
+	if (video.isNote)
+		return renderVideoOg({
+			kind: "note",
+			note: { title: video.name, ownerName: ownerName ?? undefined },
+		});
 
 	// A version only names an image that exists. Anything else goes to the
 	// current URL, so made-up versions cannot each cost a fresh render.

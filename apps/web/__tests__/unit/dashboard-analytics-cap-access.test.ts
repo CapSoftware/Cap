@@ -130,6 +130,9 @@ describe("dashboard analytics cap access", () => {
 		];
 		expect(statement).toContain("`videos`.`id` = ?");
 		expect(statement).toContain("`videos`.`ownerId` = ?");
+		expect(statement).toContain(
+			"(`videos`.`ownerId` = ? or (`videos`.`isNote` = ? and (",
+		);
 		expectOrganizationScope(statement, params);
 		expect(params).toContain("cap-1");
 		expect(params).toContain("user-1");
@@ -199,21 +202,27 @@ describe("dashboard analytics top cap names", () => {
 			typeof import("@/app/(org)/dashboard/analytics/data")
 		>("@/app/(org)/dashboard/analytics/data");
 		mocks.topCapRows = [
+			{ pathname: "/s/note-in-org", views: 5 },
 			{ pathname: "/s/cap-in-org", views: 3 },
 			{ pathname: "/s/cap-elsewhere", views: 1 },
 		];
 		mocks.query.mockImplementation(async (statement: string) => ({
-			rows: statement.startsWith("select `id`, `name` from `videos`")
-				? [["cap-in-org", "Org cap"]]
+			rows: statement.startsWith("select `id`, `name`, `isNote` from `videos`")
+				? [
+						["cap-in-org", "Org cap", 0],
+						["note-in-org", "Private meeting", 1],
+					]
 				: [],
 		}));
 
 		const data = await getOrgAnalyticsData("org-1", "7d");
 
 		const nameQuery = mocks.query.mock.calls.find(([statement]) =>
-			(statement as string).startsWith("select `id`, `name` from `videos`"),
+			(statement as string).startsWith(
+				"select `id`, `name`, `isNote` from `videos`",
+			),
 		) as [string, unknown[]];
-		expect(nameQuery[0]).toContain("`videos`.`id` in (?, ?)");
+		expect(nameQuery[0]).toContain("`videos`.`id` in (?, ?, ?)");
 		expectOrganizationScope(nameQuery[0], nameQuery[1]);
 		expect(
 			data.breakdowns.topCaps.map(({ id, name }) => ({ id, name })),

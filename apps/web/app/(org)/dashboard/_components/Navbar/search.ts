@@ -27,6 +27,7 @@ export type DashboardVideoSearchResult = {
 	createdAt: string;
 	duration: number | null;
 	isScreenshot: boolean;
+	isNote: boolean;
 };
 
 const normalizeSearchQuery = (query: string) =>
@@ -61,6 +62,10 @@ export async function searchDashboardVideos(
 		.select({ videoId: sharedVideos.videoId })
 		.from(sharedVideos)
 		.where(eq(sharedVideos.organizationId, activeOrganizationId));
+	const memberSpaceIds = database
+		.select({ spaceId: spaceMembers.spaceId })
+		.from(spaceMembers)
+		.where(eq(spaceMembers.userId, user.id));
 	const accessibleSpaceVideoIds = database
 		.select({ videoId: spaceVideos.videoId })
 		.from(spaceVideos)
@@ -71,13 +76,7 @@ export async function searchDashboardVideos(
 				or(
 					eq(spaces.createdById, user.id),
 					eq(spaces.privacy, "Public"),
-					inArray(
-						spaces.id,
-						database
-							.select({ spaceId: spaceMembers.spaceId })
-							.from(spaceMembers)
-							.where(eq(spaceMembers.userId, user.id)),
-					),
+					inArray(spaces.id, memberSpaceIds),
 				),
 			),
 		);
@@ -90,6 +89,7 @@ export async function searchDashboardVideos(
 			createdAt: videos.createdAt,
 			duration: videos.duration,
 			isScreenshot: videos.isScreenshot,
+			isNote: videos.isNote,
 		})
 		.from(videos)
 		.innerJoin(organizations, eq(videos.orgId, organizations.id))
@@ -107,6 +107,18 @@ export async function searchDashboardVideos(
 					eq(videos.ownerId, user.id),
 					inArray(videos.id, sharedVideoIds),
 					inArray(videos.id, accessibleSpaceVideoIds),
+				),
+				or(
+					eq(videos.isNote, false),
+					eq(videos.ownerId, user.id),
+					inArray(videos.id, sharedVideoIds),
+					inArray(
+						videos.id,
+						database
+							.select({ videoId: spaceVideos.videoId })
+							.from(spaceVideos)
+							.where(inArray(spaceVideos.spaceId, memberSpaceIds)),
+					),
 				),
 			),
 		)

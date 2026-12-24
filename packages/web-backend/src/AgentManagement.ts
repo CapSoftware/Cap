@@ -862,6 +862,10 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 									and(
 										eq(Db.videos.id, capId),
 										eq(Db.videos.orgId, organizationId),
+										or(
+											eq(Db.videos.isNote, false),
+											eq(Db.videos.ownerId, userId),
+										),
 									),
 								)
 								.limit(1),

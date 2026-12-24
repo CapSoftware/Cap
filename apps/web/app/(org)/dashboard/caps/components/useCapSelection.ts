@@ -83,6 +83,19 @@ export function useCapSelection({
 		);
 	}, [pageIds]);
 
+	const stateOf = useCallback(
+		(ids: readonly Video.VideoId[]) => pageSelectionState(ids, selected),
+		[selected],
+	);
+
+	const toggleAll = useCallback((ids: readonly Video.VideoId[]) => {
+		setSelectedState((current) =>
+			pageSelectionState(ids, current) === "all"
+				? deselectPage(ids, current)
+				: selectPage(ids, current),
+		);
+	}, []);
+
 	const clear = useCallback(() => {
 		anchorRef.current = null;
 		setSelectedState([]);
@@ -158,6 +171,8 @@ export function useCapSelection({
 		setSelected,
 		toggle,
 		togglePage,
+		stateOf,
+		toggleAll,
 		clear,
 		pageState,
 		canSelectAllMatching,
