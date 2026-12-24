@@ -144,8 +144,8 @@
         <item quantity="other">Zoomed in on %1$d moments for you</item>
     </plurals>
     <plurals name="studio_zooms_added_end_left_out">
-        <item quantity="one">Zoomed in on %1$d moment and left out the end, where you went to stop</item>
-        <item quantity="other">Zoomed in on %1$d moments and left out the end, where you went to stop</item>
+        <item quantity="one">Zoomed in on %1$d moment and left out the end</item>
+        <item quantity="other">Zoomed in on %1$d moments and left out the end</item>
     </plurals>
     <string name="studio_end_left_out">Left out the end, where you went to stop</string>
     <string name="background_looks">Looks</string>
