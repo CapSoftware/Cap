@@ -423,7 +423,7 @@ class RecordingCoordinator(
                 if (job.phase != RecordingJob.Phase.FAILED) return
                 if (session != null && job.userId != session?.credentials?.userId) return
                 // The recording goes on. What to do with it is asked once it has ended.
-                if (RecordingUploads.isActive(job.id)) return
+                if (RecordingUploads.isActive(job.id) && recent.none { it.jobId == job.id }) return
                 update(job.id) { job.failedItem() }
                 refreshFailures()
                 publish(event.job, LivePhase.Failed, event.message)
