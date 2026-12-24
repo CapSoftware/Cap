@@ -196,34 +196,20 @@ internal class ExportRun(
     /** Runs [pictures] with the sound beside it, and keeps the file only when both are whole. */
     private fun write(pictures: (Mp4Output) -> Unit) {
         val out = file.open()
-        val failure = AtomicReference<Exception>()
-        val pictureThread = Thread.currentThread()
-        val sound =
-            thread(start = false, name = "export-sound") {
-                try {
-                    writeSound(context, work.recording, project.timeline, out)
-                } catch (error: Exception) {
-                    failure.set(error)
-                    pictureThread.interrupt()
-                }
-            }
-        threads.updateAndGet { it + sound }
-        sound.start()
         try {
-            pictures(out)
-            out.endPictures(work.durationUs)
-            sound.join()
-            failure.get()?.let { throw it }
+            beside(
+                name = "export-sound",
+                onStart = { sound -> threads.updateAndGet { it + sound } },
+                other = { writeSound(context, work.recording, project.timeline, out) },
+            ) {
+                pictures(out)
+                out.endPictures(work.durationUs)
+            }
             out.close()
             file.finish(key)
         } catch (error: Exception) {
-            Thread.interrupted()
             out.abandon()
-            sound.interrupt()
-            sound.join()
-            throw failure.get()?.takeIf { !cancelled } ?: error
-        } finally {
-            threads.updateAndGet { it - sound }
+            throw error
         }
     }
 

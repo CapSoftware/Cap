@@ -234,10 +234,19 @@ internal class JoinedSound(
         }
     }
 
-    private val MediaFormat.setup: ByteBuffer?
-        get() = getByteBuffer("csd-0")?.duplicate()?.apply { rewind() }
+    /** What a decoder has to know. Some files add that there is nothing more to know. */
+    private val MediaFormat.setup: List<Byte>?
+        get() =
+            getByteBuffer("csd-0")?.duplicate()?.let { data ->
+                data.rewind()
+                val bytes = List(data.remaining()) { data.get() }
+                if (bytes.takeLast(NOTHING_MORE.size) == NOTHING_MORE)
+                    bytes.dropLast(NOTHING_MORE.size)
+                else bytes
+            }
 
     private companion object {
         const val TAG = "ExportSound"
+        val NOTHING_MORE = listOf(0x56, 0xE5, 0x00).map { it.toByte() }
     }
 }
