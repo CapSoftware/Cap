@@ -50,6 +50,12 @@ internal class AudienceTab(
     val isCountry: Boolean = false,
 )
 
+// The server counts the views and each list on their own. A part larger than the whole means the
+// two weren't counted from the same visits, and then no part of that list has a share.
+internal fun wholeOf(rows: List<AnalyticsBreakdown>, total: Int): Int? = total.takeIf { whole ->
+    whole > 0 && rows.all { it.views <= whole }
+}
+
 internal fun audienceName(
     row: AnalyticsBreakdown,
     isCountry: Boolean,
@@ -134,7 +140,9 @@ internal fun Audience(
             label = { stringResource(it) },
         )
         val rows = if (isOpen) tab.rows else tab.rows.take(ROWS_AT_FIRST)
-        rows.forEach { row -> AudienceRow(row, tab.isCountry, total, format) }
+        val whole = wholeOf(tab.rows, total)
+        val most = tab.rows.maxOf { it.views }
+        rows.forEach { row -> AudienceRow(row, tab.isCountry, whole, most, format) }
         if (tab.rows.size > ROWS_AT_FIRST) ShowMore(tab.rows.size, isOpen) { isOpen = it }
     }
 }
@@ -143,16 +151,17 @@ internal fun Audience(
 private fun AudienceRow(
     row: AnalyticsBreakdown,
     isCountry: Boolean,
-    total: Int,
+    total: Int?,
+    most: Int,
     format: TrendFormat,
 ) {
     val colors = CapTheme.colors
     val name = audienceName(row, isCountry, stringResource(R.string.analytics_unknown))
     val views = format.counted(AnalyticsMetric.VIEWS, row.views)
-    val share = format.share(row.views, total)
+    val share = total?.let { format.share(row.views, it) }
     val reach =
         animateFloatAsState(
-            (row.views / total.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f),
+            (row.views / (total ?: most).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f),
             CapMotion.smooth(),
             label = "reach",
         )
@@ -176,7 +185,9 @@ private fun AudienceRow(
                 )
             }
             .padding(top = 10.dp, bottom = 12.dp)
-            .clearAndSetSemantics { contentDescription = "$name, $views, $share" },
+            .clearAndSetSemantics {
+                contentDescription = listOfNotNull(name, views, share).joinToString()
+            },
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -193,12 +204,14 @@ private fun AudienceRow(
             color = colors.onCanvasSecondary,
             style = CapType.secondary.monospacedDigit(),
         )
-        Text(
-            share,
-            modifier = Modifier.widthIn(min = 44.dp),
-            color = colors.onCanvas,
-            style = CapType.control.monospacedDigit(),
-            textAlign = TextAlign.End,
-        )
+        if (share != null) {
+            Text(
+                share,
+                modifier = Modifier.widthIn(min = 44.dp),
+                color = colors.onCanvas,
+                style = CapType.control.monospacedDigit(),
+                textAlign = TextAlign.End,
+            )
+        }
     }
 }
