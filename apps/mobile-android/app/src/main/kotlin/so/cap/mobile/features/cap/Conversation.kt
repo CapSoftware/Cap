@@ -17,13 +17,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -64,6 +61,8 @@ import so.cap.mobile.designsystem.CapTabs
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.cap.CapDetailModel.Section
+import so.cap.mobile.features.home.CapAccess
+import so.cap.mobile.features.home.CapAccessMark
 
 @Stable
 internal class ConversationState(
@@ -440,14 +439,7 @@ private fun CapHeader(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (owned) {
-                Icon(
-                    painterResource(if (cap.isPublic) CapIcons.Globe else CapIcons.Lock),
-                    stringResource(if (cap.isPublic) R.string.cap_public else R.string.cap_private),
-                    tint = colors.onCanvasSecondary,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
+            if (owned) CapAccessMark(CapAccess.of(cap))
             val seen = "${CapFormat.relative(cap.createdAt)} · $views"
             if (LocalDensity.current.fontScale < LARGE_TEXT) {
                 Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {

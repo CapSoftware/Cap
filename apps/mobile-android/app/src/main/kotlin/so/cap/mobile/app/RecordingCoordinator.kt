@@ -172,6 +172,11 @@ class RecordingCoordinator(
         }
     }
 
+    /** The recording if its link is the one that has just been copied. */
+    fun copied(jobId: String): RecentRecording? = recent.firstOrNull {
+        it.jobId == jobId && it.linkCopied
+    }
+
     fun copyLink(item: RecentRecording) {
         val shareUrl = item.shareUrl ?: return
         recent = recent.map { it.copy(linkCopied = it.jobId == item.jobId) }

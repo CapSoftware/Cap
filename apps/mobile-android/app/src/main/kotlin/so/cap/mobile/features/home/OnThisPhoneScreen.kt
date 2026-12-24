@@ -43,8 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -96,17 +96,17 @@ fun OnThisPhoneScreen(
     val items = phone.items
     val grid = rememberLazyGridState()
     val title = stringResource(R.string.library_on_phone)
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val delete: (PhoneItem) -> Unit = { item ->
         phone.delete(item)
         toasts.show(
-            context.getString(
+            resources.getString(
                 if (item.screenshot != null) R.string.library_screenshot_deleted
                 else R.string.library_recording_deleted
             ),
             CapIcons.Delete,
             Toast.Style.Info,
-            Toast.Action(context.getString(R.string.library_undo)) { phone.undo() },
+            Toast.Action(resources.getString(R.string.library_undo)) { phone.undo() },
         )
     }
     val timeline = remember(items) { LibraryTimeline(zone = ZoneId.systemDefault()) }

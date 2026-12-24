@@ -190,7 +190,7 @@ class CapMenuTest {
         awaitToast("Only your organization's emails can view")
 
         assertTrue(model.cap.isPublic)
-        compose.onNode(hasContentDescription("Public")).assertIsDisplayed()
+        compose.onNode(hasText("Public")).assertIsDisplayed()
     }
 
     @Test
