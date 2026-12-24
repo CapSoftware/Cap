@@ -25,19 +25,28 @@ import kotlinx.coroutines.launch
 
 // A ripple fills the whole touch target, so a switch drawn inside a larger square showed a grey
 // box while pressed. Moving the control's own pixels keeps the press within what is drawn.
-class CapPressIndication(private val focusColor: Color) : IndicationNodeFactory {
+//
+// Letting the page through softens a colour, but turns black or white into grey, so a control of
+// either keeps a [pressedAlpha] of its own.
+class CapPressIndication(
+    private val focusColor: Color,
+    private val pressedAlpha: Float = CapMotion.PRESSED_ALPHA,
+) : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode =
-        CapPressNode(interactionSource, focusColor)
+        CapPressNode(interactionSource, focusColor, pressedAlpha)
 
     override fun equals(other: Any?): Boolean =
-        other is CapPressIndication && other.focusColor == focusColor
+        other is CapPressIndication &&
+            other.focusColor == focusColor &&
+            other.pressedAlpha == pressedAlpha
 
-    override fun hashCode(): Int = focusColor.hashCode()
+    override fun hashCode(): Int = 31 * focusColor.hashCode() + pressedAlpha.hashCode()
 }
 
 private class CapPressNode(
     private val interactionSource: InteractionSource,
     private val focusColor: Color,
+    private val pressedAlpha: Float,
 ) : Modifier.Node(), DrawModifierNode {
     private val depth = Animatable(0f)
     private val layerPaint = Paint()
@@ -92,7 +101,7 @@ private class CapPressNode(
             drawContent()
         } else {
             val inset = (PRESS_TRAVEL.toPx() / size.width).coerceIn(MIN_SHRINK, MAX_SHRINK)
-            layerPaint.alpha = (1f - (1f - CapMotion.PRESSED_ALPHA) * value).coerceIn(0f, 1f)
+            layerPaint.alpha = (1f - (1f - pressedAlpha) * value).coerceIn(0f, 1f)
             val canvas = drawContext.canvas
             canvas.saveLayer(size.toRect().inflate(LAYER_OVERFLOW.toPx()), layerPaint)
             scale(1f - inset * value) { this@draw.drawContent() }
