@@ -8,7 +8,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.RetainObserver
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -16,6 +17,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApiError
 import so.cap.mobile.designsystem.CapTheme
@@ -23,10 +27,12 @@ import so.cap.mobile.designsystem.CapType
 
 /**
  * What a sheet was opened to do. The sheet stays until the server has answered: it closes once
- * [isDone], or stays with what was typed and says the [problem].
+ * [isDone], or stays with what was typed and says the [problem], also after the phone was turned.
  */
 @Stable
-internal class SheetTask(private val scope: CoroutineScope) {
+internal class SheetTask : RetainObserver {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     var isRunning by mutableStateOf(false)
         private set
 
@@ -49,13 +55,19 @@ internal class SheetTask(private val scope: CoroutineScope) {
             }
         }
     }
+
+    override fun onRetained() = Unit
+
+    override fun onEnteredComposition() = Unit
+
+    override fun onExitedComposition() = Unit
+
+    override fun onRetired() = scope.cancel()
+
+    override fun onUnused() = scope.cancel()
 }
 
-@Composable
-internal fun rememberSheetTask(): SheetTask {
-    val scope = rememberCoroutineScope()
-    return remember { SheetTask(scope) }
-}
+@Composable internal fun rememberSheetTask(): SheetTask = retain { SheetTask() }
 
 /** What went wrong, under the control it went wrong for. */
 @Composable

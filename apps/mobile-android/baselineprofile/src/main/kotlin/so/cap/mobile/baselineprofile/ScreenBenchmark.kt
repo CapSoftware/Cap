@@ -67,7 +67,11 @@ class ScreenBenchmark {
     @Test
     fun viewerFirstFrame() =
         measure(
-            listOf(TapToMetric("tapToVideo", FIRST_VIDEO_FRAME)),
+            listOf(
+                TapToMetric("tapToPage", "cap:cap", wholeFrame = true),
+                TapToMetric("tapToTalk", "cap:cap-talk", wholeFrame = true),
+                TapToMetric("tapToVideo", FIRST_VIDEO_FRAME),
+            ),
             iterations = 15,
             setup = {
                 freshHome()

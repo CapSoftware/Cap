@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -44,6 +44,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -95,6 +96,7 @@ internal fun LazyListScope.commentsSection(
     player: CapPlayer?,
     session: SessionModel,
     active: State<String?>,
+    pulled: PulledComment,
     appear: Modifier,
 ) {
     val rows = model.discussion
@@ -104,7 +106,11 @@ internal fun LazyListScope.commentsSection(
         }
         return
     }
-    items(rows, key = { model.rowKey(it.key) }, contentType = { it::class }) { row ->
+    itemsIndexed(
+        rows,
+        key = { _, row -> model.rowKey(row.key) },
+        contentType = { _, row -> row::class },
+    ) { index, row ->
         val modifier = appear.animateItem()
         when (row) {
             is DiscussionRow.Root ->
@@ -114,6 +120,7 @@ internal fun LazyListScope.commentsSection(
                     player,
                     session.toasts,
                     active,
+                    pulled,
                     modifier,
                     continues = row.thread.replies.isNotEmpty(),
                 )
@@ -124,12 +131,14 @@ internal fun LazyListScope.commentsSection(
                     player,
                     session.toasts,
                     active,
+                    pulled,
                     modifier,
                     continues = row.continues,
-                    reply = true,
+                    rootId = row.rootId,
                 )
-            is DiscussionRow.MoreReplies -> MoreReplies(row, model, modifier)
-            is DiscussionRow.Answer -> AnswerRow(row.root, model, modifier)
+            is DiscussionRow.MoreReplies -> MoreReplies(row, model, pulled, modifier)
+            is DiscussionRow.Answer ->
+                AnswerRow(row.root, model, active, pulled, modifier, above = rows[index - 1])
         }
     }
 }
@@ -170,43 +179,40 @@ private fun CommentRow(
     player: CapPlayer?,
     toasts: ToastCenter,
     active: State<String?>,
+    pulled: PulledComment,
     modifier: Modifier,
     continues: Boolean,
-    reply: Boolean = false,
+    rootId: String? = null,
 ) {
+    val reply = rootId != null
+    val threadId = rootId ?: comment.id
     val colors = CapTheme.colors
     val haptics = rememberCapHaptics()
     val name = personName(model, comment)
     val delivery = model.deliveries[comment.id]
     val time = comment.timestamp?.takeUnless { reply || model.isScreenshot }
-    val lifted by
-        remember(comment.id, active) { derivedStateOf { active.value == comment.id && !reply } }
-    val highlighted = model.highlightedCommentId == comment.id
-    val lift = animateFloatAsState(if (lifted) 1f else 0f, CapMotion.smooth())
-    val glow = animateFloatAsState(if (highlighted) 1f else 0f, CapMotion.smooth())
+    val card = commentCard(comment.id, reply, model, active)
     var menu by remember { mutableStateOf(false) }
-    val actions = commentActions(comment, model, player, toasts, time)
+    val actions = commentActions(comment, model, toasts)
     val more =
         if (model.isMine(comment)) stringResource(R.string.comment_options_own)
         else stringResource(R.string.viewer_comment_actions, name)
     val line = colors.onCanvas.copy(alpha = if (CapTheme.isDark) 0.22f else 0.14f)
-    val panel = colors.panel
-    val tint = colors.focus.copy(alpha = if (CapTheme.isDark) 0.24f else 0.14f)
     val inset = if (reply) REPLY_INSET else 0.dp
     val avatar = if (reply) REPLY_AVATAR else ROOT_AVATAR
-    val foot = if (continues || reply) 0.dp else 6.dp
     Box(modifier.fillMaxWidth()) {
         SwipeToReply(
             enabled = delivery == null && model.commentsEnabled,
+            onPull = { pulled.pull(comment.id, threadId, it) },
             onReply = { model.startReply(comment) },
         ) {
             Row(
                 Modifier.fillMaxWidth()
                     .drawBehind {
-                        drawLift(panel, lift.value, inset, foot)
-                        drawLift(tint, glow.value, inset, foot)
-                        if (reply) drawElbow(line, continues, REPLY_TOP + avatar / 2)
-                        else if (continues) drawStem(line, ROOT_TOP + ROOT_AVATAR + 4.dp)
+                        drawCard(card, inset, joinsBelow = !continues)
+                        val thread = line.fadedBy(pulled.threadShift(threadId))
+                        if (reply) drawElbow(thread, continues, REPLY_TOP + avatar / 2)
+                        else if (continues) drawStem(thread, ROOT_TOP + ROOT_AVATAR + 4.dp)
                     }
                     .combinedClickable(
                         interactionSource = null,
@@ -376,12 +382,20 @@ private fun FoldingText(comment: CapComment, delivery: CapDetailModel.Delivery?)
 }
 
 @Composable
-private fun MoreReplies(row: DiscussionRow.MoreReplies, model: CapDetailModel, modifier: Modifier) {
+private fun MoreReplies(
+    row: DiscussionRow.MoreReplies,
+    model: CapDetailModel,
+    pulled: PulledComment,
+    modifier: Modifier,
+) {
     val line = CapTheme.colors.onCanvas.copy(alpha = if (CapTheme.isDark) 0.22f else 0.14f)
     Row(
         modifier
             .fillMaxWidth()
-            .drawBehind { drawElbow(line, continues = false, 24.dp) }
+            .drawBehind {
+                val thread = line.fadedBy(pulled.threadShift(row.rootId))
+                drawElbow(thread, continues = false, 24.dp)
+            }
             .padding(start = MARGIN + REPLY_INSET - 4.dp)
     ) {
         LinkButton(
@@ -394,10 +408,27 @@ private fun MoreReplies(row: DiscussionRow.MoreReplies, model: CapDetailModel, m
 }
 
 @Composable
-private fun AnswerRow(root: CapComment, model: CapDetailModel, modifier: Modifier) {
+private fun AnswerRow(
+    root: CapComment,
+    model: CapDetailModel,
+    active: State<String?>,
+    pulled: PulledComment,
+    modifier: Modifier,
+    above: DiscussionRow,
+) {
     val label = stringResource(R.string.comment_reply_to, personName(model, root))
     val waiting = model.deliveries[root.id] != null
-    Box(modifier.fillMaxWidth().padding(start = MARGIN + ROOT_AVATAR + GAP - 8.dp)) {
+    // It belongs to the comment it stands under, and shares its card.
+    val reply = above is DiscussionRow.Reply
+    val card = commentCard(above.key, reply || above is DiscussionRow.MoreReplies, model, active)
+    val inset = if (reply) REPLY_INSET else 0.dp
+    Box(
+        modifier
+            .fillMaxWidth()
+            .pulledBy { pulled.shift(above.key) }
+            .drawBehind { drawCard(card, inset, joinsAbove = true, foot = ANSWER_FOOT) }
+            .padding(start = MARGIN + ROOT_AVATAR + GAP - 8.dp)
+    ) {
         // Keeps its place while it can't be used, so nothing moves once the comment has been sent.
         val usable = !waiting && model.commentsEnabled
         Text(
@@ -433,9 +464,7 @@ private class CommentAction(
 private fun commentActions(
     comment: CapComment,
     model: CapDetailModel,
-    player: CapPlayer?,
     toasts: ToastCenter,
-    time: Double?,
 ): List<CommentAction> {
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
@@ -488,16 +517,6 @@ private fun commentActions(
                 }
             )
         }
-        if (time != null && player != null) {
-            add(
-                CommentAction(
-                    stringResource(R.string.comment_play_from, CapFormat.timestamp(time)),
-                    CapIcons.Play,
-                ) {
-                    player.seek(time)
-                }
-            )
-        }
         if (model.isMine(comment)) {
             add(
                 CommentAction(
@@ -540,23 +559,76 @@ private fun EmptyDiscussion(modifier: Modifier) {
     )
 }
 
-private fun DrawScope.drawLift(color: Color, amount: Float, inset: Dp, foot: Dp) {
+/** The light a comment stands in: [lift] while the video is there, [glow] when it was asked for. */
+private class CommentCard(
+    val panel: Color,
+    val lift: State<Float>,
+    val tint: Color,
+    val glow: State<Float>,
+)
+
+@Composable
+private fun commentCard(
+    id: String,
+    reply: Boolean,
+    model: CapDetailModel,
+    active: State<String?>,
+): CommentCard {
+    val lifted by remember(id, reply, active) { derivedStateOf { active.value == id && !reply } }
+    val highlighted = model.highlightedCommentId == id
+    val lift = animateFloatAsState(if (lifted) 1f else 0f, CapMotion.smooth())
+    val glow = animateFloatAsState(if (highlighted) 1f else 0f, CapMotion.smooth())
+    val colors = CapTheme.colors
+    val tint = colors.focus.copy(alpha = if (CapTheme.isDark) 0.24f else 0.14f)
+    return CommentCard(colors.panel, lift, tint, glow)
+}
+
+private fun DrawScope.drawCard(
+    card: CommentCard,
+    inset: Dp,
+    joinsAbove: Boolean = false,
+    joinsBelow: Boolean = false,
+    foot: Dp = 0.dp,
+) {
+    drawLight(card.panel, card.lift.value, inset, joinsAbove, joinsBelow, foot)
+    drawLight(card.tint, card.glow.value, inset, joinsAbove, joinsBelow, foot)
+}
+
+private fun DrawScope.drawLight(
+    color: Color,
+    amount: Float,
+    inset: Dp,
+    joinsAbove: Boolean,
+    joinsBelow: Boolean,
+    foot: Dp,
+) {
     if (amount <= 0f) return
     val start = 12.dp.toPx() + inset.toPx()
     val end = 8.dp.toPx()
     val grow = (1f - amount) * 6.dp.toPx()
-    val left = if (layoutDirection == LayoutDirection.Rtl) end else start
-    val top = 2.dp.toPx() + grow
-    drawRoundRect(
-        color.copy(alpha = color.alpha * amount.coerceIn(0f, 1f)),
-        Offset(left + grow, top),
-        Size(
-            size.width - start - end - grow * 2,
-            (size.height + foot.toPx() - top - grow).coerceAtLeast(0f),
-        ),
-        CornerRadius(16.dp.toPx()),
-    )
+    val left = (if (layoutDirection == LayoutDirection.Rtl) end else start) + grow
+    val corner = 16.dp.toPx()
+    val top = if (joinsAbove) -corner else 2.dp.toPx() + grow
+    val bottom = if (joinsBelow) size.height + corner else size.height - foot.toPx() - grow
+    val width = size.width - start - end - grow * 2
+    clipRect(
+        left = 0f,
+        top = if (joinsAbove) 0f else -Float.MAX_VALUE,
+        right = size.width,
+        bottom = if (joinsBelow) size.height else Float.MAX_VALUE,
+    ) {
+        drawRoundRect(
+            color.copy(alpha = color.alpha * amount.coerceIn(0f, 1f)),
+            Offset(left, top),
+            Size(width, (bottom - top).coerceAtLeast(0f)),
+            CornerRadius(corner),
+        )
+    }
 }
+
+/** The line that joins a thread would stay behind a comment that is pulled aside. */
+private fun Color.fadedBy(shift: Float): Color =
+    if (shift <= 0f) this else copy(alpha = alpha * (1f - shift / LINE_REACH).coerceAtLeast(0f))
 
 private fun DrawScope.stemX(): Float {
     val x = MARGIN.toPx() + ROOT_AVATAR.toPx() / 2
@@ -661,6 +733,8 @@ private val GAP = 12.dp
 private val REPLY_AVATAR = 24.dp
 private val REPLY_INSET = 44.dp
 private val REPLY_TOP = 6.dp
+private val ANSWER_FOOT = 8.dp
+private const val LINE_REACH = 24f
 private const val COMMENTS_EMPTY_KEY = "comments-empty"
 private const val PENDING_ALPHA = 0.6f
 private const val FOLD_LINES = 8
