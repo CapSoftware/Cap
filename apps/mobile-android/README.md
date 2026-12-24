@@ -115,7 +115,7 @@ The app ships the baseline and startup profiles in `app/src/release/generated/ba
 
 ## Dependencies and licences
 
-Read from each artefact's published POM on 30 November 2026, and AndroidX Browser's, Media3's, DataStore's, Material 3 Adaptive's and the baseline profile libraries' on 1 December 2026, and Media3 Transformer's and what it brings in on 2 December 2026, and AndroidX Graphics core's on 23 December 2026.
+Read from each artefact's published POM on 30 November 2026, and AndroidX Browser's, Media3's, DataStore's and the baseline profile libraries' on 1 December 2026, and Media3 Transformer's and what it brings in on 2 December 2026, and AndroidX Graphics core's on 23 December 2026.
 
 | Scope | Dependency | Licence |
 |---|---|---|
