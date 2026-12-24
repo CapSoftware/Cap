@@ -62,6 +62,8 @@ import so.cap.mobile.designsystem.CapLockup
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
+import so.cap.mobile.designsystem.LocalToastFloor
+import so.cap.mobile.designsystem.toastsStandHere
 import so.cap.mobile.features.launch.launchMark
 import so.cap.mobile.services.overlay.staysClearOfOverlay
 
@@ -125,6 +127,7 @@ internal fun RecorderHome(
     val choose: (Int) -> Unit = { modes.getOrNull(it)?.let { option -> onMode(option.id) } }
     val swipe = rememberModeSwipe(selected)
     val still = animationsAreOff()
+    val toasted = LocalToastFloor.current?.isTaken == true
     LaunchedEffect(form) { motion.become(form, still) }
     pictureAspect?.let { motion.pictureAspect = it }
     Box(
@@ -206,14 +209,15 @@ internal fun RecorderHome(
                     },
                     shelf = {
                         RecorderShelf(
-                            if (idle) hints else emptyList(),
+                            if (idle && !toasted) hints else emptyList(),
                             Modifier.padding(horizontal = CapTheme.compactMargin),
                         )
                     },
                     strip = {
                         RecorderChoiceStrip(
                             choices,
-                            Modifier.staysClearOfOverlay()
+                            Modifier.toastsStandHere()
+                                .staysClearOfOverlay()
                                 .padding(horizontal = CapTheme.compactMargin),
                         )
                     },

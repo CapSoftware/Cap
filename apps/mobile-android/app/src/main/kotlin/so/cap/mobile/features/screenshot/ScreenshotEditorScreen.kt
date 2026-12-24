@@ -69,6 +69,7 @@ import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.toastsStandHere
 
 /** What leaves the editor. Each starts at once and reports back through a toast. */
 class ScreenshotOutput(
@@ -304,7 +305,7 @@ private fun BoxScope.StageNote(
 @Composable
 private fun Dock(model: ScreenshotEditorModel, images: ScreenshotImages) {
     Column(
-        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+        Modifier.toastsStandHere().fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
         Arrangement.spacedBy(2.dp),
         Alignment.CenterHorizontally,
     ) {

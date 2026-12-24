@@ -95,6 +95,7 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
+import so.cap.mobile.designsystem.clearOfCursor
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.features.cap.CapDetailModel.Transcript
@@ -490,6 +491,7 @@ internal fun TranscriptSearch(
                         if (reading.field.text.isEmpty()) {
                             Text(
                                 label,
+                                Modifier.clearOfCursor(),
                                 color = colors.onCanvasSecondary,
                                 style = CapType.bodyText,
                                 maxLines = 1,

@@ -42,7 +42,6 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -69,10 +68,12 @@ import so.cap.mobile.designsystem.CapScopeSegmentedControl
 import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapSlider
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapTopBar
 import so.cap.mobile.designsystem.LocalStatusBarGround
+import so.cap.mobile.designsystem.LocalToastFloor
 import so.cap.mobile.designsystem.StatusBarGround
+import so.cap.mobile.designsystem.ToastFloor
 import so.cap.mobile.designsystem.ToastHost
+import so.cap.mobile.designsystem.toastsStandHere
 
 class DesignSystemReviewTest {
     @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
@@ -360,16 +361,27 @@ class DesignSystemReviewTest {
     }
 
     @Test
-    fun aToastLeavesTheWayOutUncovered() {
+    fun aToastStandsOnTheBarAtTheBottom() {
         val scope = CoroutineScope(Dispatchers.Main)
         val toasts = ToastCenter(scope)
+        val floor = ToastFloor()
+        var barred by mutableStateOf(true)
         var undone = false
         compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
         compose.setContent {
             CapTheme {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    CapTopBar("Library", onBack = {})
-                    ToastHost(toasts)
+                CompositionLocalProvider(LocalToastFloor provides floor) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                        if (barred) {
+                            Box(
+                                Modifier.toastsStandHere()
+                                    .fillMaxWidth()
+                                    .height(120.dp)
+                                    .testTag("bar")
+                            )
+                        }
+                        ToastHost(toasts)
+                    }
                 }
             }
         }
@@ -381,12 +393,15 @@ class DesignSystemReviewTest {
             )
         }
 
-        val back =
-            compose
-                .onNodeWithContentDescription(compose.activity.getString(R.string.navigate_back))
-                .getUnclippedBoundsInRoot()
+        val bar = compose.onNodeWithTag("bar").getUnclippedBoundsInRoot()
         val undo = compose.onNodeWithText("Undo")
-        assertTrue(undo.getUnclippedBoundsInRoot().top >= back.bottom)
+        val onTheBar = undo.getUnclippedBoundsInRoot().bottom
+        assertTrue(onTheBar <= bar.top && onTheBar > bar.top - 40.dp)
+
+        barred = false
+        val alone = undo.getUnclippedBoundsInRoot().bottom
+        assertTrue(alone > bar.top && alone < bar.bottom)
+
         undo.performClick()
         compose.runOnIdle { assertTrue(undone) }
         scope.cancel()

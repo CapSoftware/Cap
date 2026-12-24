@@ -288,14 +288,7 @@ internal fun <T> SettingsChoice(
             enabled = rowEnabled,
             onClick = { open = true },
             chevron = false,
-            trailing = {
-                Icon(
-                    painterResource(CapIcons.ChevronDown),
-                    contentDescription = null,
-                    modifier = Modifier.reachingTheEdge(4.dp).size(capIconSize(20.dp)),
-                    tint = CapTheme.colors.mutedControl,
-                )
-            },
+            trailing = { CapChevron(opensMenu = true) },
         )
         Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
             RowMenu(open, { open = false }) {

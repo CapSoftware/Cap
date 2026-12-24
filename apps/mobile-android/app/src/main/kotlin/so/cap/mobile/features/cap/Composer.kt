@@ -70,6 +70,7 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.clearOfCursor
 import so.cap.mobile.designsystem.drawCapHand
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
@@ -243,6 +244,7 @@ internal fun CommentComposer(
                             if (model.composerText.text.isEmpty()) {
                                 Text(
                                     composerPrompt(model),
+                                    Modifier.clearOfCursor(),
                                     color = colors.onCanvasSecondary,
                                     style = CapType.bodyText,
                                     maxLines = 1,

@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.clearOfCursor
 
 @Composable
 internal fun PasswordField(
@@ -80,6 +81,7 @@ internal fun PasswordField(
                 if (password.text.isEmpty()) {
                     Text(
                         text = label,
+                        modifier = Modifier.clearOfCursor(),
                         color = ink.copy(alpha = 0.75f),
                         style = CapType.bodyText,
                     )
