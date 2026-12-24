@@ -261,7 +261,8 @@ private fun Modifier.shade(viewer: ViewerState, aspect: Float, alpha: () -> Floa
         val full = viewer.fullness
         if (full < 1f) {
             val picture = ViewerGeometry.fitted(aspect, size.width, size.height)
-            val corner = if (picture.width < size.width - 1f) STAGE_CORNER.toPx() else 0f
+            val corner =
+                if (viewer.openBeside) viewer.corner(picture.width, STAGE_CORNER.toPx()) else 0f
             translate(picture.left, picture.top) {
                 drawRoundRect(
                     Shade,

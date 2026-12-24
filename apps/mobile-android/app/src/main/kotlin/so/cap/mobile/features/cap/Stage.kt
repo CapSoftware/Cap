@@ -42,7 +42,6 @@ import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.verticalScrollAxisRange
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.max as maxDp
 import kotlin.math.max
 import kotlinx.coroutines.flow.collectLatest
 import so.cap.kit.CapDetail
@@ -100,8 +99,7 @@ internal fun Stage(
                 )
                 .then(
                     when {
-                        picture == null ->
-                            Modifier.aspectRatio(ratio).stagePicture(viewer) { stageWidth }
+                        picture == null -> Modifier.aspectRatio(ratio).stagePicture(viewer)
                         viewer.isFull -> Modifier
                         else -> Modifier.aspectRatio(ratio)
                     }
@@ -173,21 +171,20 @@ internal val STAGE_CORNER = CapTheme.thumbnailRadius
 internal val CapDetail.chaptersShown
     get() = if (viewer.settings.disableChapters) emptyList() else chapters
 
-private fun Modifier.stagePicture(viewer: ViewerState, stageWidth: () -> Int): Modifier =
-    graphicsLayer {
-        val zoom = viewer.zoom
-        scaleX = zoom.scale
-        scaleY = zoom.scale
-        translationX = zoom.x
-        translationY = zoom.y
-        // A picture with room beside it keeps the corners of its thumbnail.
-        val beside = size.width < stageWidth() - 1 && viewer.fullness < 1f
-        if (viewer.showsStrip || beside) {
-            val corner = if (beside) STAGE_CORNER * (1f - viewer.fullness) else 0.dp
-            clip = true
-            shape = RoundedCornerShape(maxDp(corner, (28 * viewer.shrunk).dp))
-        }
+private fun Modifier.stagePicture(viewer: ViewerState): Modifier = graphicsLayer {
+    val zoom = viewer.zoom
+    scaleX = zoom.scale
+    scaleY = zoom.scale
+    translationX = zoom.x
+    translationY = zoom.y
+    // A picture with room beside it keeps the corners of its thumbnail.
+    val beside = viewer.openBeside && viewer.fullness < 1f
+    if (viewer.showsStrip || beside) {
+        val corner = if (beside) viewer.corner(size.width, STAGE_CORNER.toPx()) else 0f
+        clip = true
+        shape = RoundedCornerShape(max(corner, (28 * viewer.shrunk).dp.toPx()))
     }
+}
 
 /**
  * The picture that is playing stays on top of the thumbnail it flies to, and melts into it on the

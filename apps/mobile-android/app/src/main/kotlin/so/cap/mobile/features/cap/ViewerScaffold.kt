@@ -109,6 +109,7 @@ internal fun ViewerScaffold(
             )
         viewer.range = geometry.range
         viewer.openWidth = geometry.openPicture().width
+        viewer.openBeside = viewer.openWidth < geometry.stageWidth - 1f
         viewer.openTop = (bars.getTop(this) + ViewerSizes.bar.roundToPx()).toFloat()
         val feedLeft = (width - geometry.feedWidth).roundToInt().takeIf { geometry.isBeside } ?: 0
         // Under an open video the list ends at the composer, so nothing hides behind it. Once the

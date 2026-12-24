@@ -24,6 +24,7 @@ import androidx.navigationevent.DirectNavigationEventInput
 import androidx.navigationevent.NavigationEvent
 import androidx.navigationevent.NavigationEventDispatcher
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -43,6 +44,9 @@ internal class ViewerState(
 ) {
     var range = 0f
     var openWidth = 0f
+
+    /** The open picture leaves room beside it. */
+    var openBeside = false
 
     /** Where the picture starts under the bar. */
     var openTop = 0f
@@ -80,6 +84,10 @@ internal class ViewerState(
     private var zooming: Job? = null
     private var flinging: Job? = null
     private var zoomWidth = 0f
+
+    /** On its way to full screen the picture is drawn at its full size and scaled down. */
+    fun corner(width: Float, open: Float): Float =
+        open * (1f - fullness) * if (openWidth > 0f) max(1f, width / openWidth) else 1f
 
     fun shrink() = settle(1f)
 
