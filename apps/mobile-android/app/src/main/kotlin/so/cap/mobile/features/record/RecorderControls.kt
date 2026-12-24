@@ -524,7 +524,7 @@ internal fun RecorderControls(
                 )
             )
         }
-        if (failedRecordings.isNotEmpty() && !starting) {
+        if (failedRecordings.isNotEmpty() && folder == null && !starting) {
             add(
                 RecorderHint(
                     "failed",

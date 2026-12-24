@@ -17,6 +17,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,8 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -47,7 +46,6 @@ import so.cap.kit.PermissionMemory
 import so.cap.mobile.R
 import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.designsystem.CapButton
-import so.cap.mobile.designsystem.CapButtonSize
 import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapSheet
@@ -370,40 +368,39 @@ internal fun PermissionContextSheet(
     picture: (@Composable () -> Unit)? = null,
 ) {
     var declined by remember { mutableStateOf(false) }
-    CapSheet(onDismiss = { if (declined) onNotNow() else onDismiss() }) {
+    CapSheet(
+        onDismiss = { if (declined) onNotNow() else onDismiss() },
+        title = title,
+        closeLabel = null,
+    ) {
+        val sheet = this
         AnimatedContent(
-            targetState = title to detail,
+            targetState = detail,
             transitionSpec = { fadeIn(CapMotion.smooth()) togetherWith fadeOut(CapMotion.fade()) },
             label = "permission",
-        ) { (shownTitle, shownDetail) ->
-            Column(Modifier.fillMaxWidth()) {
-                Text(
-                    shownTitle,
-                    Modifier.semantics { heading() },
-                    style = CapType.panelHeading,
-                )
-                Text(
-                    shownDetail,
-                    Modifier.padding(top = 8.dp),
-                    color = CapTheme.colors.onCanvasSecondary,
-                    style = CapType.bodyText,
-                )
-            }
+        ) { shown ->
+            Text(
+                shown,
+                Modifier.fillMaxWidth(),
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.bodyText,
+            )
         }
         if (picture != null) {
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
             picture()
         }
-        CapButton(action, onAllow, Modifier.fillMaxWidth().padding(top = 24.dp))
-        CapButton(
-            stringResource(R.string.permission_not_now),
-            {
-                declined = true
-                close()
-            },
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            style = CapButtonStyle.Plain,
-            size = CapButtonSize.Medium,
-        )
+        Column(Modifier.padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CapButton(action, onAllow, Modifier.fillMaxWidth())
+            CapButton(
+                stringResource(R.string.permission_not_now),
+                {
+                    declined = true
+                    sheet.close()
+                },
+                Modifier.fillMaxWidth(),
+                style = CapButtonStyle.Quiet,
+            )
+        }
     }
 }
