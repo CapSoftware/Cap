@@ -39,6 +39,7 @@ export function progressivePrefetchKeys(
 	return {
 		manifest: `${base}/manifest.json`,
 		output: `${base}/output.mp4`,
+		cancel: `${base}/cancel`,
 	};
 }
 
@@ -73,6 +74,7 @@ export async function requestProgressivePrefetch(body: {
 	partUrls: string[];
 	outputPresignedUrl: string;
 	manifestPresignedUrl: string;
+	cancelPresignedUrl?: string;
 	maxOutputSeconds?: number;
 }): Promise<boolean> {
 	const mediaServerUrl = serverEnv().MEDIA_SERVER_URL;
