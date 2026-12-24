@@ -80,7 +80,12 @@ internal fun RecordingPreview(
     val context = LocalContext.current
     val size = RecordingSize(screen, defaults.quality, framesPerSecond)
     BoxWithConstraints {
-        val shape = PreviewShape.of(screen, LocalDensity.current.density, maxWidth)
+        val shape =
+            PreviewShape.of(
+                screen.turnedLike(picture?.local),
+                LocalDensity.current.density,
+                maxWidth,
+            )
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -111,8 +116,6 @@ internal fun RecordingPreview(
 
 /** The screen in front of the person, small enough to leave the words beside it their room. */
 private class PreviewShape(val size: DpSize, val scale: Double, val corner: Dp) {
-    val wide = size.width > size.height
-
     companion object {
         fun of(screen: ScreenSize, density: Float, room: Dp): PreviewShape {
             val aspect = screen.width.toFloat() / screen.height
@@ -154,7 +157,7 @@ private fun PreviewDevice(
             .clearAndSetSemantics { contentDescription = described }
             .onSizeChanged { size = it }
     ) {
-        PreviewScreen(picture, shape.wide, Modifier.fillMaxSize())
+        PreviewScreen(picture, Modifier.fillMaxSize())
         if (camera != null && size != IntSize.Zero) {
             val pixels = density.density * shape.scale
             val spare =

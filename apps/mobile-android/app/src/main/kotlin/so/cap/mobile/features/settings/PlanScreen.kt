@@ -18,8 +18,14 @@ fun PlanScreen(session: SessionModel, onBack: (() -> Unit)?) {
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
     LaunchedEffect(session) { if (session.plan == null) session.refreshPlan() }
-    SettingsPage(stringResource(R.string.plan_title), onBack) {
-        val plan = session.plan
+    val plan = session.plan
+    LoadWhenOnline(plan != null && session.planError != null) { session.refreshPlan() }
+    SettingsPage(
+        stringResource(R.string.plan_title),
+        onBack,
+        onRefresh = { session.refreshPlan().join() },
+        offline = plan != null && isOffline(session.planError),
+    ) {
         val failure = session.planError
         if (plan == null) {
             if (failure == null) SettingsLoading()

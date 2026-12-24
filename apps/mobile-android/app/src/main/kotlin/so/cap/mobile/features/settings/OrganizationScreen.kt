@@ -29,7 +29,12 @@ fun OrganizationScreen(session: SessionModel, onBack: (() -> Unit)?) {
     val model = remember(session, session.organizationId) { OrganizationSettingsModel(session) }
     val scope = rememberCoroutineScope()
     val organizations = session.bootstrap?.organizations.orEmpty()
+    val offline = isOffline(session.bootstrapError, model.loadError)
     LaunchedEffect(model) { model.load() }
+    LoadWhenOnline(session.bootstrapError != null) { session.refreshBootstrap() }
+    LoadWhenOnline(model.settings != null && model.loadError != null) {
+        scope.launch { model.load() }
+    }
     SettingsPage(
         title = stringResource(R.string.organisation_title),
         onBack = onBack,
@@ -37,6 +42,7 @@ fun OrganizationScreen(session: SessionModel, onBack: (() -> Unit)?) {
             session.reloadBootstrap().join()
             model.load()
         },
+        offline = offline && organizations.isNotEmpty(),
     ) {
         if (organizations.isEmpty()) {
             if (session.bootstrap == null) AccountUnavailable(session)
@@ -58,6 +64,7 @@ fun OrganizationScreen(session: SessionModel, onBack: (() -> Unit)?) {
                             title = organization.name,
                             detail = organization.role.displayName,
                             selected = organization.id == chosen,
+                            enabled = !offline || organization.id == chosen,
                             leading = {
                                 OrganizationIcon(
                                     organization.name,
@@ -76,7 +83,7 @@ fun OrganizationScreen(session: SessionModel, onBack: (() -> Unit)?) {
         when {
             current != null -> {
                 ContentMark("settings-organisation")
-                key(current.id) { OrganizationForm(session, model, current) }
+                key(current.id) { OrganizationForm(session, model, current, offline) }
             }
             failure != null ->
                 SettingsGroup {
@@ -97,6 +104,7 @@ private fun OrganizationForm(
     session: SessionModel,
     model: OrganizationSettingsModel,
     current: OrganizationSettings,
+    offline: Boolean,
 ) {
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
@@ -141,6 +149,7 @@ private fun OrganizationForm(
         round = false,
         local = model.icon,
         working = model.isUpdatingIcon,
+        enabled = !offline,
         toasts = session.toasts,
         onUse = { photo ->
             model.changeIcon(
@@ -157,6 +166,7 @@ private fun OrganizationForm(
         SettingsField(
             label = stringResource(R.string.organisation_name),
             state = model.name,
+            locked = offline,
             keyboardOptions =
                 KeyboardOptions(
                     capitalization = KeyboardCapitalization.Words,
@@ -173,6 +183,7 @@ private fun OrganizationForm(
         SettingsField(
             label = stringResource(R.string.organisation_email),
             state = model.domain,
+            locked = offline,
             placeholder = stringResource(R.string.organisation_unrestricted),
             note = stringResource(R.string.organisation_email_note),
             keyboardOptions =
