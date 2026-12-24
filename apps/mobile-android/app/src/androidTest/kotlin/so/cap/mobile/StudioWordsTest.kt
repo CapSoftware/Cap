@@ -225,10 +225,16 @@ class StudioWordsTest {
 
     @Test
     fun nothingIsOfferedWhenNobodySpeaks() {
-        show(SpeechAnalysis(emptyList(), heardUntil = 0.0), SpeechModelStatus.Absent)
+        show(
+            SpeechAnalysis(listOf(EditRange(0.0, 20.0)), heardUntil = 0.0),
+            SpeechModelStatus.Absent,
+        )
 
-        compose.onNode(hasText("Nobody speaks in this recording.")).assertIsDisplayed()
+        compose.waitUntil { words.page.tokens.isNotEmpty() }
+        compose.onNode(hasText("No words were heard in this recording.")).assertIsDisplayed()
         compose.onNodeWithTag("words-show").assertDoesNotExist()
+        compose.onNodeWithTag("words-pauses").assertDoesNotExist()
+        compose.onNodeWithTag("studio-words-page").assertDoesNotExist()
     }
 
     @Test

@@ -218,6 +218,7 @@ class ScreenRecordingService : Service() {
         if (countdown.counts) {
             live.recordingAt = recordingAt
             state.value = ScreenRecordingState.Counting(recordingAt)
+            if (intent.getBooleanExtra(EXTRA_OVERLAY, false)) overlay = overlay(live)
         }
         preparing = scope.launch {
             var prepared: Prepared? = null
@@ -398,19 +399,8 @@ class ScreenRecordingService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         if (withOverlay) {
-            overlay =
-                RecordingOverlay(
-                        this,
-                        services.capture,
-                        scope,
-                        live,
-                        mutedLevel = { prepared.audio?.microphone?.mutedLevel ?: 0f },
-                        onPauseToggle = ::togglePause,
-                        onStop = { stop(ScreenRecordingStop.OVERLAY) },
-                        onMicrophoneToggle = ::toggleMicrophone,
-                        onCamera = ::filmBubble,
-                    )
-                    .takeIf { it.show(withCamera = bubble) }
+            overlay = overlay ?: overlay(live)
+            overlay?.begin(withCamera = bubble)
         }
         scope.launch {
             val unlimited =
@@ -514,6 +504,20 @@ class ScreenRecordingService : Service() {
         bubble = on
         return true
     }
+
+    private fun overlay(live: LiveRecording): RecordingOverlay? =
+        RecordingOverlay(
+                this,
+                services.capture,
+                scope,
+                live,
+                mutedLevel = { recording?.audio?.microphone?.mutedLevel ?: 0f },
+                onPauseToggle = ::togglePause,
+                onStop = { stop(ScreenRecordingStop.OVERLAY) },
+                onMicrophoneToggle = ::toggleMicrophone,
+                onCamera = ::filmBubble,
+            )
+            .takeIf(RecordingOverlay::show)
 
     private fun dismissOverlay() {
         overlay?.dismiss()
@@ -668,6 +672,7 @@ class ScreenRecordingService : Service() {
     }
 
     private fun end() {
+        dismissOverlay()
         preparing?.cancel()
         preparing = null
         releaseProjection()

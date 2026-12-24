@@ -69,6 +69,7 @@ import so.cap.kit.OverlaySide
 import so.cap.media.CameraCapture
 import so.cap.media.TrackFile
 import so.cap.mobile.services.BubbleCamera
+import so.cap.mobile.services.RecorderStartActivity
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
@@ -147,7 +148,10 @@ class OverlayTest {
         val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
         assertNotNull(bubble)
         await { controlsAreTuckedAway() }
+        app.overlayFoldMillis = null
         openControls()
+        app.overlayFoldMillis = AUTO_HIDE_MILLIS
+        tap("Mute the microphone")
         assertTrue(device.wait(Until.gone(By.desc(PAUSE)), WAIT_MILLIS))
         assertNotNull(device.findObject(By.desc(BUBBLE)))
         await { controlsAreTuckedAway() }
@@ -382,6 +386,83 @@ class OverlayTest {
     }
 
     @Test
+    fun theCountdownStandsOverOtherAppsFromItsFirstSecondAndCanBeCancelled() {
+        overlay(allowed = true)
+        app.services.settings.setRecordingCountdownSeconds(10)
+        openRecorderScreen()
+        device.pressHome()
+
+        startFromTheTile()
+
+        val starts = Pattern.compile("Starts in \\d+")
+        assertNotNull(device.wait(Until.findObject(By.text(starts)), WAIT_MILLIS))
+        assertTrue(ScreenRecordingService.current.value is ScreenRecordingState.Counting)
+        save("overlay-countdown")
+        device.findObject(By.desc("Cancel")).click()
+
+        assertTrue(device.wait(Until.gone(By.text(starts)), WAIT_MILLIS))
+        waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
+        assertNull(device.findObject(By.desc(HANDLE)))
+
+        app.services.settings.setRecordingCountdownSeconds(3)
+        startFromTheTile()
+        assertNotNull(device.wait(Until.findObject(By.text(starts)), WAIT_MILLIS))
+        waitFor {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        assertTrue(device.wait(Until.gone(By.text(starts)), WAIT_MILLIS))
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+        openControls()
+    }
+
+    @Test
+    fun capsOwnRecordingScreenIsTheOnlyDialWhileItIsInFront() {
+        overlay(allowed = true)
+        startInstant()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+        compose.waitUntil(WAIT_MILLIS) { !device.hasObject(By.desc(HANDLE)) }
+
+        device.pressHome()
+        openControls()
+        tap(DRAW)
+        assertNotNull(device.wait(Until.findObject(By.desc(DRAW_DONE)), WAIT_MILLIS))
+        shell("am start -W -n ${app.packageName}/${MainActivity::class.java.name}")
+
+        compose.waitUntil(WAIT_MILLIS) { !device.hasObject(By.desc(DRAW_DONE)) }
+        compose.waitUntil(WAIT_MILLIS) { !device.hasObject(By.desc(HANDLE)) }
+        await { window(INK_WINDOW)?.contains("NOT_TOUCHABLE") == true }
+        assertNotNull(device.findObject(By.desc(BUBBLE)))
+
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS))
+    }
+
+    @Test
+    fun theCameraMakesWayForTheControlsAndGoesBackWhenTheyMoveOn() {
+        overlay(allowed = true)
+        waitFor { app.services.capture.setDock(DockSpot(OverlaySide.RIGHT, 1.0)) }
+        startInstant()
+        device.pressHome()
+        val handle = device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS)
+        assertNotNull(handle)
+        await { bubbleIsClearOf(HANDLE) }
+        openControls()
+        await { bubbleIsClearOf(STOP, PAUSE, DRAW, CLOSE) }
+        tap(DRAW)
+        assertNotNull(device.wait(Until.findObject(By.desc(FADES)), WAIT_MILLIS))
+        await { bubbleIsClearOf(CLOSE, "Pen", "Blue", FADES, DRAW_DONE) }
+        save("overlay-camera-makes-way")
+        tap(DRAW_DONE)
+
+        device
+            .wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS)
+            .drag(Point(device.displayWidth / 2, 0), DRAG_SPEED)
+
+        val margin = (12 * app.resources.displayMetrics.density).roundToInt()
+        await { frame(BUBBLE_WINDOW)?.right == device.displayWidth - margin }
+    }
+
+    @Test
     fun drawingTakesTouchesUntilDoneAndThenTheAppHasThemBack() {
         overlay(allowed = true)
         startInstant()
@@ -392,7 +473,7 @@ class OverlayTest {
         tap(DRAW)
         assertNotNull(device.wait(Until.findObject(By.desc(DRAW_DONE)), WAIT_MILLIS))
         await { window(INK_WINDOW)?.contains("NOT_TOUCHABLE") == false }
-        device.findObject(By.desc("Fade after 3 seconds")).click()
+        device.findObject(By.desc(FADES)).click()
         val before = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         val x = device.displayWidth / 4
         val y = device.displayHeight * 3 / 4
@@ -415,7 +496,7 @@ class OverlayTest {
         device.pressHome()
         openControls()
         tap(DRAW)
-        device.wait(Until.findObject(By.desc("Fade after 3 seconds")), WAIT_MILLIS).click()
+        device.wait(Until.findObject(By.desc(FADES)), WAIT_MILLIS).click()
         val x = device.displayWidth / 4
         val y = device.displayHeight * 3 / 4
         val middle = device.displayWidth * 3 / 8
@@ -526,8 +607,9 @@ class OverlayTest {
     @Test
     fun aShortFlickThrowsTheBubbleToTheFarCorner() {
         overlay(allowed = true)
-        openRecorderScreen()
         startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS))
         val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
         assertNotNull(bubble)
         await { frame(BUBBLE_WINDOW)?.let { it.right > device.displayWidth * 3 / 4 } == true }
@@ -561,8 +643,9 @@ class OverlayTest {
     @Test
     fun aBubbleIsLeftWhereTheFingerLiftsEvenIfTheLastMoveNeverCame() {
         overlay(allowed = true)
-        openRecorderScreen()
         startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS))
         val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
         assertNotNull(bubble)
         await { frame(BUBBLE_WINDOW)?.let { it.right > device.displayWidth * 3 / 4 } == true }
@@ -859,7 +942,9 @@ class OverlayTest {
 
         device.pressBack()
 
-        compose.onNode(hasText(SHEET_TITLE)).assertDoesNotExist()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasText(SHEET_TITLE)).fetchSemanticsNodes().isEmpty()
+        }
         assertFalse(
             device.wait(
                 Until.hasObject(By.text(START).pkg(Pattern.compile("^(?!${app.packageName}$).*"))),
@@ -1037,7 +1122,9 @@ class OverlayTest {
         } == true
 
     private fun controlsAreTuckedAway(): Boolean =
-        frame(CONTROLS_WINDOW)?.let { it.left < 0 || it.right > device.displayWidth } == true
+        device.findObject(By.desc(HANDLE))?.visibleBounds?.let {
+            it.width() < SLIVER_WIDTH * app.resources.displayMetrics.density
+        } == true
 
     private fun Rect.onRightEdgeInside(width: Int, height: Int) =
         left >= 0 && top >= 0 && right <= width && bottom <= height && centerX() > width / 2
@@ -1087,6 +1174,21 @@ class OverlayTest {
 
     private fun <T> waitFor(block: suspend () -> T): T = runBlocking {
         withTimeout(WAIT_MILLIS) { block() }
+    }
+
+    private fun startFromTheTile() {
+        app.startActivity(
+            Intent(app, RecorderStartActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        acceptCaptureConsent()
+    }
+
+    private fun bubbleIsClearOf(vararg controls: String): Boolean {
+        val bubble = device.findObject(By.desc(BUBBLE))?.visibleBounds ?: return false
+        return controls.all { control ->
+            val taken = device.findObject(By.desc(control))?.visibleBounds ?: return false
+            !Rect.intersects(taken, bubble)
+        }
     }
 
     private fun openControls() {
@@ -1302,7 +1404,10 @@ class OverlayTest {
         const val INK_WINDOW = "Cap drawing"
         const val DRAW = "Draw on the screen"
         const val DRAW_DONE = "Stop drawing"
+        const val CLOSE = "Close recording controls"
+        const val FADES = "Fade after 3 seconds"
         const val DIAL_WIDTH = 80
+        const val SLIVER_WIDTH = 32
         const val DRAW_STEPS = 40
         const val HANDLE = "Show recording controls"
         const val OFF = "Floating controls off"
