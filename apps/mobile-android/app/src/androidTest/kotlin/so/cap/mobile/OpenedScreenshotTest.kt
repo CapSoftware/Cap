@@ -11,7 +11,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -97,9 +96,14 @@ class OpenedScreenshotTest {
                 app.services.screenshotAhead.start(id)
                 app.services.screenshotAhead.ready(id)
             }
-            BroughtBack(cap(id)).use { back ->
-                scenario.recreate()
-                assertEquals(id, back.firstLaidOut())
+            scenario.moveToState(Lifecycle.State.CREATED)
+            // Android only lets go of a window it knows has stopped, and it knows that by the time
+            // the next one is up.
+            NextPage().use(NextPage::open)
+            scenario.onActivity { assertEquals(true, it.releaseInstance()) }
+            FirstLaidOut().use { first ->
+                app.startActivity(cap(id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                assertEquals(id, first.page())
             }
         }
     }
@@ -152,36 +156,6 @@ class OpenedScreenshotTest {
         }
     }
 
-    /** Hands [asked] over when Android does, once Cap has its saved pages back. */
-    private inner class BroughtBack(private val asked: Intent) :
-        ActivityLifecycleCallback, AutoCloseable {
-        private val laidOut = CompletableDeferred<String?>()
-
-        init {
-            ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(this)
-        }
-
-        fun firstLaidOut(): String? = runBlocking { withTimeout(WAIT_MILLIS) { laidOut.await() } }
-
-        override fun close() =
-            ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(this)
-
-        override fun onActivityLifecycleChanged(activity: Activity, reached: Stage) {
-            if (activity !is MainActivity || reached != Stage.STARTED || laidOut.isCompleted) return
-            val root = activity.window.decorView
-            root.viewTreeObserver.addOnPreDrawListener(
-                object : ViewTreeObserver.OnPreDrawListener {
-                    override fun onPreDraw(): Boolean {
-                        root.viewTreeObserver.removeOnPreDrawListener(this)
-                        laidOut.complete(id.takeIf(activity.firstFrame::shows))
-                        return true
-                    }
-                }
-            )
-            InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(activity, asked)
-        }
-    }
-
     private fun cap(screenshot: String?) =
         Intent(app, MainActivity::class.java)
             .putExtra(LaunchArguments.API_BASE_URL, "http://localhost:4310")
@@ -215,6 +189,57 @@ class OpenedScreenshotTest {
                     override fun onDraw() {
                         drawn.complete(page.takeIf(activity.firstFrame::shows))
                         root.post { root.viewTreeObserver.removeOnDrawListener(this) }
+                    }
+                }
+            )
+        }
+    }
+
+    private inner class NextPage : ActivityLifecycleCallback, AutoCloseable {
+        private val up = CompletableDeferred<Unit>()
+
+        init {
+            ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(this)
+        }
+
+        fun open() {
+            app.startActivity(
+                Intent(app, DesignSystemTestActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            runBlocking { withTimeout(WAIT_MILLIS) { up.await() } }
+        }
+
+        override fun close() =
+            ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(this)
+
+        override fun onActivityLifecycleChanged(activity: Activity, reached: Stage) {
+            if (activity is DesignSystemTestActivity && reached == Stage.RESUMED) up.complete(Unit)
+        }
+    }
+
+    /** Which page a new window had when it was first laid out, drawn or not. */
+    private inner class FirstLaidOut : ActivityLifecycleCallback, AutoCloseable {
+        private val laidOut = CompletableDeferred<String?>()
+
+        init {
+            ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(this)
+        }
+
+        fun page(): String? = runBlocking { withTimeout(WAIT_MILLIS) { laidOut.await() } }
+
+        override fun close() =
+            ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(this)
+
+        override fun onActivityLifecycleChanged(activity: Activity, reached: Stage) {
+            if (activity !is MainActivity || reached != Stage.CREATED) return
+            val root = activity.window.decorView
+            root.viewTreeObserver.addOnPreDrawListener(
+                object : ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        root.viewTreeObserver.removeOnPreDrawListener(this)
+                        laidOut.complete(id.takeIf(activity.firstFrame::shows))
+                        return true
                     }
                 }
             )
