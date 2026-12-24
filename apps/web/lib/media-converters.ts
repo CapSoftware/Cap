@@ -172,3 +172,68 @@ export const convertMp4ToMov = async (
 		input.dispose();
 	}
 };
+
+export const MP4_TO_MP3_NO_AUDIO_MESSAGE = "This video has no audio track.";
+
+export const convertMp4ToMp3 = async (
+	file: Blob,
+	{ signal, onProgress }: MediaConversionOptions,
+): Promise<Blob> => {
+	const mediabunny = await import("mediabunny");
+	// Browsers can't encode MP3 through WebCodecs, so use LAME instead.
+	if (!(await mediabunny.canEncodeAudio("mp3"))) {
+		const { registerMp3Encoder } = await import("@mediabunny/mp3-encoder");
+		registerMp3Encoder();
+	}
+
+	const input = new mediabunny.Input({
+		source: new mediabunny.BlobSource(file),
+		formats: mediabunny.ALL_FORMATS,
+	});
+	const output = new mediabunny.Output({
+		format: new mediabunny.Mp3OutputFormat(),
+		target: new mediabunny.BufferTarget(),
+	});
+
+	let conversion: Awaited<
+		ReturnType<typeof mediabunny.Conversion.init>
+	> | null = null;
+	const cancel = () => {
+		void conversion?.cancel();
+	};
+
+	try {
+		conversion = await mediabunny.Conversion.init({
+			input,
+			output,
+			video: { discard: true },
+			showWarnings: false,
+		});
+		if (!conversion.isValid) {
+			throw new Error(
+				(await input.getPrimaryAudioTrack())
+					? "Your browser can't decode this video's audio."
+					: MP4_TO_MP3_NO_AUDIO_MESSAGE,
+			);
+		}
+
+		conversion.onProgress = (progress) => onProgress(progress);
+		signal.throwIfAborted();
+		signal.addEventListener("abort", cancel, { once: true });
+		await conversion.execute();
+		signal.throwIfAborted();
+
+		if (!output.target.buffer) {
+			throw new Error("The MP3 file could not be created.");
+		}
+		return new Blob([output.target.buffer], { type: "audio/mpeg" });
+	} catch (error) {
+		// Cancelling mid-write can reject with the output's "Output has been
+		// canceled." error, so report the abort instead.
+		signal.throwIfAborted();
+		throw error;
+	} finally {
+		signal.removeEventListener("abort", cancel);
+		input.dispose();
+	}
+};
