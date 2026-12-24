@@ -2,12 +2,15 @@ package so.cap.mobile.services
 
 import android.app.Activity
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -17,8 +20,8 @@ import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.view.Display
-import android.view.Surface
+import android.util.Size
+import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.graphics.createBitmap
 import java.io.File
@@ -43,7 +46,9 @@ import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.features.screenshot.ScreenshotDoorActivity
+import so.cap.mobile.services.capture.CapturedScreen
 import so.cap.mobile.services.capture.LongScreenshot
+import so.cap.mobile.services.capture.withoutBlackSides
 
 sealed interface ScreenshotState {
     data object Idle : ScreenshotState
@@ -69,7 +74,7 @@ class ScreenshotService : Service() {
     private var reader: ImageReader? = null
     private var saving: Job? = null
     private var long: LongScreenshot? = null
-    private var scrolledOn: Pair<Int, Int>? = null
+    private var scrolledOn: Size? = null
     private var statusBar = AppStatusBar(0, false)
 
     private val projectionStopped =
@@ -78,6 +83,15 @@ class ScreenshotService : Service() {
                 val page = long
                 if (page != null) page.end(mayOpen = false)
                 else if (state.value is ScreenshotState.Counting) finish(failed = false)
+            }
+        }
+
+    /** Nobody is scrolling any more, and what is on the screen next is the lock screen. */
+    private val screenOff =
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (state.value is ScreenshotState.Counting) finish(failed = false)
+                else long?.end(mayOpen = false)
             }
         }
 
@@ -100,7 +114,7 @@ class ScreenshotService : Service() {
         super.onConfigurationChanged(newConfig)
         if (state.value is ScreenshotState.Counting) long?.refit()
         // The page is a different width now, so what there is of it is all there will be.
-        if (state.value == ScreenshotState.Scrolling && screenSize() != scrolledOn)
+        if (state.value == ScreenshotState.Scrolling && screen().size != scrolledOn)
             long?.end(mayOpen = true, atLast = false)
     }
 
@@ -133,6 +147,12 @@ class ScreenshotService : Service() {
             } ?: return finish(failed = true)
         started.registerCallback(projectionStopped, main)
         projection = started
+        ContextCompat.registerReceiver(
+            this,
+            screenOff,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         state.value = ScreenshotState.Counting(captureAt)
         if (wholePage) scroll(started, captureAt) else main.postDelayed(capture, delayMillis)
     }
@@ -150,7 +170,7 @@ class ScreenshotService : Service() {
                     statusBar = statusBar.height,
                     appearance = services.settings.appearance,
                     onStart = {
-                        scrolledOn = screenSize()
+                        scrolledOn = screen().size
                         state.value = ScreenshotState.Scrolling
                         services.notifications.post(
                             NOTIFICATION_ID,
@@ -225,9 +245,15 @@ class ScreenshotService : Service() {
     private fun capture() {
         val started = projection ?: return
         state.value = ScreenshotState.Capturing
-        val (width, height) = screenSize()
+        val screen = screen()
         val insets = ScreenInsetsProbe.measure(this, statusBar)
-        val images = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        val images =
+            ImageReader.newInstance(
+                screen.size.width,
+                screen.size.height,
+                PixelFormat.RGBA_8888,
+                2,
+            )
         reader = images
         images.setOnImageAvailableListener(
             { source ->
@@ -236,7 +262,7 @@ class ScreenshotService : Service() {
                 main.removeCallbacks(noFrame)
                 val bitmap = image.use(::bitmapOf)
                 release()
-                save(bitmap, insets)
+                save(bitmap, screen.area, insets)
             },
             main,
         )
@@ -244,8 +270,8 @@ class ScreenshotService : Service() {
             try {
                 started.createVirtualDisplay(
                     "Cap screenshot",
-                    width,
-                    height,
+                    screen.size.width,
+                    screen.size.height,
                     resources.configuration.densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     images.surface,
@@ -258,10 +284,15 @@ class ScreenshotService : Service() {
         main.postDelayed(noFrame, FRAME_TIMEOUT_MILLIS)
     }
 
-    private fun save(bitmap: Bitmap, insets: ScreenInsets?) {
+    private fun save(whole: Bitmap, area: Rect, measured: ScreenInsets?) {
         saving = scope.launch {
+            val place = whole.withoutBlackSides(area)
+            val bitmap =
+                if (place.width() == whole.width) whole
+                else Bitmap.createBitmap(whole, place.left, 0, place.width(), place.height())
+            val insets = measured?.between(place.left, place.right)
             val id = async(Dispatchers.IO) { store(bitmap, insets) }
-            val carded = services.captureCards.screenshot(bitmap, id)
+            val carded = services.captureCards.screenshot(bitmap, place, statusBar.height, id)
             val saved = id.await() ?: return@launch finish(failed = true)
             if (carded || capOnScreen()) {
                 services.notifications.post(
@@ -303,19 +334,7 @@ class ScreenshotService : Service() {
         }
     }
 
-    private fun screenSize(): Pair<Int, Int> {
-        val screen =
-            getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-        val mode = screen.mode
-        return if (isTurned()) mode.physicalHeight to mode.physicalWidth
-        else mode.physicalWidth to mode.physicalHeight
-    }
-
-    private fun isTurned(): Boolean =
-        getSystemService(DisplayManager::class.java)
-            .getDisplay(Display.DEFAULT_DISPLAY)
-            .rotation
-            .let { it == Surface.ROTATION_90 || it == Surface.ROTATION_270 }
+    private fun screen(): CapturedScreen = CapturedScreen.of(this, statusBar.height)
 
     private fun release() {
         main.removeCallbacks(capture)
@@ -327,6 +346,7 @@ class ScreenshotService : Service() {
         reader?.close()
         reader = null
         projection?.let {
+            unregisterReceiver(screenOff)
             it.unregisterCallback(projectionStopped)
             it.stop()
         }

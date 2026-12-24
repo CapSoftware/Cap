@@ -73,6 +73,7 @@
     <string name="export_save">Save to phone</string>
     <string name="export_quality_exact_size">%1$s, %2$s</string>
     <string name="export_quality_size">%1$s, about %2$s</string>
+    <string name="export_quality_size_short">%1$s, ~%2$s</string>
     <string name="export_size">About %1$s</string>
     <string name="export_link">Get link</string>
     <string name="export_copy_link">Copy link</string>
@@ -101,8 +102,8 @@
     <string name="studio_recording_failed">Cap couldn\'t save your Studio recording.</string>
     <string name="studio_recording_unfinished">Cap couldn\'t finish saving your Studio recording. Free up some space, then open Cap to finish it.</string>
     <string name="studio_save_failed">Cap couldn\'t save your changes.</string>
-    <string name="studio_recording_saved">Your Studio recording is ready</string>
-    <string name="studio_recording_saved_detail">Tap to trim and style it before you share it.</string>
+    <string name="studio_recording_name">Studio recording</string>
+    <string name="studio_recording_saved">Ready to edit</string>
     <string name="export_failed">Cap couldn\'t export your video. Your recording is still on this phone, so you can try again.</string>
     <string name="export_failed_encoder">This phone can\'t encode video at this size. Try 720p.</string>
     <string name="export_saved">Saved to your phone</string>

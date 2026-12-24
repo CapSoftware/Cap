@@ -13,7 +13,7 @@
     <string name="widget_recording">Recording</string>
     <string name="widget_paused">Paused</string>
     <string name="widget_choose_mode">Choose a mode</string>
-    <string name="widget_starting">Starting soon</string>
+    <string name="widget_starting_in">Starting in %1$d</string>
     <string name="widget_stop_recording">Stop recording</string>
     <string name="widget_no_caps">Your latest Caps show up here.</string>
     <string name="widget_signed_out">Sign in to see your Caps here.</string>
@@ -55,6 +55,16 @@
         <item name="android:autoSizeMinTextSize">10sp</item>
         <item name="android:autoSizeMaxTextSize">14sp</item>
         <item name="android:autoSizeStepGranularity">0.5sp</item>
+    </style>
+
+    <style name="Widget.Cap.Label.Counting" parent="Widget.Cap.Label">
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">12sp</item>
+        <item name="android:autoSizeMaxTextSize">20sp</item>
+        <item name="android:autoSizeStepGranularity">1sp</item>
     </style>
 
     <style name="Widget.Cap.Detail" parent="">

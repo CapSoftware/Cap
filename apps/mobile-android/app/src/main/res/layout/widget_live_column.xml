@@ -7,6 +7,7 @@
     android:visibility="gone">
 
     <LinearLayout
+        android:id="@+id/widget_clocks"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
@@ -33,17 +34,46 @@
     </LinearLayout>
 
     <TextView
+        android:id="@+id/widget_counting"
+        style="@style/Widget.Cap.Label.Counting"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:visibility="gone" />
+
+    <TextView
         android:id="@+id/widget_pause"
         style="@style/Widget.Cap.Action"
         android:layout_width="match_parent"
         android:text="@string/notice_pause" />
 
-    <TextView
+    <LinearLayout
         android:id="@+id/widget_stop"
         style="@style/Widget.Cap.Action"
         android:layout_width="match_parent"
         android:layout_marginTop="8dp"
-        android:background="@drawable/widget_filled"
-        android:text="@string/notice_stop"
-        android:textColor="@color/widget_on_primary" />
+        android:background="@drawable/widget_stop"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:contentDescription="@null"
+            android:src="@drawable/widget_stop_square" />
+
+        <TextView
+            style="@style/Widget.Cap.Label"
+            android:layout_width="wrap_content"
+            android:text="@string/notice_stop"
+            android:textColor="@color/widget_action" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/widget_cancel"
+        style="@style/Widget.Cap.Action"
+        android:layout_width="match_parent"
+        android:text="@string/action_cancel"
+        android:visibility="gone" />
 </LinearLayout>

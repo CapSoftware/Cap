@@ -40,7 +40,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -113,6 +115,10 @@ fun CapSheet(
         remember(state, statusBar) {
             derivedStateOf { state.top()?.let { it < statusBar / 2f } == true }
         }
+    val window = LocalWindowInfo.current
+    ToastEdge(isSheet = true) {
+        state.top()?.let { Rect(0f, it, window.containerSize.width.toFloat(), Float.MAX_VALUE) }
+    }
     CapRaisedTheme {
         val colors = CapTheme.colors
         val lightAtTop = if (underStatusBar) !colors.isDark else null

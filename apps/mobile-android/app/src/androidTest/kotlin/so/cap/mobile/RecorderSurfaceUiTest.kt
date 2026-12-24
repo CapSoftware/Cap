@@ -1,8 +1,10 @@
 package so.cap.mobile
 
+import android.graphics.Bitmap
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -21,6 +23,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -30,6 +34,7 @@ import so.cap.kit.RecorderLaunchMode
 import so.cap.mobile.app.LatestCap
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.record.ActiveCapture
+import so.cap.mobile.features.record.RecorderStart
 import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.recorderSurfaceState
 import so.cap.mobile.services.ModeChoice
@@ -127,6 +132,53 @@ class RecorderSurfaceUiTest {
     }
 
     @Test
+    fun theWidgetCountsWithACancelOnlyWhenNothingElseHasOne() {
+        compose.runOnIdle {
+            val context = compose.activity
+            fun widget(floats: Boolean, inMillis: Long, layout: WidgetLayout) =
+                RecorderWidget(
+                        context,
+                        recorderSurfaceState(
+                            emptyList(),
+                            null,
+                            RecorderStart(
+                                RecorderLaunchMode.STUDIO,
+                                System.currentTimeMillis() + inMillis,
+                                floats,
+                            ),
+                        ),
+                        emptyList(),
+                        signedIn = true,
+                    )
+                    .views(WidgetShape(layout, starts = 2))
+            for (layout in listOf(WidgetLayout.Row, WidgetLayout.Column)) {
+                val root = widget(false, 60_000, layout).apply(context, FrameLayout(context))
+                fun said() = root.requireViewById<TextView>(R.id.widget_counting)
+                fun shown(id: Int) = root.requireViewById<View>(id).visibility == View.VISIBLE
+                assertEquals("Starting in 60", said().text.toString())
+                assertTrue(shown(R.id.widget_cancel))
+                assertTrue(root.requireViewById<View>(R.id.widget_cancel).hasOnClickListeners())
+                assertFalse(shown(R.id.widget_stop))
+                assertFalse(shown(R.id.widget_clocks))
+
+                widget(true, 60_000, layout).reapply(context, root)
+                assertTrue(shown(R.id.widget_counting))
+                assertFalse(shown(R.id.widget_cancel))
+                assertFalse(shown(R.id.widget_stop))
+                assertFalse(shown(R.id.widget_pause))
+
+                widget(true, 0, layout).reapply(context, root)
+                assertFalse(shown(R.id.widget_counting))
+                assertTrue(shown(R.id.widget_clocks))
+                assertEquals(
+                    "00:00",
+                    root.requireViewById<TextView>(R.id.widget_clock).text.toString(),
+                )
+            }
+        }
+    }
+
+    @Test
     fun aCameraRecordingInsideCapOffersNoButtonsTheWidgetCannotKeep() {
         compose.runOnIdle {
             val context = compose.activity
@@ -176,6 +228,35 @@ class RecorderSurfaceUiTest {
                 "Sign in to see your Caps here.",
                 root.requireViewById<TextView>(R.id.widget_no_caps).text.toString(),
             )
+        }
+    }
+
+    @Test
+    fun aCapWithoutAPictureNeverShowsThePictureOfTheCapBeforeIt() {
+        compose.runOnIdle {
+            val context = compose.activity
+            val idle = recorderSurfaceState(emptyList(), null)
+            val shape = WidgetShape(WidgetLayout.Recents, starts = 3, details = true, caps = 1)
+            val picture = Bitmap.createBitmap(72, 42, Bitmap.Config.ARGB_8888)
+            val pictured = LatestCap(cap("cap_old", "Standup"), picture)
+            val root =
+                RecorderWidget(context, idle, listOf(pictured), signedIn = true)
+                    .views(shape)
+                    .apply(context, FrameLayout(context))
+            val rows = root.requireViewById<ViewGroup>(R.id.widget_caps)
+            fun shown() =
+                rows.getChildAt(0).requireViewById<ImageView>(R.id.widget_cap_picture).drawable
+            assertNotNull(shown())
+
+            val newer = LatestCap(cap("cap_new", "Retro"), picture = null)
+            RecorderWidget(context, idle, listOf(newer, pictured), signedIn = true)
+                .views(shape)
+                .reapply(context, root)
+            assertEquals(
+                "Retro",
+                rows.getChildAt(0).requireViewById<TextView>(R.id.widget_cap_title).text.toString(),
+            )
+            assertNull(shown())
         }
     }
 
