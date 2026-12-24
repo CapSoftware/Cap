@@ -290,10 +290,10 @@ fn parse_shard(value: &str) -> Option<(u64, u64)> {
     (count >= 1 && (1..=count).contains(&index)).then_some((index, count))
 }
 
-/// Chosen from measured case times: a few cases take most of a FULL run, and
-/// without it most of them shared two of the four macOS shards while a third
-/// had none. Any value still runs every case exactly once.
-const SHARD_SEED: u64 = 25151;
+/// Chosen from the case times of nine FULL runs: a few cases take most of a
+/// run, and without it most of them shared two of the four macOS shards while
+/// a third had almost none. Any value still runs every case exactly once.
+const SHARD_SEED: u64 = 22_600;
 
 /// 1-based shard of a case id (FNV-1a, stable across platforms and runs). The
 /// last three lines mix the high bits in: FNV's low bits alone would only
