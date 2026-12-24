@@ -672,6 +672,13 @@ type LinuxReopenActions = Vec<crate::deeplink::UrlAction>;
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Default, PartialEq)]
+struct LinuxReopenBatch {
+    actions: LinuxReopenActions,
+    token: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default, PartialEq)]
 struct LinuxReopenRequest {
     actions: LinuxReopenActions,
     /// Sign-in links, for the sign-in in progress ([`crate::auth`]).
@@ -974,22 +981,6 @@ fn write_linux_reopen_request(
     writer.write_all(actions)
 }
 
-/// The newest activation token a relaunch brought, until the window it
-/// raises is shown.
-#[cfg(target_os = "linux")]
-fn pending_activation_token() -> &'static std::sync::Mutex<Option<String>> {
-    static TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-    &TOKEN
-}
-
-#[cfg(target_os = "linux")]
-fn take_pending_activation_token() -> Option<String> {
-    pending_activation_token()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-}
-
 #[cfg(target_os = "linux")]
 fn linux_peer(stream: &std::os::unix::net::UnixStream) -> std::io::Result<libc::ucred> {
     use std::os::fd::AsRawFd;
@@ -1021,12 +1012,12 @@ fn linux_peer(stream: &std::os::unix::net::UnixStream) -> std::io::Result<libc::
 
 #[cfg(target_os = "linux")]
 fn linux_reopen_channel() -> &'static (
-    flume::Sender<LinuxReopenActions>,
-    flume::Receiver<LinuxReopenActions>,
+    flume::Sender<LinuxReopenBatch>,
+    flume::Receiver<LinuxReopenBatch>,
 ) {
     static CHANNEL: std::sync::OnceLock<(
-        flume::Sender<LinuxReopenActions>,
-        flume::Receiver<LinuxReopenActions>,
+        flume::Sender<LinuxReopenBatch>,
+        flume::Receiver<LinuxReopenBatch>,
     )> = std::sync::OnceLock::new();
     CHANNEL.get_or_init(|| flume::bounded(1))
 }
@@ -1035,7 +1026,7 @@ fn linux_reopen_channel() -> &'static (
 fn receive_linux_reopen(
     stream: &mut std::os::unix::net::UnixStream,
     owner: LinuxInstanceIdentity,
-    requests: &flume::Sender<LinuxReopenActions>,
+    requests: &flume::Sender<LinuxReopenBatch>,
     sign_in: impl Fn(&str),
 ) -> std::io::Result<()> {
     use std::io::Write;
@@ -1058,22 +1049,21 @@ fn receive_linux_reopen(
             sign_in(link);
         }
     }
-    match requests.try_send(actions) {
+    match requests.try_send(LinuxReopenBatch { actions, token }) {
         Ok(()) => {}
-        Err(flume::TrySendError::Full(actions)) if actions.is_empty() => {}
-        Err(flume::TrySendError::Full(actions)) => {
+        Err(flume::TrySendError::Full(batch))
+            if batch.actions.is_empty() && batch.token.is_none() =>
+        {
+            tracing::info!("coalescing a duplicate reopen request");
+        }
+        Err(flume::TrySendError::Full(batch)) => {
             requests
-                .send_timeout(actions, std::time::Duration::from_millis(250))
+                .send_timeout(batch, std::time::Duration::from_millis(250))
                 .map_err(|_| std::io::Error::other("The activation queue is busy"))?;
         }
         Err(flume::TrySendError::Disconnected(_)) => {
             return Err(std::io::Error::other("The activation handler has closed"));
         }
-    }
-    if let Some(token) = token {
-        *pending_activation_token()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token);
     }
     stream.write_all(&[1])
 }
@@ -1270,31 +1260,15 @@ fn raise_shown_window_with_token(token: String, cx: &mut gpui::App) {
 }
 
 #[cfg(target_os = "linux")]
-fn take_linux_reopen_token_for_actions(
-    actions: &LinuxReopenActions,
-    cx: &mut gpui::App,
-) -> Option<String> {
-    let token = take_pending_activation_token();
-    if !actions.is_empty() {
-        if let Some(token) = token {
-            tracing::info!("reserving the relaunch's activation token for the action's window");
-            crate::app_windows::hold_activation_token(token, cx);
-        }
-        return None;
-    }
-    token
-}
-
-#[cfg(target_os = "linux")]
 pub fn init_linux_reopen(cx: &mut gpui::App) {
     let requests = linux_reopen_channel().1.clone();
     cx.spawn(async move |cx| {
-        while let Ok(actions) = requests.recv_async().await {
+        while let Ok(batch) = requests.recv_async().await {
             cx.update(|cx| {
-                let token = take_linux_reopen_token_for_actions(&actions, cx);
+                let LinuxReopenBatch { actions, token } = batch;
                 if !actions.is_empty() {
                     for action in actions {
-                        crate::deeplink::submit_url_action(action);
+                        crate::deeplink::submit_url_action_with_token(action, token.clone());
                     }
                     return;
                 }
@@ -3058,21 +3032,69 @@ mod linux_reopen_tests {
         payload
     }
 
-    #[cfg(target_os = "linux")]
-    #[gpui::test]
-    async fn forwarded_actions_take_the_relaunch_token(cx: &mut gpui::TestAppContext) {
-        *pending_activation_token()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some("launcher-token".into());
-        let actions = vec![UrlAction::Command(crate::url_commands::Command::NewEditor)];
+    #[test]
+    fn a_forwarded_action_batch_keeps_its_activation_token() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let payload =
+            linux_reopen_action_payload([action_url(&DeepLinkAction::OpenSettings { page: None })])
+                .unwrap();
+        let (requests, received) = flume::bounded(1);
+        let (mut server, mut client) = UnixStream::pair().unwrap();
+        let mut frame = Vec::new();
+        write_linux_reopen_request(&mut frame, owner, &payload, Some("launcher-token")).unwrap();
+        client.write_all(&frame).unwrap();
+        receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap();
+        let mut reply = [0];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(reply, [1]);
         assert_eq!(
-            cx.update(|cx| take_linux_reopen_token_for_actions(&actions, cx)),
-            None
+            received.recv().unwrap(),
+            LinuxReopenBatch {
+                actions: vec![DeepLinkAction::OpenSettings { page: None }.into()],
+                token: Some("launcher-token".into()),
+            }
         );
-        assert!(pending_activation_token()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_none());
+    }
+
+    #[test]
+    fn a_full_queue_plain_reopen_keeps_both_activation_tokens() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let (requests, received) = flume::bounded(1);
+        requests
+            .send(LinuxReopenBatch {
+                actions: Vec::new(),
+                token: Some("first".into()),
+            })
+            .unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut server, mut client) = UnixStream::pair().unwrap();
+            let mut frame = Vec::new();
+            write_linux_reopen_request(&mut frame, owner, &[], Some("second")).unwrap();
+            client.write_all(&frame).unwrap();
+            let result = receive_linux_reopen(&mut server, owner, &requests, |_| {});
+            let mut reply = [0];
+            let reply_result = client.read_exact(&mut reply);
+            (result, reply_result, reply)
+        });
+        assert_eq!(
+            received.recv().unwrap(),
+            LinuxReopenBatch {
+                actions: Vec::new(),
+                token: Some("first".into()),
+            }
+        );
+        let (result, reply_result, reply) = worker.join().unwrap();
+        result.unwrap();
+        reply_result.unwrap();
+        assert_eq!(reply, [1]);
+        assert_eq!(
+            received.recv().unwrap(),
+            LinuxReopenBatch {
+                actions: Vec::new(),
+                token: Some("second".into()),
+            }
+        );
+        assert!(received.is_empty());
     }
 
     #[test]
@@ -3185,7 +3207,7 @@ mod linux_reopen_tests {
             assert_eq!(reply, [1]);
         }
         assert_eq!(received.len(), 1);
-        assert!(received.recv().unwrap().is_empty());
+        assert!(received.recv().unwrap().actions.is_empty());
     }
 
     #[test]
@@ -3227,7 +3249,7 @@ mod linux_reopen_tests {
         });
         send_linux_reopen(address, owner, &[]).unwrap();
         worker.join().unwrap().unwrap();
-        assert!(received.recv().unwrap().is_empty());
+        assert!(received.recv().unwrap().actions.is_empty());
     }
 
     #[test]
@@ -3251,7 +3273,7 @@ mod linux_reopen_tests {
         assert_eq!(reply, [1]);
         assert_eq!(received.len(), 1);
         assert_eq!(
-            received.recv().unwrap(),
+            received.recv().unwrap().actions,
             expected
                 .into_iter()
                 .map(UrlAction::from)
@@ -3289,14 +3311,14 @@ mod linux_reopen_tests {
         let payload =
             linux_reopen_action_payload([action_url(&DeepLinkAction::StopRecording)]).unwrap();
         let (requests, received) = flume::bounded(1);
-        requests.send(Vec::new()).unwrap();
+        requests.send(LinuxReopenBatch::default()).unwrap();
         let (mut server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&packet(owner, &payload)).unwrap();
         assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
         drop(server);
         let mut reply = [0];
         assert!(client.read_exact(&mut reply).is_err());
-        assert!(received.recv().unwrap().is_empty());
+        assert!(received.recv().unwrap().actions.is_empty());
         assert!(received.is_empty());
     }
 
@@ -3419,7 +3441,7 @@ mod linux_reopen_tests {
             client.read_exact(&mut reply).unwrap();
             assert_eq!(reply, [1]);
             assert_eq!(links.into_inner().unwrap(), vec![link.to_string()]);
-            assert!(received.recv().unwrap().is_empty());
+            assert!(received.recv().unwrap().actions.is_empty());
         }
     }
 
@@ -3482,7 +3504,7 @@ mod linux_reopen_tests {
         let forwarded = linux_reopen_action_payload([link.to_string()]).unwrap();
         send_linux_relaunch(address, owner, &forwarded, &[], None).unwrap();
         worker.join().unwrap().unwrap();
-        assert!(received.recv().unwrap().is_empty());
+        assert!(received.recv().unwrap().actions.is_empty());
     }
 
     #[test]

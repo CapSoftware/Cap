@@ -538,9 +538,7 @@ pub struct AppWindows {
     #[cfg(target_os = "linux")]
     hide_next_capture: bool,
     #[cfg(target_os = "linux")]
-    pending_activation_token: Option<String>,
-    #[cfg(target_os = "linux")]
-    deferred_editors: HashSet<PathBuf>,
+    deferred_editors: std::collections::HashMap<PathBuf, Option<String>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -893,9 +891,7 @@ pub(crate) fn register_windows(main: WindowHandle<MainWindow>, cx: &mut App) {
         #[cfg(target_os = "linux")]
         hide_next_capture: false,
         #[cfg(target_os = "linux")]
-        pending_activation_token: None,
-        #[cfg(target_os = "linux")]
-        deferred_editors: HashSet::new(),
+        deferred_editors: std::collections::HashMap::new(),
     });
 }
 
@@ -1475,23 +1471,6 @@ pub fn hide_main_for_meeting_window(cx: &mut App) {
         #[cfg(not(target_os = "linux"))]
         cx.defer(hide_main_and_park_camera_preview);
     }
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn hold_activation_token(token: String, cx: &mut App) {
-    if cx.has_global::<AppWindows>() {
-        cx.global_mut::<AppWindows>().pending_activation_token = Some(token);
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn take_activation_token(cx: &mut App) -> Option<String> {
-    if !cx.has_global::<AppWindows>() {
-        return None;
-    }
-    cx.global_mut::<AppWindows>()
-        .pending_activation_token
-        .take()
 }
 
 #[cfg(target_os = "linux")]
@@ -3288,7 +3267,7 @@ pub fn open_editor_target_overlays(editor_path: PathBuf, request: OverlayRequest
                 let key = editor_key(&reopen_path);
                 if cx.global::<AppWindows>().editor_hidden_for_picker.as_ref() == Some(&key) {
                     cx.global_mut::<AppWindows>().editor_hidden_for_picker = None;
-                    reveal_editor_window(&key, cx);
+                    reveal_editor_window(&key, None, cx);
                 }
             }
         },
@@ -3544,7 +3523,7 @@ fn dismiss_overlays(restore_captures: bool, cx: &mut App) {
             handle
                 .update(cx, |view, _window, cx| view.editor_picker_dismissed(cx))
                 .ok();
-            reveal_editor_window(&editor_path, cx);
+            reveal_editor_window(&editor_path, None, cx);
             return;
         }
         // The editor went away under the picker; reveal the main window so
@@ -4896,8 +4875,6 @@ fn own_windows(cx: &mut App) -> Vec<OwnWindowHandle> {
             visible_capture: _,
         #[cfg(target_os = "linux")]
             hide_next_capture: _,
-        #[cfg(target_os = "linux")]
-            pending_activation_token: _,
         #[cfg(target_os = "linux")]
             deferred_editors: _,
     } = cx.global::<AppWindows>();
@@ -7154,6 +7131,26 @@ pub(crate) fn controls_drag_locked(cx: &App) -> bool {
         .is_some_and(|windows| windows.visible_capture.is_some())
 }
 
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VisibleCaptureWindowGate {
+    Open,
+    Wait,
+    PauseAndWait,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn visible_capture_window_gate(phase: Phase, pause_pending: bool) -> VisibleCaptureWindowGate {
+    if phase == Phase::Starting || pause_pending {
+        return VisibleCaptureWindowGate::Wait;
+    }
+    match phase {
+        Phase::Recording { paused: false } => VisibleCaptureWindowGate::PauseAndWait,
+        Phase::Recording { paused: true } => VisibleCaptureWindowGate::Open,
+        Phase::Starting | Phase::Stopping | Phase::Idle => VisibleCaptureWindowGate::Wait,
+    }
+}
+
 /// While a visible Wayland capture records, a Cap window opening may land on
 /// the recorded display: the recording pauses first, and the controls resume
 /// it. True when a pause was asked for, so the window waits.
@@ -7167,17 +7164,19 @@ fn pause_visible_capture_for_window(cx: &mut App) -> bool {
         return false;
     }
     let session = RecordingSession::global(cx);
-    if session.read(cx).phase == Phase::Starting || session.read(cx).pause_pending() {
-        return true;
+    let phase = session.read(cx).phase;
+    let pause_pending = session.read(cx).pause_pending();
+    match visible_capture_window_gate(phase, pause_pending) {
+        VisibleCaptureWindowGate::Open => false,
+        VisibleCaptureWindowGate::Wait => true,
+        VisibleCaptureWindowGate::PauseAndWait => {
+            tracing::info!(
+                "a Cap window was asked for during a recording; pausing first, it opens on the next press"
+            );
+            session.update(cx, |session, cx| session.toggle_pause(cx));
+            true
+        }
     }
-    if session.read(cx).phase == (Phase::Recording { paused: false }) {
-        tracing::info!(
-            "a Cap window was asked for during a recording; pausing first, it opens on the next press"
-        );
-        session.update(cx, |session, cx| session.toggle_pause(cx));
-        return true;
-    }
-    false
 }
 
 /// GNOME can still move the controls (Super and drag), and a display can go
@@ -8586,6 +8585,14 @@ pub fn screenshot_editor_open(bundle: &Path, cx: &App) -> bool {
 /// Must be reached through `cx.defer` from anything inside an entity update:
 /// opening a window paints it synchronously and would double-lease the caller.
 pub fn open_editor(project_path: PathBuf, cx: &mut App) {
+    open_editor_with_token(project_path, None, cx);
+}
+
+pub(crate) fn open_editor_with_token(
+    project_path: PathBuf,
+    activation_token: Option<String>,
+    cx: &mut App,
+) {
     let key = editor_key(&project_path);
     let session = RecordingSession::global(cx);
     let preparing = session
@@ -8600,7 +8607,7 @@ pub fn open_editor(project_path: PathBuf, cx: &mut App) {
         return;
     }
     let finalization = preparing.map(|pending| pending.finalization);
-    if let Some(window_id) = open_editor_window(project_path, finalization, cx) {
+    if let Some(window_id) = open_editor_window(project_path, finalization, activation_token, cx) {
         session.update(cx, |session, _| {
             if let Some(pending) = session.preparing_studio_editor_mut()
                 && editor_key(&pending.project_path) == key
@@ -8617,21 +8624,27 @@ const DEFERRED_EDITOR_RETRY: std::time::Duration = std::time::Duration::from_mil
 const DEFERRED_EDITOR_RETRIES: u32 = 600;
 
 #[cfg(target_os = "linux")]
-fn schedule_deferred_editor_open(project_path: PathBuf, key: PathBuf, cx: &mut App) {
-    if !cx
-        .global_mut::<AppWindows>()
-        .deferred_editors
-        .insert(key.clone())
-    {
+fn schedule_deferred_editor_open(
+    project_path: PathBuf,
+    key: PathBuf,
+    activation_token: Option<String>,
+    cx: &mut App,
+) {
+    let deferred = &mut cx.global_mut::<AppWindows>().deferred_editors;
+    if let Some(existing) = deferred.get_mut(&key) {
+        if activation_token.is_some() {
+            *existing = activation_token;
+        }
         return;
     }
+    deferred.insert(key.clone(), activation_token);
     tracing::info!(path = %key.display(), "editor window waits for capture to settle");
     cx.spawn(async move |cx| {
         for _ in 0..DEFERRED_EDITOR_RETRIES {
             cx.background_executor().timer(DEFERRED_EDITOR_RETRY).await;
             let step = cx.update(|cx| {
                 if !cx.has_global::<AppWindows>()
-                    || !cx.global::<AppWindows>().deferred_editors.contains(&key)
+                    || !cx.global::<AppWindows>().deferred_editors.contains_key(&key)
                 {
                     return None;
                 }
@@ -8639,10 +8652,13 @@ fn schedule_deferred_editor_open(project_path: PathBuf, key: PathBuf, cx: &mut A
             });
             match step {
                 Some(true) => {
-                    cx.update(|cx| {
-                        cx.global_mut::<AppWindows>().deferred_editors.remove(&key);
-                        open_editor(project_path.clone(), cx);
+                    let token = cx.update(|cx| {
+                        cx.global_mut::<AppWindows>()
+                            .deferred_editors
+                            .remove(&key)
+                            .flatten()
                     });
+                    cx.update(|cx| open_editor_with_token(project_path.clone(), token, cx));
                     return;
                 }
                 Some(false) => {}
@@ -8651,7 +8667,11 @@ fn schedule_deferred_editor_open(project_path: PathBuf, key: PathBuf, cx: &mut A
         }
         cx.update(|cx| {
             if !cx.has_global::<AppWindows>()
-                || !cx.global_mut::<AppWindows>().deferred_editors.remove(&key)
+                || cx
+                    .global_mut::<AppWindows>()
+                    .deferred_editors
+                    .remove(&key)
+                    .is_none()
             {
                 return;
             }
@@ -8693,18 +8713,21 @@ fn schedule_deferred_editor_open(project_path: PathBuf, key: PathBuf, cx: &mut A
 fn open_editor_window(
     project_path: PathBuf,
     finalization: Option<StudioFinalization>,
+    activation_token: Option<String>,
     cx: &mut App,
 ) -> Option<gpui::WindowId> {
     let key = editor_key(&project_path);
     #[cfg(target_os = "linux")]
     if defer_window_until_capture_safe(cx) {
-        schedule_deferred_editor_open(project_path, key, cx);
+        schedule_deferred_editor_open(project_path, key, activation_token, cx);
         return None;
     }
     #[cfg(target_os = "linux")]
     if cx.has_global::<AppWindows>() {
         cx.global_mut::<AppWindows>().deferred_editors.remove(&key);
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = &activation_token;
     if cx.global::<AppWindows>().deleting_editors.contains(&key) {
         crate::library::release_fresh_blank(&key, cx);
         tracing::info!(path = %key.display(), "recording deletion is still settling; editor remains closed");
@@ -8727,7 +8750,7 @@ fn open_editor_window(
             "editor already open for this project; focusing it"
         );
         hide_main_and_park_camera_preview(cx);
-        reveal_editor_window(&key, cx);
+        reveal_editor_window(&key, activation_token, cx);
         return Some(window_id);
     }
 
@@ -8836,7 +8859,7 @@ fn open_editor_window(
         .ok();
 
     hide_main_and_park_camera_preview(cx);
-    reveal_editor_window(&key, cx);
+    reveal_editor_window(&key, activation_token, cx);
     prewarm_shared_wgpu_device(cx);
     if finalization.is_some() {
         tracing::info!(path = %key.display(), "preparing editor shell created");
@@ -10927,18 +10950,14 @@ fn set_linux_editor_visible(
 /// the target editor (`src-tauri/src/recording.rs:3231-3237, 3268-3274`) --
 /// `makeKeyAndOrderFront:` covers all three here, plus the display-link kick
 /// every reshow in this app needs.
-fn reveal_editor_window(project_path: &Path, cx: &mut App) {
+#[cfg(target_os = "linux")]
+fn reveal_editor_window(project_path: &Path, activation_token: Option<String>, cx: &mut App) {
     let Some(handle) = editor_window_handle(project_path, cx) else {
         return;
     };
-    #[cfg(target_os = "linux")]
-    let activation_token = take_activation_token(cx);
     let native = handle
         .update(cx, |_, window, cx| {
-            #[cfg(not(target_os = "linux"))]
-            let _ = cx;
             // Showing a window already on screen changes nothing.
-            #[cfg(target_os = "linux")]
             set_linux_editor_visible(project_path, window, true, cx);
             platform::native_window(window)
         })
@@ -10950,7 +10969,6 @@ fn reveal_editor_window(project_path: &Path, cx: &mut App) {
         }
         cx.update(|cx| {
             cx.activate(true);
-            #[cfg(target_os = "linux")]
             if let Some(token) = activation_token {
                 raise_window_with_token(handle.into(), token, cx);
             } else {
@@ -10958,12 +10976,41 @@ fn reveal_editor_window(project_path: &Path, cx: &mut App) {
                     .update(cx, |_, window, _| window.activate_window())
                     .ok();
             }
-            #[cfg(not(target_os = "linux"))]
-            handle
-                .update(cx, |_, window, _| window.activate_window())
-                .ok();
             handle
                 .update(cx, |_, window, cx| {
+                    platform::kick_display_link(window);
+                    cx.notify();
+                    window.refresh();
+                })
+                .ok();
+            crate::menus::schedule_dock_sync(cx);
+        });
+    })
+    .detach();
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reveal_editor_window(
+    project_path: &Path,
+    _activation_token: Option<String>,
+    cx: &mut App,
+) {
+    let Some(handle) = editor_window_handle(project_path, cx) else {
+        return;
+    };
+    let native = handle
+        .update(cx, |_, window, _| platform::native_window(window))
+        .ok()
+        .flatten();
+    cx.spawn(async move |cx| {
+        if let Some(native) = &native {
+            platform::show_native(native);
+        }
+        cx.update(|cx| {
+            cx.activate(true);
+            handle
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
                     platform::kick_display_link(window);
                     cx.notify();
                     window.refresh();
@@ -11038,7 +11085,7 @@ fn editor_recording_finished(editor_path: PathBuf, recording: Option<PathBuf>, c
         return;
     };
 
-    reveal_editor_window(&editor_path, cx);
+    reveal_editor_window(&editor_path, None, cx);
 
     if let Some(recording_dir) = recording {
         handle
@@ -11087,7 +11134,7 @@ pub fn abort_editor_recording_flow(cx: &mut App) {
         handle
             .update(cx, |view, _, cx| view.editor_picker_dismissed(cx))
             .ok();
-        reveal_editor_window(&editor_path, cx);
+        reveal_editor_window(&editor_path, None, cx);
     } else {
         show_main_window(cx);
     }
@@ -12923,8 +12970,7 @@ mod tests {
             main_closed_during_count: None,
             visible_capture: None,
             hide_next_capture: false,
-            pending_activation_token: None,
-            deferred_editors: HashSet::new(),
+            deferred_editors: std::collections::HashMap::new(),
         }
     }
 
@@ -13335,37 +13381,66 @@ mod tests {
     ) {
         let root = tempfile::tempdir().unwrap();
         let project_path = root.path().join("Untitled.cap");
+        let other_path = root.path().join("Other.cap");
         std::fs::create_dir_all(&project_path).unwrap();
+        std::fs::create_dir_all(&other_path).unwrap();
         crate::library::mark_fresh_blank(&project_path);
+        crate::library::mark_fresh_blank(&other_path);
         cx.update(|cx| {
             cx.set_global(test_app_windows(Vec::new()));
             crate::session::RecordingSession::init(cx);
             let mut lease = pending_clean_capture(RecordingMode::Studio, true);
             lease.gate.started = true;
             cx.global_mut::<AppWindows>().clean_capture = Some(lease);
-            assert!(open_editor_window(project_path.clone(), None, cx).is_none());
-            assert!(crate::library::is_fresh_blank(&project_path));
             assert!(
-                cx.global::<AppWindows>()
-                    .deferred_editors
-                    .contains(&editor_key(&project_path))
+                open_editor_window(
+                    project_path.clone(),
+                    None,
+                    Some("launcher-token".into()),
+                    cx
+                )
+                .is_none()
+            );
+            assert!(
+                open_editor_window(other_path.clone(), None, Some("other-token".into()), cx)
+                    .is_none()
+            );
+            assert!(open_editor_window(project_path.clone(), None, None, cx).is_none());
+            assert!(crate::library::is_fresh_blank(&project_path));
+            let deferred = &cx.global::<AppWindows>().deferred_editors;
+            assert_eq!(
+                deferred
+                    .get(&editor_key(&project_path))
+                    .and_then(|token| token.as_deref()),
+                Some("launcher-token")
+            );
+            assert_eq!(
+                deferred
+                    .get(&editor_key(&other_path))
+                    .and_then(|token| token.as_deref()),
+                Some("other-token")
             );
         });
         assert!(crate::library::take_fresh_blank(&project_path));
+        assert!(crate::library::take_fresh_blank(&other_path));
     }
 
     #[cfg(target_os = "linux")]
-    #[gpui::test]
-    fn a_forwarded_action_token_is_held_for_one_window(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(test_app_windows(Vec::new()));
-            hold_activation_token("launcher-token".into(), cx);
-            assert_eq!(
-                take_activation_token(cx).as_deref(),
-                Some("launcher-token")
-            );
-            assert_eq!(take_activation_token(cx), None);
-        });
+    #[test]
+    fn stopping_visible_capture_keeps_windows_waiting() {
+        use VisibleCaptureWindowGate::{Open, PauseAndWait, Wait};
+        assert_eq!(visible_capture_window_gate(Phase::Idle, false), Wait);
+        assert_eq!(visible_capture_window_gate(Phase::Starting, false), Wait);
+        assert_eq!(
+            visible_capture_window_gate(Phase::Recording { paused: false }, false),
+            PauseAndWait
+        );
+        assert_eq!(
+            visible_capture_window_gate(Phase::Recording { paused: true }, false),
+            Open
+        );
+        assert_eq!(visible_capture_window_gate(Phase::Stopping, false), Wait);
+        assert_eq!(visible_capture_window_gate(Phase::Idle, true), Wait);
     }
 
     #[cfg(target_os = "linux")]
