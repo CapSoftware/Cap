@@ -177,16 +177,19 @@ internal class LongScreenshot(
                 if (warned == null) say()
             }
             is PageStep.Lost -> {
-                if (!moved) return
+                // Only finding the page again helps then, not another way of scrolling.
+                if (!moved || state.says == ScrollSays.GoBack) return
                 val says = if (step.still) ScrollSays.GoBack else ScrollSays.Slower
-                if (state.says != says && state.says != ScrollSays.GoBack) haptics?.reject()
+                if (state.says != says) haptics?.reject()
                 state.says = says
-                // Long enough to be read, even if the next screen is fine again.
                 warned?.cancel()
+                warned = null
+                if (step.still) return
+                // Long enough to be read, even if the next screen is fine again.
                 warned = scope.launch {
                     delay(WARNING_MILLIS)
                     warned = null
-                    if (!step.still) say()
+                    say()
                 }
             }
             PageStep.Full -> end(mayOpen = true)

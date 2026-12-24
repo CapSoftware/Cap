@@ -67,6 +67,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.CaptureSelection
 import so.cap.mobile.app.FirstRunPreferences
+import so.cap.mobile.app.MadeKind
 import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
@@ -76,6 +77,7 @@ import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
+import so.cap.mobile.app.madeTitle
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.permissions.PermissionContextSheet
@@ -290,6 +292,7 @@ internal fun RecordScreen(
                     coordinator,
                     folder?.id,
                     scope,
+                    title = { context.madeTitle(MadeKind.Camera) },
                     defaults = defaults,
                     capVideoFrameRate = VideoEncoderCapabilities::capFrameRate,
                     initialScreen = ScreenRecordingService.current.value,

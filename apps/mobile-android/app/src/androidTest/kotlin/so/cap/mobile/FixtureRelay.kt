@@ -103,6 +103,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var recordingHold: Hold? = null
 
+    /** Keeps the pieces of a recording waiting, as a network that has just gone does. */
+    @Volatile var pieceHold: Hold? = null
+
     @Volatile var listsFolders = true
 
     @Volatile var emptyFirstPage = false
@@ -127,6 +130,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     /** Plan reads whose answer is already decided, so changing it reaches only the next one. */
     val planAnswers = AtomicInteger()
+
+    private val uploads = AtomicInteger()
 
     @Volatile
     var capTitles: List<String> = emptyList()
@@ -268,6 +273,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
             }
         }
         if (createsRecordings && method == "PUT" && target.startsWith("/storage/")) {
+            pieceHold?.await()
             stored[target.removePrefix("/storage/")] = body
             return Reply(200, "text/plain", ByteArray(0))
         }
@@ -377,11 +383,18 @@ class FixtureRelay(private val fixture: String) : Closeable {
             val body =
                 when {
                     isRootList(method, target) -> paged(text, target)
+                    method == "POST" && target == "/api/mobile/uploads" -> withOwnId(text)
                     isDetail && extraReplies.isNotEmpty() -> withReplies(text)
                     else -> text
                 }
             Reply(response.code, type, body.toByteArray())
         }
+    }
+
+    // The fixture gives the same id again until the file of the first one has arrived.
+    private fun withOwnId(created: String): String {
+        val number = uploads.incrementAndGet()
+        return created.replace(Regex("cap_up[0-9]+")) { "${it.value}_$number" }
     }
 
     private fun withReplies(detail: String): String {
@@ -454,6 +467,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
     override fun close() {
         refusal?.release()
         folderHold?.release()
+        pieceHold?.release()
         commentHold?.release()
         passwordHold?.release()
         editHold?.release()

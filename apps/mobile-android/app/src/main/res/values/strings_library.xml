@@ -16,7 +16,12 @@
     <string name="library_search_other_folder">It may be outside %1$s. Check the spelling, or search the whole library.</string>
     <string name="library_search_offline">You’re offline, so only saved Caps were searched.</string>
     <string name="library_preparing_upload">Preparing upload</string>
-    <string name="library_pick_again">Choose file again</string>
+    <string name="library_pick_again">Choose another file</string>
+    <string name="library_waiting_kept">Waiting for a network. %1$s kept on this phone until then.</string>
+    <string name="library_held_up">Couldn’t get through. It tries again by itself.</string>
+    <string name="library_upload_give_up">Don’t upload</string>
+    <string name="upload_no_room">Cap keeps a copy until it has been sent, and this one needs %1$s. Free up some space, then try again.</string>
+    <string name="upload_not_kept">Cap closed before it had a copy. Choose the file again.</string>
     <string name="library_choose_action">Select this Cap</string>
     <string name="library_choose_place">Choose a library</string>
     <string name="library_switch_organization">Switch organisation</string>
@@ -97,4 +102,8 @@
     <string name="library_waiting_for_network">Waiting for a network</string>
     <string name="library_move">Move on cap.so</string>
     <string name="library_folder_hint">Record or import into it here. Move Caps in, rename or delete it on cap.so.</string>
+    <string name="made_screen">Screen recording %1$s</string>
+    <string name="made_studio">Studio recording %1$s</string>
+    <string name="made_camera">Camera recording %1$s</string>
+    <string name="made_screenshot">Screenshot %1$s</string>
 </resources>

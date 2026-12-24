@@ -63,7 +63,7 @@ internal fun ShareInSheet(
     model: ShareInModel,
     onClose: () -> Unit,
     onOpenCap: () -> Unit,
-    onSent: (Int) -> Unit,
+    onSent: (ShareInStatus.Sent) -> Unit,
 ) {
     if (model.status == ShareInStatus.Opening) return
     var choosing by rememberSaveable { mutableStateOf(false) }
@@ -81,7 +81,7 @@ internal fun ShareInSheet(
         LaunchedEffect(model.status) {
             val sent = model.status as? ShareInStatus.Sent ?: return@LaunchedEffect
             haptics.confirm()
-            close { onSent(sent.count) }
+            close { onSent(sent) }
         }
         when (model.status) {
             ShareInStatus.SignedOut ->

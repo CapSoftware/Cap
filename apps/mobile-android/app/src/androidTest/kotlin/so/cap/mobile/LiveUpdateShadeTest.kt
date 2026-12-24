@@ -123,7 +123,7 @@ class LiveUpdateShadeTest {
     }
 
     @Test
-    fun onlyTheUnsavedPreparationGetsAnExpiryBeforeWorkerHandoff() {
+    fun onlyTheNoticeOfWhatIsNotKeptYetExpires() {
         val hold = FixtureRelay.Hold()
         relay.uploadHold = hold
         val capId = "cap_persisted"
@@ -136,9 +136,8 @@ class LiveUpdateShadeTest {
             enqueuePhoto()
             await { hold.isHolding }
             val job = checkNotNull(app.services.uploadCenter.visibleJob)
-            val notice = posted(job.id)
-            assertTrue(notice.isOngoing)
-            assertEquals(10.minutes.inWholeMilliseconds, notice.notification.timeoutAfter)
+            val copying = notifications.temporaryPreparation("Photo", LiveKind.Image)
+            assertEquals(10.minutes.inWholeMilliseconds, copying.timeoutAfter)
 
             val savedNotification = upload(LiveState(LivePhase.Preparing, capId = capId))
             val activeNotification = upload(LiveState(LivePhase.Uploading, 0.3, capId = capId))

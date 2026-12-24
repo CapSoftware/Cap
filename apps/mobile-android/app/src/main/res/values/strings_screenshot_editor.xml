@@ -29,7 +29,6 @@
     <string name="screenshot_edit_frame">frame</string>
     <string name="screenshot_edit_status_bar">status bar</string>
     <string name="screenshot_resume">Continue your last screenshot</string>
-    <string name="screenshot_taken_title">Screenshot %1$s</string>
     <string name="screenshot_nothing_in_hand">Swipe to scroll, or pick a tool</string>
     <string name="screenshot_two_fingers">Two fingers scroll</string>
     <string name="screenshot_let_go">Let go to delete</string>
