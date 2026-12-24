@@ -1273,6 +1273,9 @@ pub fn show_main_window(cx: &mut App) {
     // next ask.
     #[cfg(target_os = "linux")]
     if pause_visible_capture_for_window(cx) {
+        if visible_capture_cleanup_wait(cx) {
+            schedule_window_after_capture(show_main_window, cx);
+        }
         return;
     }
     #[cfg(target_os = "linux")]
@@ -1798,7 +1801,7 @@ pub fn open_quality_settings(mode: Mode, cx: &mut App) {
         return;
     }
     #[cfg(target_os = "linux")]
-    if defer_window_until_capture_safe(cx) {
+    if defer_window_request(cx, move |cx| open_quality_settings(mode, cx)) {
         return;
     }
     open_settings(Page::Quality, cx);
@@ -1894,7 +1897,7 @@ pub fn open_after_capture_settings(cx: &mut App) {
 
 pub fn open_settings(page: Page, cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_until_capture_safe(cx) {
+    if defer_window_request(cx, move |cx| open_settings(page, cx)) {
         return;
     }
     // A window brought back from the Dock leaves `main_hidden_by_app` set,
@@ -2076,7 +2079,7 @@ pub fn settings_closed(cx: &mut App) {
 
 pub fn open_onboarding(cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_until_capture_safe(cx) {
+    if defer_window_request(cx, |cx| open_onboarding(cx)) {
         return;
     }
     if let Some(handle) = cx.global::<AppWindows>().onboarding {
@@ -2337,7 +2340,9 @@ pub fn open_mode_select(cx: &mut App) -> bool {
         return false;
     }
     #[cfg(target_os = "linux")]
-    if defer_window_until_capture_safe(cx) {
+    if defer_window_request(cx, |cx| {
+        open_mode_select(cx);
+    }) {
         return false;
     }
     let main = cx.global::<AppWindows>().main;
@@ -2517,7 +2522,7 @@ pub fn area_picker_mode_changed(before: Mode, cx: &mut App) {
 /// `unminimize()`/`show()`/`setFocus()` and otherwise builds a new one.
 pub fn open_teleprompter(cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_until_capture_safe(cx) {
+    if defer_window_request(cx, |cx| open_teleprompter(cx)) {
         return;
     }
     if let Some(handle) = cx.global::<AppWindows>().teleprompter {
@@ -2824,7 +2829,7 @@ pub(crate) fn reject_unavailable_window(cx: &mut App) {
 /// recreated with a new `targetMode` query parameter).
 pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_until_capture_safe(cx) {
+    if defer_window_request(cx, move |cx| open_target_overlays(request.clone(), cx)) {
         return;
     }
     #[cfg(target_os = "linux")]
@@ -3203,7 +3208,9 @@ pub(crate) fn main_on_screen(cx: &mut App) -> bool {
 /// same as [`open_target_overlays`].
 pub fn open_editor_target_overlays(editor_path: PathBuf, request: OverlayRequest, cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_until_capture_safe(cx) {
+    if defer_window_request(cx, move |cx| {
+        open_editor_target_overlays(editor_path.clone(), request.clone(), cx);
+    }) {
         return;
     }
     // A live recording keeps its own picker semantics; the modal's actions
@@ -5583,6 +5590,43 @@ pub(crate) fn editor_must_wait_for_capture(cx: &mut App) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+const DEFERRED_WINDOW_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+#[cfg(target_os = "linux")]
+const DEFERRED_WINDOW_RETRIES: u32 = 600;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn window_capture_wait(cx: &App) -> bool {
+    if cx
+        .try_global::<AppWindows>()
+        .and_then(|windows| windows.visible_capture.as_ref())
+        .is_some_and(|visible| visible.x11_recorded.is_none())
+        && let Some(session) = RecordingSession::try_global(cx)
+    {
+        let session = session.read(cx);
+        if !matches!(
+            visible_capture_window_gate(
+                session.phase,
+                session.pause_pending(),
+                session.capture_stopped_for_editor(),
+            ),
+            VisibleCaptureWindowGate::Open
+        ) {
+            return true;
+        }
+    }
+    if cx
+        .try_global::<AppWindows>()
+        .and_then(|windows| windows.clean_capture.as_ref())
+        .is_some_and(|lease| lease.wayland && lease.gate.started)
+        && let Some(session) = RecordingSession::try_global(cx)
+        && !session.read(cx).clean_capture_controls_safe()
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
 fn defer_window_until_capture_safe(cx: &mut App) -> bool {
     // The pause is not in effect yet: the window stays closed, and opens on
     // the next press with the recording paused.
@@ -5604,6 +5648,55 @@ fn defer_window_until_capture_safe(cx: &mut App) -> bool {
         session.update(cx, |session, cx| session.show_clean_capture_controls(cx));
     }
     true
+}
+
+#[cfg(target_os = "linux")]
+fn visible_capture_cleanup_wait(cx: &App) -> bool {
+    cx.try_global::<AppWindows>()
+        .and_then(|windows| windows.visible_capture.as_ref())
+        .is_some_and(|visible| visible.x11_recorded.is_none())
+        && RecordingSession::try_global(cx)
+            .is_some_and(|session| matches!(session.read(cx).phase, Phase::Stopping | Phase::Idle))
+}
+
+#[cfg(target_os = "linux")]
+fn defer_window_request(cx: &mut App, retry: impl FnMut(&mut App) + 'static) -> bool {
+    let deferred = defer_window_until_capture_safe(cx);
+    if deferred && visible_capture_cleanup_wait(cx) {
+        schedule_window_after_capture(retry, cx);
+    }
+    deferred
+}
+
+#[cfg(target_os = "linux")]
+fn schedule_window_after_capture(mut retry: impl FnMut(&mut App) + 'static, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        for _ in 0..DEFERRED_WINDOW_RETRIES {
+            cx.background_executor().timer(DEFERRED_WINDOW_RETRY).await;
+            let step = cx.update(|cx| {
+                if !cx.has_global::<AppWindows>() {
+                    return None;
+                }
+                let phase = RecordingSession::try_global(cx).map(|session| session.read(cx).phase);
+                if phase
+                    .is_some_and(|phase| matches!(phase, Phase::Starting | Phase::Recording { .. }))
+                {
+                    return None;
+                }
+                Some(!window_capture_wait(cx))
+            });
+            match step {
+                Some(true) => {
+                    cx.update(|cx| retry(cx));
+                    return;
+                }
+                Some(false) => {}
+                None => return,
+            }
+        }
+        tracing::warn!("a window request was dropped: capture did not settle");
+    })
+    .detach();
 }
 
 #[cfg(target_os = "linux")]
@@ -7140,13 +7233,18 @@ enum VisibleCaptureWindowGate {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn visible_capture_window_gate(phase: Phase, pause_pending: bool) -> VisibleCaptureWindowGate {
+fn visible_capture_window_gate(
+    phase: Phase,
+    pause_pending: bool,
+    capture_stopped: bool,
+) -> VisibleCaptureWindowGate {
     if phase == Phase::Starting || pause_pending {
         return VisibleCaptureWindowGate::Wait;
     }
     match phase {
         Phase::Recording { paused: false } => VisibleCaptureWindowGate::PauseAndWait,
         Phase::Recording { paused: true } => VisibleCaptureWindowGate::Open,
+        Phase::Stopping if capture_stopped => VisibleCaptureWindowGate::Open,
         Phase::Starting | Phase::Stopping | Phase::Idle => VisibleCaptureWindowGate::Wait,
     }
 }
@@ -7164,9 +7262,15 @@ fn pause_visible_capture_for_window(cx: &mut App) -> bool {
         return false;
     }
     let session = RecordingSession::global(cx);
-    let phase = session.read(cx).phase;
-    let pause_pending = session.read(cx).pause_pending();
-    match visible_capture_window_gate(phase, pause_pending) {
+    let (phase, pause_pending, capture_stopped) = {
+        let session = session.read(cx);
+        (
+            session.phase,
+            session.pause_pending(),
+            session.capture_stopped_for_editor(),
+        )
+    };
+    match visible_capture_window_gate(phase, pause_pending, capture_stopped) {
         VisibleCaptureWindowGate::Open => false,
         VisibleCaptureWindowGate::Wait => true,
         VisibleCaptureWindowGate::PauseAndWait => {
@@ -11961,7 +12065,9 @@ pub fn open_screenshot_editor_without_done(path: PathBuf, cx: &mut App) {
 
 fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_until_capture_safe(cx) {
+    if defer_window_request(cx, move |cx| {
+        open_screenshot_editor_with(path.clone(), done, cx);
+    }) {
         return;
     }
     let Some(bundle) = screenshot_editor::resolve_bundle(&path) else {
@@ -13429,18 +13535,28 @@ mod tests {
     #[test]
     fn stopping_visible_capture_keeps_windows_waiting() {
         use VisibleCaptureWindowGate::{Open, PauseAndWait, Wait};
-        assert_eq!(visible_capture_window_gate(Phase::Idle, false), Wait);
-        assert_eq!(visible_capture_window_gate(Phase::Starting, false), Wait);
+        assert_eq!(visible_capture_window_gate(Phase::Idle, false, false), Wait);
         assert_eq!(
-            visible_capture_window_gate(Phase::Recording { paused: false }, false),
+            visible_capture_window_gate(Phase::Starting, false, false),
+            Wait
+        );
+        assert_eq!(
+            visible_capture_window_gate(Phase::Recording { paused: false }, false, false),
             PauseAndWait
         );
         assert_eq!(
-            visible_capture_window_gate(Phase::Recording { paused: true }, false),
+            visible_capture_window_gate(Phase::Recording { paused: true }, false, false),
             Open
         );
-        assert_eq!(visible_capture_window_gate(Phase::Stopping, false), Wait);
-        assert_eq!(visible_capture_window_gate(Phase::Idle, true), Wait);
+        assert_eq!(
+            visible_capture_window_gate(Phase::Stopping, false, false),
+            Wait
+        );
+        assert_eq!(
+            visible_capture_window_gate(Phase::Stopping, false, true),
+            Open
+        );
+        assert_eq!(visible_capture_window_gate(Phase::Idle, true, false), Wait);
     }
 
     #[cfg(target_os = "linux")]

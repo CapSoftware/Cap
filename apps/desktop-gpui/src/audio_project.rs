@@ -102,9 +102,24 @@ const BLANK_EDITOR_RETRY: std::time::Duration = std::time::Duration::from_millis
 #[cfg(target_os = "linux")]
 const BLANK_EDITOR_RETRIES: u32 = 600;
 
-#[cfg(any(target_os = "linux", test))]
-fn blank_editor_timeout_message() -> String {
-    tr::import::blank_failed("A recording is still running. Stop recording, then try again.")
+#[cfg(target_os = "linux")]
+fn show_blank_editor_timeout(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while cx.update(|cx| app_windows::window_capture_wait(cx)) {
+            cx.background_executor().timer(BLANK_EDITOR_RETRY).await;
+        }
+        cx.update(|cx| {
+            cx.spawn(async move |_| {
+                platform::alert_dialog_async(
+                    tr::import::error_title(),
+                    tr::import::blank_recording_active(),
+                )
+                .await;
+            })
+            .detach();
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]
@@ -113,9 +128,10 @@ mod tests {
 
     #[test]
     fn blank_editor_timeout_explains_that_recording_is_still_running() {
-        let message = blank_editor_timeout_message();
+        let message = tr::import::blank_recording_active();
         assert!(message.contains("Failed to create a project"), "{message}");
         assert!(message.contains("recording"), "{message}");
+        assert!(message.contains("try again"), "{message}");
     }
 }
 
@@ -131,7 +147,7 @@ fn create_blank_in_editor(cx: &mut App, attempt: u32, activation_token: Option<S
             .detach();
         } else {
             tracing::warn!("could not open a blank editor: capture did not settle");
-            crate::import::show_error_dialog(blank_editor_timeout_message());
+            show_blank_editor_timeout(cx);
         }
         return;
     }

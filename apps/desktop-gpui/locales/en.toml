@@ -1826,6 +1826,7 @@ words_per_minute = { text = "{wpm} wpm", context = "Teleprompter scroll speed in
 audio_failed = { text = "Failed to import audio: {error}", context = "{error} is a technical error message, usually in English." }
 blank_failed = { text = "Failed to create a project: {error}", context = "{error} is a technical error message, usually in English." }
 blank_name = { text = "Untitled", context = "The name of a new blank project, made without recording anything." }
+blank_recording_active = "Failed to create a project: a recording is still running. Stop recording, then try again."
 error_title = "Import error"
 image_failed = { text = "Failed to import image: {error}", context = "{error} is a technical error message, usually in English." }
 unsupported = "Unsupported media file."

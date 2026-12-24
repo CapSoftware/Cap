@@ -665,6 +665,12 @@ fn activate_macos_instance(pid: u32) {
 const LINUX_REOPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[cfg(target_os = "linux")]
+const LINUX_REOPEN_ACK: u8 = 1;
+
+#[cfg(target_os = "linux")]
+const LINUX_REOPEN_BUSY: u8 = 2;
+
+#[cfg(target_os = "linux")]
 const MAX_LINUX_REOPEN_ACTIONS: usize = 32;
 
 #[cfg(target_os = "linux")]
@@ -1057,15 +1063,25 @@ fn receive_linux_reopen(
             tracing::info!("coalescing a duplicate reopen request");
         }
         Err(flume::TrySendError::Full(batch)) => {
-            requests
-                .send_timeout(batch, std::time::Duration::from_millis(250))
-                .map_err(|_| std::io::Error::other("The activation queue is busy"))?;
+            match requests.send_timeout(batch, std::time::Duration::from_millis(250)) {
+                Ok(()) => {}
+                Err(flume::SendTimeoutError::Timeout(_)) => {
+                    let _ = stream.write_all(&[LINUX_REOPEN_BUSY]);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "The activation queue is busy",
+                    ));
+                }
+                Err(flume::SendTimeoutError::Disconnected(_)) => {
+                    return Err(std::io::Error::other("The activation handler has closed"));
+                }
+            }
         }
         Err(flume::TrySendError::Disconnected(_)) => {
             return Err(std::io::Error::other("The activation handler has closed"));
         }
     }
-    stream.write_all(&[1])
+    stream.write_all(&[LINUX_REOPEN_ACK])
 }
 
 #[cfg(target_os = "linux")]
@@ -1100,52 +1116,67 @@ fn send_linux_reopen(
     owner: LinuxInstanceIdentity,
     actions: &[u8],
 ) -> std::io::Result<()> {
-    send_linux_reopen_with_token(address, owner, actions, None)
+    send_linux_reopen_with_token(address, owner, actions, actions, None)
 }
 
 #[cfg(target_os = "linux")]
 fn send_linux_reopen_with_token(
     address: std::os::unix::net::SocketAddr,
     owner: LinuxInstanceIdentity,
-    actions: &[u8],
+    payload: &[u8],
+    retry_payload: &[u8],
     token: Option<&str>,
 ) -> std::io::Result<()> {
     use std::io::Read;
     let started = std::time::Instant::now();
-    let mut stream = loop {
-        if linux_instance_identity(owner.pid)? != owner {
-            return Err(std::io::Error::other("The activation owner changed"));
-        }
-        match std::os::unix::net::UnixStream::connect_addr(&address) {
-            Ok(stream) => break stream,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                ) && started.elapsed() < std::time::Duration::from_secs(1) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(25));
+    let mut sending = payload;
+    loop {
+        let mut stream = loop {
+            if linux_instance_identity(owner.pid)? != owner {
+                return Err(std::io::Error::other("The activation owner changed"));
             }
-            Err(error) => return Err(error),
+            match std::os::unix::net::UnixStream::connect_addr(&address) {
+                Ok(stream) => break stream,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    ) && started.elapsed() < std::time::Duration::from_secs(1) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        stream.set_read_timeout(Some(std::time::Duration::from_millis(500)))?;
+        stream.set_write_timeout(Some(std::time::Duration::from_millis(500)))?;
+        if linux_peer(&stream)?.pid as u32 != owner.pid {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "The activation socket belongs to another process",
+            ));
         }
-    };
-    stream.set_read_timeout(Some(std::time::Duration::from_millis(500)))?;
-    stream.set_write_timeout(Some(std::time::Duration::from_millis(500)))?;
-    if linux_peer(&stream)?.pid as u32 != owner.pid {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "The activation socket belongs to another process",
-        ));
+        write_linux_reopen_request(&mut stream, owner, sending, token)?;
+        let mut reply = [0];
+        stream.read_exact(&mut reply)?;
+        if reply == [LINUX_REOPEN_BUSY] {
+            if started.elapsed() < std::time::Duration::from_millis(1500) {
+                sending = retry_payload;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                continue;
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "The activation queue is busy",
+            ));
+        }
+        if reply != [LINUX_REOPEN_ACK] || linux_instance_identity(owner.pid)? != owner {
+            return Err(std::io::Error::other(
+                "The activation owner did not acknowledge the request",
+            ));
+        }
+        return Ok(());
     }
-    write_linux_reopen_request(&mut stream, owner, actions, token)?;
-    let mut reply = [0];
-    stream.read_exact(&mut reply)?;
-    if reply != [1] || linux_instance_identity(owner.pid)? != owner {
-        return Err(std::io::Error::other(
-            "The activation owner did not acknowledge the request",
-        ));
-    }
-    Ok(())
 }
 
 /// Whether the running Cap hung up without acknowledging: how an instance from
@@ -1178,6 +1209,7 @@ fn send_linux_relaunch(
         address.clone(),
         owner,
         payload,
+        actions,
         token,
     ) {
         Err(error) if token.is_some() && closed_without_queueing(&error) => {
@@ -3098,6 +3130,42 @@ mod linux_reopen_tests {
     }
 
     #[test]
+    fn a_busy_queue_keeps_the_activation_token_on_retry() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(format!(
+            "cap-gpui-busy-retry-{}",
+            crate::store::new_uuid_v4()
+        ))
+        .unwrap();
+        let listener = UnixListener::bind_addr(&address).unwrap();
+        let (requests, received) = flume::bounded(1);
+        requests
+            .send(LinuxReopenBatch {
+                actions: Vec::new(),
+                token: None,
+            })
+            .unwrap();
+        let worker_received = received.clone();
+        let worker = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let busy = receive_linux_reopen(&mut first, owner, &requests, |_| {});
+            assert_eq!(busy.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            assert_eq!(worker_received.recv().unwrap().token, None);
+            let (mut second, _) = listener.accept().unwrap();
+            receive_linux_reopen(&mut second, owner, &requests, |_| {})
+        });
+        send_linux_reopen_with_token(address, owner, &[], &[], Some("launcher-token")).unwrap();
+        worker.join().unwrap().unwrap();
+        assert_eq!(
+            received.recv().unwrap(),
+            LinuxReopenBatch {
+                actions: Vec::new(),
+                token: Some("launcher-token".into()),
+            }
+        );
+    }
+
+    #[test]
     fn only_a_hang_up_resends_the_request_without_its_token() {
         use std::io::{Read, Write};
         let owner = linux_instance_identity(std::process::id()).unwrap();
@@ -3314,10 +3382,14 @@ mod linux_reopen_tests {
         requests.send(LinuxReopenBatch::default()).unwrap();
         let (mut server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&packet(owner, &payload)).unwrap();
-        assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
-        drop(server);
+        let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
         let mut reply = [0];
-        assert!(client.read_exact(&mut reply).is_err());
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(reply, [LINUX_REOPEN_BUSY]);
+        drop(server);
+        let mut trailing = [0];
+        assert!(client.read_exact(&mut trailing).is_err());
         assert!(received.recv().unwrap().actions.is_empty());
         assert!(received.is_empty());
     }
