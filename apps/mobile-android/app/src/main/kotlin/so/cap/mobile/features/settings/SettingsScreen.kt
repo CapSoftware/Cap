@@ -43,6 +43,7 @@ import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StorageUse
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapChevron
 import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -50,6 +51,7 @@ import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.openInAppBrowser
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.record.rememberOnline
 
 @Composable
 fun SettingsScreen(
@@ -78,6 +80,8 @@ fun SettingsScreen(
         val measuring = scope.launch { storage.measure() }
         onPauseOrDispose { measuring.cancel() }
     }
+    LoadWhenOnline(session.planError != null) { session.refreshPlan() }
+    LoadWhenOnline(session.bootstrapError != null) { session.reloadBootstrap() }
     LaunchedEffect(Unit) { PhoneFrameRates.load() }
     SettingsPage(
         title = stringResource(R.string.settings_title),
@@ -161,6 +165,7 @@ private fun PhoneGroup(
     val defaults: RecordingDefaults? by settings.recordingDefaults.collectAsState(initial = null)
     val appearance by settings.appearance.collectAsState(initial = null)
     val captions by speech.status.collectAsState(initial = null)
+    val online by rememberOnline()
     var alerts by remember { mutableStateOf(RuntimeAppPermission.Notifications.granted(context)) }
     LifecycleResumeEffect(Unit) {
         alerts = RuntimeAppPermission.Notifications.granted(context)
@@ -186,7 +191,7 @@ private fun PhoneGroup(
             SettingsDestination.Captions,
             selected,
             onOpen,
-            captions?.summary(),
+            captions?.summary(online),
         )
         PageRow(
             R.string.settings_storage,
@@ -246,10 +251,10 @@ private val Appearance.label: Int
         }
 
 @Composable
-private fun SpeechModelStatus.summary(): String =
+private fun SpeechModelStatus.summary(online: Boolean): String =
     when (this) {
         SpeechModelStatus.Ready -> stringResource(R.string.settings_captions_model_ready)
-        SpeechModelStatus.Waiting -> stringResource(R.string.captions_model_waiting)
+        SpeechModelStatus.Waiting -> waitingForNetwork(online)
         is SpeechModelStatus.Downloading ->
             stringResource(R.string.captions_summary_downloading, percent())
         is SpeechModelStatus.Failed -> stringResource(R.string.settings_captions_model_failed)
@@ -273,7 +278,14 @@ private fun Identity(
 ) {
     val selected = page == SettingsDestination.Profile
     val user = session.bootstrap?.user
+    val online by rememberOnline()
     val name = user?.displayName.orEmpty()
+    val missing =
+        when {
+            user != null || session.bootstrapError == null -> null
+            online -> stringResource(R.string.settings_account_unavailable)
+            else -> stringResource(R.string.settings_offline)
+        }
     Row(
         Modifier.fillMaxWidth()
             .settingsSelection(selected)
@@ -291,27 +303,28 @@ private fun Identity(
         Avatar(name, user?.imageUrl, size = 64.dp)
         Column(Modifier.weight(1f)) {
             Text(
-                name,
-                style = CapType.panelHeading,
+                missing ?: name,
+                style = if (missing == null) CapType.panelHeading else CapType.control,
                 color = CapTheme.colors.onCanvas,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                user?.email.orEmpty(),
-                style = CapType.bodyText,
-                color = CapTheme.colors.onCanvasSecondary,
-                autoSize =
-                    TextAutoSize.StepBased(
-                        minFontSize = 12.sp,
-                        maxFontSize = CapType.bodyText.fontSize,
-                        stepSize = 0.5.sp,
-                    ),
-                maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis,
-            )
+            if (user != null)
+                Text(
+                    user.email,
+                    style = CapType.bodyText,
+                    color = CapTheme.colors.onCanvasSecondary,
+                    autoSize =
+                        TextAutoSize.StepBased(
+                            minFontSize = 12.sp,
+                            maxFontSize = CapType.bodyText.fontSize,
+                            stepSize = 0.5.sp,
+                        ),
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                )
         }
-        if (page == null) RowChevron()
+        if (page == null) CapChevron()
     }
 }
 
