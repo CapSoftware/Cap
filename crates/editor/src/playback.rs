@@ -347,6 +347,37 @@ fn start_cursor_timeline_build(
 struct RecordingAudioRebuild {
     revision: u64,
     project: Arc<ProjectConfiguration>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl<T> BackgroundRebuild<RecordingAudioRebuild, T> {
+    fn request_recording(&mut self, revision: u64, project: Arc<ProjectConfiguration>) {
+        if let Some((active, _)) = &self.in_flight {
+            active.cancel.store(true, Ordering::Relaxed);
+        }
+        self.request(RecordingAudioRebuild {
+            revision,
+            project,
+            cancel: Arc::default(),
+        });
+    }
+}
+
+impl RecordingAudioRebuild {
+    async fn until_stopped<T>(
+        &self,
+        mut stop: watch::Receiver<bool>,
+        decode: impl Future<Output = T>,
+    ) -> Option<T> {
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => {
+                self.cancel.store(true, Ordering::Relaxed);
+                None
+            }
+            result = decode => Some(result),
+        }
+    }
 }
 
 impl PartialEq for RecordingAudioRebuild {
@@ -1273,7 +1304,7 @@ impl Playback {
         let audio_project = self.project.borrow().clone();
         let decoded_audio_project = Arc::new(audio_project.clone());
         let mut audio_segments = if audio_enabled {
-            get_audio_segments_for_project(&self.segment_medias, &audio_project, None).await
+            get_audio_segments_for_project(&self.segment_medias, &audio_project, None, None).await
         } else {
             Vec::new()
         };
@@ -1830,10 +1861,8 @@ impl Playback {
                     if required_ranges != requested_audio_ranges {
                         requested_audio_ranges = required_ranges.clone();
                         recording_revision += 1;
-                        recording_rebuild.request(RecordingAudioRebuild {
-                            revision: recording_revision,
-                            project: Arc::new(project.clone()),
-                        });
+                        recording_rebuild
+                            .request_recording(recording_revision, Arc::new(project.clone()));
                     }
                     built_audio.rebuilt_from(&project);
                     let ticket = self.audio_output.prepare_playback(PlaySpec {
@@ -1958,10 +1987,8 @@ impl Playback {
                         if ranges_changed {
                             requested_audio_ranges = required_ranges.clone();
                             recording_revision += 1;
-                            recording_rebuild.request(RecordingAudioRebuild {
-                                revision: recording_revision,
-                                project: Arc::clone(&cached_project),
-                            });
+                            recording_rebuild
+                                .request_recording(recording_revision, Arc::clone(&cached_project));
                         }
                         let input_sounds =
                             InputSounds::for_segments(&cached_project, &self.segment_medias);
@@ -2005,16 +2032,19 @@ impl Playback {
                 }
                 if let Some((request, rebuilt)) = recording_rebuild.poll(|request, done| {
                     let request = request.clone();
+                    let stop = stop_rx.clone();
                     let segment_medias = self.segment_medias.clone();
                     let previous = audio_segments.clone();
                     runtime.spawn(async move {
-                        let rebuilt = get_audio_segments_for_project(
+                        let decode = get_audio_segments_for_project(
                             &segment_medias,
                             &request.project,
                             Some(&previous),
-                        )
-                        .await;
-                        let _ = done.send((request, rebuilt));
+                            Some(&request.cancel),
+                        );
+                        if let Some(rebuilt) = request.until_stopped(stop, decode).await {
+                            let _ = done.send((request, rebuilt));
+                        }
                     });
                 }) && request.revision == recording_revision
                 {
@@ -2815,6 +2845,34 @@ mod tests {
                 _ => panic!("rebuilt cursor presence differed at {time}"),
             }
         }
+    }
+
+    #[test]
+    fn newer_recording_edit_cancels_only_the_previous_decode() {
+        let mut rebuild = BackgroundRebuild::<RecordingAudioRebuild, ()>::new();
+        let project = Arc::new(silent_input_project());
+        rebuild.request_recording(1, Arc::clone(&project));
+        let mut worker = None;
+        rebuild.poll(|request, done| worker = Some((Arc::clone(&request.cancel), done)));
+        let (active, done) = worker.unwrap();
+        assert!(!active.load(Ordering::Relaxed));
+        rebuild.request_recording(2, project);
+        assert!(active.load(Ordering::Relaxed));
+        drop(done);
+        rebuild.poll(|request, _| assert!(!request.cancel.load(Ordering::Relaxed)));
+    }
+
+    #[tokio::test]
+    async fn playback_stop_cancels_recording_decode_even_before_worker_starts() {
+        let (stop_tx, stop) = watch::channel(false);
+        let request = RecordingAudioRebuild {
+            revision: 1,
+            project: Arc::new(silent_input_project()),
+            cancel: Arc::default(),
+        };
+        stop_tx.send(true).unwrap();
+        assert_eq!(request.until_stopped(stop, async { 7 }).await, None);
+        assert!(request.cancel.load(Ordering::Relaxed));
     }
 
     #[test]

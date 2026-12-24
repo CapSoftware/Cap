@@ -780,6 +780,7 @@ impl EditorInstance {
                 .await?;
                 let segments = Arc::new(segments);
                 supervise_playback_audio_prewarm(
+                    &project,
                     project_rx,
                     Arc::clone(&segments),
                     cancel,
@@ -844,6 +845,15 @@ impl EditorInstance {
                     .collect::<Vec<_>>(),
             ),
         );
+        if let (Some(original), Some(clamped)) = (&project_rx.borrow().timeline, &project.timeline)
+            && original
+                .segments
+                .iter()
+                .zip(&clamped.segments)
+                .any(|(a, b)| a.end != b.end)
+        {
+            audio_prewarm_cancel.store(true, Ordering::Release);
+        }
         cap_project::synchronize_legacy_keyboard(&recording_meta, &mut project);
         cap_project::synchronize_captions(
             &mut project,
@@ -2397,12 +2407,29 @@ fn spawn_audio_prewarm(
         return None;
     }
 
-    let monitor_cancel = Arc::clone(&cancel);
-    let monitor = tokio::spawn(async move {
-        while project_rx.changed().await.is_ok() {
-            let next = project_rx.borrow_and_update().clone();
-            if crate::segments::recording_track_ranges(&next, &repairs) != initial_ranges {
-                monitor_cancel.store(true, Ordering::Release);
+    let media = Arc::downgrade(&segment_medias);
+    tokio::spawn(async move {
+        let mut previous = initial_ranges;
+        loop {
+            // Setup can clamp the timeline before the video decoders finish opening.
+            let next =
+                crate::segments::recording_track_ranges(&project_rx.borrow_and_update(), &repairs);
+            if previous != next {
+                cancel.store(true, Ordering::Release);
+                let Some(segments) = media.upgrade() else {
+                    break;
+                };
+                for ((segment, old), new) in segments.iter().zip(&previous).zip(&next) {
+                    if old.mic != new.mic {
+                        segment.audio.clear_cached_ranges();
+                    }
+                    if old.system_audio != new.system_audio {
+                        segment.system_audio.clear_cached_ranges();
+                    }
+                }
+                previous = next;
+            }
+            if project_rx.changed().await.is_err() {
                 break;
             }
         }
@@ -2413,7 +2440,6 @@ fn spawn_audio_prewarm(
                 tracing::debug!(%error, "Editor audio pre-decode worker failed");
             }
         }
-        monitor.abort();
         drop(segment_medias);
     }))
 }
@@ -2446,14 +2472,13 @@ fn playback_audio_prewarm_plan(
 }
 
 fn supervise_playback_audio_prewarm(
+    project: &ProjectConfiguration,
     project_rx: watch::Receiver<ProjectConfiguration>,
     segment_medias: Arc<Vec<SegmentMedia>>,
     cancel: Arc<AtomicBool>,
     decodes: Vec<tokio::task::JoinHandle<Option<Arc<cap_audio::DecodedAudio>>>>,
 ) {
-    let mut project_rx = project_rx;
-    let project = project_rx.borrow_and_update().clone();
-    let (repairs, ranges, _) = playback_audio_prewarm_plan(&segment_medias, &project);
+    let (repairs, ranges, _) = playback_audio_prewarm_plan(&segment_medias, project);
     drop(spawn_audio_prewarm(
         project_rx,
         decodes,
@@ -2475,7 +2500,13 @@ fn predecode_playback_audio(
     for (loader, ranges) in jobs {
         prewarm.start(&loader, &ranges);
     }
-    supervise_playback_audio_prewarm(project_rx, segment_medias, cancel, prewarm.take_decodes());
+    supervise_playback_audio_prewarm(
+        &project,
+        project_rx,
+        segment_medias,
+        cancel,
+        prewarm.take_decodes(),
+    );
 }
 
 fn predecode_audio_track(
@@ -3058,6 +3089,42 @@ mod tests {
             decoded.sample_slices().map(<[f32]>::len).sum::<usize>(),
             rate
         );
+    }
+
+    #[tokio::test]
+    async fn prewarm_observes_corrections_before_setup_and_trims_after_idle() {
+        for corrected_during_setup in [true, false] {
+            let project = predecode_project(0.0, 1.0);
+            let repairs = vec![SegmentAudioTimingRepair::default()];
+            let ranges = crate::segments::recording_track_ranges(&project, &repairs);
+            let (tx, rx) = watch::channel(project);
+            let cancel = Arc::new(AtomicBool::new(false));
+            if corrected_during_setup {
+                tx.send_replace(predecode_project(0.0, 0.5));
+            }
+            spawn_audio_prewarm(
+                rx,
+                vec![tokio::spawn(async { None })],
+                ranges,
+                repairs,
+                Arc::new(Vec::new()),
+                Arc::clone(&cancel),
+            )
+            .unwrap()
+            .await
+            .unwrap();
+            if !corrected_during_setup {
+                assert!(!cancel.load(Ordering::Acquire));
+                tx.send_replace(predecode_project(0.0, 0.5));
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while !cancel.load(Ordering::Acquire) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("stale prewarm was not cancelled");
+        }
     }
 
     #[tokio::test]

@@ -753,6 +753,14 @@ impl ProgressiveAudio {
 
     /// Decodes only the requested source ranges. Samples outside them are
     /// absent, which audio renderers read as silence.
+    pub fn clear_cached_ranges(&self) {
+        if let Some(source) = &self.source
+            && let Ok(mut cached) = source.cached_decode.lock()
+        {
+            *cached = None;
+        }
+    }
+
     pub fn decode_ranges(
         &self,
         ranges: &[Range<usize>],
@@ -784,6 +792,7 @@ impl ProgressiveAudio {
                 .and_then(|cached| cached.as_ref().map(|cached| Arc::clone(&cached.audio)));
             let cache_result = |result: &Option<Arc<DecodedAudio>>| {
                 if let Ok(mut cached) = source.cached_decode.lock()
+                    && !cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
                     && cached
                         .as_ref()
                         .is_none_or(|cached| generation >= cached.generation)
@@ -1486,6 +1495,24 @@ mod tests {
                 .sum::<usize>(),
             rate / 10
         );
+    }
+
+    #[tokio::test]
+    async fn invalidating_idle_prewarm_releases_pcm_without_another_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("idle.wav");
+        wave(&path, AudioData::SAMPLE_RATE, 1);
+        let loader = ProgressiveAudio::deferred(path, "idle".into());
+        let range = 0..AudioData::SAMPLE_RATE as usize;
+        let audio = loader
+            .decode_ranges(std::slice::from_ref(&range), None)
+            .unwrap()
+            .unwrap();
+        let cached = Arc::downgrade(&audio);
+        drop(audio);
+        assert!(cached.upgrade().is_some());
+        loader.clear_cached_ranges();
+        assert!(cached.upgrade().is_none());
     }
 
     #[tokio::test]

@@ -1,4 +1,11 @@
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use cap_audio::{
     AudioData, AudioFileDecoder, VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES,
@@ -287,6 +294,7 @@ fn decode_ranged_track(
     loader: crate::AudioLoader,
     ranges: Vec<(usize, usize)>,
     previous: Option<Arc<cap_audio::DecodedAudio>>,
+    cancel: Option<Arc<AtomicBool>>,
     label: &'static str,
 ) -> tokio::task::JoinHandle<Option<Arc<cap_audio::DecodedAudio>>> {
     tokio::task::spawn_blocking(move || {
@@ -294,8 +302,9 @@ fn decode_ranged_track(
             .into_iter()
             .map(|(start, end)| start..end)
             .collect::<Vec<_>>();
-        match loader.decode_ranges(&ranges, previous.as_deref()) {
+        match loader.decode_ranges_with_cancel(&ranges, previous.as_deref(), cancel.as_deref()) {
             Ok(audio) => audio,
+            Err(_) if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) => None,
             Err(error) => {
                 warn!(%error, "Failed to load {label} track; continuing without it");
                 None
@@ -321,6 +330,7 @@ pub async fn get_audio_segments_for_project(
     segments: &[SegmentMedia],
     project: &ProjectConfiguration,
     previous: Option<&[AudioSegment]>,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Vec<AudioSegment> {
     let repairs = segments
         .iter()
@@ -330,6 +340,9 @@ pub async fn get_audio_segments_for_project(
     let mut out = Vec::with_capacity(segments.len());
 
     for (index, segment) in segments.iter().enumerate() {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            break;
+        }
         let previous_segment = previous.and_then(|segments| segments.get(index));
         let previous_mic = previous_segment.and_then(|segment| {
             segment
@@ -349,12 +362,14 @@ pub async fn get_audio_segments_for_project(
             segment.audio.clone(),
             ranges[index].mic.clone(),
             previous_mic,
+            cancel.cloned(),
             "mic audio",
         );
         let system = decode_ranged_track(
             segment.system_audio.clone(),
             ranges[index].system_audio.clone(),
             previous_system,
+            cancel.cloned(),
             "system audio",
         );
         let audio = joined_track(mic.await, "mic audio");
