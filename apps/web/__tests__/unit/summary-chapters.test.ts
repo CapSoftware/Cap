@@ -192,38 +192,54 @@ describe("Summary tab chapter settings", () => {
 	);
 });
 
-describe("SummaryChapters summary text", () => {
-	const renderSummary = async (summary: string) => {
-		await act(async () => {
-			root.render(
+describe("summary text", () => {
+	const aiData = (summary: string) => ({
+		title: null,
+		summary,
+		chapters: null,
+		aiGenerationStatus: "COMPLETE" as const,
+	});
+	const renderedSummary = {
+		source: "From the **server**",
+		content: React.createElement("strong", null, "From the server"),
+	};
+	const places: [string, (summary: string) => React.ReactElement][] = [
+		[
+			"under the video",
+			(summary) =>
 				React.createElement(SummaryChapters, {
 					isSummaryDisabled: false,
 					areChaptersDisabled: false,
 					handleSeek: () => {},
-					aiData: {
-						title: null,
-						summary,
-						chapters: null,
-						aiGenerationStatus: "COMPLETE",
-					},
+					aiData: aiData(summary),
 					aiLoading: false,
-					renderedSummary: {
-						source: "From the **server**",
-						content: React.createElement("strong", null, "From the server"),
-					},
+					renderedSummary,
 				}),
-			);
-		});
-		return container.querySelector(".prose");
-	};
+		],
+		[
+			"in the Summary tab",
+			(summary) =>
+				React.createElement(Summary, {
+					videoId: "vid" as never,
+					ownerIsPro: true,
+					initialAiData: aiData(summary),
+					renderedSummary,
+				}),
+		],
+	];
 
-	it("shows what the server rendered", async () => {
-		const summary = await renderSummary("From the **server**");
-		expect(summary?.innerHTML).toBe("<strong>From the server</strong>");
+	it.each(places)("shows what the server rendered %s", (_place, view) => {
+		act(() => root.render(view("From the **server**")));
+		expect(container.querySelector(".prose")?.innerHTML).toBe(
+			"<strong>From the server</strong>",
+		);
 	});
 
-	it("renders a summary that changed since", async () => {
-		const summary = await renderSummary("Edited since");
-		expect(summary?.textContent).toBe("Edited since");
+	it.each(places)("renders a changed summary %s", async (_place, view) => {
+		await act(async () => {
+			root.render(view("Edited since"));
+			await import("react-markdown");
+		});
+		expect(container.querySelector(".prose")?.textContent).toBe("Edited since");
 	});
 });

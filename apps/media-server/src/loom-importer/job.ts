@@ -95,6 +95,7 @@ export const importRequestSchema = z.object({
 	webhookUrl: z.string().url().optional(),
 	webhookSecret: z.string().optional(),
 	importPriority: z.enum(["customer", "bulk"]).optional(),
+	expectedDurationSeconds: z.number().positive().finite().optional(),
 });
 
 export type ImportRequest = z.infer<typeof importRequestSchema>;
@@ -246,6 +247,7 @@ async function prepareSource(
 		globalSemaphore: settings.globalSemaphore,
 		priority: request.importPriority === "customer",
 		maxBytes,
+		expectedDurationSeconds: request.expectedDurationSeconds,
 		onProgress: (progress) => {
 			if (
 				progress.completedSegments % 50 === 0 ||

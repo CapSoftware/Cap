@@ -37,7 +37,7 @@ import { RelativeTime } from "./_components/RelativeTime";
 import { ShareVideo } from "./_components/ShareVideo";
 import { type ShareView, ShareViewToggle } from "./_components/ShareViewToggle";
 import { Sidebar } from "./_components/Sidebar";
-import type { RenderedSummary } from "./_components/SummaryChapters";
+import type { RenderedSummary } from "./_components/SummaryText";
 import { Toolbar } from "./_components/Toolbar";
 import { formatTimeAgo } from "./_components/tabs/Activity/utils";
 import { TimelineSkeleton } from "./_components/timeline/TimelineSkeleton";
@@ -1208,6 +1208,7 @@ export const Share = ({
 									isScreenshot={isScreenshot}
 									videoId={data.id}
 									aiData={aiData}
+									renderedSummary={renderedSummary}
 									aiGenerationEnabled={aiGenerationAvailable}
 									recordingStopped={recordingStopped}
 									canRecordMedia={canRecordMedia}
