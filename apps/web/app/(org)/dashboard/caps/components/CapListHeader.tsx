@@ -25,17 +25,19 @@ export function SelectAllCheckbox({
 	state,
 	onToggle,
 	disabled,
+	label = "Select all on this page",
 }: {
 	state: PageSelectionState;
 	onToggle: () => void;
 	disabled?: boolean;
+	label?: string;
 }) {
 	return (
 		<button
 			type="button"
 			aria-pressed={state === "all" ? true : state === "some" ? "mixed" : false}
-			aria-label="Select all on this page"
-			title="Select all on this page"
+			aria-label={label}
+			title={label}
 			disabled={disabled}
 			onClick={onToggle}
 			className={clsx(
@@ -122,12 +124,14 @@ export function CapListHeader({
 	count,
 	selectionState,
 	onToggleSelectAll,
+	selectAllLabel,
 	actions,
 }: {
 	title: string;
 	count?: number;
 	selectionState?: PageSelectionState;
 	onToggleSelectAll?: () => void;
+	selectAllLabel?: string;
 	actions?: ReactNode;
 }) {
 	return (
@@ -137,6 +141,7 @@ export function CapListHeader({
 					<SelectAllCheckbox
 						state={selectionState}
 						onToggle={onToggleSelectAll}
+						label={selectAllLabel}
 					/>
 				)}
 				<h2 className="text-lg font-semibold tracking-tight truncate text-gray-12">

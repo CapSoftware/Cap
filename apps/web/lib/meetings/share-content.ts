@@ -26,7 +26,7 @@ function withoutTags(value: string): string {
 export function noteExcerpt(markdown: string): string {
 	const text = markdown
 		.slice(0, EXCERPT_SOURCE_CHARS)
-		.replace(/```[\s\S]*?(?:```|$)/g, " ")
+		.replace(/^[ \t]*```[^`\n]*$(?:[\s\S]*?\n[ \t]*```|[\s\S]*)/gm, " ")
 		.split("\n")
 		.map((line) => line.trim())
 		.filter(

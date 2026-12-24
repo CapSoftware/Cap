@@ -188,6 +188,7 @@ export default function FolderVideosSection({
 								? selection.stateOf(section.caps.map((video) => video.id))
 								: undefined
 						}
+						selectAllLabel={`Select all ${CAP_KIND_LABEL[section.kind].toLowerCase()} on this page`}
 						onToggleSelectAll={() =>
 							selection.toggleAll(section.caps.map((video) => video.id))
 						}

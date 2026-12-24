@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import * as Db from "@cap/database/schema";
 import { eq, inArray } from "drizzle-orm";
 import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
-import type { Effect } from "effect";
 import { createPool, type Pool } from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -54,13 +53,11 @@ vi.mock("@/lib/server", async () => {
 	const { Effect } = await import("effect");
 	const { Videos } = await import("@cap/web-backend");
 	return {
-		runPromise: <A, E>(effect: Effect.Effect<A, E, never>) =>
+		runPromise: <A, E>(effect: import("effect").Effect.Effect<A, E, never>) =>
 			Effect.runPromise(
-				effect.pipe(Effect.provide(Videos.Default)) as Effect.Effect<
-					A,
-					E,
-					never
-				>,
+				effect.pipe(
+					Effect.provide(Videos.Default),
+				) as import("effect").Effect.Effect<A, E, never>,
 			),
 	};
 });

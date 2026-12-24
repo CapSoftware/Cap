@@ -59,6 +59,15 @@ describe("note excerpt", () => {
 		expect(noteExcerpt(markdown)).toBe("Before");
 	});
 
+	it("keeps the text after backticks inside a line", () => {
+		expect(noteExcerpt("Use ``` to open a block.\nCall Juno.")).toBe(
+			"Use to open a block. Call Juno.",
+		);
+		expect(noteExcerpt("```one``` line\nCall Juno.")).toBe(
+			"one line Call Juno.",
+		);
+	});
+
 	it("is empty for a note with only headings", () => {
 		expect(noteExcerpt("# Title\n\n## Section")).toBe("");
 	});

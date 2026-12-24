@@ -635,6 +635,7 @@ export const SharedCaps = ({
 											? selection.stateOf(group.caps.map((cap) => cap.id))
 											: undefined
 									}
+									selectAllLabel={`Select all ${CAP_KIND_LABEL[group.kind].toLowerCase()} on this page`}
 									onToggleSelectAll={() =>
 										selection.toggleAll(group.caps.map((cap) => cap.id))
 									}

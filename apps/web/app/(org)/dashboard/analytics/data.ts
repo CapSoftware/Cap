@@ -319,21 +319,23 @@ export const getOrgAnalyticsData = async (
 	if (
 		topCaps.length < TOP_CAPS_SHOWN &&
 		tinybirdData.topCapsRaw.length >= TOP_CAPS_FETCHED
-	)
-		topCaps = await withoutNotes(
-			await runPromise(
-				Effect.flatMap(Tinybird, (tinybird) =>
-					queryTopCaps(
-						tinybird,
-						typedOrgId,
-						from,
-						to,
-						videoIds,
-						TOP_CAPS_FETCHED_AGAIN,
-					),
+	) {
+		const more = await runPromise(
+			Effect.flatMap(Tinybird, (tinybird) =>
+				queryTopCaps(
+					tinybird,
+					typedOrgId,
+					from,
+					to,
+					videoIds,
+					TOP_CAPS_FETCHED_AGAIN,
 				),
 			),
-		);
+		)
+			.then(withoutNotes)
+			.catch(() => []);
+		if (more.length > topCaps.length) topCaps = more;
+	}
 
 	let capName: string | undefined;
 	if (capId) {

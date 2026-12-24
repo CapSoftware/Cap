@@ -215,10 +215,12 @@ export const Caps = ({
 	useEffect(() => {
 		if (!isOverview) return;
 		setSelectedCaps((current) => {
-			const shown = current.filter((id) => pageIds.includes(id));
+			const shown = current.filter(
+				(id) => pageIds.includes(id) || leavingCaps.leaving.has(id),
+			);
 			return shown.length === current.length ? current : shown;
 		});
-	}, [isOverview, pageIds, setSelectedCaps]);
+	}, [isOverview, pageIds, leavingCaps.leaving, setSelectedCaps]);
 	useCapsMoved((ids) =>
 		setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),
 	);
