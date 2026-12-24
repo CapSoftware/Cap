@@ -148,7 +148,7 @@ jobs:
         with:
           name: cap-gpui-linux
           path: ${{ runner.temp }}/build
-          retention-days: 1
+          retention-days: 7
 
   desktops:
     name: Record on GNOME
