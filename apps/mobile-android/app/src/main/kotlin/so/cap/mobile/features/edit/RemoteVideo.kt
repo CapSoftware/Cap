@@ -19,12 +19,17 @@ import so.cap.mobile.features.studio.VideoSource
 
 /**
  * One uploaded video, downloaded once and shared by the picture, the film, the sound and playback.
+ * What the page before the editor has already played isn't downloaded again.
  */
 @OptIn(UnstableApi::class)
-internal class RemoteVideo(client: OkHttpClient, private val url: String, directory: File) :
-    Closeable {
+internal class RemoteVideo(
+    client: OkHttpClient,
+    private val url: String,
+    directory: File,
+    findKept: () -> RemoteBytes.Kept?,
+) : Closeable {
     private val connections = Executors.newFixedThreadPool(CONNECTIONS)
-    private val bytes = RemoteBytes(client, url, directory, connections)
+    private val bytes = RemoteBytes(client, url, directory, connections, findKept)
 
     val source: VideoSource = { extractor: MediaExtractor ->
         extractor.setDataSource(ExtractorSource(bytes))

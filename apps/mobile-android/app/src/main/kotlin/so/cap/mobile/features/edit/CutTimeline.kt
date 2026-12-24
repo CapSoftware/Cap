@@ -1,7 +1,6 @@
 package so.cap.mobile.features.edit
 
 import androidx.compose.animation.core.AnimationState
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -79,8 +78,6 @@ import kotlinx.coroutines.launch
 import so.cap.kit.CapFormat
 import so.cap.kit.CutSeam
 import so.cap.kit.EditRange
-import so.cap.kit.EditTimeline
-import so.cap.kit.FilmFold
 import so.cap.kit.FilmstripPlan
 import so.cap.kit.PlaybackClock
 import so.cap.kit.TimelineAxis
@@ -90,7 +87,6 @@ import so.cap.kit.TrimEdge
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapColors
 import so.cap.mobile.designsystem.CapHaptics
-import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.drawCapHand
@@ -117,6 +113,7 @@ private val BarPitch = 4.dp
 @Stable
 private class CutFilm(
     val model: EditorModel,
+    val motion: CutMotion,
     private val density: Density,
     val haptics: CapHaptics,
     private val lineHeight: Dp,
@@ -125,8 +122,6 @@ private class CutFilm(
     var tile by mutableDoubleStateOf(1.0)
     private var chosenScale by mutableDoubleStateOf(0.0)
     private var clock by mutableStateOf<Double?>(null)
-    private var fold by mutableStateOf(FilmFold(model.timeline, model.outputTime))
-    private var progress by mutableDoubleStateOf(1.0)
 
     private val limits by derivedStateOf {
         TimelineScale(model.timeline.sourceDuration, width, tile)
@@ -135,57 +130,16 @@ private class CutFilm(
     val scale: Double
         get() = if (chosenScale > 0) limits.clamp(chosenScale) else limits.initial
 
-    val shown: FilmFold
-        get() = model.trimPreview?.let { FilmFold(it, model.outputTime) } ?: fold
-
-    val shownProgress: Double
-        get() = if (model.isTrimming) 1.0 else progress
-
     val axis: TimelineAxis
         get() {
             val time =
-                when {
-                    model.isTrimming || model.isScrubbing -> model.outputTime
-                    progress < 1.0 -> fold.hand(progress)
-                    else -> clock ?: model.outputTime
-                }
+                if (motion.isMoving || model.isTrimming || model.isScrubbing) motion.hand
+                else clock ?: model.outputTime
             return TimelineAxis(time, scale, width / 2)
         }
 
     fun zoom(by: Float) {
         chosenScale = limits.clamp(scale * by)
-    }
-
-    /** Starts from what is on screen, so an undo in the middle of a cut turns it around. */
-    fun changeTo(next: EditTimeline) {
-        if (model.isTrimming) return
-        if (next.sourceDuration != fold.timeline.sourceDuration) {
-            fold = FilmFold(next, model.outputTime)
-            progress = 1.0
-            return
-        }
-        val hand = if (progress < 1.0) fold.hand(progress) else model.leftAt
-        fold = fold.towards(next, model.outputTime, progress, hand)
-        progress = 0.0
-    }
-
-    val behind: Boolean
-        get() = fold.timeline != model.timeline && !model.isTrimming
-
-    fun settle(timeline: EditTimeline, time: Double) {
-        fold = FilmFold(timeline, time).towards(model.timeline, model.outputTime, 1.0, time)
-        progress = 0.0
-    }
-
-    suspend fun close(still: Boolean) {
-        if (still || progress == 1.0) {
-            progress = 1.0
-            return
-        }
-        animate(0f, 1f, animationSpec = CapMotion.smooth()) { value, _ ->
-            progress = value.toDouble()
-        }
-        progress = 1.0
     }
 
     suspend fun followPlayback() {
@@ -259,13 +213,13 @@ private class CutFilm(
 @Composable
 internal fun CutTimeline(
     model: EditorModel,
+    motion: CutMotion,
     film: FilmFrames?,
     sound: FilmSound?,
     opening: ImageBitmap?,
     aspect: Float,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    reducedMotion: Boolean = false,
 ) {
     val density = LocalDensity.current
     val haptics = rememberCapHaptics()
@@ -273,14 +227,14 @@ internal fun CutTimeline(
     val colors = CapTheme.colors
     val timeStyle = CapType.label.monospacedDigit()
     val cut =
-        remember(model, density, haptics, timeStyle) {
+        remember(model, motion, density, haptics, timeStyle) {
             val line = with(density) { measurer.measure("0:00", timeStyle).size.height.toDp() }
-            CutFilm(model, density, haptics, line)
+            CutFilm(model, motion, density, haptics, line)
         }
     BoxWithConstraints(modifier.fillMaxWidth().height(cut.height)) {
         cut.width = with(density) { maxWidth.toPx().toDouble() }
         cut.tile = with(density) { FilmHeight.toPx().toDouble() } * aspect
-        FollowChanges(cut, reducedMotion)
+        LaunchedEffect(cut, model.isPlaying) { if (model.isPlaying) cut.followPlayback() }
         LaunchedEffect(cut, film) {
             if (film == null) return@LaunchedEffect
             snapshotFlow { cut.view() }.filterNotNull().distinctUntilChanged().collect(film::look)
@@ -340,33 +294,6 @@ internal fun CutTimeline(
         )
         if (enabled) Marks(cut)
     }
-}
-
-@Composable
-private fun FollowChanges(cut: CutFilm, reducedMotion: Boolean) {
-    val model = cut.model
-    val timeline = model.timeline
-    val trimmed = remember(cut) { TrimWatch() }
-    val trim = model.trimPreview
-    if (trim != null) {
-        trimmed.last = trim
-        trimmed.time = model.outputTime
-    }
-    if (trim == null && trimmed.last != null) {
-        cut.settle(checkNotNull(trimmed.last), trimmed.time)
-        trimmed.last = null
-    } else if (cut.behind) {
-        cut.changeTo(timeline)
-    }
-    LaunchedEffect(cut, timeline, trim == null) {
-        if (trim == null) cut.close(reducedMotion)
-    }
-    LaunchedEffect(cut, model.isPlaying) { if (model.isPlaying) cut.followPlayback() }
-}
-
-private class TrimWatch {
-    var last: EditTimeline? = null
-    var time = 0.0
 }
 
 private fun CutFilm.view(): FilmFrames.View? {
@@ -485,7 +412,7 @@ private fun DrawScope.drawRuler(
     colors: CapColors,
 ) {
     val axis = cut.axis
-    val end = cut.model.displayedTimeline.outputDuration
+    val end = cut.motion.length
     val ruler = TimelineRuler(axis.scale, 64.dp.toPx().toDouble())
     val last = minOf(end, axis.time(size.width.toDouble()))
     val small = ruler.step / ruler.marks
@@ -527,8 +454,8 @@ private fun DrawScope.drawFilm(
     colors: CapColors,
 ) {
     film?.revision
-    val fold = cut.shown
-    val progress = cut.shownProgress
+    val fold = cut.motion.fold
+    val progress = cut.motion.progress
     val axis = cut.axis
     val positions = DoubleArray(fold.size + 1)
     fold.positions(progress, positions)
@@ -572,9 +499,34 @@ private fun DrawScope.drawFilm(
                 )
             }
         }
-        if (part >= 0 && part == cut.model.activePart && progress == 1.0) {
-            drawHandles(left, right, top, colors, part == selectedPart(cut.model))
-        }
+    }
+    drawFrames(cut, colors)
+}
+
+/**
+ * The white frame moves with the film it is around. One that has nothing in common with the last
+ * comes as the other goes.
+ */
+private fun DrawScope.drawFrames(cut: CutFilm, colors: CapColors) {
+    val fold = cut.motion.fold
+    val progress = cut.motion.progress
+    val timeline = fold.timeline
+    val part = cut.model.activePart?.takeIf { it in timeline.clips.indices }
+    val now = part?.let { timeline.clips[it] }
+    val before = cut.motion.framedBefore.takeIf { progress < 1.0 }
+    val stays = now != null && before != null && before.end > now.start && before.start < now.end
+    fun draw(from: EditRange, to: EditRange, alpha: Float) {
+        val gap = PartGap.toPx() / 2
+        val inner = if (to.start > timeline.clips.first().start) gap else 0f
+        val outer = if (to.end < timeline.clips.last().end) gap else 0f
+        val left = cut.axis.position(fold.edge(from.start, to.start, progress)).toFloat() + inner
+        val right = cut.axis.position(fold.edge(from.end, to.end, progress)).toFloat() - outer
+        if (right - left < 0.5f || right < 0 || left > size.width) return
+        drawHandles(left, right, cut.ruler.toPx(), colors, selectedPart(cut.model) != null, alpha)
+    }
+    if (before != null && !stays) draw(before, before, (1 - progress).toFloat())
+    if (now != null) {
+        draw(if (stays) before else now, now, if (stays) 1f else progress.toFloat())
     }
 }
 
@@ -650,6 +602,7 @@ private fun DrawScope.drawHandles(
     top: Float,
     colors: CapColors,
     selected: Boolean,
+    alpha: Float,
 ) {
     val handle = minOf(HandleWidth.toPx(), (right - left) / 3)
     val border = (if (selected) 3.dp else 2.dp).toPx()
@@ -668,7 +621,7 @@ private fun DrawScope.drawHandles(
                 )
             )
         }
-    drawPath(frame, Color.White)
+    drawPath(frame, Color.White, alpha)
     val grip = Size(2.5.dp.toPx(), 18.dp.toPx())
     for (centre in floatArrayOf(left + handle / 2, right - handle / 2)) {
         drawRoundRect(
@@ -676,6 +629,7 @@ private fun DrawScope.drawHandles(
             Offset(centre - grip.width / 2, top + (height - grip.height) / 2),
             grip,
             CornerRadius(grip.width / 2),
+            alpha = alpha,
         )
     }
 }
@@ -688,14 +642,19 @@ private fun DrawScope.drawChips(
 ) {
     val model = cut.model
     val axis = cut.axis
-    val fold = cut.shown
-    val progress = cut.shownProgress
-    val late = ((progress - CHIP_FROM) / (1 - CHIP_FROM)).coerceIn(0.0, 1.0).toFloat()
+    val fold = cut.motion.fold
+    val progress = cut.motion.progress
+    val going = if (progress < 1.0) cut.motion.marksBefore else emptyList()
     val top = (cut.ruler + LaneHeight + ChipGap).toPx()
     val height = cut.chip.toPx()
     var free = Float.NEGATIVE_INFINITY
-    for (seam in model.seams) {
-        val alpha = if (fold.isLeaving(seam.removed)) late else 1f
+    for (seam in (model.seams + going).sortedBy { it.removed.start }) {
+        val alpha =
+            when {
+                seam in going -> 1 - progress
+                fold.isLeaving(seam.removed) -> progress
+                else -> 1.0
+            }.toFloat()
         val open = fold.place(seam.removed.start, progress)
         val shut = fold.place(seam.removed.end, progress)
         val centre = axis.position((open + shut) / 2).toFloat()
@@ -704,9 +663,9 @@ private fun DrawScope.drawChips(
             measurer.measure(CapFormat.length(seam.removed.duration), style)
         val width = text.size.width + 34.dp.toPx()
         if (centre + width < 0 || centre - width > size.width) continue
-        val fits = centre - width / 2 > free
-        val left = centre - (if (fits) width else height) / 2
+        val fits = besideEdge(centre, width) > free
         val wide = if (fits) width else height
+        val left = besideEdge(centre, wide)
         if (!fits && !chosen && left < free) continue
         free = left + wide + 4.dp.toPx()
         drawRoundRect(
@@ -718,7 +677,7 @@ private fun DrawScope.drawChips(
         )
         val ink = if (chosen) colors.viewer else Color.White
         val mark = 5.dp.toPx()
-        val middle = Offset(if (fits) left + 14.dp.toPx() else centre, top + height / 2)
+        val middle = Offset(left + if (fits) 14.dp.toPx() else wide / 2, top + height / 2)
         val stroke = 1.75.dp.toPx()
         drawLine(ink, middle - Offset(mark, 0f), middle + Offset(mark, 0f), stroke, alpha = alpha)
         drawLine(ink, middle - Offset(0f, mark), middle + Offset(0f, mark), stroke, alpha = alpha)
@@ -731,6 +690,16 @@ private fun DrawScope.drawChips(
             )
         }
     }
+}
+
+/**
+ * Where a chip around [centre] starts. It is whole while its cut is on screen, and leaves with it.
+ */
+private fun DrawScope.besideEdge(centre: Float, wide: Float): Float {
+    val edge = 8.dp.toPx()
+    val inside = centre.coerceIn(0f, size.width)
+    val last = maxOf(edge, size.width - wide - edge)
+    return (inside - wide / 2).coerceIn(edge, last) + centre - inside
 }
 
 /** What a screen reader finds on the film: the parts, their ends and what was removed. */
@@ -831,9 +800,6 @@ private fun Marks(cut: CutFilm) {
 }
 
 private const val MINIMUM_FLING = 160f
-
-/** A mark appears once the part it stands for has all but closed up. */
-private const val CHIP_FROM = 0.75
 
 /** What a screen reader says for a time. */
 internal fun seconds(time: Double): String =

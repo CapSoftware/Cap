@@ -52,6 +52,17 @@ private constructor(
         into[pieces.size] = at
     }
 
+    fun length(progress: Double): Double = pieces.sumOf { it.width(progress) }
+
+    /**
+     * An edge that was at the source time [from] and is on its way to [to]. Film that closes or
+     * opens between the two carries it along.
+     */
+    fun edge(from: Double, to: Double, progress: Double): Double {
+        val left = place(to, 1.0) - place(from, 1.0)
+        return place(from, progress) + left * progress
+    }
+
     fun hand(progress: Double): Double {
         val from = position(handFrom, progress)
         val to = position(handTo, progress)
@@ -109,7 +120,7 @@ private constructor(
     }
 
     private fun handAt(position: Double, progress: Double): Hand {
-        val end = pieces.sumOf { it.width(progress) }
+        val end = length(progress)
         val on = max(0.0, min(position, end))
         var at = 0.0
         for (piece in pieces) {

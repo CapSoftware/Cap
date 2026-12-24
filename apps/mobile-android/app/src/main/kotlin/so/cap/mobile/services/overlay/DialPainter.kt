@@ -38,6 +38,7 @@ internal class DialPainter(private val style: OverlayStyle) {
         centreX: Float,
         centreY: Float,
         clock: String,
+        told: Float,
         seconds: Float,
         paused: Boolean,
         shown: Float,
@@ -61,7 +62,7 @@ internal class DialPainter(private val style: OverlayStyle) {
             }
         text.textSize = style.dp(wide)
         text.color = if (paused) style.secondary else style.ink
-        text.alpha = (255 * shown).toInt()
+        text.alpha = (255 * shown * told).toInt()
         val middle = centreY - if (paused) style.dp(2f) else 0f
         canvas.drawText(
             clock,

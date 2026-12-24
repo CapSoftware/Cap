@@ -16,6 +16,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.io.IOException
@@ -69,16 +71,19 @@ internal fun RecordingPicture(local: LocalPicture?, cap: CapSummary?, modifier: 
         Crossfade(local, animationSpec = CapMotion.fade(), label = "recording-picture") { shown ->
             if (shown == null) return@Crossfade
             if (shown.image != null) {
-                Image(shown.image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Image(shown.image, null, Modifier.pastTheEdge(), contentScale = ContentScale.Crop)
             } else if (cap?.thumbnailUrl != null) {
                 RecordingThumbnail(cap, 320.dp, Modifier.fillMaxSize()) {}
             }
         }
-        Box(Modifier.fillMaxSize().background(BottomShade))
     }
 }
 
-private val Night = Brush.verticalGradient(listOf(Color(0xFF1C2331), Color(0xFF0D1017)))
+// Fitted exactly, its last row of pixels is half a row, and the night behind it is a dark line.
+private fun Modifier.pastTheEdge() = layout { measurable, constraints ->
+    val placeable =
+        measurable.measure(Constraints.fixed(constraints.maxWidth + 2, constraints.maxHeight + 2))
+    layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(-1, -1) }
+}
 
-private val BottomShade =
-    Brush.verticalGradient(.62f to Color.Transparent, 1f to Color.Black.copy(alpha = .58f))
+private val Night = Brush.verticalGradient(listOf(Color(0xFF1C2331), Color(0xFF0D1017)))

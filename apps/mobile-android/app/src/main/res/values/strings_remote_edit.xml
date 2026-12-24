@@ -1,7 +1,9 @@
 <resources>
     <string name="remote_edit_title">Edit video</string>
     <string name="remote_edit_start_here">Start here</string>
+    <string name="remote_edit_start">Start</string>
     <string name="remote_edit_end_here">End here</string>
+    <string name="remote_edit_end">End</string>
     <string name="remote_edit_remove">Remove</string>
     <string name="remote_edit_bring_back">Put back</string>
     <string name="remote_edit_previous">Previous cut</string>

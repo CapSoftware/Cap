@@ -195,10 +195,7 @@ class RecordingCoordinator(
         }
     }
 
-    /** The recording if its link is the one that has just been copied. */
-    fun copied(jobId: String): RecentRecording? = recent.firstOrNull {
-        it.jobId == jobId && it.linkCopied
-    }
+    fun recent(jobId: String): RecentRecording? = recent.firstOrNull { it.jobId == jobId }
 
     fun copyLink(item: RecentRecording) {
         val shareUrl = item.shareUrl ?: return
@@ -266,19 +263,12 @@ class RecordingCoordinator(
             session?.toasts?.show(item.status.message, CapIcons.Warning, Toast.Style.Error)
             return
         }
-        if (recordings.retry(item.jobId)) uploadsAgain(item.jobId)
+        if (recordings.retry(item.jobId)) startUploads()
     }
 
     fun uploadAfterAsNewCap() {
         val item = afterItem() ?: return
         if (item.status !is RecentStatus.Failed || !recordings.startOver(item.jobId)) return
-        update(item.jobId) { it.copy(capId = null, shareUrl = null, linkCopied = false) }
-        uploadsAgain(item.jobId)
-    }
-
-    private fun uploadsAgain(jobId: String) {
-        update(jobId) { it.copy(status = RecentStatus.Uploading(0.0)) }
-        refreshFailures()
         startUploads()
     }
 
@@ -436,6 +426,18 @@ class RecordingCoordinator(
                 if (!isRecorderVisible) {
                     session?.toasts?.show(event.message, CapIcons.Warning, Toast.Style.Error)
                 }
+            }
+            is RecordingUploadEvent.Retried -> {
+                update(event.job.id) {
+                    it.copy(
+                        status = RecentStatus.Uploading(0.0),
+                        capId = event.job.capId,
+                        shareUrl = event.job.shareUrl,
+                        linkCopied = it.linkCopied && event.job.shareUrl == it.shareUrl,
+                    )
+                }
+                refreshFailures()
+                publish(event.job, LivePhase.Uploading)
             }
             is RecordingUploadEvent.Discarded -> {
                 if (event.job.phase == RecordingJob.Phase.FAILED) refreshFailures()

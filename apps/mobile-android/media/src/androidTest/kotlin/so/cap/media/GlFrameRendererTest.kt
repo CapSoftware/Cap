@@ -344,6 +344,27 @@ class GlFrameRendererTest {
     }
 
     @Test
+    fun theLastFrameIsHeldWhileTheRecordedAppIsOutOfSight() {
+        val encoder = readers.reader(320, 568)
+        encodeTo(encoder.surface, 320, 568)
+        val app = camera(0, front = false, width = 320, height = 568)
+        val before = CaptureClock.nowNs()
+        app.grid(2, 2, UPRIGHT, before)
+        encoder.at(before).assertGrid("in sight", 2, 2, UPRIGHT)
+
+        renderer.setOutOfSight(true)
+        app.grid(2, 2, List(4) { Color.BLACK }, CaptureClock.nowNs())
+        repeat(2) { encoder.next().assertGrid("out of sight", 2, 2, UPRIGHT) }
+
+        renderer.setOutOfSight(false)
+        app.grid(2, 2, UPRIGHT.reversed(), CaptureClock.nowNs())
+        val held = UPRIGHT.map(::name)
+        generateSequence(encoder::next)
+            .first { picture -> picture.grid(2, 2).map(::name) != held }
+            .assertGrid("back in sight", 2, 2, UPRIGHT.reversed())
+    }
+
+    @Test
     fun theLastFrameOutlivesItsCameraAndTheNextCameraCarriesOn() {
         val encoder = readers.reader(1080, 1920)
         encodeTo(encoder.surface, 1080, 1920)

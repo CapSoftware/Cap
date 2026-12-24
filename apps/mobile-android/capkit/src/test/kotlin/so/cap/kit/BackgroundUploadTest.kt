@@ -17,24 +17,39 @@ import org.junit.rules.TemporaryFolder
 
 class BackgroundUploadTest {
     @get:Rule val folder = TemporaryFolder()
+    private val picked = Instant.parse("2026-12-01T10:00:00Z")
 
     private fun makeDirectory(): File = File(folder.root, "bg uploads/Application Support")
 
     private fun staged(directory: File, name: String): File =
         File(directory, name).apply { writeText("VIDEO") }
 
-    private fun record(capId: String, source: File, temporaryBody: File? = null) =
+    private fun record(id: String, source: File, temporaryBody: File? = null) =
         PendingUpload(
-            capId = capId,
-            shareUrl = "https://cap.so/s/$capId",
-            rawFileKey = "u/$capId/raw-upload.mp4",
-            contentLength = 5,
-            title = "Clip",
             userId = "user_1",
+            organizationId = "org_1",
+            folderId = null,
+            title = "Clip",
             isImage = false,
-            sourceFile = source.path,
+            pickedFrom = "content://media/picked/$id",
+            file = StagedFile(source.path, "Clip.mp4", "video/mp4", size = 5),
+            cap = made("cap_of_$id"),
+            capMadeAt = picked,
             temporaryBody = temporaryBody?.path,
+            createdAt = picked,
+            id = id,
         )
+
+    private fun made(capId: String) =
+        UploadCreated(
+            capId,
+            "https://cap.so/s/$capId",
+            "u/$capId/raw-upload.mp4",
+            UploadTarget.Put("https://r2.example.com/$capId", emptyMap()),
+        )
+
+    private fun PendingUploads.markUploaded(id: String) =
+        update(id) { it.copy(state = PendingUpload.State.UPLOADED) }
 
     @Test
     fun recordsSurviveARelaunchAndRemovalDeletesFiles() {
@@ -44,7 +59,7 @@ class BackgroundUploadTest {
         uploads.add(record("cap_a", source))
 
         val relaunched = PendingUploads(directory)
-        assertEquals(listOf("cap_a"), relaunched.records.map { it.capId })
+        assertEquals(listOf("cap_a"), relaunched.records.map { it.id })
         assertEquals(PendingUpload.State.UPLOADING, relaunched.records.first().state)
 
         relaunched.remove("cap_a")
@@ -68,8 +83,8 @@ class BackgroundUploadTest {
             }
         )
         threads.shutdown()
-        val onDisk = PendingUploads(directory).records.map { it.capId }.toSet()
-        assertEquals(uploads.records.map { it.capId }.toSet(), onDisk)
+        val onDisk = PendingUploads(directory).records.map { it.id }.toSet()
+        assertEquals(uploads.records.map { it.id }.toSet(), onDisk)
         assertEquals(count / 2, onDisk.size)
         assertEquals(
             (1 until count step 2).map { "clip $it.mov" }.toSet() + "pending.json",
@@ -111,7 +126,7 @@ class BackgroundUploadTest {
         assertFalse(oldBody.exists())
         assertTrue(preparing.exists())
         assertTrue(File(directory, "kept clip.mov").exists())
-        assertEquals(listOf("cap_d"), relaunched.records.map { it.capId })
+        assertEquals(listOf("cap_d"), relaunched.records.map { it.id })
     }
 
     @Test
@@ -151,7 +166,7 @@ class BackgroundUploadTest {
         }
         assertEquals(
             listOf("cap_h" to body.path),
-            PendingUploads(directory).records.map { it.capId to it.temporaryBody },
+            PendingUploads(directory).records.map { it.id to it.temporaryBody },
         )
     }
 
@@ -163,7 +178,9 @@ class BackgroundUploadTest {
         uploads.add(record("cap_f", staged(directory, "clip.mov")))
         uploads.removeAll()
 
-        uploads.attachTemporaryBody("cap_f", body)
+        val attached = uploads.update("cap_f") { it.copy(temporaryBody = body.path) }
+
+        assertNull(attached)
 
         assertTrue(uploads.records.isEmpty())
         assertTrue(PendingUploads(directory).records.isEmpty())
@@ -176,35 +193,59 @@ class BackgroundUploadTest {
         val body = staged(directory, "clip.multipart")
         uploads.add(record("cap_g", staged(directory, "clip.mov")))
 
-        uploads.attachTemporaryBody("cap_g", body)
+        uploads.update("cap_g") { it.copy(temporaryBody = body.path) }
 
         assertEquals(body.path, PendingUploads(directory).records.single().temporaryBody)
     }
 
     @Test
-    fun anUploadedRecordIsKeptForCompletionWithoutItsFiles() {
+    fun aPickIsRememberedBeforeItIsCopiedAndBeforeItHasACap() {
+        val directory = makeDirectory()
+        val pick =
+            record("pick", File(directory, "none")).copy(file = null, cap = null, capMadeAt = null)
+        PendingUploads(directory).add(pick)
+
+        val relaunched = PendingUploads(directory)
+        assertEquals(listOf(pick), relaunched.records)
+        assertNull(relaunched.ofCap("cap_of_pick"))
+
+        val copy = StagedFile(staged(directory, "clip.mov").path, "Clip.mov", "video/quicktime", 5)
+        relaunched.update("pick") { it.copy(file = copy, cap = made("cap_1")) }
+
+        val again = PendingUploads(directory)
+        assertEquals(copy, again.of("pick")?.file)
+        assertEquals("pick", again.ofCap("cap_1")?.id)
+    }
+
+    @Test
+    fun whatFailedKeepsItsFileAndStartsOverWithoutItsOldCap() {
         val directory = makeDirectory()
         val uploads = PendingUploads(directory)
         val source = staged(directory, "clip.mov")
         val body = staged(directory, "clip.multipart")
-        val created = Instant.parse("2026-12-01T10:00:00Z")
-        uploads.add(record("cap_late", staged(directory, "late.mov")).copy(createdAt = created))
-        uploads.add(record("cap_d", source, body).copy(createdAt = created.minusSeconds(60)))
+        uploads.add(
+            record("late", staged(directory, "late.mov")).copy(createdAt = picked.plusSeconds(1))
+        )
+        uploads.add(record("clip", source, body).copy(linkCopied = true))
 
-        assertNull(uploads.markUploaded("cap_unknown"))
-        val uploaded = uploads.markUploaded("cap_d")
-        assertEquals(PendingUpload.State.UPLOADED, uploaded?.state)
-        assertFalse(source.exists())
-        assertFalse(body.exists())
+        assertNull(uploads.markUploaded("unknown"))
+        uploads.markUploaded("clip")
+        assertTrue("the server can still refuse it", source.exists())
+        uploads.update("clip") { it.startedOver().copy(failure = "Try again.") }
 
         val relaunched = PendingUploads(directory)
         assertEquals(uploads.records, relaunched.records)
-        assertEquals(listOf("cap_d", "cap_late"), relaunched.records.map { it.capId })
-        assertEquals(
-            listOf(PendingUpload.State.UPLOADED, PendingUpload.State.UPLOADING),
-            relaunched.records.map { it.state },
-        )
-        assertEquals(uploaded, relaunched.records.first())
+        assertEquals(listOf("clip", "late"), relaunched.records.map { it.id })
+        val failed = checkNotNull(relaunched.of("clip"))
+        assertEquals(PendingUpload.State.UPLOADING, failed.state)
+        assertEquals("Try again.", failed.failure)
+        assertNull(failed.cap)
+        assertFalse(failed.linkCopied)
+        assertTrue(source.exists())
+
+        relaunched.remove("clip")
+        assertFalse(source.exists())
+        assertFalse(body.exists())
     }
 
     @Test
@@ -215,7 +256,7 @@ class BackgroundUploadTest {
         val uploads = PendingUploads(directory)
         assertTrue(uploads.records.isEmpty())
         uploads.add(record("cap_e", staged(directory, "clip.mov")))
-        assertEquals(listOf("cap_e"), PendingUploads(directory).records.map { it.capId })
+        assertEquals(listOf("cap_e"), PendingUploads(directory).records.map { it.id })
     }
 
     @Test

@@ -77,6 +77,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var refusesComments = false
 
+    /** Requests answered with a server error, as "PATCH /api/mobile/caps/cap_a/title". */
+    @Volatile var refuses: Set<String> = emptySet()
+
     @Volatile var extraReplies: Map<String, Int> = emptyMap()
 
     @Volatile var editDuration: Double? = null
@@ -99,6 +102,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
     @Volatile var refusesRecordings = false
 
     @Volatile var recordingHold: Hold? = null
+
+    /** Keeps the pieces of a recording waiting, as a network that has just gone does. */
+    @Volatile var pieceHold: Hold? = null
 
     @Volatile var listsFolders = true
 
@@ -204,6 +210,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
         if (storage != null && method == "PUT" && target.startsWith("/upload/")) {
             return Reply(storage, "text/plain", ByteArray(0))
         }
+        if ("$method $target" in refuses) {
+            return Reply(500, "application/json", "{}".toByteArray())
+        }
         val refused = refusal
         if (refused != null && method == "PATCH" && target.endsWith("/sharing")) {
             refused.await()
@@ -262,6 +271,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
             }
         }
         if (createsRecordings && method == "PUT" && target.startsWith("/storage/")) {
+            pieceHold?.await()
             stored[target.removePrefix("/storage/")] = body
             return Reply(200, "text/plain", ByteArray(0))
         }
@@ -448,6 +458,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
     override fun close() {
         refusal?.release()
         folderHold?.release()
+        pieceHold?.release()
         commentHold?.release()
         passwordHold?.release()
         editHold?.release()
