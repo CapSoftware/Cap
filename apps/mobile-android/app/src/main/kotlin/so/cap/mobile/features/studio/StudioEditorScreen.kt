@@ -130,7 +130,7 @@ fun StudioEditorScreen(
             else -> onClose()
         }
     }
-    BackHandler(enabled = !exporting, onBack = back)
+    BackHandler(onBack = back)
     val statusBarPreview = remember { mutableStateOf(false) }
     val tray =
         when {

@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.math.abs
 import org.junit.After
@@ -53,6 +54,7 @@ class HideEditorTest {
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
     private lateinit var id: String
+    private lateinit var toasts: ToastCenter
 
     @Before
     fun record() {
@@ -89,7 +91,7 @@ class HideEditorTest {
         ActivityScenario.launch<GalleryActivity>(intent).use { scenario ->
             scenario.onActivity {
                 val uploads = UploadCenter(services, it)
-                val toasts = ToastCenter(it.lifecycleScope)
+                toasts = ToastCenter(it.lifecycleScope)
                 it.setContent {
                     CapTheme {
                         StudioRoute(
@@ -155,6 +157,9 @@ class HideEditorTest {
             compose.onNodeWithTag("studio-export").performClick()
             compose.onNodeWithTag("export-save").performClick()
             compose.runOnIdle { assertTrue(exports.state.value is StudioExportState.Running) }
+            Espresso.pressBack()
+            val said = compose.runOnIdle { toasts.current.value?.message }
+            assertEquals(app.getString(R.string.export_goes_on), said)
         }
 
         compose.waitUntil(FOLLOWING_MILLIS) { exports.state.value is StudioExportState.Finished }
