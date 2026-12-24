@@ -70,7 +70,7 @@ internal class LiveRecordingFeed(
         cap.controls(area, open, live.elapsedMillis() / 1_000.0)
     }
 
-    fun followUpload(uploads: RecordingUploads, jobId: String) {
+    fun followUpload(uploads: RecordingUploads, jobId: String, onRefused: () -> Unit = {}) {
         jobs += scope.launch {
             uploads.transfer(jobId).collect { transfer ->
                 live.transfer = transfer
@@ -80,7 +80,10 @@ internal class LiveRecordingFeed(
                     val url = job?.shareUrl
                     if (capId != null && url != null) live.link = RecordingLink.Live(capId, url)
                 }
-                if (transfer.refused) live.link = RecordingLink.StaysOnPhone
+                if (transfer.refused && live.link != RecordingLink.StaysOnPhone) {
+                    live.link = RecordingLink.StaysOnPhone
+                    onRefused()
+                }
             }
         }
     }
