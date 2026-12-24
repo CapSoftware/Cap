@@ -23,6 +23,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.RetainObserver
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -46,6 +48,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -53,6 +57,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import so.cap.kit.CaptionTrack
 import so.cap.kit.SafeUrl
+import so.cap.kit.SpokenWord
 import so.cap.kit.StudioProject
 import so.cap.kit.ZoomSegment
 import so.cap.kit.fixedWith
@@ -72,6 +77,47 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.edit.EditorPreview
 import so.cap.mobile.features.home.copyLink
 
+/** An edit lasts until its page is closed. A Cap or a recording can cover the page meanwhile. */
+private class StudioEdit(val opened: StudioProject, private val projects: StudioProjects) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var latest = opened
+
+    var saveFailed by mutableStateOf(false)
+        private set
+
+    val model = StudioEditorModel(opened, scope, ::save)
+
+    private fun save(next: StudioProject) {
+        latest = next
+        saveFailed = false
+        projects.saveLater(next) {
+            scope.launch {
+                if (latest == next) saveFailed = true
+            }
+        }
+    }
+
+    fun retry() = save(latest)
+
+    fun close() = scope.cancel()
+}
+
+private class StudioOpening : RetainObserver {
+    var edit: EditorLoad<StudioEdit> by mutableStateOf(EditorLoad.Loading)
+
+    override fun onRetained() = Unit
+
+    override fun onEnteredComposition() = Unit
+
+    override fun onExitedComposition() = Unit
+
+    override fun onRetired() {
+        (edit as? EditorLoad.Ready)?.item?.close()
+    }
+
+    override fun onUnused() = Unit
+}
+
 @Composable
 fun StudioRoute(
     projectId: String,
@@ -82,12 +128,14 @@ fun StudioRoute(
     speechModels: SpeechModels,
     onClose: () -> Unit,
 ) {
-    val project by
-        produceState<EditorLoad<StudioProject>>(EditorLoad.Loading, projectId) {
-            val found = withContext(Dispatchers.IO) { projects.load(projectId) }
-            value = if (found == null) EditorLoad.Missing else EditorLoad.Ready(found)
-        }
-    val state = project
+    val opening = retain { StudioOpening() }
+    LaunchedEffect(opening) {
+        val found = withContext(Dispatchers.IO) { projects.load(projectId) }
+        if (found == null) opening.edit = EditorLoad.Missing
+        else if (opening.edit !is EditorLoad.Ready)
+            opening.edit = EditorLoad.Ready(StudioEdit(found, projects))
+    }
+    val state = opening.edit
     if (state == EditorLoad.Loading) {
         CapMediaTheme { Box(Modifier.fillMaxSize().background(CapTheme.colors.canvas)) }
         return
@@ -109,7 +157,7 @@ fun StudioRoute(
 @OptIn(UnstableApi::class)
 @Composable
 private fun StudioSession(
-    initial: StudioProject,
+    edit: StudioEdit,
     projects: StudioProjects,
     client: OkHttpClient,
     uploads: UploadCenter,
@@ -121,28 +169,16 @@ private fun StudioSession(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    var saveFailed by remember { mutableStateOf(false) }
-    var latest by remember { mutableStateOf(initial) }
-    fun save(next: StudioProject) {
-        latest = next
-        saveFailed = false
-        projects.saveLater(next) {
-            scope.launch {
-                if (latest == next) saveFailed = true
-            }
-        }
-    }
+    val initial = edit.opened
     val model =
         rememberSaveable(
             saver =
                 Saver<StudioEditorModel, Double>(
                     save = { it.outputTime },
-                    restore = { place ->
-                        StudioEditorModel(initial, scope, ::save).apply { seek(place) }
-                    },
+                    restore = { place -> edit.model.apply { seek(place) } },
                 )
         ) {
-            StudioEditorModel(initial, scope, ::save)
+            edit.model
         }
     var exportFailure by remember { mutableStateOf<String?>(null) }
 
@@ -175,7 +211,7 @@ private fun StudioSession(
                 initial.recording.cameraOffset,
                 initial.recording.cameraDuration,
             )
-            .apply { hidden = initial.hidden }
+            .apply { hidden = model.project.hidden }
     }
     val frames = remember {
         PausedFrames(
@@ -206,6 +242,7 @@ private fun StudioSession(
     DisposableEffect(preview) {
         model.playback = PausedPreview(preview, frames)
         onDispose {
+            model.pause()
             model.playback = null
             preview.release()
         }
@@ -226,7 +263,7 @@ private fun StudioSession(
     val suggest = { model.suggestZooms(find) }
     LaunchedEffect(Unit) { model.suggestZoomsOnOpen(find) }
     val exports = remember {
-        StudioExportModel(model, screenFile.length()) { saveToMovies(context, it) }
+        StudioExportModel(model, screenFile.length()) { saveToMovies(context, it) != null }
     }
     val studioExports = remember {
         (context.applicationContext as CapApplication).services.studioExports
@@ -365,7 +402,12 @@ private fun StudioSession(
                     CaptionsRow(
                         model,
                         CaptionsState(
-                            speech.analysis?.transcript?.words,
+                            speech.analysis?.let {
+                                it.transcript?.words
+                                    ?: emptyList<SpokenWord>().takeIf { _ ->
+                                        it.speech.isEmpty()
+                                    }
+                            },
                             speech.state,
                             modelStatus,
                             speechModels.model.bytes,
@@ -422,8 +464,8 @@ private fun StudioSession(
             exports.open()
         },
         onRetrySave =
-            if (saveFailed) {
-                { save(latest) }
+            if (edit.saveFailed) {
+                edit::retry
             } else null,
     )
 }
@@ -509,7 +551,7 @@ fun shareIntent(uris: List<Uri>): Intent =
         .setType("video/mp4")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
-internal fun saveToMovies(context: Context, file: File): Boolean {
+internal fun saveToMovies(context: Context, file: File): Uri? {
     val resolver = context.contentResolver
     val values =
         ContentValues().apply {
@@ -522,7 +564,7 @@ internal fun saveToMovies(context: Context, file: File): Boolean {
         resolver.insert(
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
             values,
-        ) ?: return false
+        ) ?: return null
     return try {
         resolver.openOutputStream(uri)?.use { output ->
             file.inputStream().use { it.copyTo(output) }
@@ -533,10 +575,10 @@ internal fun saveToMovies(context: Context, file: File): Boolean {
             null,
             null,
         )
-        true
+        uri
     } catch (_: IOException) {
         resolver.delete(uri, null, null)
-        false
+        null
     }
 }
 

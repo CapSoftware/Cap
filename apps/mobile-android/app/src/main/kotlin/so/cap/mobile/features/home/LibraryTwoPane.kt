@@ -45,6 +45,7 @@ import so.cap.mobile.designsystem.CapSharedLayout
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.rememberCapPageDecorator
 import so.cap.mobile.designsystem.rememberCapSharedDecorator
+import so.cap.mobile.designsystem.rememberKeptPageDecorator
 
 class CapSelection(
     val selected: String?,
@@ -85,7 +86,7 @@ fun MutableList<NavKey>.openFromLibrary(from: NavKey, route: NavKey, twoPane: Bo
 }
 
 fun MutableList<NavKey>.closeLibrary() {
-    val library = indexOf(Route.Caps)
+    val library = lastIndexOf(Route.Caps)
     if (library >= 0) subList(library, size).clear()
 }
 
@@ -127,6 +128,7 @@ fun LibraryDisplay(
     val entryDecorators =
         listOf(
             rememberSaveableStateHolderNavEntryDecorator<NavKey>(),
+            rememberKeptPageDecorator(),
             rememberCapPageDecorator(),
             rememberCapSharedDecorator(),
         )

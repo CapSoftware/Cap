@@ -54,10 +54,8 @@
     <string name="overlay_sheet_title">Keep Cap on top while you record</string>
     <string name="overlay_sheet_message">Your camera and a small control float over the apps you record. Pause, draw or stop without coming back.</string>
     <string name="overlay_sheet_studio">A small control floats over the apps you record. Pause, draw or stop without coming back. Studio keeps your camera separate, so it won\'t cover anything.</string>
-    <string name="overlay_sheet_steps_list">Find Cap in the list and turn on its switch. You\'ll come straight back.</string>
-    <string name="overlay_sheet_steps">Turn on the switch. You\'ll come straight back.</string>
-    <string name="overlay_sheet_app">Cap</string>
-    <string name="overlay_sheet_switch">Allow display over other apps</string>
+    <string name="overlay_sheet_steps_list">In Settings, find Cap in the list and turn on “Allow display over other apps”. Then you come straight back here.</string>
+    <string name="overlay_sheet_steps">In Settings, turn on “Allow display over other apps”. Then you come straight back here.</string>
     <string name="overlay_sheet_allow">Open Settings</string>
     <string name="overlay_off">Floating controls off</string>
     <string name="tile_cap">Cap</string>

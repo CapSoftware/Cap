@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -332,18 +334,28 @@ fun rememberRuntimePermissionRequester(
 
 @Composable
 fun RuntimePermissionPrimeSheet(requester: RuntimePermissionRequester) {
+    var answered by remember { mutableIntStateOf(0) }
     val prime = requester.prime ?: return
     val permission = prime.permission
     val blocked = prime.permanentlyDenied
-    PermissionContextSheet(
-        title = stringResource(if (blocked) permission.settingsTitle else permission.title),
-        detail = stringResource(if (blocked) permission.settingsMessage else permission.message),
-        action =
-            stringResource(if (blocked) R.string.permission_open_settings else permission.allow),
-        onAllow = requester::allow,
-        onNotNow = requester::notNow,
-        onDismiss = requester::dismiss,
-    )
+    // Not now has already slid the sheet away, and the next question may follow at once.
+    key(answered) {
+        PermissionContextSheet(
+            title = stringResource(if (blocked) permission.settingsTitle else permission.title),
+            detail =
+                stringResource(if (blocked) permission.settingsMessage else permission.message),
+            action =
+                stringResource(
+                    if (blocked) R.string.permission_open_settings else permission.allow
+                ),
+            onAllow = requester::allow,
+            onNotNow = {
+                answered++
+                requester.notNow()
+            },
+            onDismiss = requester::dismiss,
+        )
+    }
 }
 
 /** Dismissing stops what was asked for. Not now carries on without the permission. */

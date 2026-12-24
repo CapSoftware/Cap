@@ -104,6 +104,7 @@ internal fun RecorderControls(
     studio: StudioControls,
     screenshot: ScreenshotControls,
     overlay: OverlayControls,
+    onMicrophone: (Boolean) -> Unit,
     capture: CapturePreferences,
     firstRun: FirstRunPreferences,
     permissions: RuntimePermissionRequester,
@@ -391,15 +392,13 @@ internal fun RecorderControls(
             studioRecording != null -> StudioRecordingService.toggleMicrophone(context)
             live -> model.toggleScreenMicrophone()
             captureMode == CaptureMode.STUDIO -> studio.onToggleMicrophone()
-            model.hasMicrophone -> model.toggleScreenMicrophone()
+            model.hasMicrophone -> onMicrophone(!model.screenMicrophone)
             else ->
                 permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
                     model.updateMicrophonePermission(
                         RuntimeAppPermission.Microphone.granted(context)
                     )
-                    if (outcome == PermissionOutcome.Granted && !model.screenMicrophone) {
-                        model.toggleScreenMicrophone()
-                    }
+                    if (outcome == PermissionOutcome.Granted) onMicrophone(true)
                 }
         }
     }
@@ -613,7 +612,9 @@ internal fun RecorderControls(
         )
     }
     LeaveRoomForOverlay(
-        motion.space?.clear?.translate(motion.origin)?.takeIf { current && live && !cameraMode }
+        motion.space?.clear?.translate(motion.origin)?.takeIf {
+            current && (live || endsAt != null) && !cameraMode
+        }
     )
     val latest = rememberLatestCap(session)
     val account = session.bootstrap?.user?.displayName.orEmpty()

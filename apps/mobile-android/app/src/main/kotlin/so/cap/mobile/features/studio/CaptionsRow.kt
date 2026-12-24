@@ -226,7 +226,8 @@ private fun CaptionsStatus(state: CaptionsState, actions: CaptionsActions) {
                 stringResource(R.string.captions_fetching, share ?: 0, size) to stop
             }
             model == SpeechModelStatus.Ready -> stringResource(R.string.captions_on_device) to null
-            else -> stringResource(R.string.captions_first_time, size) to null
+            else ->
+                stringResource(R.string.captions_first_time, size.replace(' ', '\u00A0')) to null
         }
     Row(
         Modifier.semantics { liveRegion = LiveRegionMode.Polite },

@@ -13,6 +13,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -116,6 +117,21 @@ class FirstRunTest {
         compose.onNode(hasText("Microphone is off for Cap")).assertIsDisplayed()
         compose.onNode(hasText("Open Settings")).assertIsEnabled()
         compose.onNode(hasText("Allow microphone")).assertDoesNotExist()
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.TIRAMISU)
+    fun notNowBringsTheNextQuestionIntoView() {
+        app.deniedRuntimePermissions =
+            setOf(RuntimeAppPermission.Microphone, RuntimeAppPermission.Notifications)
+        launchBeforeTheFirstRecording()
+
+        compose.onNode(record).performClick()
+        compose.onNode(hasText("Not now")).performClick()
+
+        compose.onNode(hasText("Record your voice?")).assertDoesNotExist()
+        compose.onNode(hasText("Keep Stop within reach?")).assertIsDisplayed()
+        compose.onNode(hasText("Allow notifications")).assertIsDisplayed()
     }
 
     @Test

@@ -35,6 +35,7 @@ class RecorderStartActivity : ComponentActivity() {
                 finish()
             } else {
                 lifecycleScope.launch {
+                    putMenuAway()
                     record(granted)
                     finish()
                 }
@@ -56,6 +57,17 @@ class RecorderStartActivity : ComponentActivity() {
                 QuickStartStep.OpenCap -> openCap(mode, start = false)
             }
         }
+    }
+
+    // The launcher leaves its menu open behind Android's question, and it would be in the
+    // recording. Going home closes it.
+    private fun putMenuAway() {
+        if (!intent.hasExtra(EXTRA_FROM_LAUNCHER)) return
+        startActivity(
+            Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
     }
 
     private suspend fun mode(): RecorderLaunchMode {
@@ -110,6 +122,7 @@ class RecorderStartActivity : ComponentActivity() {
                     quality = defaults.quality,
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = defaults.countdownSeconds,
+                    countdownSeen = overlay,
                 )
             RecorderLaunchMode.STUDIO ->
                 StudioRecordingService.start(
@@ -122,6 +135,7 @@ class RecorderStartActivity : ComponentActivity() {
                     quality = defaults.quality,
                     framesPerSecond = defaults.framesPerSecond,
                     countdownSeconds = defaults.countdownSeconds,
+                    countdownSeen = overlay,
                 )
             RecorderLaunchMode.SCREENSHOT ->
                 ScreenshotService.start(
@@ -157,5 +171,10 @@ class RecorderStartActivity : ComponentActivity() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         )
         finish()
+    }
+
+    private companion object {
+        // Set in res/xml/shortcuts.xml.
+        const val EXTRA_FROM_LAUNCHER = "so.cap.mobile.from-launcher"
     }
 }
