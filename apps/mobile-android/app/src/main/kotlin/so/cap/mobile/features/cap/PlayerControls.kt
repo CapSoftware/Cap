@@ -649,12 +649,15 @@ private val Shade =
     )
 private val BarShade = Color.Black.copy(alpha = 0.86f)
 private val EndShade = SolidColor(Color.Black.copy(alpha = 0.5f))
+// Heavy where the title and the timeline are, so they read over the words of a recording.
 private val FullShade =
     Brush.verticalGradient(
-        0f to Color.Black.copy(alpha = 0.6f),
-        0.3f to Color.Black.copy(alpha = 0.16f),
-        0.6f to Color.Black.copy(alpha = 0.16f),
-        1f to Color.Black.copy(alpha = 0.6f),
+        0f to Color.Black.copy(alpha = 0.84f),
+        0.1f to Color.Black.copy(alpha = 0.7f),
+        0.24f to Color.Black.copy(alpha = 0.16f),
+        0.7f to Color.Black.copy(alpha = 0.16f),
+        0.86f to Color.Black.copy(alpha = 0.66f),
+        1f to Color.Black.copy(alpha = 0.84f),
     )
 private val WAIT_BEFORE_SPINNER = 400.milliseconds
 private val SKIP_SHOWN = 520.milliseconds
