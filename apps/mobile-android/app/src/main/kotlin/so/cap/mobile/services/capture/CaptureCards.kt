@@ -35,6 +35,7 @@ import java.io.IOException
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +84,11 @@ class CaptureCards(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main)
     private var current: Shown? = null
+    private val app
+        get() = context.applicationContext as CapApplication
+
+    private val services
+        get() = app.services
 
     /**
      * [place] is where on the screen the picture was taken. [saved] is the project it ends up in,
@@ -154,10 +160,7 @@ class CaptureCards(
                 onOpen = {
                     scope.launch {
                         val id = saved.await() ?: return@launch card.close()
-                        card.leaveFor(
-                            ScreenshotDoorActivity.intent(context, id)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+                        card.edit(id)
                     }
                 },
                 onDismissed = {
@@ -416,7 +419,7 @@ class CaptureCards(
 
         /** Cap says the same as the card, which would only cover it. */
         private suspend fun goWhenCapOpens() {
-            (context.applicationContext as CapApplication).window.inFront.first { it }
+            app.window.inFront.first { it }
             if (!left) leave()
         }
 
@@ -509,6 +512,68 @@ class CaptureCards(
             }
         }
 
+        /**
+         * The picture goes to its place in the editor by itself and Cap starts under it. Where that
+         * place can't be known before the editor is laid out, the editor grows from it.
+         */
+        fun edit(id: String) {
+            if (left) return
+            val door =
+                ScreenshotDoorActivity.intent(context, id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val flight = flight() ?: return leaveFor(door)
+            left = true
+            timer?.cancel()
+            services.screenshotAhead.start(id)
+            scope.launch {
+                try {
+                    if (!flight.open()) {
+                        left = false
+                        return@launch leaveFor(door)
+                    }
+                    state.landed = false
+                    scope.launch { state.rest.animateTo(0f, CapMotion.fade()) }
+                    val near = CompletableDeferred<Unit>()
+                    val editor = scope.launch {
+                        near.await()
+                        withTimeoutOrNull(COVERED_MILLIS) {
+                            context.nextDrawn {
+                                context.startActivity(
+                                    door
+                                        .setClass(context, MainActivity::class.java)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                                )
+                            }
+                        }
+                    }
+                    flight.fly { near.complete(Unit) }
+                    editor.join()
+                    flight.land()
+                } finally {
+                    flight.close()
+                    close()
+                }
+            }
+        }
+
+        private fun flight(): PictureFlight? {
+            val picture = state.picture
+            val spot = state.spot
+            val now = overlay.resources.configuration
+            val upright = now.orientation == Configuration.ORIENTATION_PORTRAIT
+            val told = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            return if (
+                picture == null ||
+                    spot == null ||
+                    !moves ||
+                    !upright ||
+                    !told ||
+                    now.fontScale > 1f ||
+                    services.vault.credentials == null
+            )
+                null
+            else PictureFlight(overlay, picture, spot)
+        }
+
         private fun growing(): ActivityOptions {
             val root = card.root
             val at = IntArray(2).also(root::getLocationOnScreen)
@@ -532,6 +597,8 @@ class CaptureCards(
 
         /** Whether the app in front has hidden the card, in which case the card is closed. */
         suspend fun hidden(): Boolean {
+            // A busy phone can take seconds to show it, and until then it looks hidden too.
+            withTimeoutOrNull(LANDED_MILLIS) { snapshotFlow { state.landed }.first { it } }
             delay(HIDDEN_AFTER_MILLIS)
             if (closed || !overlaysHidden()) return false
             close()
@@ -662,7 +729,8 @@ class CaptureCards(
         const val TIME_MILLIS = 6_000
         const val DONE_MILLIS = 700L
         const val FAILED_MILLIS = 2_500L
-        const val HIDDEN_AFTER_MILLIS = 1_000L
+        const val LANDED_MILLIS = 3_000L
+        const val HIDDEN_AFTER_MILLIS = 700L
         const val COVERED_MILLIS = 1_500L
         const val EDGE = 12f
         const val CLIPBOARD = 100f
