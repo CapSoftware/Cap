@@ -1315,7 +1315,7 @@ impl EditorWindow {
     ) {
         let items = self.sidebar_menu_items(kind);
         let editor = cx.weak_entity();
-        let shown = crate::platform::popup_menu::shown_labels(&items);
+        let shown = items.clone();
         if crate::platform::popup_menu::show_select_popup(
             window,
             trigger_bounds,

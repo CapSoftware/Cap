@@ -1842,7 +1842,7 @@ impl SettingsWindow {
     ) {
         let items = self.prepare_menu_items(kind, cx);
         let settings = cx.weak_entity();
-        let shown = crate::platform::popup_menu::shown_labels(&items);
+        let shown = items.clone();
         if crate::platform::popup_menu::show_select_popup(
             window,
             trigger_bounds,

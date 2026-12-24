@@ -249,26 +249,28 @@ mod mac {
 }
 
 pub fn follow_row(
-    shown: &[gpui::SharedString],
+    shown: &[crate::ui::MenuItem],
     now: &[crate::ui::MenuItem],
     index: usize,
 ) -> Option<usize> {
-    let label = shown.get(index)?;
-    if now.get(index).is_some_and(|item| &item.label == label) {
+    let picked = shown.get(index)?;
+    if let Some(id) = &picked.id {
+        return now.iter().position(|item| item.id.as_ref() == Some(id));
+    }
+    if now
+        .get(index)
+        .is_some_and(|item| item.id.is_none() && item.label == picked.label)
+    {
         return Some(index);
     }
     let mut rows = now
         .iter()
         .enumerate()
-        .filter(|(_, item)| &item.label == label);
+        .filter(|(_, item)| item.id.is_none() && item.label == picked.label);
     match (rows.next(), rows.next()) {
         (Some((row, _)), None) => Some(row),
         _ => None,
     }
-}
-
-pub fn shown_labels(items: &[crate::ui::MenuItem]) -> Vec<gpui::SharedString> {
-    items.iter().map(|item| item.label.clone()).collect()
 }
 
 #[cfg(test)]
@@ -285,12 +287,33 @@ mod tests {
 
     #[test]
     fn a_pick_follows_its_label_when_the_list_changes() {
-        let shown = shown_labels(&items(&["Auto", "A", "B"]));
+        let shown = items(&["Auto", "A", "B"]);
         assert_eq!(follow_row(&shown, &items(&["Auto", "A", "B"]), 2), Some(2));
         assert_eq!(follow_row(&shown, &items(&["Auto", "B"]), 2), Some(1));
         assert_eq!(follow_row(&shown, &items(&["Auto", "B"]), 1), None);
         assert_eq!(follow_row(&shown, &items(&["Auto", "A", "A"]), 1), Some(1));
         assert_eq!(follow_row(&shown, &items(&["A", "Auto", "A"]), 1), None);
+    }
+
+    #[test]
+    fn a_pick_with_an_id_follows_the_id_not_the_label() {
+        let shown = vec![
+            MenuItem::new("Automatic", false).id("microphone:auto"),
+            MenuItem::new("Automatic", false).id("microphone:named:Automatic"),
+            MenuItem::new("Old title", false).id("template:1"),
+            MenuItem::new("Shared", false).id("template:2"),
+            MenuItem::new("Shared", false).id("template:3"),
+        ];
+        let now = vec![
+            MenuItem::new("Automatic", false).id("microphone:auto"),
+            MenuItem::new("New title", false).id("template:1"),
+            MenuItem::new("Shared", false).id("template:3"),
+        ];
+        assert_eq!(follow_row(&shown, &now, 0), Some(0));
+        assert_eq!(follow_row(&shown, &now, 1), None);
+        assert_eq!(follow_row(&shown, &now, 2), Some(1));
+        assert_eq!(follow_row(&shown, &now, 3), None);
+        assert_eq!(follow_row(&shown, &now, 4), Some(2));
     }
 }
 
