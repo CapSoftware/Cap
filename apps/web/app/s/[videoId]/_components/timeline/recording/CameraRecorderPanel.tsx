@@ -92,7 +92,10 @@ export function CameraRecorderPanel({
 		<div className="new-card-style flex w-80 flex-col gap-2 p-2.5">
 			<div className="relative aspect-video w-full overflow-hidden rounded-xl bg-gray-3">
 				{error ? (
-					<div className="grid size-full place-items-center px-6 text-center text-xs text-gray-10">
+					<div
+						role="alert"
+						className="grid size-full place-items-center px-6 text-center text-xs text-gray-10"
+					>
 						{error}
 					</div>
 				) : (
@@ -189,11 +192,11 @@ export function CameraRecorderPanel({
 				) : (
 					<button
 						type="button"
-						onClick={() => void startCameraRecording()}
-						disabled={phase !== "ready" || switchingCamera}
+						onClick={() => void (error ? openCamera() : startCameraRecording())}
+						disabled={(phase !== "ready" && !error) || switchingCamera}
 						className="h-7 rounded-lg bg-blue-9 px-3 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
 					>
-						Start
+						{error ? "Try again" : "Start"}
 					</button>
 				)}
 			</div>

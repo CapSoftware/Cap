@@ -122,7 +122,10 @@ export function VoiceRecorderPanel({
 							<path d="M8 2a2 2 0 0 0-2 2v4a2 2 0 1 0 4 0V4a2 2 0 0 0-2-2ZM4.4 7.4a.6.6 0 0 0-1.2 0 4.8 4.8 0 0 0 4.2 4.76V13.4H5.8a.6.6 0 1 0 0 1.2h4.4a.6.6 0 1 0 0-1.2H8.6v-1.24a4.8 4.8 0 0 0 4.2-4.76.6.6 0 1 0-1.2 0 3.6 3.6 0 1 1-7.2 0Z" />
 						</svg>
 					</span>
-					<p className="text-xs leading-relaxed text-gray-11">
+					<p
+						role={recordingLost ? "alert" : undefined}
+						className="text-xs leading-relaxed text-gray-11"
+					>
 						{phase === "denied"
 							? "Microphone is blocked. Enable it in your browser settings, then try again."
 							: phase === "requesting"
