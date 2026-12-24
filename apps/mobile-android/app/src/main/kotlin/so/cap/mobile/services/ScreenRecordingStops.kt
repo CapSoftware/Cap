@@ -14,7 +14,9 @@ import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.kit.PlanStatus
+import so.cap.kit.RecordingCut
 import so.cap.kit.RecordingJob
+import so.cap.kit.RecordingSpace
 import so.cap.kit.RecordingUploads
 import so.cap.media.SegmentWriterException
 
@@ -41,6 +43,17 @@ internal fun ScreenRecordingStop.end(failure: SegmentWriterException.Reason?): R
         ScreenRecordingStop.FAILED ->
             if (failure == SegmentWriterException.Reason.WRITE_FAILED) RecordingEnd.WRITE_FAILED
             else RecordingEnd.ENCODER_FAILED
+    }
+
+/** A phone that is full fails to write before it is measured as full. */
+internal fun RecordingEnd.explained(spaceLeft: () -> SpaceLeft): RecordingEnd =
+    if (
+        this == RecordingEnd.WRITE_FAILED &&
+            spaceLeft().seconds < RecordingSpace.MINIMUM_START_SECONDS
+    ) {
+        RecordingEnd.NO_SPACE
+    } else {
+        this
     }
 
 class ScreenRecordingStops(
@@ -110,10 +123,11 @@ suspend fun concludeScreenRecording(
     api: CapApi,
     jobId: String,
     durationSeconds: Double,
+    cut: RecordingCut? = null,
     context: CoroutineContext = Dispatchers.IO,
 ): Boolean =
     try {
-        withContext(context) { keepScreenRecording(uploads, api, jobId, durationSeconds) }
+        withContext(context) { keepScreenRecording(uploads, api, jobId, durationSeconds, cut) }
     } finally {
         RecordingUploads.markActive(jobId, false)
     }
@@ -123,13 +137,14 @@ suspend fun keepScreenRecording(
     api: CapApi,
     jobId: String,
     durationSeconds: Double,
+    cut: RecordingCut? = null,
 ): Boolean {
     val job = uploads.job(jobId) ?: return false
     if (
         durationSeconds >= ScreenRecordingStops.MINIMUM_SECONDS &&
             (job.phase != RecordingJob.Phase.FAILED || job.recordedDuration != null)
     ) {
-        uploads.finish(jobId, durationSeconds)
+        uploads.finish(jobId, durationSeconds, cut)
         return true
     }
     val capId = uploads.discard(jobId)?.let(CapId::parse) ?: return false

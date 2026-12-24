@@ -165,6 +165,7 @@ internal fun rememberResult(
             tag = "afterRecordAnother",
             onClick = onRecordAnother,
         )
+    val rescue = if (failed) rescueActions(item, coordinator) else emptyList()
     return RecorderResult(
         form = if (opened) StageForm.Picture else StageForm.Ring,
         clock =
@@ -179,14 +180,7 @@ internal fun rememberResult(
         aspect = picture?.image?.let { it.width / it.height.toFloat() },
         primary =
             if (failed) {
-                RecorderAction(
-                    stringResource(R.string.after_try_again),
-                    ActionGlyph.Icon(CapIcons.Replay),
-                    ActionTone.Go,
-                    enabled = item.durationSeconds != null,
-                    tag = "afterRetry",
-                    onClick = coordinator::retryAfter,
-                )
+                rescue.first().asAction()
             } else {
                 RecorderAction(
                     share,
@@ -202,7 +196,7 @@ internal fun rememberResult(
             RecorderChoices(
                 if (failed) "after-failed" else "after",
                 if (failed) {
-                    listOf(
+                    listOfNotNull(
                         RecorderChoice(
                             "discard",
                             stringResource(R.string.recorder_discard),
@@ -212,6 +206,7 @@ internal fun rememberResult(
                         ) {
                             discarding = true
                         },
+                        rescue.getOrNull(1),
                         anotherChoice,
                     )
                 } else {

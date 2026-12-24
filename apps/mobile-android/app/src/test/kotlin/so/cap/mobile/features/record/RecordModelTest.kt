@@ -120,6 +120,7 @@ class RecordModelTest {
                 clipboard = {},
                 startUploads = { uploadsStarted++ },
                 stopScreenRecording = { _, _ -> },
+                saveVideo = { _, _ -> false },
             )
         coordinator.session = session
         val model =

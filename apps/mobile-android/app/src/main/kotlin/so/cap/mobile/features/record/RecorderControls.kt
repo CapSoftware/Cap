@@ -453,7 +453,9 @@ internal fun RecorderControls(
                         else overlay.onToggleScreenCamera,
                     microphoneOn = microphoneOn,
                     // Android records an app's own sound only for apps that may use the microphone.
-                    soundsWhenMuted = screenMode && !live && model.hasMicrophone,
+                    soundsWhenMuted =
+                        if (live) recording?.appSound == true
+                        else model.hasMicrophone && !cameraMode,
                     onMicrophone = microphone,
                     onDiscard = if (live && cameraMode) onConfirmCameraDiscard else null,
                 )
@@ -902,9 +904,8 @@ internal fun recordingChoices(
                 stringResource(
                     when {
                         microphoneOn == true -> R.string.recorder_microphone
-                        microphoneOn == null -> R.string.recorder_no_sound
                         soundsWhenMuted -> R.string.recorder_app_sound
-                        !live -> R.string.recorder_no_sound
+                        !live || microphoneOn == null -> R.string.recorder_no_sound
                         else -> R.string.recorder_mic_off
                     }
                 ),

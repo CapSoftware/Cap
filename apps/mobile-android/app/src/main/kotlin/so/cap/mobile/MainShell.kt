@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -122,12 +123,14 @@ import so.cap.mobile.features.settings.SettingsHome
 import so.cap.mobile.features.settings.SettingsLinks
 import so.cap.mobile.features.settings.SettingsSources
 import so.cap.mobile.features.studio.StudioRoute
+import so.cap.mobile.services.LiveRecordings
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioAssembly
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
+import so.cap.mobile.services.message
 
 @Serializable
 sealed interface Route : NavKey {
@@ -212,6 +215,10 @@ fun MainShell(
                 ?: return@LaunchedEffect
         StudioRecordingService.opened(context, saved.projectId)
         backStack.openEditor(Route.Studio(saved.projectId))
+        saved.ending?.let {
+            LiveRecordings.seen()
+            session.toasts.show(it, CapIcons.Record, Toast.Style.Info)
+        }
     }
     val screenshot by ScreenshotService.current.collectAsState()
     LaunchedEffect(screenshot) {
@@ -223,6 +230,7 @@ fun MainShell(
         backStack.openEditor(Route.Screenshot(captured.id))
     }
     val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
     val phone =
         remember(studioProjects, screenshotProjects, session) {
             OnThisPhone(studioProjects, screenshotProjects, session.scope)
@@ -238,7 +246,11 @@ fun MainShell(
     LifecycleStartEffect(studioProjects) {
         scope.launch {
             withContext(Dispatchers.IO) { StudioAssembly.finishUnfinished(studioProjects) }
-                ?.let { StudioRecordingService.finished(it.id) }
+                ?.let {
+                    val recording = it.recording
+                    val ending = recording.cut?.message(resources, recording.duration)
+                    StudioRecordingService.finished(it.id, ending)
+                }
             phone.refresh()
         }
         onStopOrDispose {}

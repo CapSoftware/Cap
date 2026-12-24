@@ -56,6 +56,7 @@ object StudioAssembly {
                         recording =
                             draft.recording.copy(
                                 duration = duration,
+                                cap = draft.recording.cap.within(duration),
                                 insets = withBarColors(draft, screen),
                                 camera = draft.recording.camera.takeIf { camera != null },
                                 cameraOffset =
