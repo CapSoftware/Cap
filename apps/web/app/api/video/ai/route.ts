@@ -110,7 +110,18 @@ export async function GET(request: NextRequest) {
 			);
 		}
 
-		if (video.ownerId !== user.id || isCrossSiteRequest(request)) {
+		if (isCrossSiteRequest(request)) {
+			return Response.json(
+				{
+					processing: false,
+					message: "Retry AI generation from Cap",
+					aiGenerationStatus: metadata.aiGenerationStatus ?? null,
+				},
+				{ status: 403 },
+			);
+		}
+
+		if (video.ownerId !== user.id) {
 			return Response.json(
 				{
 					processing: false,
