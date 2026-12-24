@@ -461,8 +461,8 @@ private fun Modifier.wholeLines(
     val more =
         if (last.index < info.totalItemsCount - 1) 1f
         else {
-            val end = last.offset + last.size + info.afterContentPadding
-            ((end - info.viewportEndOffset) / (line * CLEAR)).coerceIn(0f, 1f)
+            val end = last.offset + last.size - state.view.style.spacing - info.viewportStartOffset
+            (1 - (foot - end) / (line * LAST_CLEAR)).coerceIn(0f, 1f)
         }
     fun shown(top: Float) =
         minOf(1 + (top / line - CLEAR_TOP) / SOFT, atFoot(foot - top - line, line, more))
@@ -475,10 +475,12 @@ private fun Modifier.wholeLines(
             val hidden = 1 - shown(top)
             if (hidden > 0f) {
                 val from = maxOf(0f, top)
+                val end =
+                    minOf(top + line, item.offset - info.viewportStartOffset + item.size.toFloat())
                 drawRect(
                     colors.canvas,
                     Offset(0f, from),
-                    Size(size.width, top + line - from),
+                    Size(size.width, (end - from).coerceAtLeast(0f)),
                     alpha = hidden,
                 )
             }
@@ -664,12 +666,19 @@ private fun Paragraph(
     val here by remember(paragraph) { derivedStateOf { now.value?.takeIf { it in paragraph } } }
     val lastPicked = remember { mutableStateOf(emptyList<FlowBand>()) }
     if (picked.isNotEmpty()) SideEffect { lastPicked.value = picked }
+    // Words that are being cut keep their marking until the page is laid out without them, so both
+    // go together.
+    val going by
+        remember(view) { derivedStateOf { words.page === view.page && words.gone !== view.gone } }
+    val isMarked = picked.isNotEmpty() || (going && lastPicked.value.isNotEmpty())
     val marked by
         animateFloatAsState(
-            if (picked.isEmpty()) 0f else 1f,
-            if (picked.isEmpty()) CapMotion.fade() else snap(),
+            if (isMarked) 1f else 0f,
+            if (isMarked) snap() else CapMotion.fade(),
             label = "words picked",
-        )
+        ) {
+            if (it == 0f) lastPicked.value = emptyList()
+        }
     val ink = remember(style) { WordsInk(style) }
     val text = remember(view.page, paragraph) { view.page.text(paragraph) }
     val cutLabel = stringResource(R.string.words_cut_paragraph)
@@ -733,9 +742,15 @@ private fun Paragraph(
                             band(band, style.line, if (strong) colors.mark else colors.found)
                         }
                     }
-                    if (marked > 0f)
-                        motion.marking(lastPicked.value).forEach {
-                            band(it, style.line, colors.picked, marked)
+                    val bands = picked.ifEmpty { lastPicked.value }
+                    if (bands.isNotEmpty())
+                        motion.marking(bands).forEach {
+                            band(
+                                it,
+                                style.line,
+                                colors.picked,
+                                if (picked.isEmpty()) marked else 1f,
+                            )
                         }
                 }
                 drawContent()
@@ -913,6 +928,7 @@ private const val FAINT_LINE = 0.38f
 // last one that fits.
 private const val SOFT = 0.12f
 private const val CLEAR = 0.85f
+private const val LAST_CLEAR = 0.25f
 private const val SOFT_CLEAR = 0.3f
 private const val CLEAR_TOP = 0.02f
 private val DARK_ON_FOUND = Color(0xFF081A3D)
