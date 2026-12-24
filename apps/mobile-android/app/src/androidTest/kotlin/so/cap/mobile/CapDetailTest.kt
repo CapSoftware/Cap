@@ -56,6 +56,7 @@ import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.features.cap.CapDetailModel
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapPlayer
+import so.cap.mobile.features.cap.WatchedCache
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
 
@@ -81,6 +82,7 @@ class CapDetailTest {
         recordWithoutTheOverlay(app)
         app.services.vault.clear()
         runBlocking { app.services.cache.removeAll() }
+        WatchedCache.clear(app)
     }
 
     @After
@@ -90,6 +92,7 @@ class CapDetailTest {
         runBlocking { app.services.discardUnfinishedRecordings() }
         app.services.vault.clear()
         runBlocking { app.services.cache.removeAll() }
+        WatchedCache.clear(app)
     }
 
     private fun open(link: String) {

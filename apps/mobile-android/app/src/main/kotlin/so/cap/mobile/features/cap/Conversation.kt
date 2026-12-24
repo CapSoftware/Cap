@@ -324,9 +324,10 @@ private fun SectionPicker(
 ) {
     val ordered = sections.sortedBy { it == Section.Summary }
     val count = model.threadedCommentCount
+    val counts = count > 0 && LocalDensity.current.fontScale < LARGE_TEXT
     CapTabs(
         ordered.map { section ->
-            if (section == Section.Comments && count > 0) {
+            if (section == Section.Comments && counts) {
                 stringResource(R.string.cap_section_comments_count, CapFormat.count(count))
             } else stringResource(section.title)
         },
@@ -471,6 +472,8 @@ private fun CapHeader(
                     modifier = Modifier.weight(1f),
                     color = colors.onCanvasSecondary,
                     style = CapType.secondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             AnimatedVisibility(
