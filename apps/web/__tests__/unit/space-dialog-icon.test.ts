@@ -70,6 +70,14 @@ describe("editing a space that has an icon", () => {
 
 	beforeEach(async () => {
 		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
 		mocks.updateSpace.mockClear();
 		container = document.createElement("div");
 		document.body.append(container);
