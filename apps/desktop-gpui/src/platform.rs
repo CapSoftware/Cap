@@ -1022,30 +1022,70 @@ mod macos_occlusion;
 mod mac {
     // Earlier builds (e8c4cf8911) persisted `AppleFontSmoothing = 0` into Cap's
     // per-app plist, disabling CoreGraphics font smoothing for both GPUI and
-    // native AppKit controls. Clearing the per-app key restores native macOS
-    // font smoothing while still respecting the user's global preference.
+    // native AppKit controls. Only clear that stale `0` override in the per-app
+    // domain so deliberate nonzero per-app overrides and the user's global
+    // preference stay intact.
     pub fn clear_forced_font_smoothing() {
-        use core_foundation::base::TCFType;
-        use core_foundation::string::{CFString, CFStringRef};
+        use core_foundation::string::CFStringRef;
 
         unsafe extern "C" {
             static kCFPreferencesCurrentApplication: CFStringRef;
+        }
+
+        unsafe {
+            clear_forced_font_smoothing_for_app(kCFPreferencesCurrentApplication);
+        }
+    }
+
+    pub(super) unsafe fn clear_forced_font_smoothing_for_app(
+        application: core_foundation::string::CFStringRef,
+    ) {
+        use core_foundation::base::{CFType, CFTypeRef, TCFType};
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::{CFString, CFStringRef};
+
+        unsafe extern "C" {
+            static kCFPreferencesCurrentUser: CFStringRef;
+            static kCFPreferencesAnyHost: CFStringRef;
+            fn CFPreferencesCopyValue(
+                key: CFStringRef,
+                application: CFStringRef,
+                user: CFStringRef,
+                host: CFStringRef,
+            ) -> CFTypeRef;
             fn CFPreferencesSetAppValue(
                 key: CFStringRef,
-                value: core_foundation::base::CFTypeRef,
+                value: CFTypeRef,
                 application: CFStringRef,
             );
             fn CFPreferencesAppSynchronize(application: CFStringRef) -> u8;
         }
 
         let key = CFString::new("AppleFontSmoothing");
-        unsafe {
-            CFPreferencesSetAppValue(
+        let existing = unsafe {
+            CFPreferencesCopyValue(
                 key.as_concrete_TypeRef(),
-                std::ptr::null(),
-                kCFPreferencesCurrentApplication,
-            );
-            CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+                application,
+                kCFPreferencesCurrentUser,
+                kCFPreferencesAnyHost,
+            )
+        };
+        if existing.is_null() {
+            return;
+        }
+
+        let existing = unsafe { CFType::wrap_under_create_rule(existing) };
+        let is_forced_zero = existing
+            .downcast::<CFNumber>()
+            .and_then(|number| number.to_i64())
+            == Some(0);
+        if !is_forced_zero {
+            return;
+        }
+
+        unsafe {
+            CFPreferencesSetAppValue(key.as_concrete_TypeRef(), std::ptr::null(), application);
+            CFPreferencesAppSynchronize(application);
         }
     }
 
@@ -4999,6 +5039,112 @@ mod tests {
             super::picker_level_for(false, false, shielding, picker),
             picker
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clear_forced_font_smoothing_only_removes_zero_override() {
+        use core_foundation::base::{CFType, CFTypeRef, TCFType};
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::{CFString, CFStringRef};
+
+        unsafe extern "C" {
+            static kCFPreferencesCurrentUser: CFStringRef;
+            static kCFPreferencesAnyHost: CFStringRef;
+            fn CFPreferencesCopyValue(
+                key: CFStringRef,
+                application: CFStringRef,
+                user: CFStringRef,
+                host: CFStringRef,
+            ) -> CFTypeRef;
+            fn CFPreferencesSetAppValue(
+                key: CFStringRef,
+                value: CFTypeRef,
+                application: CFStringRef,
+            );
+            fn CFPreferencesAppSynchronize(application: CFStringRef) -> u8;
+        }
+
+        let domain = format!("so.cap.desktop.test.font-smoothing.{}", std::process::id());
+        let app = CFString::new(&domain);
+        let key = CFString::new("AppleFontSmoothing");
+
+        struct Cleanup {
+            app: CFString,
+            key: CFString,
+            domain: String,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                unsafe {
+                    CFPreferencesSetAppValue(
+                        self.key.as_concrete_TypeRef(),
+                        std::ptr::null(),
+                        self.app.as_concrete_TypeRef(),
+                    );
+                    CFPreferencesAppSynchronize(self.app.as_concrete_TypeRef());
+                }
+                if let Some(home) = std::env::var_os("HOME") {
+                    let plist = std::path::PathBuf::from(home)
+                        .join("Library/Preferences")
+                        .join(format!("{}.plist", self.domain));
+                    let _ = std::fs::remove_file(plist);
+                }
+            }
+        }
+        let _cleanup = Cleanup {
+            app: app.clone(),
+            key: key.clone(),
+            domain,
+        };
+
+        let read_value = || -> Option<i64> {
+            let ptr = unsafe {
+                CFPreferencesCopyValue(
+                    key.as_concrete_TypeRef(),
+                    app.as_concrete_TypeRef(),
+                    kCFPreferencesCurrentUser,
+                    kCFPreferencesAnyHost,
+                )
+            };
+            if ptr.is_null() {
+                return None;
+            }
+            let value = unsafe { CFType::wrap_under_create_rule(ptr) };
+            value.downcast::<CFNumber>().and_then(|n| n.to_i64())
+        };
+
+        let zero = CFNumber::from(0i32);
+        unsafe {
+            CFPreferencesSetAppValue(
+                key.as_concrete_TypeRef(),
+                zero.as_CFTypeRef(),
+                app.as_concrete_TypeRef(),
+            );
+            CFPreferencesAppSynchronize(app.as_concrete_TypeRef());
+        }
+        assert_eq!(read_value(), Some(0));
+
+        unsafe {
+            super::mac::clear_forced_font_smoothing_for_app(app.as_concrete_TypeRef());
+        }
+        assert_eq!(read_value(), None);
+
+        let two = CFNumber::from(2i32);
+        unsafe {
+            CFPreferencesSetAppValue(
+                key.as_concrete_TypeRef(),
+                two.as_CFTypeRef(),
+                app.as_concrete_TypeRef(),
+            );
+            CFPreferencesAppSynchronize(app.as_concrete_TypeRef());
+        }
+        assert_eq!(read_value(), Some(2));
+
+        unsafe {
+            super::mac::clear_forced_font_smoothing_for_app(app.as_concrete_TypeRef());
+        }
+        assert_eq!(read_value(), Some(2));
     }
 
     #[cfg(target_os = "macos")]
