@@ -18,7 +18,7 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -46,6 +46,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -520,7 +521,9 @@ private fun BoxScope.LostNotice(editor: StudioEditorModel, hide: HideModel) {
     val high = hide.current?.let(hide::shown)?.let { it.y < 0.3 } ?: false
     AnimatedVisibility(
         now != null,
-        Modifier.align(if (high) Alignment.BottomCenter else Alignment.TopCenter).padding(8.dp),
+        Modifier.align(if (high) Alignment.BottomCenter else Alignment.TopCenter)
+            .padding(vertical = 8.dp)
+            .widerThanThePicture(),
         enter = fadeIn(CapMotion.fade()) + scaleIn(CapMotion.snappy(), 0.9f),
         exit = fadeOut(CapMotion.fade()),
     ) {
@@ -540,31 +543,45 @@ private fun BoxScope.LostNotice(editor: StudioEditorModel, hide: HideModel) {
     }
 }
 
+/** A tall recording is narrow on a small phone, and there is room beside it. */
+private fun Modifier.widerThanThePicture() = layout { measurable, constraints ->
+    val content =
+        measurable.measure(
+            constraints.copy(
+                minWidth = 0,
+                maxWidth = maxOf(constraints.maxWidth - 16.dp.roundToPx(), NOTICE.roundToPx()),
+            )
+        )
+    val width = minOf(content.width, constraints.maxWidth)
+    layout(width, content.height) { content.place((width - content.width) / 2, 0) }
+}
+
 @Composable
 private fun LostPill(text: String, action: String? = null, onClick: () -> Unit = {}) {
     val shape = RoundedCornerShape(24.dp)
-    Row(
+    // With large text the button goes below the words.
+    FlowRow(
         Modifier.heightIn(min = 48.dp)
             .shadow(6.dp, shape)
             .background(CapTheme.colors.tray, shape)
             .clip(shape)
             .then(
-                if (action == null) Modifier.padding(horizontal = 16.dp)
-                else
-                    Modifier.clickable(role = Role.Button, onClick = onClick)
-                        .padding(start = 16.dp, end = 6.dp)
+                if (action == null) Modifier
+                else Modifier.clickable(role = Role.Button, onClick = onClick)
             )
+            .padding(6.dp)
             .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
             .testTag("hide-status"),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.Center,
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text,
-            Modifier.weight(1f, fill = false).padding(vertical = 6.dp),
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             style = CapType.control.monospacedDigit(),
             textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = 3,
             color = Color.White,
         )
         if (action != null)
@@ -573,6 +590,7 @@ private fun LostPill(text: String, action: String? = null, onClick: () -> Unit =
                 Modifier.background(CapTheme.colors.action, shape)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 style = CapType.control,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
                 color = Color.White,
             )
@@ -580,6 +598,7 @@ private fun LostPill(text: String, action: String? = null, onClick: () -> Unit =
 }
 
 private val SNAP = 8.dp
+private val NOTICE = 312.dp
 private val GRIP = 28.dp
 private val TAP = 10.dp
 private val THIN = 24.dp

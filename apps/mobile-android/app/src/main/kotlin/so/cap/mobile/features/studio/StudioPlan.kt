@@ -8,8 +8,8 @@ import androidx.compose.ui.unit.min
 
 /**
  * How much of the bench below the picture a tray takes. The picture only gives way to [TALL], and
- * [TEXT] also gets the room a wide picture can't use. [READ] comes before the picture, and before
- * the timeline beside it.
+ * [TEXT] also gets the room a wide picture can't use, and what large text needs on a small screen.
+ * [READ] comes before the picture, and before the timeline beside it.
  */
 enum class StudioTraySize {
     ROW,
@@ -21,8 +21,8 @@ enum class StudioTraySize {
 
 /**
  * Where everything in the Studio editor goes. The picture gets what is left and keeps at least half
- * of [screen], the full height of the window, except next to [StudioTraySize.READ]. A picture too
- * wide to fill its room gives the rest to the text, and never gets smaller for it.
+ * of [screen], the full height of the window, except next to [StudioTraySize.READ] or large text. A
+ * picture too wide to fill its room gives the rest to the text, and never gets smaller for it.
  */
 internal class StudioPlan(
     width: Dp,
@@ -36,7 +36,7 @@ internal class StudioPlan(
 ) {
     private val tight = height < 640.dp
     private val needed = (width - 32.dp) / aspect + 8.dp
-    val beside = !full && width >= 560.dp && (height < 500.dp || width >= 840.dp)
+    val beside = beside(width, height, full)
     val filmBesidePicture = beside && height < 600.dp
     private val reading = tray == StudioTraySize.READ
     // With the keyboard up a small phone has room for the text or for the header.
@@ -58,7 +58,7 @@ internal class StudioPlan(
                 (free - row - screen / 2).coerceIn(64.dp, if (tight) 104.dp else 144.dp),
                 min(free - row - needed - 48.dp, 196.dp),
             )
-    val pane = if (beside) (width * 0.42f).coerceIn(300.dp, 440.dp) else 0.dp
+    val pane = if (beside) pane(width) else 0.dp
     /** What the pane beside the picture has under its film once nothing moves. */
     val underFilm = height - header - timeline
     private val bench = timeline + row
@@ -68,7 +68,13 @@ internal class StudioPlan(
             beside -> if (filmBesidePicture) 0.dp else timeline
             tray == StudioTraySize.TALL -> max(bench, free - screen / 2)
             tray == StudioTraySize.TEXT ->
-                max(max(bench, free - screen / 2), min(free - needed, height * 0.6f))
+                max(
+                    max(bench, free - screen / 2),
+                    max(
+                        min(free - needed, height * 0.6f),
+                        min(TEXT_AT_LEAST * fontScale, free * 0.55f),
+                    ),
+                )
             reading ->
                 max(
                     free * if (crowded) 0.72f else if (tight) 0.61f else 0.56f,
@@ -79,8 +85,18 @@ internal class StudioPlan(
     val picture = height - bottom - transport - if (beside) 0.dp else header
 
     companion object {
+        private fun beside(width: Dp, height: Dp, full: Boolean) =
+            !full && width >= 560.dp && (height < 500.dp || width >= 840.dp)
+
+        private fun pane(width: Dp) = (width * 0.42f).coerceIn(300.dp, 440.dp)
+
+        /** How wide the header and the tools are, whatever is open in them. */
+        fun tools(width: Dp, height: Dp, full: Boolean): Dp =
+            if (beside(width, height, full)) pane(width) else width
+
         /** The film and its ruler, without a lane. */
         val FILM_ALONE = 96.dp
         private val FILM_WITH_LANES = 168.dp
+        private val TEXT_AT_LEAST = 162.dp
     }
 }

@@ -7,8 +7,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.mobile.baselineprofile.Journeys.awaitLibrary
 import so.cap.mobile.baselineprofile.Journeys.freshHome
+import so.cap.mobile.baselineprofile.Journeys.openAnalytics
+import so.cap.mobile.baselineprofile.Journeys.openCapEditor
 import so.cap.mobile.baselineprofile.Journeys.openFirstCap
+import so.cap.mobile.baselineprofile.Journeys.openScreenshotEditor
 import so.cap.mobile.baselineprofile.Journeys.openSettings
+import so.cap.mobile.baselineprofile.Journeys.openSettingsPages
 import so.cap.mobile.baselineprofile.Journeys.resumeStudio
 import so.cap.mobile.baselineprofile.Journeys.returnHome
 import so.cap.mobile.baselineprofile.Journeys.scrollLibrary
@@ -35,8 +39,15 @@ class BaselineProfileGenerator {
             tapLibrary()
             awaitLibrary()
             openFirstCap()
+            openCapEditor()
             returnHome()
             openSettings()
+            returnHome()
+            openSettingsPages()
+            returnHome()
+            openAnalytics()
+            returnHome()
+            openScreenshotEditor()
             returnHome()
             resumeStudio()
             returnHome()
