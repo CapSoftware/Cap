@@ -24,7 +24,9 @@ export function toasterEffect() {
 const loadSonner = () => import("sonner");
 
 const lazily =
-	<Kind extends "error" | "success" | "info" | "promise">(kind: Kind) =>
+	<Kind extends "error" | "success" | "info" | "warning" | "promise">(
+		kind: Kind,
+	) =>
 	(...args: Parameters<(typeof sonnerToast)[Kind]>) => {
 		void Promise.all([untilLoaded(loadSonner), toasterMounted]).then(
 			([{ toast }]) => {
@@ -38,5 +40,6 @@ export const toast = {
 	error: lazily("error"),
 	success: lazily("success"),
 	info: lazily("info"),
+	warning: lazily("warning"),
 	promise: lazily("promise"),
 };
