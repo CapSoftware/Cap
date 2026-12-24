@@ -3,9 +3,11 @@ package so.cap.mobile.features.analytics
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -161,10 +163,12 @@ internal fun Headline(
             Column(
                 with(density) {
                     Modifier.padding(
-                        start = besideStart.toDp(),
-                        top = if (isBeside) (height - slots.second) / 2 else slots.first,
-                    )
-                }
+                            start = besideStart.toDp(),
+                            top = if (isBeside) 0.dp else slots.first,
+                        )
+                        .fillMaxHeight()
+                },
+                verticalArrangement = if (isBeside) Arrangement.Center else Arrangement.Top,
             ) {
                 BasicText(
                     text.caption,
@@ -172,12 +176,14 @@ internal fun Headline(
                     maxLines = lines,
                     overflow = TextOverflow.Ellipsis,
                 )
-                BasicText(
-                    detail,
-                    style = detailStyle,
-                    maxLines = lines,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (detail.isNotEmpty()) {
+                    BasicText(
+                        detail,
+                        style = detailStyle,
+                        maxLines = lines,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         val readouts =
