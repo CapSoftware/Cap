@@ -230,6 +230,11 @@ import { transcribeVideo } from "@/lib/transcribe";
 import { currentVideoDownloadAccess } from "@/lib/video-download-access";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { isVideoStorageKey } from "@/lib/video-storage-key";
+import {
+	ORGANIZATION_LIMIT_MESSAGE,
+	organizationCreationLimited,
+	reserveOrganizationSlot,
+} from "@/lib/workspace-creation-limits";
 import { isAiGenerationEnabled } from "@/utils/flags";
 import {
 	calculateProSeats,
@@ -6381,6 +6386,15 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							),
 						);
 						return yield* runAgentMutation({
+							admit: Effect.gen(function* () {
+								if (
+									yield* Effect.promise(() =>
+										organizationCreationLimited(principal.id),
+									)
+								) {
+									return yield* rateLimited(requestId);
+								}
+							}),
 							principal,
 							operation: "create_organization",
 							idempotencyKey,
@@ -6400,6 +6414,12 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1);
 								if (existingName && existingName.id !== organizationId) {
 									return { state: "conflict" };
+								}
+								if (!(await reserveOrganizationSlot(tx, principal.id))) {
+									return {
+										state: "conflict",
+										message: ORGANIZATION_LIMIT_MESSAGE,
+									};
 								}
 								await tx
 									.insert(Db.organizations)
