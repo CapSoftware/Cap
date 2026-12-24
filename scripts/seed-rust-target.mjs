@@ -87,12 +87,15 @@ export function seed(source, destination, workspace) {
 		for (const name of packagesTiedToSource(staging, source)) stale.add(name);
 		// Cargo compares a local crate's file times with the copied artifact and
 		// would link the source checkout's code when this checkout is older.
-		const fingerprints = path.join(staging, ".fingerprint");
+		// Their build scripts also start clean, because some leave files that only
+		// work at the old path, such as a Swift module cache.
 		let kept = 0;
-		for (const unit of readdirSync(fingerprints)) {
-			if (stale.has(packageName(unit)))
-				rmSync(path.join(fingerprints, unit), { recursive: true });
-			else kept += 1;
+		for (const name of [".fingerprint", "build"]) {
+			for (const unit of readdirSync(path.join(staging, name))) {
+				if (stale.has(packageName(unit)))
+					rmSync(path.join(staging, name, unit), { recursive: true });
+				else if (name === ".fingerprint") kept += 1;
+			}
 		}
 		renameSync(staging, to);
 		return { workspace, kept };

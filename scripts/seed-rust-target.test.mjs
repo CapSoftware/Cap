@@ -49,7 +49,7 @@ function checkout(root, name, message, dependency) {
 			'fn main() { print!("{} {}", local::message(), shared::answer()); }',
 		"local/Cargo.toml": manifest("local"),
 		"local/build.rs":
-			'fn main() { println!("cargo:rerun-if-changed=build.rs"); println!("cargo:rustc-env=ROOT={}", std::env::var("CARGO_MANIFEST_DIR").unwrap()); }',
+			'fn main() { let cache = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("cache"); assert!(!cache.exists(), "OUT_DIR came from another checkout"); std::fs::write(cache, "").unwrap(); println!("cargo:rerun-if-changed=build.rs"); println!("cargo:rustc-env=ROOT={}", std::env::var("CARGO_MANIFEST_DIR").unwrap()); }',
 		"local/src/lib.rs": `pub fn message() -> &'static str { concat!("${message} ", env!("ROOT")) }`,
 	});
 	return directory;
