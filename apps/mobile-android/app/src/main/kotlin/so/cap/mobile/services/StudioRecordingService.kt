@@ -732,16 +732,15 @@ class StudioRecordingService : Service() {
             end,
             kept = outcome != StudioAssembled.Lost,
         )
+        val whole = (outcome as? StudioAssembled.Saved)?.project?.takeIf { capOnScreen() }
+        ready.update { ahead ->
+            if (whole != null && ahead != null) StudioAhead(whole, ahead.picture) else null
+        }
         when (outcome) {
             is StudioAssembled.Saved -> {
                 val seconds = outcome.project.recording.duration
                 val ending = end.cut?.message(resources, seconds)
                 saved = announce(outcome.project, ending, lost = camera?.isFailure == true)
-                ready.update { ahead ->
-                    ahead
-                        ?.takeIf { capOnScreen() }
-                        ?.let { StudioAhead(outcome.project, it.picture) }
-                }
                 // Opening it takes the notice away, so the notice has to be there first.
                 state.value = StudioRecordingState.Saved(outcome.project.id, ending)
             }
