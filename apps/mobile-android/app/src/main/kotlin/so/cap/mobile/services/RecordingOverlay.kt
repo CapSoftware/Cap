@@ -141,6 +141,19 @@ class RecordingOverlay(
         return true
     }
 
+    /**
+     * Counts over Cap's own page too, and returns once the countdown and its Cancel are on the
+     * screen, so Cap can leave and something is always counting. False if they can't stand there.
+     */
+    suspend fun takeOver(): Boolean {
+        do {
+            standing?.join()
+            val asked = pieces
+            if (shown) asked.controls.takeOver()
+        } while (shown && asked !== pieces)
+        return shown
+    }
+
     /** Takes the countdown down, and returns once no picture of the screen can still show it. */
     suspend fun clear() {
         do {
