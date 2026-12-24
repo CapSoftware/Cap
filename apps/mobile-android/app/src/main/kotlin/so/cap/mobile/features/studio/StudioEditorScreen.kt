@@ -78,6 +78,7 @@ import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.toastsStandHere
 
 /** What the picture is made of: the live players, or a still in a test. */
 class StudioPicture(
@@ -219,7 +220,7 @@ fun StudioEditorScreen(
                             model,
                             full,
                             { full = !full },
-                            Modifier.fillMaxWidth().height(plan.transport),
+                            Modifier.toastsStandHere().fillMaxWidth().height(plan.transport),
                             enabled = !exporting,
                         )
                         when {

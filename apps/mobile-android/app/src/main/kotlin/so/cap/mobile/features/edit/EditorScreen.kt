@@ -88,6 +88,7 @@ import so.cap.mobile.designsystem.RemoteImageRequest
 import so.cap.mobile.designsystem.capTime
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.designsystem.thumbnailBucket
+import so.cap.mobile.designsystem.toastsStandHere
 import so.cap.mobile.features.cap.ProblemFrame
 import so.cap.mobile.features.cap.StageMessage
 
@@ -302,13 +303,19 @@ private fun Editor(
         }
         if (sideways) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                Picture(model, preview, poster, isLeaving, Modifier.weight(1f).fillMaxHeight())
+                Picture(
+                    model,
+                    preview,
+                    poster,
+                    isLeaving,
+                    Modifier.toastsStandHere(inside = true).weight(1f).fillMaxHeight(),
+                )
                 controls(Modifier.weight(1f))
             }
         } else {
             Column(Modifier.fillMaxSize()) {
                 Picture(model, preview, poster, isLeaving, Modifier.weight(1f).fillMaxWidth())
-                controls(Modifier.fillMaxWidth().heightIn(max = tallest))
+                controls(Modifier.toastsStandHere().fillMaxWidth().heightIn(max = tallest))
             }
         }
     }
