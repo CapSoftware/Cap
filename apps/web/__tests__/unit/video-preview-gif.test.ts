@@ -15,6 +15,10 @@ vi.mock("next/image", () => ({
 		createElement("img", props),
 }));
 
+let playable: () => void;
+const mocks = vi.hoisted(() => ({ whenPlayable: vi.fn() }));
+vi.mock("@/app/s/[videoId]/_components/when-playable", () => mocks);
+
 type PreviewProps = ComponentProps<typeof VideoPreviewGif>;
 
 const videoId = "w941rez2vj5aq98" as PreviewProps["videoId"];
@@ -25,6 +29,10 @@ describe("share video preview startup", () => {
 
 	beforeEach(() => {
 		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+		const frame = new Promise<void>((resolve) => {
+			playable = resolve;
+		});
+		mocks.whenPlayable.mockReturnValue(frame);
 		container = document.createElement("div");
 		document.body.append(container);
 		root = createRoot(container);
@@ -42,52 +50,41 @@ describe("share video preview startup", () => {
 				createElement(VideoPreviewGif, {
 					videoId,
 					visible: false,
-					preload: true,
 					...props,
 				}),
 			);
 		});
 
-	it("exposes the GIF in server HTML before the video is ready", () => {
+	it("does not fetch the GIF until the video has a frame", async () => {
 		const html = renderToStaticMarkup(
-			createElement(VideoPreviewGif, {
-				videoId,
-				visible: false,
-				preload: true,
-			}),
+			createElement(VideoPreviewGif, { videoId, visible: false }),
 		);
-		expect(html).toContain("/api/video/preview?videoId=w941rez2vj5aq98");
-		expect(html).toContain('loading="eager"');
-		expect(html).toContain('fetchPriority="high"');
-		expect(html).toContain("opacity-0");
-	});
-
-	it("loads once while hidden and reveals the same image when playback is ready", async () => {
-		await render();
-		const image = container.querySelector("img");
-		expect(image).not.toBeNull();
-		await act(async () => image?.dispatchEvent(new Event("load")));
-		expect(image?.className).toContain("opacity-0");
+		expect(html).toBe("");
 		await render({ visible: true });
-		expect(container.querySelector("img")).toBe(image);
+		expect(container.querySelector("img")).toBeNull();
+		await act(async () => playable());
+		const image = container.querySelector("img");
+		expect(image?.src).toContain("/api/video/preview?videoId=w941rez2vj5aq98");
+		expect(image?.getAttribute("fetchpriority")).toBe("low");
+		expect(image?.className).toContain("opacity-0");
+		await act(async () => image?.dispatchEvent(new Event("load")));
 		expect(image?.className).toContain("opacity-100");
 	});
 
-	it("does not fetch a disabled preview and removes it after playback begins", async () => {
-		await render({ preload: false });
-		expect(container.querySelector("img")).toBeNull();
+	it("removes the GIF after playback begins", async () => {
+		playable();
 		await render({ visible: true });
 		expect(container.querySelector("img")).not.toBeNull();
-		await render({ preload: false });
+		await render({ visible: false });
 		expect(container.querySelector("img")).toBeNull();
 	});
 
 	it("keeps a missing GIF out of the player and retries for a different video", async () => {
-		await render();
+		playable();
+		await render({ visible: true });
 		await act(async () =>
 			container.querySelector("img")?.dispatchEvent(new Event("error")),
 		);
-		await render({ visible: true });
 		expect(container.querySelector("img")).toBeNull();
 		await render({
 			videoId: "another-video" as PreviewProps["videoId"],

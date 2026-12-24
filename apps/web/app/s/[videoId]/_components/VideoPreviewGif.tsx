@@ -3,12 +3,12 @@
 import type { Video } from "@cap/web-domain";
 import clsx from "clsx";
 import Image from "next/image";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { whenPlayable } from "./when-playable";
 
 interface VideoPreviewGifProps {
 	videoId: Video.VideoId;
 	visible: boolean;
-	preload?: boolean;
 	className?: string;
 }
 
@@ -16,13 +16,24 @@ function getPreviewGifSrc(videoId: Video.VideoId) {
 	return `/api/video/preview?videoId=${encodeURIComponent(videoId)}&fallback=none`;
 }
 
+// Often a few hundred kilobytes and only ever shown over a loaded video, so it
+// is not fetched until there is one: earlier, it delays the video on slow lines.
 export function VideoPreviewGif({
 	videoId,
 	visible,
-	preload = visible,
 	className,
 }: VideoPreviewGifProps) {
-	if (!preload && !visible) return null;
+	const [playable, setPlayable] = useState(false);
+
+	useEffect(() => {
+		let active = true;
+		void whenPlayable().then(() => active && setPlayable(true));
+		return () => {
+			active = false;
+		};
+	}, []);
+
+	if (!visible || !playable) return null;
 
 	return (
 		<PreviewGifImage
@@ -54,7 +65,7 @@ function PreviewGifImage({
 			fill
 			sizes="(max-width: 768px) 100vw, 75vw"
 			loading="eager"
-			fetchPriority="high"
+			fetchPriority="low"
 			draggable={false}
 			className={clsx(
 				"object-contain absolute inset-0 z-[5] w-full h-full pointer-events-none transition-opacity duration-200",

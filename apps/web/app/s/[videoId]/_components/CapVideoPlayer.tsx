@@ -1063,13 +1063,6 @@ export function CapVideoPlayer({
 			) : (
 				<VideoPreviewGif
 					videoId={videoId}
-					preload={
-						!disablePreviewGif &&
-						!hasActiveUpload &&
-						!hasPlayedOnce &&
-						!showUploadFailureOverlay &&
-						!showPlaybackResolutionError
-					}
 					visible={
 						!disablePreviewGif &&
 						videoLoaded &&
