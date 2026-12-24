@@ -446,8 +446,8 @@ class CapDetailTest {
             val model = model(route)
 
             assertTrue(model.playsOwnFilm)
-            assertEquals(3.0, checkNotNull(own.duration), 0.2)
             await { own.hasFrame }
+            assertEquals(3.0, checkNotNull(own.duration), 0.2)
             compose.onNode(hasText("Processing video")).assertDoesNotExist()
             assertFalse("GET /api/mobile/caps/cap_miami/playback" in relay.requests)
 
