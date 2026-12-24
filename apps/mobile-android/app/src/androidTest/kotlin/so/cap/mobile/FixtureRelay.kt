@@ -77,6 +77,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var refusesComments = false
 
+    /** Requests answered with a server error, as "PATCH /api/mobile/caps/cap_a/title". */
+    @Volatile var refuses: Set<String> = emptySet()
+
     @Volatile var extraReplies: Map<String, Int> = emptyMap()
 
     @Volatile var editDuration: Double? = null
@@ -203,6 +206,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
         val storage = storageStatus
         if (storage != null && method == "PUT" && target.startsWith("/upload/")) {
             return Reply(storage, "text/plain", ByteArray(0))
+        }
+        if ("$method $target" in refuses) {
+            return Reply(500, "application/json", "{}".toByteArray())
         }
         val refused = refusal
         if (refused != null && method == "PATCH" && target.endsWith("/sharing")) {

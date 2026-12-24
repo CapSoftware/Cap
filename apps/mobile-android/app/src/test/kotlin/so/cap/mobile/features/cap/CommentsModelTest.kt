@@ -813,6 +813,29 @@ class CommentsModelTest {
     }
 
     @Test
+    fun aReactionThatCannotBeRemovedIsSaidWhereItWasRemoved() = runBlocking {
+        val reaction = comment("r1", type = "emoji", content = "😂", author = "user_richie")
+        val model = model { request ->
+            if (request.method == "DELETE") json("{}", status = 500)
+            else serving(listOf(reaction))(request)
+        }
+        model.load().join()
+
+        model.reactionsOpened()
+        model.removeReaction(model.reactions.single()).join()
+
+        assertEquals(listOf("r1"), model.reactions.map { it.id })
+        assertEquals(CapApiError.Server(500), model.reactionProblem)
+        assertNull(session.toasts.current.value)
+
+        model.reactionsClosed()
+        model.removeReaction(model.reactions.single()).join()
+
+        assertNull(model.reactionProblem)
+        assertEquals(CapApiError.Server(500).description, session.toasts.current.value?.message)
+    }
+
+    @Test
     fun aDeleteJustBeforeLeavingTheCapStillFinishes() = runBlocking {
         val held = HeldReply(json("""{"success":true}"""))
         val page = leavablePage()
