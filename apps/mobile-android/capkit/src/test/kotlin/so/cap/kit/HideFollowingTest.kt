@@ -289,6 +289,69 @@ class HideFollowingTest {
     }
 
     @Test
+    fun aPageThatFadesInIsHiddenFromItsFirstFaintFrame() = runTest {
+        val opening = { time: Double -> ((time - 1.0) / 0.3).coerceIn(0.0, 1.0) }
+        val frames = recording { page.at(it, 300.0).faded(opening(it)) }
+        val area = area(1.4, 2.0, row(6, 300.0))
+
+        val earlier = HideFollowing.earlier(area, frames)
+
+        assertNotNull(earlier)
+        assertTrue("from ${earlier!!.from}", earlier.from in 1.0..1.0 + 1.5 / rate)
+    }
+
+    @Test
+    fun aPageThatFadesAndSlidesAwayStaysHiddenUntilItIsGone() = runTest {
+        val away = { time: Double -> ((time - 1.5) / 0.3).coerceIn(0.0, 1.0) }
+        val scroll = { time: Double -> 300 + away(time) * 120 }
+        val frames = recording { page.at(it, scroll(it)).faded(1 - away(it)) }
+        val area = area(1.0, 2.5, row(6, 300.0))
+
+        val found = area.with(HideFollowing.follow(area, frames))
+
+        for (index in 30..53) {
+            val time = index / rate
+            val there = row(6, scroll(time).toInt().toDouble())
+            val cover = found.coverOver(time, time)
+            assertTrue("at $time", cover != null && cover.covers(there, 2.0 / HEIGHT))
+        }
+    }
+
+    @Test
+    fun aPageThatIsSweptAwayInAFewFramesTakesTheCoverWithIt() = runTest {
+        val width = WIDTH / STEP
+        for (speed in listOf(24, 40, 70, 100)) {
+            val by = { time: Double -> (speed * ((time - 1) * rate)).toInt().coerceIn(0, width) }
+            val frames = recording {
+                page.at(it, 300.0).swept(by(it), 0..HEIGHT, other.at(it, 700.0))
+            }
+            val area = area(0.5, 2.0, row(6, 300.0))
+
+            val found = area.with(HideFollowing.follow(area, frames))
+
+            for (index in 15..45) {
+                val time = index / rate
+                val there = row(6, 300.0).let { it.copy(x = it.x - by(time).toDouble() / width) }
+                if (there.right <= 0) continue
+                val seen = HideBox.of(max(0.0, there.x), there.y, there.right, there.bottom)
+                val cover = checkNotNull(found.coverOver(time, time))
+                assertTrue("$speed: $seen at $time under $cover", cover.covers(seen, 0.008))
+            }
+        }
+    }
+
+    /** What is left of the picture on a plain page while it opens or closes. */
+    private fun LumaFrame.faded(amount: Double) =
+        LumaFrame(
+            time,
+            width,
+            height,
+            ByteArray(luma.size) {
+                (235 + ((luma[it].toInt() and 0xFF) - 235) * amount).toInt().toByte()
+            },
+        )
+
+    @Test
     fun startingBeforeTheBoxWasDrawnFollowsBackwards() = runTest {
         val scroll = { t: Double -> 1200 - t * 300 }
         val area = area(2.0, 3.0, row(8, scroll(2.0)), start = 0.5)

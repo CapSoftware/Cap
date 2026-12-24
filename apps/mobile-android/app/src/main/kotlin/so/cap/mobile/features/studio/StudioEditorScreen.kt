@@ -56,6 +56,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -295,6 +297,7 @@ private fun EditActions(model: StudioEditorModel, onExport: () -> Unit) {
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        TakenBack(model.note, Modifier.weight(1f))
         CapIconButton(
             CapIcons.Undo,
             model.undoChange?.let {
@@ -318,6 +321,37 @@ private fun EditActions(model: StudioEditorModel, onExport: () -> Unit) {
             Modifier.testTag("studio-export"),
             size = CapButtonSize.Medium,
         )
+    }
+}
+
+/** What Undo or Redo just did, beside the button that did it. */
+@Composable
+private fun TakenBack(note: StudioEditorModel.Note?, modifier: Modifier) {
+    val said =
+        when (note) {
+            is StudioEditorModel.Note.Undone ->
+                stringResource(R.string.timeline_undone, stringResource(note.change.label))
+            is StudioEditorModel.Note.Redone ->
+                stringResource(R.string.timeline_redone, stringResource(note.change.label))
+            else -> null
+        }
+    AnimatedContent(
+        said,
+        modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
+        contentAlignment = Alignment.CenterEnd,
+        label = "taken back",
+    ) { words ->
+        if (words != null)
+            Text(
+                words,
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.secondary,
+                textAlign = TextAlign.End,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
     }
 }
 
@@ -490,10 +524,13 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
         )
         model.dismissNote()
     }
-    var last by remember { mutableStateOf(note) }
-    if (note != null && note != last) last = note
+    val over = note.takeUnless {
+        it is StudioEditorModel.Note.Undone || it is StudioEditorModel.Note.Redone
+    }
+    var last by remember { mutableStateOf(over) }
+    if (over != null && over != last) last = over
     AnimatedVisibility(
-        note != null || onRetrySave != null,
+        over != null || onRetrySave != null,
         modifier,
         enter =
             fadeIn(CapMotion.fade()) +
@@ -522,17 +559,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                                 shown.count,
                                 shown.count,
                             )
-                        is StudioEditorModel.Note.Undone ->
-                            stringResource(
-                                R.string.timeline_undone,
-                                stringResource(shown.change.label),
-                            )
-                        is StudioEditorModel.Note.Redone ->
-                            stringResource(
-                                R.string.timeline_redone,
-                                stringResource(shown.change.label),
-                            )
-                        null -> ""
+                        else -> ""
                     }
             Text(
                 text,

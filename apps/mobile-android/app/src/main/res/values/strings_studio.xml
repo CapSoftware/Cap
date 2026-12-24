@@ -166,13 +166,13 @@
     <string name="hide_from_here">Start here</string>
     <string name="hide_until_here">End here</string>
     <string name="hide_throughout">Whole video</string>
-    <string name="hide_remove">Remove</string>
+    <string name="hide_remove">Delete</string>
     <string name="hide_for_good">Left out of exports. The original keeps it.</string>
     <string name="hide_lost">Lost it at %1$s</string>
     <string name="hide_check">Check</string>
-    <string name="hide_lost_here">Lost it here. Move the box onto it</string>
+    <string name="hide_lost_here">Lost it here.\nMove the box onto it</string>
     <string name="hide_earlier">Hide it from %1$s too</string>
-    <string name="hide_also_here">Also here</string>
+    <string name="hide_also_here">Hide here too</string>
     <string name="hide_not_followed">Can’t follow it. Check the whole video</string>
     <string name="hide_area_label">Hidden area %1$d, %2$s</string>
     <string name="hide_move_up">Move up</string>

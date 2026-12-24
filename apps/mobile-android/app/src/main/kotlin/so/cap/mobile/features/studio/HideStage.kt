@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,9 +58,11 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -407,13 +408,15 @@ private fun HiddenOutline(
         if (handles <= 0f) return@Canvas
         val roomy = ((place.height - THIN.toPx()) / (ROOMY - THIN).toPx()).coerceIn(0f, 1f)
         val radius = lerp(SMALL_HANDLE.toPx(), HANDLE.toPx(), roomy)
-        val out = (1 - roomy) * radius
+        // Beside a thin box and not above or below it, where the next lines of text are.
+        val out = (1 - roomy) * (radius + 2.dp.toPx())
+        val inward = (1 - roomy) * min(2.dp.toPx(), place.height / 4)
         for ((corner, away) in
             listOf(
-                around.topLeft to Offset(-out, -out),
-                around.topRight to Offset(out, -out),
-                around.bottomLeft to Offset(-out, out),
-                around.bottomRight to Offset(out, out),
+                around.topLeft to Offset(-out, inward),
+                around.topRight to Offset(out, inward),
+                around.bottomLeft to Offset(-out, -inward),
+                around.bottomRight to Offset(out, -inward),
             )) {
             drawCircle(Color.White, (radius + 1.dp.toPx()) * handles, corner + away)
             drawCircle(colour, radius * handles, corner + away)
@@ -517,9 +520,7 @@ private fun BoxScope.LostNotice(editor: StudioEditorModel, hide: HideModel) {
     val high = hide.current?.let(hide::shown)?.let { it.y < 0.3 } ?: false
     AnimatedVisibility(
         now != null,
-        Modifier.align(if (high) Alignment.BottomCenter else Alignment.TopCenter)
-            .wrapContentWidth(unbounded = true)
-            .padding(8.dp),
+        Modifier.align(if (high) Alignment.BottomCenter else Alignment.TopCenter).padding(8.dp),
         enter = fadeIn(CapMotion.fade()) + scaleIn(CapMotion.snappy(), 0.9f),
         exit = fadeOut(CapMotion.fade()),
     ) {
@@ -541,7 +542,7 @@ private fun BoxScope.LostNotice(editor: StudioEditorModel, hide: HideModel) {
 
 @Composable
 private fun LostPill(text: String, action: String? = null, onClick: () -> Unit = {}) {
-    val shape = RoundedCornerShape(CapTheme.pillRadius)
+    val shape = RoundedCornerShape(24.dp)
     Row(
         Modifier.heightIn(min = 48.dp)
             .shadow(6.dp, shape)
@@ -558,7 +559,14 @@ private fun LostPill(text: String, action: String? = null, onClick: () -> Unit =
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, style = CapType.control.monospacedDigit(), maxLines = 1, color = Color.White)
+        Text(
+            text,
+            Modifier.weight(1f, fill = false).padding(vertical = 6.dp),
+            style = CapType.control.monospacedDigit(),
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            color = Color.White,
+        )
         if (action != null)
             Text(
                 action,

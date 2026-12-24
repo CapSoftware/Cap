@@ -3,6 +3,7 @@ package so.cap.kit
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import so.cap.kit.HideTracker.State
 
 /**
  * Reads the recording's frames between two times, stopping early when [read]'s callback says so.
@@ -33,11 +34,12 @@ object HideFollowing {
     private class Sample(
         val time: Double,
         val box: HideBox,
-        val state: HideTracker.State,
+        val state: State,
         val limits: HideLimits = HideLimits.NONE,
+        val faint: Boolean = false,
     ) {
         val lost: Boolean
-            get() = state == HideTracker.State.LOST
+            get() = state == State.LOST
 
         val key: HideKey
             get() = HideKey(time, box, above = limits.above, below = limits.below)
@@ -48,19 +50,34 @@ object HideFollowing {
         private val found = mutableListOf<Sample>()
         private var tracker: HideTracker? = null
         private var edges: HideEdges? = null
+        private var clear: LumaFrame? = null
+        private var place = start
+        private var fading: HideFading? = null
 
-        fun add(frame: LumaFrame): HideTracker.State {
+        /** Whether it still shows. */
+        fun add(frame: LumaFrame): Boolean {
             val following = tracker ?: HideTracker(frame, start).also { tracker = it }
-            val state = if (found.isEmpty()) HideTracker.State.FOLLOWING else following.add(frame)
+            val state = if (found.isEmpty()) State.FOLLOWING else following.add(frame)
             (edges ?: HideEdges(frame, start).also { edges = it }).add(frame, following.box, state)
+            if (state == State.FOLLOWING) {
+                clear = frame
+                place = following.box
+                fading = null
+            } else {
+                val faint = fading ?: clear?.let { HideFading(it, place) }.also { fading = it }
+                faint?.cover(frame, following.box, sure = state == State.CARRIED)?.let { cover ->
+                    found += Sample(frame.time, cover, state, faint = true)
+                    return true
+                }
+            }
             found += Sample(frame.time, following.box, state)
-            return state
+            return state != State.LOST
         }
 
         fun samples(): List<Sample> {
             val limits = edges?.limits() ?: return emptyList()
             return found.zip(limits) { sample, seen ->
-                Sample(sample.time, sample.box, sample.state, seen)
+                if (sample.faint) sample else Sample(sample.time, sample.box, sample.state, seen)
             }
         }
     }
@@ -144,13 +161,13 @@ object HideFollowing {
         if (first.time - start >= Hiding.SAME_MOMENT) return null
         val walk = Walk(first.box)
         frames.read(max(0.0, start - LOOK_BACK), start, backwards = true) {
-            walk.add(it) != HideTracker.State.LOST
+            walk.add(it)
         }
-        val samples = walk.samples().filterNot { it.lost }
+        val samples = walk.samples().filter { it.faint || !it.lost }
         val since =
-            samples.lastOrNull { it.state == HideTracker.State.FOLLOWING && it.box.visible }?.time
+            samples.lastOrNull { (it.faint || it.state == State.FOLLOWING) && it.box.visible }?.time
                 ?: return null
-        if (start - since < MIN_EARLIER) return null
+        if (start - since < Hiding.SAME_MOMENT) return null
         val kept = samples.filter { it.time >= since && it.time < start }
         return HideEarlier(since, path(kept, emptyList()).keys)
     }
@@ -167,11 +184,11 @@ object HideFollowing {
             val start = index
             while (index < samples.size && samples[index].lost) index++
             val again = samples.getOrNull(index) ?: break
-            val held = samples[start].box
+            val held = (samples.getOrNull(start - 1) ?: samples[start]).box
             val gone = abs(again.time - samples[start].time)
             if (gone < BLINK && near(held, again.box)) {
                 for (i in start until index) result[i] =
-                    Sample(samples[i].time, held, HideTracker.State.CARRIED)
+                    Sample(samples[i].time, held.union(samples[i].box), State.CARRIED)
                 continue
             }
             for (i in start until index) {
@@ -179,8 +196,8 @@ object HideFollowing {
                     result[i] =
                         Sample(
                             samples[i].time,
-                            held.union(again.box),
-                            if (gone < BLINK) HideTracker.State.CARRIED else samples[i].state,
+                            held.union(again.box).union(samples[i].box),
+                            if (gone < BLINK) State.CARRIED else samples[i].state,
                         )
                 }
             }
@@ -271,7 +288,6 @@ object HideFollowing {
         ) <= NEAR
 
     private const val LOOK_BACK = 20.0
-    private const val MIN_EARLIER = 0.15
     private const val BLINK = 0.5
     private const val LEAD = 0.25
     private const val MERGE = 0.5

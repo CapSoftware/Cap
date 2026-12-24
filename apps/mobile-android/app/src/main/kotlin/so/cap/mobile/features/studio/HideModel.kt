@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.EditRange
@@ -269,11 +270,27 @@ class HideModel(
             try {
                 withContext(Dispatchers.Default) { HideFollowing.earlier(area, frames) }
                     ?.takeIf { areas.any { it.matches(area) } }
-                    ?.let { hints.earlier[area.id] = it }
+                    ?.let { found(area, it) }
             } catch (_: IOException) {
                 return@launch
             }
             if (editor.tool == StudioEditorModel.Tool.HIDE) prepare() else rest()
+        }
+    }
+
+    /**
+     * A page is on screen for a moment before anyone can pause on it. What showed that briefly is
+     * hidden with the rest, and anything longer is offered on the timeline.
+     */
+    private fun found(area: HiddenArea, earlier: HideEarlier) {
+        if (area.start - earlier.from > JUST_BEFORE) {
+            hints.earlier[area.id] = earlier
+            return
+        }
+        editor.amend { project ->
+            project.changingHidden(area.id) {
+                if (it.matches(area)) it.startingEarlier(earlier) else it
+            }
         }
     }
 
@@ -290,6 +307,8 @@ class HideModel(
         follow()
         while (true) (following ?: return).job.join()
     }
+
+    suspend fun lookedBack() = lookingBack.values.toList().joinAll()
 
     private fun HiddenArea.coloured(box: HideBox): HiddenArea =
         if (style != HideStyle.SOLID || colorChosen) this
@@ -320,5 +339,6 @@ class HideModel(
     private companion object {
         const val LINES_EDGE = 360
         const val WORTH_SHOWING_MILLIS = 120L
+        const val JUST_BEFORE = 0.6
     }
 }
