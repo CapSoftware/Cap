@@ -437,6 +437,15 @@ class RecordingCoordinator(
                     session?.toasts?.show(event.message, CapIcons.Warning, Toast.Style.Error)
                 }
             }
+            is RecordingUploadEvent.Retried -> {
+                update(event.jobId) {
+                    if (it.status is RecentStatus.Failed)
+                        it.copy(status = RecentStatus.Uploading(0.0))
+                    else it
+                }
+                refreshFailures()
+                recordings.job(event.jobId)?.let { publish(it, LivePhase.Uploading) }
+            }
             is RecordingUploadEvent.Discarded -> {
                 if (event.job.phase == RecordingJob.Phase.FAILED) refreshFailures()
                 links.remove(event.jobId)
