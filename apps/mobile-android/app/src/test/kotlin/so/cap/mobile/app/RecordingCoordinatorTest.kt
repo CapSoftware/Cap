@@ -25,6 +25,7 @@ import org.junit.rules.TemporaryFolder
 import so.cap.kit.CapApi
 import so.cap.kit.CredentialSnapshot
 import so.cap.kit.RecordedSegment
+import so.cap.kit.RecordingCut
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploads
@@ -402,6 +403,35 @@ class RecordingCoordinatorTest {
         coordinator.screenRecordingStopped(job.id)
 
         assertEquals(RecentStatus.Ready, coordinator.recent.single().status)
+    }
+
+    @Test
+    fun aRecordingListedBeforeItsFinishedUploadIsHeardOfStillSaysWhyItEnded() {
+        val coordinator =
+            coordinator(running = false, completion = { json("""{"success":true}""") })
+        val job = job()
+        coordinator.recordings.begin(job)
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0, RecordingCut.NO_SPACE)
+        runBlocking { withTimeout(10_000) { coordinator.recordings.awaitNoUnfinishedJobs() } }
+        coordinator.screenRecordingStopped(job.id)
+
+        coordinator.start()
+
+        awaitPhase(coordinator, LivePhase.Done)
+        val item = checkNotNull(coordinator.afterItem())
+        assertEquals(RecentStatus.Ready, item.status)
+        assertEquals(RecordingCut.NO_SPACE, item.cut)
+        assertEquals(2.0, checkNotNull(item.durationSeconds), 0.0)
+        assertEquals("Cap Recording", item.title)
     }
 
     @Test
