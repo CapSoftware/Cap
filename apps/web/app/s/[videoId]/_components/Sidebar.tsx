@@ -8,6 +8,7 @@ import { forwardRef, Suspense, useState } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { VideoData } from "../types";
+import type { RenderedSummary } from "./SummaryText";
 import { shareTabPrefetch } from "./share-tab-prefetch";
 import { Activity } from "./tabs/Activity";
 import type { SummaryEditingState } from "./tabs/SummaryEditor";
@@ -57,6 +58,7 @@ interface SidebarProps {
 		chapters?: { title: string; start: number }[] | null;
 		aiGenerationStatus?: AiGenerationStatus | null;
 	} | null;
+	renderedSummary?: RenderedSummary | null;
 	aiGenerationEnabled?: boolean;
 	isScreenshot?: boolean;
 	isNote?: boolean;
@@ -110,6 +112,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			videoSettings,
 			onSeek,
 			aiData,
+			renderedSummary,
 			aiGenerationEnabled = false,
 			isScreenshot = false,
 			isNote = false,
@@ -263,6 +266,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								data.orgSettings?.disableChapters
 							}
 							initialAiData={aiData || undefined}
+							renderedSummary={renderedSummary}
 							aiGenerationEnabled={aiGenerationEnabled}
 						/>
 					);

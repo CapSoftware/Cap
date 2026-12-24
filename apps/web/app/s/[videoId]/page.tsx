@@ -32,6 +32,7 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { after } from "next/server";
 import type { JSX } from "react";
+import ReactMarkdown from "react-markdown";
 import {
 	getDashboardSpacesData,
 	type OrganizationSettings,
@@ -1095,6 +1096,15 @@ async function AuthorizedContent({
 		aiGenerationStatus,
 	};
 
+	// Rendered here so viewers do not download a markdown parser to read it.
+	const renderedSummary =
+		initialAiData.summary && !rules.settings.disableSummary
+			? {
+					source: initialAiData.summary,
+					content: <ReactMarkdown>{initialAiData.summary}</ReactMarkdown>,
+				}
+			: null;
+
 	const resolvedCallToAction = ownerIsPro
 		? resolveShareCallToAction({
 				videoSettings: video.videoSettings,
@@ -1271,6 +1281,7 @@ async function AuthorizedContent({
 				earlySegmentPlayback={earlySegmentPlayback}
 				defaultPlaybackSpeed={defaultPlaybackSpeed}
 				initialAiData={initialAiData}
+				renderedSummary={renderedSummary}
 				aiGenerationAvailable={aiGenerationEnabled && aiProviderAvailable}
 				transcriptionGenerationAvailable={transcriptionGenerationAvailable}
 			/>
