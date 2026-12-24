@@ -2,18 +2,12 @@ package so.cap.mobile.services.capture
 
 import android.content.Context
 import android.graphics.Color as Argb
-import android.graphics.Point
-import android.graphics.Rect
-import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Size
-import android.view.Display
 import android.view.Gravity
 import android.view.View
-import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
@@ -65,7 +59,7 @@ internal class LongScreenshot(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main)
-    private var screen = measure()
+    private var screen = CapturedScreen.of(context, statusBar)
     private val density = context.resources.displayMetrics.density
     private val state = ScrollControlState(strip())
     private var surface = Argb.WHITE
@@ -125,7 +119,7 @@ internal class LongScreenshot(
     /** The phone may be turned, or folded, right up to when the page starts. */
     fun refit() {
         if (recorder != null) return
-        val now = measure()
+        val now = CapturedScreen.of(context, statusBar)
         if (now == screen) return
         screen = now
         state.strip = strip()
@@ -137,30 +131,26 @@ internal class LongScreenshot(
 
     private fun fit(params: WindowManager.LayoutParams) {
         val widest = (WIDEST * density).roundToInt()
-        params.width = minOf(screen.size.width - screen.sides, widest)
-        params.y = screen.size.height - screen.area.bottom
+        params.width = minOf(screen.area.width(), widest)
+        // Before Android 11 windows stay clear of the navigation buttons by themselves.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            params.y = screen.size.height - screen.area.bottom
     }
 
     private fun strip(): PageStrip {
         val rows = (STRIP_HEIGHT.value * density).roundToInt()
-        return PageStrip(maxOf(1, rows * screen.size.width / screen.area.height()), rows)
+        return PageStrip(maxOf(1, rows * screen.area.width() / screen.area.height()), rows)
     }
 
     private suspend fun watch(shown: Boolean) {
         val place = if (shown) place() else null
-        val area = Rect(screen.area)
-        if (shown && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            val at = IntArray(2)
-            control?.root?.getLocationOnScreen(at)
-            area.bottom = at[1] + (control?.root?.height ?: 0)
-        }
         val started =
             try {
                 PageRecorder(
                         projection,
                         screen.size,
                         context.resources.configuration.densityDpi,
-                        area,
+                        screen.area,
                         state.strip.run { width to tileRows },
                         folder,
                         Handler(Looper.getMainLooper()),
@@ -278,35 +268,7 @@ internal class LongScreenshot(
             val y = at[1] + lerp(state.done.top, state.done.bottom, part).roundToInt()
             ControlMark(x, y, action, near = 60)
         }
-        return ControlPlace(at[1], card + button)
-    }
-
-    private data class Screen(val size: Size, val area: Rect, val sides: Int)
-
-    private fun measure(): Screen {
-        val display =
-            context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val metrics =
-                context
-                    .createDisplayContext(display)
-                    .getSystemService(WindowManager::class.java)
-                    .maximumWindowMetrics
-            val edges =
-                metrics.windowInsets.getInsetsIgnoringVisibility(
-                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-                )
-            val width = metrics.bounds.width()
-            val height = metrics.bounds.height()
-            return Screen(
-                Size(width, height),
-                Rect(0, edges.top, width, height - edges.bottom),
-                edges.left + edges.right,
-            )
-        }
-        val size = Point()
-        @Suppress("DEPRECATION") display.getRealSize(size)
-        return Screen(Size(size.x, size.y), Rect(0, statusBar, size.x, size.y), 0)
+        return ControlPlace(at[1], at[1] + root.height / 2, card + button)
     }
 
     private companion object {

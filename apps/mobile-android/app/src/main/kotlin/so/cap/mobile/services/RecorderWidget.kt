@@ -201,7 +201,11 @@ internal class RecorderWidget(
         val cap = latest.cap
         val id = CapId.parse(cap.id) ?: return null
         val row = layout(R.layout.widget_cap)
-        if (latest.picture != null) row.setImageViewBitmap(R.id.widget_cap_picture, latest.picture)
+        if (latest.picture != null) {
+            row.setImageViewBitmap(R.id.widget_cap_picture, latest.picture)
+        } else {
+            row.setImageViewResource(R.id.widget_cap_picture, 0)
+        }
         row.setTextViewText(R.id.widget_cap_title, cap.title)
         row.setTextViewText(R.id.widget_cap_meta, meta(latest))
         row.setOnClickPendingIntent(
