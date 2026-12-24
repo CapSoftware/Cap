@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,12 +37,13 @@ internal object OverlayFloor {
 
 /**
  * Leaves [room], measured from this window, for the floating camera while this is on screen, and
- * folds the floating controls away: the screen has its own.
+ * folds the floating controls away: the screen has its own. They come back as soon as another app
+ * is opened; Android may take seconds to stop this one.
  */
 @Composable
 internal fun LeaveRoomForOverlay(room: Rect?) {
     val view = LocalView.current
-    LifecycleStartEffect(room, view) {
+    LifecycleResumeEffect(room, view) {
         val origin = IntArray(2)
         view.getLocationOnScreen(origin)
         OverlayFloor.leave(
@@ -54,7 +56,7 @@ internal fun LeaveRoomForOverlay(room: Rect?) {
                 )
             }
         )
-        onStopOrDispose { OverlayFloor.leave(null) }
+        onPauseOrDispose { OverlayFloor.leave(null) }
     }
 }
 

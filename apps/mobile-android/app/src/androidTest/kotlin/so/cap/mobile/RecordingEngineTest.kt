@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.Manifest
 import android.app.Activity
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -13,10 +14,17 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import androidx.compose.runtime.snapshotFlow
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.channels.awaitClose
@@ -34,6 +42,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.RecordingCut
 import so.cap.kit.RecordingSpace
 import so.cap.mobile.services.AppStatusBar
 import so.cap.mobile.services.EndedRecording
@@ -51,6 +60,7 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
+import so.cap.mobile.services.message
 
 @RunWith(AndroidJUnit4::class)
 class RecordingEngineTest {
@@ -197,6 +207,51 @@ class RecordingEngineTest {
     }
 
     @Test
+    fun aRecordingMadeWithNoNetworkWaitsAndPlaysFromThisPhone() {
+        relay.close()
+        startInstant()
+        val live = within { LiveRecordings.current.filterNotNull().first() }
+        within { snapshotFlow { live.transfer.recordedBytes }.first { it > A_FRAGMENT } }
+        ScreenRecordingService.stop(app)
+
+        val outgoing = app.services.outgoing
+        val waiting = within {
+            snapshotFlow { outgoing.items.lastOrNull() }.first { it?.isWaiting == true }
+        }
+        checkNotNull(waiting)
+        assertNull(waiting.capId)
+        val film = within { outgoing.film(waiting.id) }
+        checkNotNull(film)
+        val played = CompletableFuture<Long>()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        lateinit var player: ExoPlayer
+        instrumentation.runOnMainSync {
+            player = ExoPlayer.Builder(app).build()
+            player.addListener(
+                object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_ENDED) played.complete(player.duration)
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        played.completeExceptionally(error)
+                    }
+                }
+            )
+            player.setMediaItem(MediaItem.fromUri(film.uri))
+            player.prepare()
+            player.play()
+        }
+        try {
+            val length = played.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            assertEquals(checkNotNull(waiting.durationSeconds) * 1_000, length.toDouble(), 500.0)
+        } finally {
+            instrumentation.runOnMainSync { player.release() }
+            runBlocking { app.services.discardUnfinishedRecordings() }
+        }
+    }
+
+    @Test
     fun turningTheScreenOffKeepsAStudioRecordingAndSaysWhy() {
         startStudio()
         val live = within { LiveRecordings.current.filterNotNull().first() }
@@ -263,6 +318,51 @@ class RecordingEngineTest {
         val project = app.services.studioProjects.all().single()
         assertTrue(project.recording.duration >= 1.0)
         StudioRecordingService.opened(project.id)
+    }
+
+    @Test
+    fun aFullPhoneEndsAnInstantRecordingAndOneNoticeSaysWhy() {
+        startInstant()
+        val live = within { LiveRecordings.current.filterNotNull().first() }
+        within { live.reaches(RecordingStage.RECORDING) }
+        within { snapshotFlow { live.transfer.recordedBytes }.first { it > A_FRAGMENT } }
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        device.pressHome()
+        val left = RecordingSpace.RESERVE_BYTES / 2
+        val filling = StatFs(app.noBackupFilesDir.path).availableBytes - left
+        try {
+            shell("fallocate -l $filling $FILLER")
+            val ended = within { LiveRecordings.ended.filterNotNull().first() }
+            assertEquals(EndedRecording(RecordingKind.INSTANT, RecordingEnd.NO_SPACE, true), ended)
+            within { relay.completed.await() }
+        } finally {
+            shell("rm -f $FILLER")
+        }
+        val coordinator = app.services.recordingCoordinator
+        val item = within {
+            snapshotFlow { coordinator.afterItem()?.takeIf { it.cut != null } }
+                .filterNotNull()
+                .first()
+        }
+        assertEquals(RecordingCut.NO_SPACE, item.cut)
+        val seconds = checkNotNull(item.durationSeconds)
+        assertTrue(seconds >= 1.0)
+        val reason = RecordingCut.NO_SPACE.message(app.resources, seconds)
+        device.openNotification()
+        try {
+            assertTrue(device.wait(Until.hasObject(By.text(reason)), WAIT_SECONDS * 1_000))
+            val notices =
+                app.getSystemService(NotificationManager::class.java)
+                    .activeNotifications
+                    .map { it.notification }
+                    .filter { it.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+            assertEquals(
+                listOf(reason),
+                notices.map { it.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString() },
+            )
+        } finally {
+            device.pressBack()
+        }
     }
 
     @Test

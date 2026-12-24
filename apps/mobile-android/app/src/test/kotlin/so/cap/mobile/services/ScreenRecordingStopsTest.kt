@@ -244,7 +244,7 @@ class ScreenRecordingStopsTest {
                     }
                 }
 
-            assertTrue(concludeScreenRecording(uploads, api, job.id, 4.0, resumeFirst))
+            assertTrue(concludeScreenRecording(uploads, api, job.id, 4.0, context = resumeFirst))
             assertEquals(4.0, uploads.job(job.id)?.durationSeconds)
             assertFalse(RecordingUploads.isActive(job.id))
         }

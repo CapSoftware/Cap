@@ -1,9 +1,11 @@
 package so.cap.mobile.app
 
+import android.content.res.Resources
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.mobile.services.message
 
 internal class NoticeSlot {
     var owner: String? = null
@@ -29,6 +31,7 @@ class RecordingNotices(
     private val notifications: Notifications,
     private val capturing: () -> Boolean,
     private val onScreen: () -> Boolean,
+    private val resources: Resources,
 ) {
     private val slot = NoticeSlot()
     private val lives = mutableMapOf<String, LiveUpdate>()
@@ -64,12 +67,19 @@ class RecordingNotices(
                     LiveKind.Recording,
                     state,
                     stale = false,
-                    retryJobId = update.jobId.takeIf { state.phase == LivePhase.Failed },
+                    failed =
+                        FailedRecording(update.jobId, update.canRetry).takeIf {
+                            state.phase == LivePhase.Failed
+                        },
+                    ending = ending(update),
                 ),
             )
         }
         finish(update)
     }
+
+    private fun ending(update: RecordingUploadUpdate): String? =
+        update.cut?.message(resources, update.seconds)
 
     private fun finish(update: RecordingUploadUpdate) {
         notifications.cancel(update.jobId)
@@ -77,7 +87,14 @@ class RecordingNotices(
     }
 
     private fun showActive(update: RecordingUploadUpdate, state: LiveState, stale: Boolean) {
-        val notice = notifications.upload(update.title, LiveKind.Recording, state, stale)
+        val notice =
+            notifications.upload(
+                update.title,
+                LiveKind.Recording,
+                state,
+                stale,
+                ending = ending(update),
+            )
         if (slot.claim(update.jobId, capturing())) {
             notifications.post(Notifications.CAPTURE, notice)
             notifications.cancel(update.jobId)

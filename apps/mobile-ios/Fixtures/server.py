@@ -165,7 +165,7 @@ if os.environ.get("CAP_FIXTURE_SHOWCASE"):
         {"id": "folder_internal", "name": "Onboarding", "color": "red", "parentId": None, "videoCount": 4},
     ]
     titles = [
-        ("london", "Product update: the new editor", 312, 1840, 6, 14, None),
+        ("london", "Product update: the new editor", 70, 1840, 4, 6, None),
         ("sf", "Design review: share page", 214, 422, 4, 9, None),
         ("monaco", "Q4 roadmap walkthrough", 1420, 96, 11, 3, None),
         ("rome", "Setting up your workspace", 188, 357, 2, 6, None),
@@ -182,16 +182,17 @@ if os.environ.get("CAP_FIXTURE_SHOWCASE"):
         return c
     caps = [cap(i, t) for i, t in enumerate(titles)]
     jordan = ("user_sam", "Jordan Lee"); priya = ("user_ana", "Priya Patel"); me = ("user_richie", "Maya Chen")
+    # The demo clip lasts 70 seconds, and every moment here matches what its captions say then.
     comments = [
-        comment("c1", "text", "The timeline snapping feels so much better. Can we ship this next week?", 42.5, jordan, 180),
+        comment("c1", "text", "The timeline snapping feels so much better. Can we ship this next week?", 18.5, jordan, 180),
         comment("c2", "text", "Yes, it's already in the release branch.", None, me, 170, "c1"),
-        comment("c3", "text", "Small thing: the zoom handles overlap the playhead here.", 72.0, priya, 95),
-        comment("c4", "text", "Auto zoom following the cursor is so good. Sharing this with the sales team.", 118.0, ("user_alex", "Alex Kim"), 40),
-        comment("r1", "emoji", "🔥", 12.0, jordan, 60), comment("r2", "emoji", "🔥", 30.0, priya, 50), comment("r3", "emoji", "👍", 50.0, jordan, 40),
-        comment("r4", "emoji", "🙌", 55.0, priya, 30), comment("r5", "emoji", "😍", 96.0, ("user_alex", "Alex Kim"), 20), comment("r6", "emoji", "🔥", 140.0, priya, 10),
+        comment("c3", "text", "Small thing: the zoom handles overlap the playhead here.", 32.0, priya, 95),
+        comment("c4", "text", "Auto zoom following the cursor is so good. Sharing this with the sales team.", 45.0, ("user_alex", "Alex Kim"), 40),
+        comment("r1", "emoji", "🔥", 9.0, jordan, 60), comment("r2", "emoji", "🔥", 20.0, priya, 50), comment("r3", "emoji", "👍", 22.0, jordan, 40),
+        comment("r4", "emoji", "🙌", 47.0, priya, 30), comment("r5", "emoji", "😍", 46.0, ("user_alex", "Alex Kim"), 20), comment("r6", "emoji", "🔥", 62.0, priya, 10),
     ]
     store = {"cap_london": None}
-    detail_extra = {"summary": "Maya walks through the redesigned editor: faster timeline snapping, new zoom handles, smarter auto zoom that follows the cursor and a cleaner export flow. She finishes by sharing a link straight from the editor.", "chapters": [{"title": "What's new", "start": 0}, {"title": "Timeline snapping", "start": 38}, {"title": "Zoom handles and auto zoom", "start": 96}, {"title": "Export and sharing", "start": 214}], "transcriptionStatus": "COMPLETE"}
+    detail_extra = {"summary": "Maya walks through the redesigned editor: faster timeline snapping, new zoom handles, smarter auto zoom that follows the cursor and a cleaner export flow. She finishes by sharing a link straight from the editor.", "chapters": [{"title": "What's new", "start": 0}, {"title": "Timeline snapping", "start": 7}, {"title": "Zoom handles and auto zoom", "start": 28}, {"title": "Export and sharing", "start": 49}], "transcriptionStatus": "COMPLETE"}
     VTT = VTT.replace("Hey everyone, quick walkthrough of the new editor in Cap 0.6.2.", "Hey everyone, quick walkthrough of the new editor.")
 
 class H(BaseHTTPRequestHandler):

@@ -57,6 +57,7 @@ internal data class CapItemState(
     val isLifted: Boolean = false,
     val opensFromHere: Boolean = true,
     val ownFrame: ImageBitmap? = null,
+    val status: String? = null,
 )
 
 @Stable
@@ -89,6 +90,7 @@ internal fun CapTile(
                 titleLines = 2,
                 modifier = Modifier.weight(1f).padding(end = 4.dp),
                 titleStyle = if (entry.isWide) CapType.rowTitle else CapType.control,
+                status = state.status,
             )
             CopyLink(cap, state, actions, Modifier.offset(x = 14.dp, y = (-10).dp))
         }
@@ -137,6 +139,7 @@ internal fun CapListItem(
                     Modifier.weight(1f)
                         .then(if (morph == null) Modifier else Modifier.fadesWith(morph)),
                 marks = marks,
+                status = state.status,
             )
             CopyLink(
                 cap,
@@ -245,7 +248,7 @@ private fun Modifier.capClick(
 ): Modifier {
     val available = CapAction.available(cap, state.owned)
     val labels = available.map { stringResource(it.label) }
-    val visibility = stringResource(if (cap.isPublic) R.string.cap_public else R.string.cap_private)
+    val visibility = stringResource(CapAccess.of(cap).label)
     val hold = stringResource(R.string.cap_actions_action)
     val label =
         stringResource(
