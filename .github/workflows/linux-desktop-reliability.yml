@@ -705,18 +705,20 @@ jobs:
           done
           grep -q '^pin_shown=at=' "$result"
           grep -q '^pin_shown_again=at=[0-9]' "$result"
-          # inputcheck clicks the harness's own window before Cap starts.
-          if grep -qx 'input_click=0' "$result"; then
-            echo "::error title=INCONCLUSIVE (harness pointer dead)::The harness's own control clicks never reached its test window, so the pointer checks say nothing about Cap. It does not count as a pass: rerun the job."
+          # inputcheck clicks the harness's own window before Cap starts. Its
+          # answer only matters when a pointer check fails: passing ones show
+          # that the pointer worked.
+          for check in pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 scroll_editor=visible-and-fitted \
+            copy_pixels=0 copy_clipboard=image 'text_clipboard=copied.*' \
+            'scroll=first=[0-9]+ last=[0-9]+ rows=[0-9]{4,} breaks=0'; do
+            grep -Eqx "$check" "$result" && continue
+            if grep -qx 'input_click=0' "$result"; then
+              echo "::error title=INCONCLUSIVE (harness pointer dead)::The harness's own control click never reached its test window, so the pointer checks say nothing about Cap. It does not count as a pass: rerun the job."
+            else
+              echo "::error::missing from the result: $check"
+            fi
             exit 1
-          fi
-          for line in pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 scroll_editor=visible-and-fitted \
-            copy_pixels=0 copy_clipboard=image; do
-            grep -qx "$line" "$result"
           done
-          grep -q '^text_clipboard=copied' "$result"
-          # One unbroken run of the window's rows, well past one screen of it.
-          grep -Eq '^scroll=first=[0-9]+ last=[0-9]+ rows=[0-9]{4,} breaks=0$' "$result"
 
       - name: Upload logs
         if: always()
