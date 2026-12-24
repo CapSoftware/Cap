@@ -510,12 +510,12 @@ class ApiClientTest {
     fun emailRequestsNormalizeAddresses() = runTest {
         LoopbackServer(::cannedReply).use { server ->
             val api = server.api()
-            api.requestEmailCode(email = " Richie@Cap.so ")
-            val session = api.verifyEmailCode(email = "Richie@Cap.so", code = "123456")
+            api.requestEmailCode(email = " Maya@Cap.so ")
+            val session = api.verifyEmailCode(email = "Maya@Cap.so", code = "123456")
             assertEquals("user_123", session.userId)
             val bodies = server.requests.map { it.json }
-            assertEquals(json("""{"email":"richie@cap.so"}"""), bodies[0])
-            assertEquals(json("""{"email":"richie@cap.so","code":"123456"}"""), bodies[1])
+            assertEquals(json("""{"email":"maya@cap.so"}"""), bodies[0])
+            assertEquals(json("""{"email":"maya@cap.so","code":"123456"}"""), bodies[1])
             assertTrue(server.requests.all { it.header("Authorization") == null })
         }
     }
@@ -933,7 +933,7 @@ class ApiClientTest {
     fun userAndOrganisationRequestsMatchTheContract() = runTest {
         LoopbackServer(::cannedReply).use { server ->
             val api = server.api()
-            assertEquals("Richie", api.updateProfile(name = "Richie", lastName = "McIlroy").name)
+            assertEquals("Maya", api.updateProfile(name = "Maya", lastName = "Chen").name)
             assertFalse(api.notificationPreferences().replies)
             api.setNotification(NotificationPreferences.Kind.ANONYMOUS_VIEWS, enabled = false)
             val organization = api.organizationSettings()
@@ -945,7 +945,7 @@ class ApiClientTest {
                 Shape(
                     "PATCH",
                     "/api/mobile/user/profile",
-                    """{"name":"Richie","lastName":"McIlroy"}""",
+                    """{"name":"Maya","lastName":"Chen"}""",
                 ),
                 Shape("GET", "/api/mobile/user/notification-preferences"),
                 Shape(
@@ -1473,7 +1473,7 @@ private fun productionApi(credentials: CredentialSnapshot? = testCredentials) =
     CapApi(CapEnvironment.PRODUCTION, TEST_USER_AGENT, { credentials })
 
 private const val USER_JSON =
-    """{"id":"user_123","name":"Richie","lastName":null,"email":"r@cap.so","imageUrl":null,"activeOrganizationId":"org_1"}"""
+    """{"id":"user_123","name":"Maya","lastName":null,"email":"r@cap.so","imageUrl":null,"activeOrganizationId":"org_1"}"""
 
 private const val CAP_JSON =
     """{"id":"cap_1","shareUrl":"https://cap.so/s/cap_1","title":"Demo","createdAt":"2026-11-01T00:00:00.000Z","updatedAt":"2026-11-01T00:00:00.000Z","ownerName":"Owner","durationSeconds":null,"thumbnailUrl":null,"folderId":null,"public":true,"protected":false,"viewCount":0,"commentCount":0,"reactionCount":0,"upload":null}"""

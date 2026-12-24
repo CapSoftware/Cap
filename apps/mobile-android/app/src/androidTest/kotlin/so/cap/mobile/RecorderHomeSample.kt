@@ -167,7 +167,7 @@ internal class RecorderHomeSample {
                         onMicrophone = {},
                         onDiscard = null,
                     ),
-            header = RecorderHeader(latestCap, "Richie McIlroy", {}, {}, {}),
+            header = RecorderHeader(latestCap, "Maya Chen", {}, {}, {}),
             delay =
                 if (!idle || notice != null) null
                 else

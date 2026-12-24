@@ -158,7 +158,7 @@ private fun MoreMenu(
                     if (!detail.viewer.isScreenshot) {
                         Item(
                             R.string.cap_action_edit,
-                            CapIcons.Trim,
+                            CapIcons.Cut,
                             enabled = canChange && !cap.isProcessing && !model.isOpeningEditor,
                         ) {
                             player?.player?.pause()
