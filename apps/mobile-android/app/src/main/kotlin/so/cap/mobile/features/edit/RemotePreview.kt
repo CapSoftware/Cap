@@ -119,6 +119,7 @@ class RemotePreview(
         val thread = Executors.newSingleThreadExecutor { Thread(it, "edit-picture") }
         val reading = thread.asCoroutineDispatcher()
         var decoder: FrameDecoder? = null
+        var failures = 0
         try {
             var shape: Shape? = null
             var quick: FrameSampler? = null
@@ -126,7 +127,9 @@ class RemotePreview(
             for (request in requests) {
                 val open =
                     decoder
-                        ?: withContext(reading) { FrameDecoder.open(video.source, spare = false) }
+                        ?: withContext(reading) {
+                                FrameDecoder.open(video.source, spare = failures > 0)
+                            }
                             .also { decoder = it }
                 if (open == null) {
                     listener.previewFailed()
@@ -163,6 +166,7 @@ class RemotePreview(
                         val at = open.position / MICROS.toDouble()
                         if ((rests && !isOnTheWay) || isCloser(at)) show(picture, at)
                     }
+                    failures = 0
                     listener.previewShown()
                     if (film == null) startFilm(shape)
                     if (rests && !isSharp && request === latest) {
@@ -178,6 +182,13 @@ class RemotePreview(
                 } catch (_: IllegalStateException) {
                     withContext(reading) { open.close() }
                     decoder = null
+                    failures++
+                    if (failures == MOST_FAILURES) {
+                        failures = 0
+                        listener.previewFailed()
+                    } else if (request === latest) {
+                        requests.trySend(request)
+                    }
                 } catch (_: IOException) {
                     listener.previewFailed()
                 }
@@ -435,6 +446,7 @@ class RemotePreview(
         private const val FAR = 2 * FilmstripPlan.SLOTS_PER_SECOND
         private const val AHEAD = 0.05
         private const val PATIENCE_MILLIS = 60L
+        private const val MOST_FAILURES = 3
         private const val FILL_LIMIT = 96L shl 20
         private const val METERED_FILL_LIMIT = 24L shl 20
 

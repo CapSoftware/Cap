@@ -232,7 +232,7 @@ class ScreenshotProjects(
         }
 
     companion object {
-        internal const val SOURCE = "source.png"
+        private const val SOURCE = "source.png"
         private const val PROJECT = "project.json"
         private const val COVER = "cover-"
         private const val COVER_QUALITY = 88
