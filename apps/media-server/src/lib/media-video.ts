@@ -1,8 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type BunFile, file } from "bun";
+import { LoomSourceRejectedError, Semaphore } from "../loom-importer/fetch";
+import {
+	prefetchMaterializedHls,
+	UnsupportedStreamError,
+} from "../loom-importer/streaming";
 import {
 	type CapcodecOptions,
 	capcodecOptionsForJob,
@@ -22,6 +27,10 @@ import {
 import { HLS_LADDER_COPIED_AUDIO_MAX_KBPS } from "./hls-ladder";
 import type { VideoMetadata } from "./job-manager";
 import {
+	MediaAddressError,
+	parsePrivateMediaHosts,
+} from "./media-address-guard";
+import {
 	capOutputSeconds,
 	createGuardedMediaFetch,
 	DOWNLOAD_TIMEOUT_MS,
@@ -38,6 +47,9 @@ import {
 	assertMediaFileContent,
 	assertTrustedStreamingUrl,
 	isMediaFileExtension,
+	isTrustedStreamingUrl,
+	MediaInputPolicyError,
+	parseTrustedStreamingHosts,
 	trustLocalPlaylist,
 } from "./media-input-policy";
 import { probeVideoFile } from "./media-probe";
@@ -1273,6 +1285,34 @@ export async function estimateMaterializedStreamingDurationSeconds(
 	return longestDuration > 0 ? longestDuration : null;
 }
 
+const STREAMING_PREFETCH_DEFAULT_CONCURRENCY = 16;
+const STREAMING_PREFETCH_MAX_CONCURRENCY = 32;
+const STREAMING_PREFETCH_GLOBAL_DEFAULT_CONCURRENCY = 32;
+const STREAMING_PREFETCH_GLOBAL_MAX_CONCURRENCY = 128;
+const STREAMING_PREFETCH_ATTEMPTS = 4;
+const STREAMING_PREFETCH_REQUEST_TIMEOUT_MS = 30_000;
+
+function boundedEnvInt(
+	raw: string | undefined,
+	fallback: number,
+	min: number,
+	max: number,
+): number {
+	const value = Number.parseInt(raw ?? "", 10);
+	return Number.isFinite(value)
+		? Math.min(max, Math.max(min, value))
+		: fallback;
+}
+
+const streamingDownloadSemaphore = new Semaphore(
+	boundedEnvInt(
+		process.env.MEDIA_SERVER_STREAMING_GLOBAL_CONCURRENCY,
+		STREAMING_PREFETCH_GLOBAL_DEFAULT_CONCURRENCY,
+		1,
+		STREAMING_PREFETCH_GLOBAL_MAX_CONCURRENCY,
+	),
+);
+
 function getStreamingDownloadTimeoutMs(durationSeconds: number | null): number {
 	if (!durationSeconds) return DOWNLOAD_TIMEOUT_MS;
 
@@ -1321,16 +1361,159 @@ async function downloadStreamingVideoToTemp(
 		const durationSeconds =
 			await estimateMaterializedStreamingDurationSeconds(manifestDir);
 		const downloadTimeoutMs = getStreamingDownloadTimeoutMs(durationSeconds);
+		let ffmpegInputPath = inputPath;
+		let ffmpegTimeoutMs = downloadTimeoutMs;
+		let segmentDir: string | undefined;
 
-		await runFfmpegCommand(
-			buildStreamingDownloadFfmpegArgs(
-				inputPath,
-				tempFile.path,
-				ffmpegHlsCapabilities,
-			),
-			downloadTimeoutMs,
-			signal,
-		);
+		if (inputPath.endsWith(".m3u8")) {
+			const hasImportLimit = Boolean(maxBytes);
+			const byteLimit = hasImportLimit
+				? (maxBytes as number)
+				: MAX_SOURCE_DOWNLOAD_BYTES;
+			const tooLarge = () =>
+				hasImportLimit
+					? new Error("Loom imports are limited to 10 GB")
+					: new DownloadTooLargeError(MAX_SOURCE_DOWNLOAD_BYTES);
+			let receivedBytes = 0;
+			const trustedHosts = parseTrustedStreamingHosts(
+				process.env.MEDIA_SERVER_STREAMING_HOSTS,
+			);
+			const privateHosts = new Set([
+				...parsePrivateMediaHosts(
+					process.env.MEDIA_SERVER_INTERNAL_MEDIA_HOSTS,
+				),
+				...trustedHosts,
+			]);
+			const rootOrigin = new URL(videoUrl).origin;
+			const untrustedFetch = createGuardedMediaFetch(videoUrl, {
+				fetchImpl: fetch,
+			});
+			const guardedFetch = async (
+				input: RequestInfo | URL,
+				init?: RequestInit,
+			): Promise<Response> => {
+				const targetUrl =
+					typeof input === "string"
+						? input
+						: input instanceof URL
+							? input.href
+							: input.url;
+				const parsedTarget = new URL(targetUrl);
+				const runner =
+					parsedTarget.origin === rootOrigin ||
+					isTrustedStreamingUrl(targetUrl, trustedHosts)
+						? createGuardedMediaFetch(targetUrl, {
+								fetchImpl: fetch,
+								privateHosts,
+							})
+						: untrustedFetch;
+				let response: Response;
+				try {
+					response = await runner(input, init);
+				} catch (error) {
+					if (
+						error instanceof MediaAddressError ||
+						error instanceof MediaInputPolicyError
+					) {
+						throw new LoomSourceRejectedError(error.message, { cause: error });
+					}
+					throw error;
+				}
+				const contentLength = Number(response.headers.get("content-length"));
+				if (
+					Number.isFinite(contentLength) &&
+					contentLength > 0 &&
+					receivedBytes + contentLength > byteLimit
+				) {
+					await response.body?.cancel().catch(() => {});
+					const error = tooLarge();
+					throw new LoomSourceRejectedError(error.message, { cause: error });
+				}
+				return response;
+			};
+			const concurrency = boundedEnvInt(
+				process.env.MEDIA_SERVER_STREAMING_CONCURRENCY,
+				STREAMING_PREFETCH_DEFAULT_CONCURRENCY,
+				1,
+				STREAMING_PREFETCH_MAX_CONCURRENCY,
+			);
+			const startedAt = performance.now();
+			const timeoutSignal = AbortSignal.timeout(downloadTimeoutMs);
+			const prefetchSignal = AbortSignal.any([signal, timeoutSignal]);
+			segmentDir = join(manifestDir, "segments");
+			await mkdir(segmentDir, { recursive: true });
+			try {
+				const prefetched = await prefetchMaterializedHls(
+					inputPath,
+					segmentDir,
+					{
+						fetchImpl: Object.assign(guardedFetch, {
+							preconnect: fetch.preconnect,
+						}),
+						signal: prefetchSignal,
+						attempts: STREAMING_PREFETCH_ATTEMPTS,
+						requestTimeoutMs: Math.min(
+							STREAMING_PREFETCH_REQUEST_TIMEOUT_MS,
+							downloadTimeoutMs,
+						),
+						jobSemaphore: new Semaphore(concurrency),
+						globalSemaphore: streamingDownloadSemaphore,
+						maxBytes: byteLimit,
+						allowMissingSegments: false,
+						onBytes: (delta) => {
+							receivedBytes += delta;
+							if (delta > 0 && receivedBytes > byteLimit) {
+								const error = tooLarge();
+								throw new LoomSourceRejectedError(error.message, {
+									cause: error,
+								});
+							}
+						},
+					},
+				);
+				trustLocalPlaylist(prefetched.masterPath);
+				ffmpegInputPath = prefetched.masterPath;
+			} catch (error) {
+				await rm(segmentDir, { force: true, recursive: true }).catch(() => {});
+				segmentDir = undefined;
+				if (timeoutSignal.aborted && !signal.aborted) {
+					throw new Error(`Operation timed out after ${downloadTimeoutMs}ms`);
+				}
+				if (error instanceof UnsupportedStreamError) {
+					ffmpegInputPath = inputPath;
+				} else if (
+					error instanceof LoomSourceRejectedError &&
+					error.cause instanceof Error
+				) {
+					throw error.cause;
+				} else {
+					throw error;
+				}
+			}
+			const remainingMs = Math.ceil(
+				downloadTimeoutMs - (performance.now() - startedAt),
+			);
+			if (remainingMs <= 0) {
+				throw new Error(`Operation timed out after ${downloadTimeoutMs}ms`);
+			}
+			ffmpegTimeoutMs = remainingMs;
+		}
+
+		try {
+			await runFfmpegCommand(
+				buildStreamingDownloadFfmpegArgs(
+					ffmpegInputPath,
+					tempFile.path,
+					ffmpegHlsCapabilities,
+				),
+				ffmpegTimeoutMs,
+				signal,
+			);
+		} finally {
+			if (segmentDir) {
+				await rm(segmentDir, { force: true, recursive: true }).catch(() => {});
+			}
+		}
 		if (maxBytes && file(tempFile.path).size > maxBytes) {
 			throw new Error("Loom imports are limited to 10 GB");
 		}
