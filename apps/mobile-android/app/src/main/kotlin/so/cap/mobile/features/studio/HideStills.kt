@@ -26,8 +26,17 @@ import so.cap.kit.HiddenArea
 import so.cap.kit.HideCover
 import so.cap.kit.Hiding
 
-/** A decoded frame of the recording and the recorded moment it shows. */
-class StillFrame(val image: ImageBitmap, val time: Double)
+/**
+ * A decoded frame of the recording and the recorded moment it shows. [image] can be read, [drawn]
+ * is the same picture already in the graphics memory, so that showing it costs a frame nothing.
+ */
+class StillFrame(val image: ImageBitmap, val time: Double) {
+    val drawn: ImageBitmap = image.uploaded()
+}
+
+/** Copies a picture to where it is drawn from. Slow, so not for the main thread. */
+internal fun ImageBitmap.uploaded(): ImageBitmap =
+    asAndroidBitmap().copy(Bitmap.Config.HARDWARE, false)?.asImageBitmap() ?: this
 
 /**
  * The paused picture with its private areas covered by the same shader the export uses. [shown]
@@ -77,7 +86,7 @@ class HideStills(scope: CoroutineScope) {
         }
         generation++
         requests.tryReceive()
-        shown = still?.image
+        shown = still?.drawn
     }
 
     private companion object {
