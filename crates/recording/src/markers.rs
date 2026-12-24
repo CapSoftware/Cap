@@ -238,7 +238,6 @@ fn write_marker_file(path: &Path, markers: &[RecordedMarker]) -> std::io::Result
     crate::cursor::write_atomically(path, &[&bytes])
 }
 
-/// The markers a recording left, none when there is no sidecar or a damaged one.
 pub fn read_recorded_markers(project_path: &Path) -> std::io::Result<Vec<RecordedMarker>> {
     let raw = match std::fs::read(project_path.join(RECORDING_MARKERS_FILE)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

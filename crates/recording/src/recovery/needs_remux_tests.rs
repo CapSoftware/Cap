@@ -827,6 +827,28 @@ fn hold(path: &Path) -> Option<Held> {
     fs::File::open(path).is_err().then_some(held)
 }
 
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_may_delete_is_not_left_out() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const DELETE: u32 = 0x0001_0000;
+    const SHARE_ALL: u32 = 0x7;
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "deletable", 4);
+    let display = project.join(DISPLAY);
+    let fragment = display.join(&fragment_names(&display)[1]);
+    let held = fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(SHARE_ALL)
+        .open(&fragment)
+        .unwrap();
+    assert!(fs::File::open(&fragment).is_ok());
+    assert!(super::read_up_to(&fragment, 1).is_err());
+    drop(held);
+    super::read_up_to(&fragment, 1).unwrap();
+}
+
 #[test]
 fn a_fragment_that_cannot_be_read_is_not_left_out() {
     let temporary = tempfile::tempdir().unwrap();

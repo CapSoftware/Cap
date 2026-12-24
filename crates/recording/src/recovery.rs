@@ -11,7 +11,7 @@ use cap_enc_ffmpeg::remux::{
     concatenate_m4s_segments_with_init_validated, concatenate_video_fragments,
     concatenate_video_fragments_on_timeline, get_media_duration, get_video_base_fps,
     merge_video_audio, probe_media_valid, probe_video_can_decode, probe_video_seek_points,
-    remux_file,
+    remux_file, require_opens_in_ffmpeg,
 };
 use cap_project::{
     AudioMeta, Cursors, MultipleSegment, MultipleSegments, ProjectConfiguration, RecordingMeta,
@@ -155,7 +155,6 @@ impl IncompleteRecording {
             .any(|segment| !segment.display_fragments.is_empty())
     }
 
-    /// Every file the finished tracks are joined from.
     fn media(&self) -> Vec<PathBuf> {
         self.recoverable_segments
             .iter()
@@ -2701,7 +2700,6 @@ impl RecoveryManager {
         stand_ins.retain(|index| !left_out.contains(index));
         let recording = &*recording;
         let meta = Self::build_recovered_meta(recording, stand_ins)?;
-        // Every file the metadata names opens, and a second look gives the same metadata.
         require_named_files(&recording.project_path, &meta).map_err(|error| {
             RecoveryError::Validation(format!("The finished recording could not be read: {error}"))
         })?;
@@ -4901,7 +4899,6 @@ fn named_files(segment: &MultipleSegment) -> impl Iterator<Item = &RelativePathB
     .flatten()
 }
 
-/// Reads every file the metadata names, and the start times it was made from.
 fn require_named_files(project: &Path, studio: &StudioRecordingMeta) -> std::io::Result<()> {
     let StudioRecordingMeta::MultipleSegments { inner } = studio else {
         return Ok(());
@@ -4919,8 +4916,7 @@ fn require_named_files(project: &Path, studio: &StudioRecordingMeta) -> std::io:
     Ok(())
 }
 
-/// Whether every file of a published recording is there. Until then the original media is the
-/// only copy.
+/// Until every file of a published recording is there, the original media is the only copy.
 fn is_finished(recovered: &RecoveredRecording) -> bool {
     require_named_files(&recovered.project_path, &recovered.meta)
         .inspect_err(
@@ -4934,6 +4930,7 @@ fn read_up_to(path: &Path, limit: u64) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom};
 
     path.symlink_metadata()?;
+    require_opens_in_ffmpeg(path).map_err(std::io::Error::other)?;
     let mut file = std::fs::File::open(path)?;
     file.metadata()?;
     file.seek(SeekFrom::End(0))?;
@@ -4964,8 +4961,7 @@ fn require_all_listed(
     }
 }
 
-/// Reads all media below a folder that is not listed. What other programs put between it, such as
-/// a disk's `@eaDir`, does not count.
+/// What other programs put between the media, such as a disk's `@eaDir`, does not count.
 fn has_unlisted_media(
     dir: &Path,
     rescued: bool,
@@ -6545,7 +6541,7 @@ fn finalized_audio_name(segment_dir: &Path, stem: &str, fragments: &[PathBuf]) -
                         .is_some_and(|stream| stream.parameters().id() == ffmpeg::codec::Id::AAC)
             })
         };
-        // Asked twice before it counts as another format.
+        // A refused read looks like another format, so it is asked twice.
         if is_aac() || is_aac() {
             return m4a;
         }
