@@ -2,6 +2,7 @@ package so.cap.mobile.app
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.core.graphics.get
 
 /**
  * The frame that [read] takes from a video. Android 10 now and then hands one over before its
@@ -17,12 +18,12 @@ internal inline fun decodedFrame(read: () -> Bitmap?): Bitmap? {
 }
 
 internal fun Bitmap.isUndrawn(): Boolean {
-    val first = getPixel(0, 0)
+    val first = this[0, 0]
     if (Color.red(first) > NONE || Color.blue(first) > NONE || Color.green(first) !in ZEROS) {
         return false
     }
     return (1 until SAMPLES).all {
-        getPixel((width - 1) * it / SAMPLES, (height - 1) * it / SAMPLES) == first
+        this[(width - 1) * it / SAMPLES, (height - 1) * it / SAMPLES] == first
     }
 }
 
