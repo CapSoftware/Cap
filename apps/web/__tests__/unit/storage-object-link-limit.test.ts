@@ -74,7 +74,13 @@ vi.mock("@/lib/server", async () => {
 vi.mock("@/lib/shareable-link-quota", () => ({
 	isVideoLockedByShareableLinkLimit: mocks.locked,
 }));
-vi.mock("@/utils/helpers", () => ({ CACHE_CONTROL_HEADERS: {} }));
+vi.mock("@/utils/helpers", () => ({
+	CACHE_CONTROL_HEADERS: {},
+	cacheControlHeaders: (cacheControl: string) => ({
+		"Cache-Control": cacheControl,
+	}),
+	PRIVATE_MEDIA_CACHE_CONTROL: "private, max-age=3600",
+}));
 
 import { GET } from "@/app/api/storage/object/route";
 
