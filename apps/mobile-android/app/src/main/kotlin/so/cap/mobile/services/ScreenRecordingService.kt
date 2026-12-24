@@ -95,7 +95,8 @@ class ScreenCaptureConsent : ActivityResultContract<SharedScreen, Intent?>() {
 sealed interface ScreenRecordingState {
     data object Idle : ScreenRecordingState
 
-    data class Counting(val recordingAt: Long) : ScreenRecordingState
+    /** [floats] when the countdown stands over other apps, with its own Cancel. */
+    data class Counting(val recordingAt: Long, val floats: Boolean = false) : ScreenRecordingState
 
     data class Recording(
         override val startedAt: Long,
@@ -260,8 +261,8 @@ class ScreenRecordingService : Service() {
         val projection = project(intent) ?: return fail(RecordingBlocker.CONSENT_LOST)
         if (countdown.counts) {
             live.recordingAt = recordingAt
-            state.value = ScreenRecordingState.Counting(recordingAt)
             if (intent.getBooleanExtra(EXTRA_OVERLAY, false)) overlay = overlay(live)
+            state.value = ScreenRecordingState.Counting(recordingAt, floats = overlay != null)
         }
         preparing = scope.launch {
             var prepared: Prepared? = null
