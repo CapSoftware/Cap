@@ -2,6 +2,7 @@ use crate::{
     AudioFrame, SetupCtx, output_pipeline,
     screen_capture::{
         CropBounds, ScreenCaptureConfig, ScreenCaptureFormat, cadence::FrameCadenceGate,
+        fitted_placement,
     },
 };
 use ::windows::Win32::Graphics::Direct3D11::{
@@ -175,9 +176,27 @@ struct FrameScalerState {
     context: ffmpeg::software::scaling::Context,
     source_width: u32,
     source_height: u32,
+    placement: (u32, u32, u32, u32),
 }
 
 unsafe impl Send for FrameScalerState {}
+
+/// A window resized during the recording is fitted into the video with its
+/// shape kept. A frame whose shape is only off by the rounding of the video's
+/// size still fills it.
+fn window_placement(
+    width: u32,
+    height: u32,
+    video_width: u32,
+    video_height: u32,
+) -> (u32, u32, u32, u32) {
+    let shape_difference = (u64::from(video_width) * u64::from(height))
+        .abs_diff(u64::from(video_height) * u64::from(width));
+    if shape_difference <= 2 * u64::from(width.max(height)) {
+        return (video_width, video_height, 0, 0);
+    }
+    fitted_placement(width, height, video_width, video_height)
+}
 
 struct WindowsFrameScaler {
     target_width: u32,
@@ -211,36 +230,6 @@ impl WindowsFrameScaler {
     fn scale_frame(&mut self, frame: &scap_direct3d::Frame) -> Option<ScreenFrame> {
         let src_width = frame.width();
         let src_height = frame.height();
-
-        let needs_reinit = self
-            .state
-            .as_ref()
-            .is_none_or(|s| s.source_width != src_width || s.source_height != src_height);
-
-        if needs_reinit {
-            let src_pixel = match self.pixel_format {
-                scap_direct3d::PixelFormat::R8G8B8A8Unorm => ffmpeg::format::Pixel::RGBA,
-                scap_direct3d::PixelFormat::B8G8R8A8Unorm => ffmpeg::format::Pixel::BGRA,
-            };
-
-            let context = ffmpeg::software::scaling::Context::get(
-                src_pixel,
-                src_width,
-                src_height,
-                src_pixel,
-                self.target_width,
-                self.target_height,
-                ffmpeg::software::scaling::Flags::BILINEAR,
-            )
-            .ok()?;
-
-            self.state = Some(FrameScalerState {
-                context,
-                source_width: src_width,
-                source_height: src_height,
-            });
-        }
-
         let buffer = frame.as_buffer().ok()?;
         let src_data = buffer.data();
         let src_stride = buffer.stride() as usize;
@@ -272,33 +261,8 @@ impl WindowsFrameScaler {
 
         drop(buffer);
 
-        let state = self.state.as_mut()?;
-        let mut dst_frame =
-            allocate_screen_frame(src_pixel, self.target_width, self.target_height).ok()?;
-        state.context.run(&src_frame, &mut dst_frame).ok()?;
-
-        let dst_stride = dst_frame.stride(0);
+        let pixel_data = self.fit_to_video(&src_frame)?;
         let dst_row_length = (self.target_width * 4) as usize;
-        let total_bytes = dst_row_length * self.target_height as usize;
-        let mut pixel_data = Vec::new();
-        pixel_data.try_reserve_exact(total_bytes).ok()?;
-        pixel_data.resize(total_bytes, 0);
-        let dst_data = dst_frame.data(0);
-
-        for row in 0..self.target_height as usize {
-            let s_start = row * dst_stride;
-            let d_start = row * dst_row_length;
-            let copy_len = dst_row_length.min(
-                dst_data
-                    .len()
-                    .saturating_sub(s_start)
-                    .min(pixel_data.len().saturating_sub(d_start)),
-            );
-            if copy_len > 0 {
-                pixel_data[d_start..d_start + copy_len]
-                    .copy_from_slice(&dst_data[s_start..s_start + copy_len]);
-            }
-        }
 
         let dxgi_format = match self.pixel_format {
             scap_direct3d::PixelFormat::R8G8B8A8Unorm => {
@@ -346,6 +310,66 @@ impl WindowsFrameScaler {
             height: self.target_height,
             pixel_format: self.pixel_format,
         }))
+    }
+
+    fn fit_to_video(&mut self, source: &ffmpeg::frame::Video) -> Option<Vec<u8>> {
+        let (src_width, src_height) = (source.width(), source.height());
+        let needs_reinit = self
+            .state
+            .as_ref()
+            .is_none_or(|s| s.source_width != src_width || s.source_height != src_height);
+
+        if needs_reinit {
+            let placement =
+                window_placement(src_width, src_height, self.target_width, self.target_height);
+            let context = ffmpeg::software::scaling::Context::get(
+                source.format(),
+                src_width,
+                src_height,
+                source.format(),
+                placement.0,
+                placement.1,
+                ffmpeg::software::scaling::Flags::BILINEAR,
+            )
+            .ok()?;
+
+            self.state = Some(FrameScalerState {
+                context,
+                source_width: src_width,
+                source_height: src_height,
+                placement,
+            });
+        }
+
+        let state = self.state.as_mut()?;
+        let (width, height, x, y) = state.placement;
+        let mut dst_frame = allocate_screen_frame(source.format(), width, height).ok()?;
+        state.context.run(source, &mut dst_frame).ok()?;
+
+        let dst_stride = dst_frame.stride(0);
+        let dst_row_length = (self.target_width * 4) as usize;
+        let total_bytes = dst_row_length * self.target_height as usize;
+        let mut pixel_data = Vec::new();
+        pixel_data.try_reserve_exact(total_bytes).ok()?;
+        pixel_data.resize(total_bytes, 0);
+        let dst_data = dst_frame.data(0);
+
+        for row in 0..height as usize {
+            let s_start = row * dst_stride;
+            let d_start = (y as usize + row) * dst_row_length + x as usize * 4;
+            let copy_len = (width as usize * 4).min(
+                dst_data
+                    .len()
+                    .saturating_sub(s_start)
+                    .min(pixel_data.len().saturating_sub(d_start)),
+            );
+            if copy_len > 0 {
+                pixel_data[d_start..d_start + copy_len]
+                    .copy_from_slice(&dst_data[s_start..s_start + copy_len]);
+            }
+        }
+
+        Some(pixel_data)
     }
 }
 
@@ -2554,6 +2578,48 @@ mod frame_scaler_tests {
         }
         .expect("create WARP device");
         device.expect("WARP device")
+    }
+
+    /// The columns and rows a white window fills in the video, along its middle.
+    fn filled(window: (u32, u32), video: (u32, u32)) -> (Vec<usize>, Vec<usize>) {
+        let pixel_format = Direct3DCapture::PIXEL_FORMAT;
+        let mut frame = ffmpeg::frame::Video::new(pixel_format.as_ffmpeg(), window.0, window.1);
+        frame.data_mut(0).fill(255);
+        let mut scaler = WindowsFrameScaler::new(video.0, video.1, pixel_format, warp_device());
+        let pixels = scaler.fit_to_video(&frame).expect("a scaled frame");
+        let (width, height) = (video.0 as usize, video.1 as usize);
+        assert_eq!(pixels.len(), width * height * 4);
+        let white = |x: usize, y: usize| pixels[(y * width + x) * 4] == 255;
+        (
+            (0..width).filter(|x| white(*x, height / 2)).collect(),
+            (0..height).filter(|y| white(width / 2, *y)).collect(),
+        )
+    }
+
+    #[test]
+    fn a_window_resized_during_a_recording_keeps_its_shape() {
+        let (columns, rows) = filled((900, 540), (540, 900));
+        assert_eq!(columns, (0..540).collect::<Vec<_>>());
+        assert_eq!(rows, (288..612).collect::<Vec<_>>());
+
+        let (columns, rows) = filled((200, 400), (200, 200));
+        assert_eq!(columns, (50..150).collect::<Vec<_>>());
+        assert_eq!(rows, (0..200).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_video_smaller_than_its_window_is_filled() {
+        for (window, video) in [
+            ((3840, 2160), (1920, 1080)),
+            ((2558, 1438), (1920, 1078)),
+            ((2560, 206), (1920, 154)),
+        ] {
+            let (columns, rows) = filled(window, video);
+            assert_eq!(
+                (columns.len(), rows.len()),
+                (video.0 as usize, video.1 as usize)
+            );
+        }
     }
 
     #[test]
