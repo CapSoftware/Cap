@@ -8309,10 +8309,13 @@ mod tests {
                     label,
                 })
                 .await
-                .ok()?;
-            ready.await.ok()?;
+                .expect("the default microphone is selected");
+            ready.await.expect("the default microphone is ready");
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let lock = feed.ask(microphone::Lock).await.ok()?;
+            let lock = feed
+                .ask(microphone::Lock)
+                .await
+                .expect("the default microphone is locked");
             Some(Mic {
                 lock: Arc::new(lock),
                 _feed: feed,

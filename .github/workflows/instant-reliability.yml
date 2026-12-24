@@ -35,6 +35,7 @@ on:
       - "crates/camera-ffmpeg/**"
       - "crates/recording/src/recovery.rs"
       - "crates/recording/src/sources/screen_capture/macos.rs"
+      - "crates/scap-screencapturekit/**"
       - "crates/enc-ffmpeg/src/mux/segmented_stream.rs"
       - "crates/enc-ffmpeg/src/mux/dash_audio.rs"
       - ".github/workflows/instant-reliability.yml"
@@ -91,7 +92,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
-          instant='^(apps/desktop-gpui/src/(upload\.rs|upload/.*|recording\.rs|session\.rs|library\.rs|main_window\.rs|auth\.rs|store\.rs|feeds\.rs|camera_window\.rs)|crates/recording/src/(upload_resume|upload_verification|instant_recording|recovery)\.rs|crates/recording/src/sources/screen_capture/macos\.rs|crates/recording/src/instant_recording/.*|crates/camera(-ffmpeg)?/.*|crates/enc-ffmpeg/src/mux/(segmented_stream|dash_audio)\.rs)$'
+          instant='^(apps/desktop-gpui/src/(upload\.rs|upload/.*|recording\.rs|session\.rs|library\.rs|main_window\.rs|auth\.rs|store\.rs|feeds\.rs|camera_window\.rs)|crates/recording/src/(upload_resume|upload_verification|instant_recording|recovery)\.rs|crates/recording/src/sources/screen_capture/macos\.rs|crates/recording/src/instant_recording/.*|crates/scap-screencapturekit/.*|crates/camera(-ffmpeg)?/.*|crates/enc-ffmpeg/src/mux/(segmented_stream|dash_audio)\.rs)$'
           if grep -qE "$instant" "$RUNNER_TEMP/changed.txt"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
