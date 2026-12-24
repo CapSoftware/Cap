@@ -235,11 +235,13 @@ internal fun RecorderHome(
                     leading,
                     if (wide)
                         Modifier.fillMaxWidth(.5f)
+                            .toastsStandHere()
                             .padding(horizontal = CapTheme.compactMargin, vertical = 8.dp)
                     else
                         Modifier.offset {
                                 IntOffset(0, -((stripHeight - 8.dp) * raised).roundToPx())
                             }
+                            .toastsStandHere()
                             .background(colors.canvas)
                             .padding(horizontal = CapTheme.compactMargin)
                             .padding(top = 12.dp, bottom = 16.dp),

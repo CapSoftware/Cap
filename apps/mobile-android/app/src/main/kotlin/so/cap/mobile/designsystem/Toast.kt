@@ -96,7 +96,7 @@ fun ToastHost(center: ToastCenter, modifier: Modifier = Modifier) {
             val density = LocalDensity.current
             val safe = WindowInsets.safeDrawing
             val direction = LocalLayoutDirection.current
-            val bar = floor?.highest()?.takeIf { it.top > constraints.maxHeight * HIGHEST_BAR }
+            val bar = floor?.highest(limit = constraints.maxHeight * HIGHEST_BAR)
             val ground = constraints.maxHeight - safe.getBottom(density).toFloat()
             val bottom = minOf(ground, bar?.top ?: ground)
             val stands by animateFloatAsState(bottom, CapMotion.snappy(), label = "toast floor")
@@ -114,7 +114,9 @@ fun ToastHost(center: ToastCenter, modifier: Modifier = Modifier) {
                     layout(room.maxWidth, room.maxHeight) {
                         placeable.place(
                             ((left + right - placeable.width) / 2).roundToInt(),
-                            (stands - GAP.toPx()).roundToInt() - placeable.height,
+                            ((stands - GAP.toPx()).roundToInt() - placeable.height).coerceAtLeast(
+                                safe.getTop(density)
+                            ),
                         )
                     }
                 }
@@ -215,7 +217,6 @@ fun CapToast(toast: Toast, onDismiss: () -> Unit, modifier: Modifier = Modifier)
 }
 
 private val GAP = 12.dp
-// Above this it is a page that fills the window, not a bar.
 private const val HIGHEST_BAR = 0.3f
 private val ToastNight = Color(0xFF242D3C)
 private const val FLING = 800f

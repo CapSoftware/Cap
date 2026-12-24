@@ -37,9 +37,13 @@ class ToastFloor {
         edges -= edge
     }
 
-    internal fun highest(): Rect? = edges.mapNotNull { it.place() }.minByOrNull { it.top }
+    /** A bar above [limit] is a page that fills the window; a sheet counts at any height. */
+    internal fun highest(limit: Float): Rect? =
+        edges
+            .mapNotNull { edge -> edge.place()?.takeIf { edge.isSheet || it.top > limit } }
+            .minByOrNull { it.top }
 
-    internal class Edge(val place: () -> Rect?)
+    internal class Edge(val isSheet: Boolean, val place: () -> Rect?)
 }
 
 val LocalToastFloor = staticCompositionLocalOf<ToastFloor?> { null }
@@ -48,15 +52,15 @@ val LocalToastFloor = staticCompositionLocalOf<ToastFloor?> { null }
 @Composable
 fun Modifier.toastsStandHere(): Modifier {
     var place by remember { mutableStateOf<Rect?>(null) }
-    ToastEdge { place }
+    ToastEdge(isSheet = false) { place }
     return onGloballyPositioned { place = Rect(it.positionInWindow(), it.size.toSize()) }
 }
 
 @Composable
-internal fun ToastEdge(place: () -> Rect?) {
+internal fun ToastEdge(isSheet: Boolean, place: () -> Rect?) {
     val floor = LocalToastFloor.current ?: return
     DisposableEffect(floor) {
-        val edge = ToastFloor.Edge(place)
+        val edge = ToastFloor.Edge(isSheet, place)
         floor.add(edge)
         onDispose { floor.remove(edge) }
     }

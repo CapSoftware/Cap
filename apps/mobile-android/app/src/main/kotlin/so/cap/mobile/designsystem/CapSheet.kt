@@ -116,7 +116,7 @@ fun CapSheet(
             derivedStateOf { state.top()?.let { it < statusBar / 2f } == true }
         }
     val window = LocalWindowInfo.current
-    ToastEdge {
+    ToastEdge(isSheet = true) {
         state.top()?.let { Rect(0f, it, window.containerSize.width.toFloat(), Float.MAX_VALUE) }
     }
     CapRaisedTheme {
