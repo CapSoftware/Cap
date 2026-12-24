@@ -1,8 +1,6 @@
 package so.cap.mobile
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationManager
 import android.content.ContentUris
 import android.content.Intent
 import android.hardware.display.DisplayManager
@@ -201,12 +199,12 @@ class ScreenRecordingTest {
     }
 
     @Test
-    fun aFailedScreenUploadStopsAndKeepsAPlayableRecording() {
+    fun aRefusedScreenRecordingGoesOnAndIsKeptPlayable() {
         failAnActiveRecording(screen = true)
     }
 
     @Test
-    fun aFailedCameraUploadStopsAndKeepsAPlayableRecording() {
+    fun aRefusedCameraRecordingGoesOnAndIsKeptPlayable() {
         compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Camera") and hasTestTag("source-CAMERA")).performClick()
         failAnActiveRecording(screen = false)
@@ -285,6 +283,18 @@ class ScreenRecordingTest {
         )
     }
 
+    private fun stopOnceRefused(jobId: String) {
+        val uploads = app.services.recordingUploads
+        compose.waitUntil(WAIT_MILLIS) { uploads.job(jobId)?.phase == RecordingJob.Phase.FAILED }
+        val before = uploads.job(jobId)?.recordedDuration ?: 0.0
+        compose.waitUntil(WAIT_MILLIS) {
+            (uploads.job(jobId)?.recordedDuration ?: 0.0) >= before + 1.0
+        }
+        assertTrue(RecordingUploads.isActive(jobId))
+        compose.onNode(hasContentDescription("Stop recording")).performClick()
+        compose.waitUntil(WAIT_MILLIS) { !RecordingUploads.isActive(jobId) }
+    }
+
     private fun failAnActiveRecording(screen: Boolean) {
         val uploads = app.services.recordingUploads
         val existing = uploads.jobs.map { it.id }.toSet()
@@ -311,9 +321,8 @@ class ScreenRecordingTest {
             } finally {
                 hold.release()
             }
-        compose.waitUntil(WAIT_MILLIS) { !RecordingUploads.isActive(jobId) }
+        stopOnceRefused(jobId)
         val job = checkNotNull(uploads.job(jobId))
-        assertEquals(RecordingJob.Phase.FAILED, job.phase)
         assertTrue(checkNotNull(job.durationSeconds) >= 1.0)
         compose.waitUntil(WAIT_MILLIS) {
             app.services.recordingCoordinator.afterItem()?.jobId == jobId
@@ -638,18 +647,16 @@ class ScreenRecordingTest {
             .use { it.readBytes().decodeToString() }
 
     @Test
-    fun aRecordingWhoseCapCannotBeCreatedStopsAndSaysWhy() {
+    fun aRecordingWhoseCapCannotBeCreatedIsKeptAndSaysWhyOnceItHasEnded() {
         relay.refusesRecordings = true
+        val uploads = app.services.recordingUploads
+        val existing = uploads.jobs.map { it.id }.toSet()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
-        compose.waitUntil(WAIT_MILLIS) {
-            app.getSystemService(NotificationManager::class.java).activeNotifications.any {
-                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ==
-                    NOT_FOUND
-            }
-        }
+        compose.waitUntil(WAIT_MILLIS) { uploads.jobs.any { it.id !in existing } }
+        stopOnceRefused(uploads.jobs.single { it.id !in existing }.id)
         device.openNotification()
-        val failure = device.wait(Until.findObject(By.text(NOT_FOUND)), WAIT_MILLIS)
+        val failure = device.wait(Until.findObject(By.text(NOT_TAKEN)), WAIT_MILLIS)
         device.pressHome()
 
         assertNotNull(failure)
@@ -792,7 +799,7 @@ class ScreenRecordingTest {
         const val RECORDING = "Recording your screen"
         const val NOTIFICATION_ROW = "com.android.systemui:id/expandableNotificationRow"
         const val EXPAND_BUTTON = "android:id/expand_button"
-        const val NOT_FOUND = "This couldn't be found. It may have been deleted or moved."
+        const val NOT_TAKEN = "Cap couldn't take the upload. The recording is still here."
         val STOP: Pattern = Pattern.compile("Stop", Pattern.CASE_INSENSITIVE)
         val SINGLE_APP: Pattern =
             Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
