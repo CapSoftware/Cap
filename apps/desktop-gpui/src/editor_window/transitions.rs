@@ -1,8 +1,7 @@
 //! Transitions between clips on the timeline.
 //!
 //! A transition overlaps two neighbouring clips. There are three ways to make
-//! one: drag a clip's body left onto the clip before it (the original
-//! gesture), click the `+` that appears at a cut while either clip is hovered,
+//! one: pull left inside a clip, click the `+` that appears at a cut while either clip is hovered,
 //! or pick one from the clip menu. Clicking a transition opens a popover with
 //! its kind and length; its two edges drag its length directly.
 
@@ -239,65 +238,6 @@ impl EditorWindow {
         }
     }
 
-    /// A press on a clip's body. Dragged left onto the clip before it, it
-    /// overlaps the two by a transition, or lengthens the one already there;
-    /// dragged back it shortens it, and below half the minimum it is gone
-    /// (`TL/ClipTrack.tsx:1263-1338`). A press that never travels 4px
-    /// selects the clip on release, and a first move to the right with no
-    /// transition yet never becomes a drag. Any two neighbouring clips work:
-    /// two halves of a split, clips from different recordings, reordered
-    /// clips.
-    pub(super) fn press_clip_body(
-        &mut self,
-        index: usize,
-        (start, end): (f64, f64),
-        down_x: f32,
-        (shift, multi): (bool, bool),
-        press_time: f64,
-        cx: &mut Context<Self>,
-    ) {
-        self.transition_drag_base = None;
-        let transition_drag = self
-            .project
-            .timeline
-            .as_ref()
-            .filter(|timeline| {
-                !shift && !multi && crate::editor_clips::can_add_transition(timeline, index)
-            })
-            .map(|timeline| {
-                let current = timeline.effective_transition(index);
-                DragKind::TransitionDuration {
-                    index,
-                    initial: current.map_or(0., |transition| transition.duration),
-                    grow: -1.,
-                    kind: current.map_or_else(Default::default, |transition| transition.kind),
-                    from_body: true,
-                }
-            });
-        self.drag = Some(Drag {
-            track: TrackKind::Clip,
-            index,
-            kind: transition_drag.unwrap_or(DragKind::Move {
-                start,
-                end,
-                bounds: DragBounds { min: 0., max: 0. },
-            }),
-            down_x,
-            // Measured from the press, so the overlap grows from the first
-            // pixel past the threshold rather than jumping by it.
-            origin_x: transition_drag.map(|_| down_x),
-            moved: false,
-            // 4px, the clip body's own promotion (`TL/ClipTrack.tsx:875`).
-            threshold: 4.,
-            selects_on_click: true,
-            shift,
-            multi,
-            press_time,
-            paused: false,
-        });
-        cx.notify();
-    }
-
     fn press_transition_edge(
         &mut self,
         index: usize,
@@ -323,7 +263,6 @@ impl EditorWindow {
                 initial: current.duration,
                 grow,
                 kind: current.kind,
-                from_body: false,
             },
             down_x,
             origin_x: Some(down_x),
@@ -379,6 +318,7 @@ impl EditorWindow {
         // does for every other transition edit.
         self.synchronize_caption_track(false);
         self.transcript.dirty = true;
+        crate::library::release_fresh_blank(&self.project_path, cx);
         self.history.record(&self.project);
         self.rebuild_timeline();
         self.publish_project();
@@ -481,7 +421,7 @@ impl EditorWindow {
                             .absolute()
                             .left(px(left))
                             .w(px(band_width))
-                            .top(px(2.))
+                            .top(px(timeline::CLIP_GRAB_STRIP_HEIGHT))
                             .bottom(px(2.))
                             .rounded(px(4.))
                             .border_1()
@@ -546,8 +486,8 @@ impl EditorWindow {
                             .justify_center()
                             .cursor_pointer()
                             .border_1()
-                            .border_color(Hsla::from(theme.editor.line))
-                            .bg(Hsla::from(theme.editor.card))
+                            .border_color(theme.editor.pop_line())
+                            .bg(theme.editor.pop_bg())
                             .shadow(theme.editor.pop_shadow())
                             .hover(|chip| {
                                 chip.border_color(accent)
@@ -687,10 +627,11 @@ impl EditorWindow {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .bg(if selected {
-                    Hsla::from(theme.editor.ctl_active)
+                    theme.editor.pill_fill()
                 } else {
                     gpui::transparent_black()
                 })
+                .when(selected, |this| this.shadow(theme.editor.pill_shadow()))
                 .text_color(Hsla::from(if selected {
                     theme.editor.text_1
                 } else {
@@ -723,8 +664,8 @@ impl EditorWindow {
             .gap(px(10.))
             .rounded(px(12.))
             .border_1()
-            .border_color(Hsla::from(theme.editor.line))
-            .bg(Hsla::from(theme.editor.card))
+            .border_color(theme.editor.pop_line())
+            .bg(theme.editor.pop_bg())
             .p(px(8.))
             .shadow(theme.editor.pop_shadow())
             .occlude()

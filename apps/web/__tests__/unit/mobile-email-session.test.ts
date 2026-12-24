@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
 	dispose: async () => {},
 	disposableSignup: vi.fn<(email: string) => Promise<boolean>>(),
 	blockedDomains: undefined as string | undefined,
+	derivedSecrets: false,
 	ipReputationLog: "off" as string | undefined,
 	afterTasks: [] as (() => Promise<unknown>)[],
 }));
@@ -69,6 +70,7 @@ vi.mock("@cap/env", async (importOriginal) => {
 			...original.serverEnv(),
 			CAP_BLOCKED_SIGNUP_DOMAINS: mocks.blockedDomains,
 			CAP_IP_REPUTATION_LOG: mocks.ipReputationLog,
+			CAP_DERIVED_SERVER_SECRETS: mocks.derivedSecrets,
 		}),
 		buildEnv: {
 			...original.buildEnv,
@@ -261,6 +263,7 @@ describe("mobile email sessions", () => {
 		mocks.disposableSignup.mockReset();
 		mocks.disposableSignup.mockResolvedValue(false);
 		mocks.blockedDomains = undefined;
+		mocks.derivedSecrets = false;
 		mocks.ipReputationLog = "off";
 		mocks.afterTasks = [];
 		mocks.getUserByEmail.mockImplementation(async (email: string) => ({
@@ -352,6 +355,33 @@ describe("mobile email sessions", () => {
 			"rl_auth_otp_send",
 			"rl_auth_otp_verify",
 		]);
+	});
+
+	it.each([
+		[false, true],
+		[true, false],
+	])(
+		"signs in with a code sent before derived secrets changed from %j to %j",
+		async (before, after) => {
+			mocks.derivedSecrets = before;
+			const code = await requestCode();
+			mocks.derivedSecrets = after;
+			const response = await post("verify", {
+				email: "person@example.com",
+				code,
+			});
+			expect(response.status).toBe(200);
+		},
+	);
+
+	it("rejects a wrong code with derived secrets on", async () => {
+		mocks.derivedSecrets = true;
+		const code = await requestCode();
+		const response = await post("verify", {
+			email: "person@example.com",
+			code: wrongCode(code),
+		});
+		expect(response.status).toBe(403);
 	});
 
 	describe("new accounts from a listed range", () => {

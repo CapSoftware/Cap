@@ -79,12 +79,12 @@ export const employeeOnboardingContent: SeoPageContent = {
 		{
 			title: "Create a Knowledge Library",
 			description:
-				"Build a comprehensive library of recorded training sessions that can be reused for future hires, ensuring consistent onboarding quality while reducing redundant live sessions.",
+				"Build a comprehensive library of recorded training sessions that can be reused for future hires, ensuring consistent onboarding quality while reducing redundant live sessions. Team workspaces come with every Cap plan, including Free, and <a href='/pricing#pro'>Cap Pro</a> is priced per user, with seats assigned to members of your Cap organization.",
 		},
 		{
 			title: "System & Tool Training",
 			description:
-				"Record detailed walkthroughs of company software, tools, and internal systems, complete with visual demonstrations that text-based documentation can't provide.",
+				"Record detailed walkthroughs of company software, tools, and internal systems, complete with visual demonstrations that text-based documentation can't provide. For step-by-step help, read <a href='/blog/how-to-record-software-tutorials'>how to record software tutorials and training videos for your team</a>.",
 		},
 		{
 			title: "Remote & Hybrid Onboarding",
