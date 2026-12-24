@@ -610,6 +610,8 @@ class OverlayTest {
             compose.onAllNodes(hasTestTag("afterRecordAnother")).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasTestTag("afterRecordAnother")).performClick()
+        // The start waits for a frame, and waiting on the phone alone never draws one.
+        compose.waitForIdle()
         awaitInstant()
         device.pressHome()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
