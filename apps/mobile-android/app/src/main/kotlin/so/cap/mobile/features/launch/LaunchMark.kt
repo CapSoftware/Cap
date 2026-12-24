@@ -3,7 +3,6 @@ package so.cap.mobile.features.launch
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.graphics.drawable.AnimatedVectorDrawable
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.os.SystemClock
@@ -28,6 +27,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.children
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -170,7 +170,7 @@ class LaunchMark {
     private fun curtain(activity: Activity, icon: ImageView) =
         FrameLayout(activity).apply {
             val density = resources.displayMetrics.density
-            background = ColorDrawable(activity.getColor(R.color.window_background))
+            background = activity.getColor(R.color.window_background).toDrawable()
             val side = (ICON_DP * density).roundToInt()
             addView(icon, FrameLayout.LayoutParams(side, side, Gravity.CENTER))
         }
