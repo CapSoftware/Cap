@@ -7,6 +7,7 @@ import java.awt.image.BufferedImage
 import java.awt.image.DataBufferByte
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.sin
 import kotlinx.coroutines.test.runTest
@@ -143,6 +144,22 @@ class HideFollowingTest {
         assertFollows(found, 0.0..6.0) { row(9, scroll(it).toInt().toDouble()) }
     }
 
+    /** Rows of a list look alike, and one can pass in the time of a frame or two. */
+    @Test
+    fun aBoxStaysOnItsRowWhenTheListIsAlreadyMovingOrIsFlung() = runTest {
+        val moving = { t: Double -> 2400 - 900 * t }
+        val flung = { t: Double -> if (t < 0.3) 900.0 else 900 + 870 * (1 - exp(-(t - 0.3) * 3)) }
+        for (scroll in listOf(moving, flung)) {
+            val index = ((scroll(0.0) + 1100) / ROW).toInt()
+            val area = area(0.0, 1.2, row(index, scroll(0.0)))
+
+            val found = area.with(HideFollowing.follow(area, recording { page.at(it, scroll(it)) }))
+
+            assertTrue(found.lost.toString(), found.lost.isEmpty())
+            assertFollows(found, 0.0..1.2) { row(index, scroll(it).toInt().toDouble()) }
+        }
+    }
+
     @Test
     fun aRowThatLeavesThePictureIsCoveredAgainTheMomentItComesBack() = runTest {
         val scroll = { t: Double -> 2600 * (1 - kotlin.math.cos(t * PI / 3)) / 2 }
@@ -187,14 +204,22 @@ class HideFollowingTest {
             val hidden = row(5, underTheHeader(time).toInt().toDouble())
             val cover = found.coverOver(time, time)?.takeIf { it.visible }
             val header = HEADER.toDouble() / HEIGHT
-            if (hidden.bottom > header) {
-                val showing =
-                    HideBox.of(hidden.x, max(header, hidden.y), hidden.right, hidden.bottom)
+            val showing = HideBox.of(hidden.x, max(header, hidden.y), hidden.right, hidden.bottom)
+            // Below the digits there is only paper, and how much of it depends on the font.
+            val paper = page.at(time, underTheHeader(time)).isBlank(showing)
+            if (hidden.bottom > header && !(cover == null && paper)) {
                 assertTrue("$time: $showing by $cover", cover!!.covers(showing, 3.0 / HEIGHT))
                 assertTrue("$time: $cover", cover.y > header - 14.0 / HEIGHT)
             } else assertNull("$time", cover)
         }
     }
+
+    private fun LumaFrame.isBlank(box: HideBox): Boolean =
+        ((box.y * height).toInt() until (box.bottom * height).toInt()).all { row ->
+            ((box.x * width).toInt() until (box.right * width).toInt()).all { column ->
+                (luma[row * width + column].toInt() and 0xFF) == 255
+            }
+        }
 
     @Test
     fun aRowThatStillShowsThroughAHeaderStaysCovered() = runTest {
@@ -445,8 +470,10 @@ class HideFollowingTest {
             val number = row(8, 300.0).let { it.copy(x = 180.0 / WIDTH, width = 290.0 / WIDTH) }
             for (frame in 0..90) {
                 val time = frame / rate
-                val shown = number.copy(x = number.x - by(time).toDouble() / width)
-                val covered = found.boxAt(time).covers(shown, 0.008) || shown.right < 0.02
+                val right = number.right - by(time).toDouble() / width
+                val shown =
+                    HideBox.of(max(0.0, right - number.width), number.y, right, number.bottom)
+                val covered = right < 0.02 || found.boxAt(time).covers(shown, 0.008)
                 val reported = found.lost.any { time in it.start - 0.1..it.end + 0.1 }
                 assertTrue("uncovered at $time, $speed px a frame", covered || reported)
             }

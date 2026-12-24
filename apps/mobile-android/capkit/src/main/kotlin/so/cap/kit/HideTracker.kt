@@ -87,12 +87,26 @@ class HideTracker(first: LumaFrame, box: HideBox) {
     private fun follow(frame: LumaFrame, page: Double?): Boolean {
         val guesses = listOfNotNull(0.0, page, speed).map { it.roundToInt() }.distinct()
         val columns = listOf(0, sideways.roundToInt()).distinct().map { x.roundToInt() + it }
-        val near = { patch: Patch ->
-            val places = guesses.flatMap { row -> columns.map { it to y.roundToInt() + row } }
-            downhill(frame, patch, places)
+        val (beside, away) = guesses.partition { page == null || abs(it - page) <= 2 * REACH_Y }
+        fun closestTo(rows: List<Int>, patch: Patch): Match? {
+            val places = rows.flatMap { row -> columns.map { it to y.roundToInt() + row } }
+            if (places.isEmpty()) return null
+            return downhill(frame, patch, places)
                 ?: places
                     .map { (column, row) -> best(frame, patch, column, row, REACH_X, REACH_Y) }
-                    .minByOrNull { it.error }
+                    .minBy { it.error }
+        }
+        // The next row of a list can fit as well as the box's own does between two pixels. So a
+        // box that didn't move with the page, as on a header, has to fit far better to be believed.
+        val near = { patch: Patch ->
+            val moved = closestTo(beside, patch)
+            val other = closestTo(away, patch)
+            if (moved == null || other == null) moved ?: other
+            else {
+                val fits = exact(frame, patch, moved)
+                val wanted = if (fits <= FITS) fits * FAR_BETTER else fits
+                if (exact(frame, patch, other) < wanted) other else moved
+            }
         }
         val same = if (page == null) FOUND else SAME
         val match = near(scaled)
@@ -259,14 +273,35 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         return error(frame, patch, found.dx, found.dy, FINE)
     }
 
-    /** How different the patch looks at a place, as a share of its own contrast. */
-    private fun error(frame: LumaFrame, patch: Patch, x: Int, y: Int, samples: Int): Match {
+    /** The error at a match, or halfway to the row of pixels above or below it. */
+    private fun exact(frame: LumaFrame, patch: Patch, match: Match): Double =
+        if (match.seen < MIN_SEEN) Double.MAX_VALUE
+        else
+            minOf(
+                match.error,
+                error(frame, patch, match.dx, match.dy, FINE, between = true).error,
+                error(frame, patch, match.dx, match.dy - 1, FINE, between = true).error,
+            )
+
+    /**
+     * How different the patch looks at a place, as a share of its own contrast. [between] looks
+     * halfway between that place and the row of pixels below it.
+     */
+    private fun error(
+        frame: LumaFrame,
+        patch: Patch,
+        x: Int,
+        y: Int,
+        samples: Int,
+        between: Boolean = false,
+    ): Match {
         val left = x + patch.left
         val top = y + patch.top
         val fromX = max(0, -left)
         val toX = min(patch.width, frameWidth - left)
         val fromY = max(0, -top)
-        val toY = min(patch.height, frameHeight - top)
+        val next = if (between) frameWidth else 0
+        val toY = min(patch.height, frameHeight - top - if (between) 1 else 0)
         if (toX <= fromX || toY <= fromY) return Match(x, y, Double.MAX_VALUE, 0.0)
         val area = (toX - fromX) * (toY - fromY)
         val step = max(1, kotlin.math.sqrt(area / samples.toDouble()).toInt())
@@ -278,11 +313,9 @@ class HideTracker(first: LumaFrame, box: HideBox) {
             var b = (top + row) * frameWidth + left + fromX + row % step
             val end = row * patch.width + toX
             while (a < end) {
-                sum +=
-                    min(
-                        abs((patch.luma[a].toInt() and 0xFF) - (frame.luma[b].toInt() and 0xFF)),
-                        MAX_DIFFERENCE,
-                    )
+                val there =
+                    ((frame.luma[b].toInt() and 0xFF) + (frame.luma[b + next].toInt() and 0xFF)) / 2
+                sum += min(abs((patch.luma[a].toInt() and 0xFF) - there), MAX_DIFFERENCE)
                 count++
                 a += step
                 b += step
@@ -364,6 +397,8 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         const val FOUND = 0.25
         const val SHARP = 0.12
         const val BETTER = 0.75
+        const val FITS = 0.2
+        const val FAR_BETTER = 0.5
         const val UNSEEN = 1.0
         const val WORSE = 0.03
         const val FORGET = 0.005
@@ -403,11 +438,11 @@ class PageScroll(first: LumaFrame) {
             speed = 0.0
             return 0.0
         }
-        var next = moved(anchor, after, shift, shift + speed)
+        var next = moved(anchor, after, shift + speed)
         if (next == null) {
             anchor = before
             shift = 0.0
-            next = moved(before, after, 0.0, speed)
+            next = moved(before, after, speed)
         }
         if (next == null) {
             anchor = after
@@ -424,28 +459,24 @@ class PageScroll(first: LumaFrame) {
         return speed
     }
 
-    private fun moved(
-        before: IntArray,
-        after: IntArray,
-        still: Double,
-        guess: Double,
-    ): Double? {
+    private fun moved(before: IntArray, after: IntArray, guess: Double): Double? {
         val rows = changed(before, after).filter { texture(after, it) > MIN_TEXTURE }
         if (rows.isEmpty()) return 0.0
         if (rows.size < MIN_ROWS) return null
         val clutter = rows.sumOf { min(texture(after, it, SPREAD), CAP) }.toDouble() / rows.size
         // Rows that slide out from under a header match nothing, so only the better part counts.
-        fun cost(shift: Int): Double {
+        // A page that stopped between two rows of pixels fits neither of them well.
+        fun cost(shift: Int, between: Boolean = false, counted: Double = COUNTED): Double {
             tally.fill(0)
             var count = 0
             for (row in rows) {
                 val from = row - shift
-                if (from < 0 || from >= height) continue
-                tally[min(distance(before, from, after, row), CAP) / TALLY]++
+                if (from < 0 || from >= height || between && from + 1 >= height) continue
+                tally[min(distance(before, from, after, row, between), CAP) / TALLY]++
                 count++
             }
             if (count < rows.size * MIN_SHARED) return Double.MAX_VALUE
-            val wanted = max(1, (count * COUNTED).toInt())
+            val wanted = max(1, (count * counted).toInt())
             var left = wanted
             var sum = 0.0
             for (bin in tally.indices) {
@@ -456,37 +487,29 @@ class PageScroll(first: LumaFrame) {
             }
             return sum / wanted
         }
-        var best = 0
-        var least = Double.MAX_VALUE
-        fun consider(shifts: IntRange) {
-            for (shift in shifts) {
-                val value = cost(shift)
-                if (value < least) {
-                    least = value
-                    best = shift
-                }
-            }
-        }
+        // Rows of a list look alike but for the few that say what they are, so nearly all of them
+        // have to count when one way to move is held against another.
+        fun fit(shift: Int) =
+            min(cost(shift, counted = MOST), cost(shift, between = true, counted = MOST))
+        fun sure(shift: Int) = min(cost(shift), cost(shift, between = true))
         val near = guess.roundToInt()
-        consider(near - NEAR..near + NEAR)
-        val rested = still.roundToInt()
-        if (abs(rested - near) > NEAR) consider(rested - NEAR..rested + NEAR)
+        var best = (near - NEAR..near + NEAR).minBy { fit(it) }
+        var least = sure(best)
         if (least > clutter * SURE) {
-            // Rows of a list look alike, so a jump by whole rows has to be a much better answer
-            // than the scroll already under way.
-            val expected = least
-            val steady = best
+            // The page jumped, or something else is on screen. The shorter way wins a tie.
             val reach = (height * REACH).toInt()
-            consider(-reach..reach)
-            if (expected <= clutter * LIKELY && least > expected * CLEARER) {
-                least = expected
-                best = steady
-            }
+            val fits = DoubleArray(2 * reach + 1) { fit(it - reach) }
+            val enough = fits.min() / CLEARER
+            val nearest =
+                fits.indices.filter { fits[it] <= enough }.minBy { abs(it - reach - near) }
+            val around = max(0, nearest - NEAR)..min(fits.lastIndex, nearest + NEAR)
+            best = around.minBy { fits[it] } - reach
+            least = sure(best)
         }
         if (least > clutter * LIKELY) return null
         val above = cost(best - 1)
         val below = cost(best + 1)
-        val curve = above - 2 * least + below
+        val curve = above - 2 * cost(best) + below
         if (curve <= 1e-6 || above == Double.MAX_VALUE || below == Double.MAX_VALUE)
             return best.toDouble()
         return best + ((above - below) / (2 * curve)).coerceIn(-0.5, 0.5)
@@ -510,10 +533,19 @@ class PageScroll(first: LumaFrame) {
         return rows
     }
 
-    private fun distance(a: IntArray, rowA: Int, b: IntArray, rowB: Int): Int {
+    /** [between] compares with what lies halfway between [rowA] and the row after it. */
+    private fun distance(
+        a: IntArray,
+        rowA: Int,
+        b: IntArray,
+        rowB: Int,
+        between: Boolean = false,
+    ): Int {
         var sum = 0
+        val next = if (between) BUCKETS else 0
         for (bucket in 0 until BUCKETS) {
-            sum += abs(a[rowA * BUCKETS + bucket] - b[rowB * BUCKETS + bucket])
+            val at = rowA * BUCKETS + bucket
+            sum += abs((a[at] + a[at + next]) / 2 - b[rowB * BUCKETS + bucket])
         }
         return sum
     }
@@ -538,9 +570,10 @@ class PageScroll(first: LumaFrame) {
         const val NEAR = 5
         const val REACH = 0.6
         const val COUNTED = 0.7
+        const val MOST = 0.9
         const val TALLY = 4
         const val SURE = 0.15
         const val LIKELY = 0.35
-        const val CLEARER = 0.5
+        const val CLEARER = 0.9
     }
 }
