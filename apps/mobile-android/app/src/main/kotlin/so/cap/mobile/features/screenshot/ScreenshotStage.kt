@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -29,11 +30,10 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -56,6 +57,7 @@ import so.cap.kit.AnnotationPoint
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
 import so.cap.kit.ScreenshotProject
+import so.cap.kit.solid
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.features.studio.exportTextMeasurer
@@ -80,11 +82,12 @@ fun ScreenshotStage(
         remember(cropping) {
             derivedStateOf { if (cropping) model.project.uncropped() else model.project }
         }
-    val still by remember(cropping) { derivedStateOf { shown.around(model.active) } }
+    // Marks have no part in this, so moving one leaves the picture and its frame as they are.
+    val bare by remember(cropping) { derivedStateOf { shown.copy(annotations = emptyList()) } }
     val changing by remember { derivedStateOf { model.project !== model.finished } }
-    val frame = rememberFrameMotion(still.background, held = changing)
+    val frame = rememberFrameMotion(bare.background, held = changing)
     fun scene(background: BackgroundConfiguration): ScreenshotScene {
-        val framed = still.copy(background = background)
+        val framed = bare.copy(background = background)
         return ScreenshotScene(
             framed,
             images,
@@ -93,24 +96,22 @@ fun ScreenshotStage(
             whole = images::onScreen,
         )
     }
-    val rested = remember(still) { scene(still.background) }
+    val rested = remember(bare) { scene(bare.background) }
     val content = rested.content
     val around by
-        remember(still) {
+        remember(bare) {
             derivedStateOf { if (frame.leaving == null) rested else scene(frame.arriving) }
         }
-    val behind by remember(still) { derivedStateOf { frame.leaving?.let(::scene) } }
-    fun DrawScope.drawHeld(hidden: String?) {
-        val id = model.active ?: return
-        val scene = ScreenshotScene(shown, images, null, text)
-        drawShot(viewport, scene) { with(scene) { drawLive(id, hidden) } }
-    }
+    val behind by remember(bare) { derivedStateOf { frame.leaving?.let(::scene) } }
+    val sheets = remember(images) { ScreenshotSheets(images) }
+    DisposableEffect(sheets) { onDispose { sheets.release() } }
 
     model.onFeel = { feel ->
         when (feel) {
             ScreenshotEditorModel.Feel.SNAP -> haptics.tick()
             ScreenshotEditorModel.Feel.PLACE -> haptics.detent()
             ScreenshotEditorModel.Feel.TIDY -> haptics.confirm()
+            ScreenshotEditorModel.Feel.LEAVE -> haptics.tick()
             ScreenshotEditorModel.Feel.DELETE -> haptics.detent()
         }
     }
@@ -124,7 +125,7 @@ fun ScreenshotStage(
     val parting = remember(model.departed) { Animatable(presence.value) }
     LaunchedEffect(parting) { parting.animateTo(0f, CapMotion.fade()) }
 
-    val margin = with(density) { (if (cropping) CROP_MARGIN else MARGIN).toPx() }
+    val margin = with(density) { (if (cropping) CROP_MARGIN else STAGE_MARGIN).toPx() }
     val typing = model.editingText != null
     LaunchedEffect(content, size, margin, typing) {
         if (size != Size.Zero) viewport.show(content, size, margin, typing, scope)
@@ -152,68 +153,176 @@ fun ScreenshotStage(
         }
     }
 
-    Box(
-        modifier
-            .fillMaxSize()
-            .clipToBounds()
-            .onSizeChanged { size = it.toSize() }
-            .pointerInput(model, viewport) { followHand(model, viewport, hand, scope) }
-    ) {
-        Canvas(
-            Modifier.fillMaxSize().graphicsLayer {
-                compositingStrategy = CompositingStrategy.Offscreen
-            }
+    // Over its neighbours, so a mark on its way out stays with the finger wherever that goes.
+    Box(modifier.zIndex(1f).fillMaxSize()) {
+        Box(
+            Modifier.fillMaxSize()
+                .clipToBounds()
+                .onSizeChanged {
+                    size = it.toSize()
+                    viewport.begin(content, size, margin)
+                }
+                .pointerInput(model, viewport) { followHand(model, viewport, hand, scope) }
         ) {
-            val old = behind
-            if (old == null) {
-                drawShot(viewport, around) { with(around) { drawBelow(it, model.active) } }
-                return@Canvas
+            Canvas(Modifier.fillMaxSize()) {
+                val now = around
+                val old = behind
+                val seen = viewport.seen()
+                val faint = model.active
+                sheets.show(
+                    now.pieces(shown.annotations).filter { it.id != model.editingText },
+                    model.held,
+                    faint,
+                    presence.value,
+                )
+                val made = listOf(viewport.value, now, old, frame.part, this.size, now.parts(seen))
+                with(sheets.ground) {
+                    drawSheet(made) {
+                        if (old != null)
+                            drawShot(viewport, old) {
+                                with(old) {
+                                    drawBase(it)
+                                    onCard { drawMarks() }
+                                }
+                            }
+                        drawIntoCanvas { canvas ->
+                            if (old != null)
+                                canvas.saveLayer(
+                                    Rect(Offset.Zero, this.size),
+                                    Paint().apply { alpha = frame.part },
+                                )
+                            drawShot(viewport, now) {
+                                with(now) {
+                                    drawBase(it)
+                                    onCard { drawMarks() }
+                                }
+                            }
+                            if (old != null) canvas.restore()
+                        }
+                    }
+                }
+                drawHeld(sheets, viewport, now, solid = false)
+                with(sheets.top) {
+                    drawSheet(made) {
+                        drawShot(viewport, now) {
+                            with(now) {
+                                onCard { drawMarks() }
+                                drawHole()
+                            }
+                        }
+                    }
+                }
+                drawHeld(sheets, viewport, now, solid = true)
             }
-            drawShot(viewport, old) { with(old) { drawBelow(it, model.active) } }
-            drawIntoCanvas { canvas ->
-                canvas.saveLayer(Rect(Offset.Zero, this.size), Paint().apply { alpha = frame.part })
-                drawShot(viewport, around) { with(around) { drawBelow(it, model.active) } }
-                canvas.restore()
+            model.departed?.let { gone ->
+                Canvas(Modifier.fillMaxSize()) {
+                    if (parting.value == 0f) return@Canvas
+                    val piece = around.pieces(gone.project.annotations).find { it.holds(gone.id) }
+                    if (piece != null)
+                        drawShot(viewport, around) {
+                            with(around) { onCard { drawFaint(piece, parting.value) } }
+                        }
+                }
+            }
+            AnimatedVisibility(
+                cropping,
+                enter = fadeIn(CapMotion.fade()),
+                exit = fadeOut(CapMotion.fade()),
+            ) {
+                CropOverlay(model, viewport)
+            }
+            if (!cropping) {
+                PictureEdge(viewport) { around.content }
+                SelectionOverlay(model, viewport)
+            }
+            if (edited != null) WordsField(model, edited, viewport)
+            MarkNodes(model, images, viewport, content, hidden = cropping)
+            PictureRail(viewport)
+            if (cropping) CropReach(model, viewport) else MarkBubble(model, viewport, content, hand)
+            Loupe(hand, model, viewport) {
+                drawShot(viewport, around) { seen ->
+                    with(around) {
+                        drawBase(seen)
+                        onCard {
+                            with(sheets.ground) { drawMarks() }
+                            with(sheets) { drawHeld(solid = false) }
+                            with(sheets.top) { drawMarks() }
+                            with(sheets) { drawHeld(solid = true) }
+                        }
+                        drawHole()
+                        hanging(model, around) { parting.value }
+                            ?.let {
+                                offCard { with(it) { draw() } }
+                            }
+                    }
+                }
             }
         }
-        Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = presence.value }) {
-            drawHeld(model.editingText)
-        }
-        model.departed?.let { gone ->
-            Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = parting.value }) {
-                if (parting.value == 0f) return@Canvas
-                val scene = ScreenshotScene(gone.project, images, null, text)
-                drawShot(viewport, scene) { with(scene) { drawLive(gone.id, null) } }
+        if (!cropping) Overhang(model, viewport, { parting.value }) { around }
+        LetGo(model, hand)
+    }
+}
+
+// What a mark in hand has over the picture's edge. It stays with the finger and stays faint, since
+// the file ends where the picture does.
+private class Hanging(private val piece: Piece, private val alpha: Float, val free: Boolean) {
+    fun DrawScope.draw() = drawFaint(piece, alpha)
+}
+
+private fun hanging(
+    model: ScreenshotEditorModel,
+    scene: ScreenshotScene,
+    parting: () -> Float,
+): Hanging? {
+    val gone = model.departed?.takeIf { it.left && parting() > 0f }
+    val marks = gone?.project?.annotations ?: model.project.annotations
+    val id = gone?.id ?: model.active?.takeIf { model.editingText == null } ?: return null
+    val mark = marks.find { it.id == id }?.takeIf { it.type.solid } ?: return null
+    val piece = scene.pieces(listOf(mark)).single()
+    val picture = scene.geometry.visible.toRect()
+    val reach = piece.reach()
+    if (picture.contains(reach.topLeft) && picture.contains(reach.bottomRight)) return null
+    val alpha = if (gone == null) LEAVING_ALPHA else parting()
+    return Hanging(piece, alpha, free = gone != null || model.moving)
+}
+
+@Composable
+private fun Overhang(
+    model: ScreenshotEditorModel,
+    viewport: ScreenshotViewport,
+    parting: () -> Float,
+    scene: () -> ScreenshotScene,
+) {
+    Canvas(Modifier.fillMaxSize()) {
+        val around = scene()
+        val hanging = hanging(model, around, parting) ?: return@Canvas
+        fun DrawScope.shot() =
+            drawShot(viewport, around) {
+                with(around) { offCard { with(hanging) { draw() } } }
             }
-        }
-        Canvas(
-            Modifier.fillMaxSize().graphicsLayer {
-                compositingStrategy = CompositingStrategy.Offscreen
-            }
-        ) {
-            drawShot(viewport, around) { with(around) { drawAbove(model.active) } }
-        }
-        AnimatedVisibility(
-            cropping,
-            enter = fadeIn(CapMotion.fade()),
-            exit = fadeOut(CapMotion.fade()),
-        ) {
-            CropOverlay(model, viewport)
-        }
-        if (!cropping) {
-            PictureEdge(viewport) { around.content }
-            SelectionOverlay(model, viewport)
-        }
-        if (edited != null) WordsField(model, edited, viewport)
-        MarkNodes(model, images, viewport, content, hidden = cropping)
-        PictureRail(viewport)
-        if (cropping) CropReach(model, viewport) else MarkBubble(model, viewport, content, hand)
-        Loupe(hand, model, viewport) {
-            drawShot(viewport, around) { seen -> with(around) { drawBelow(seen, model.active) } }
-            drawHeld(null)
-            drawShot(viewport, around) { with(around) { drawAbove(model.active) } }
+        if (hanging.free) shot() else clipRect { shot() }
+    }
+}
+
+private fun DrawScope.drawHeld(
+    sheets: ScreenshotSheets,
+    viewport: ScreenshotViewport,
+    scene: ScreenshotScene,
+    solid: Boolean,
+) {
+    if (!sheets.holds(solid)) return
+    drawShot(viewport, scene) {
+        with(scene) {
+            onCard { with(sheets) { drawHeld(solid) } }
+            if (solid) drawHole()
         }
     }
+}
+
+private fun DrawScope.drawFaint(piece: Piece, alpha: Float) = drawIntoCanvas { canvas ->
+    canvas.saveLayer(piece.reach(), Paint().apply { this.alpha = alpha })
+    piece.run { draw() }
+    canvas.restore()
 }
 
 // The crop is chosen on the whole picture without its frame.
@@ -251,6 +360,7 @@ private fun DrawScope.drawShot(
 class Hand {
     var down by mutableStateOf(false)
     var at: Offset? by mutableStateOf(null)
+    var finger by mutableStateOf(Offset.Zero)
     var steady by mutableStateOf(false)
     var stylus = false
 }
@@ -355,6 +465,7 @@ private suspend fun PointerInputScope.followHand(
                         finger.consume()
                     }
                 Drag.Marking -> {
+                    hand.finger = at
                     val velocity = speed.calculateVelocity()
                     val pace = Offset(velocity.x, velocity.y).getDistance() / density
                     val freehand = model.kind == MarkKind.PEN && model.selected == null
@@ -401,7 +512,7 @@ private suspend fun PointerInputScope.followHand(
     }
 }
 
-private val MARGIN = 12.dp
+val STAGE_MARGIN = 12.dp
 private val CROP_MARGIN = 26.dp
 private const val HOLD = 24f
 private const val TAP = 16f
@@ -411,4 +522,4 @@ private const val HURRIED = 260f
 private const val CALM = 60f
 private const val RESTING_MILLIS = 130L
 
-private const val LEAVING_ALPHA = 0.35f
+private const val LEAVING_ALPHA = 0.5f
