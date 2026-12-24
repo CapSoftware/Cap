@@ -92,6 +92,8 @@ internal fun RecorderControls(
     model: RecordModel,
     coordinator: RecordingCoordinator,
     session: SessionModel,
+    folder: String?,
+    onClearFolder: () -> Unit,
     captureMode: CaptureMode,
     onCaptureMode: (CaptureMode) -> Unit,
     motion: StageMotion,
@@ -102,6 +104,7 @@ internal fun RecorderControls(
     studio: StudioControls,
     screenshot: ScreenshotControls,
     overlay: OverlayControls,
+    onMicrophone: (Boolean) -> Unit,
     capture: CapturePreferences,
     firstRun: FirstRunPreferences,
     permissions: RuntimePermissionRequester,
@@ -364,15 +367,13 @@ internal fun RecorderControls(
             studioRecording != null -> StudioRecordingService.toggleMicrophone(context)
             live -> model.toggleScreenMicrophone()
             captureMode == CaptureMode.STUDIO -> studio.onToggleMicrophone()
-            model.hasMicrophone -> model.toggleScreenMicrophone()
+            model.hasMicrophone -> onMicrophone(!model.screenMicrophone)
             else ->
                 permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
                     model.updateMicrophonePermission(
                         RuntimeAppPermission.Microphone.granted(context)
                     )
-                    if (outcome == PermissionOutcome.Granted && !model.screenMicrophone) {
-                        model.toggleScreenMicrophone()
-                    }
+                    if (outcome == PermissionOutcome.Granted) onMicrophone(true)
                 }
         }
     }
@@ -419,7 +420,9 @@ internal fun RecorderControls(
                         if (captureMode == CaptureMode.STUDIO) studio.onToggleCamera
                         else overlay.onToggleScreenCamera,
                     microphoneOn = microphoneOn,
-                    soundsWhenMuted = screenMode && !live,
+                    soundsWhenMuted =
+                        if (live) recording?.appSound == true
+                        else model.hasMicrophone && !cameraMode,
                     onMicrophone = microphone,
                     onDiscard = if (live && cameraMode) onConfirmCameraDiscard else null,
                 )
@@ -462,6 +465,23 @@ internal fun RecorderControls(
                 }
             )
         }
+        if (folder != null && !starting) {
+            add(
+                RecorderHint(
+                    "folder",
+                    stringResource(
+                        if (captureMode == CaptureMode.INSTANT) R.string.recorder_saves_to
+                        else R.string.recorder_only_instant_saves_to,
+                        folder,
+                    ),
+                    CapIcons.Folder,
+                    tag = "recorder-folder",
+                    trailing = CapIcons.Close,
+                    onClickLabel = stringResource(R.string.recorder_leave_folder),
+                    onClick = onClearFolder,
+                )
+            )
+        }
         if (failedRecordings.isNotEmpty() && !starting) {
             add(
                 RecorderHint(
@@ -480,7 +500,7 @@ internal fun RecorderControls(
                 }
             )
         }
-        if (captureMode == CaptureMode.STUDIO) {
+        if (captureMode == CaptureMode.STUDIO && folder == null) {
             studio.lastProject?.let { id ->
                 add(
                     RecorderHint(
@@ -494,7 +514,7 @@ internal fun RecorderControls(
                 )
             }
         }
-        if (shots) {
+        if (shots && folder == null) {
             screenshot.last?.let { last ->
                 add(
                     RecorderHint(
@@ -518,7 +538,7 @@ internal fun RecorderControls(
                     onClick = useScreen,
                 )
             )
-        } else if (screenMode && overlay.overlayOff) {
+        } else if (screenMode && overlay.overlayOff && folder == null) {
             add(
                 RecorderHint(
                     "overlay",
@@ -817,8 +837,8 @@ internal fun recordingChoices(
                 stringResource(
                     when {
                         microphoneOn == true -> R.string.recorder_microphone
-                        microphoneOn == null -> R.string.recorder_no_sound
                         soundsWhenMuted -> R.string.recorder_app_sound
+                        microphoneOn == null -> R.string.recorder_no_sound
                         else -> R.string.recorder_mic_off
                     }
                 ),

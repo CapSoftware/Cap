@@ -95,6 +95,37 @@ class TrendShapeTest {
     }
 
     @Test
+    fun whereOnlyOneRangeHasDaysThoseAreWhatYouSee() {
+        val shape = TrendShape()
+        shape.retarget(month)
+        shape.advance(1f)
+        shape.retarget(week)
+        shape.advance(0.5f)
+
+        val before = shape.position(month.times[19])
+        assertEquals(month.heights[19], shape.heightAt(before), 0.02f)
+        assertTrue("on screen at $before", before in 0f..0.4f)
+    }
+
+    @Test
+    fun hoursAndDaysTradePlacesWithoutSqueezingOneIntoTheOther() {
+        val hours =
+            awaitedScene(AnalyticsRange.DAY, AnalyticsMetric.VIEWS, today + Duration.ofHours(12))
+        val shape = TrendShape()
+        shape.retarget(week)
+        shape.advance(1f)
+        shape.retarget(hours)
+        shape.advance(0.5f)
+
+        assertFalse(shape.travels)
+        assertEquals(hours.start, shape.start, 1.0)
+        week.times.forEachIndexed { index, time ->
+            assertEquals(week.positions[index], shape.oldPosition(time), 1e-3f)
+            assertEquals(week.heights[index] / 2, shape.heightAt(week.positions[index]), 0.02f)
+        }
+    }
+
+    @Test
     fun aChangePartwayThroughStartsFromWhatIsOnScreen() {
         val shape = TrendShape()
         shape.retarget(week)

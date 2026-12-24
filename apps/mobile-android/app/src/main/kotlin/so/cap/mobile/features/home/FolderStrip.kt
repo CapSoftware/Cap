@@ -2,6 +2,7 @@ package so.cap.mobile.features.home
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,8 +21,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +43,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -46,8 +52,12 @@ import so.cap.kit.Folder
 import so.cap.kit.FolderColor
 import so.cap.mobile.R
 import so.cap.mobile.app.LibraryModel
+import so.cap.mobile.app.OnThisPhone
+import so.cap.mobile.app.PhoneItem
 import so.cap.mobile.designsystem.CapChevron
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMenu
+import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.capShared
@@ -74,15 +84,31 @@ internal fun FolderStrip(
     folders: List<Folder>,
     contents: (Folder) -> LibraryModel,
     onOpen: (Folder) -> Unit,
+    onManage: ((Folder) -> Unit)?,
+    phone: LibraryPhone?,
     margin: Dp,
     modifier: Modifier = Modifier,
 ) {
+    val onPhone = phone?.here?.items.orEmpty()
+    val strip = rememberLazyListState()
+    // The phone's pocket arrives in front of the folders. A strip at its start has to show it.
+    DisposableEffect(strip, onPhone.isEmpty()) {
+        if (strip.firstVisibleItemIndex == 0 && strip.firstVisibleItemScrollOffset == 0) {
+            strip.requestScrollToItem(0)
+        }
+        onDispose {}
+    }
     LazyRow(
         modifier = modifier.fillMaxWidth(),
-        state = rememberLazyListState(),
+        state = strip,
         contentPadding = PaddingValues(horizontal = margin),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (phone != null && onPhone.isNotEmpty()) {
+            item(key = "on-this-phone") {
+                PhonePocket(phone.here, onPhone, Modifier.animateItem(), phone.onOpenAll)
+            }
+        }
         items(folders, key = { it.id }) { folder ->
             val library = remember(folder.id) { contents(folder) }
             LaunchedEffect(library, folder.videoCount) {
@@ -93,6 +119,7 @@ internal fun FolderStrip(
                 library.caps.take(FOLDER_PEEKS),
                 Modifier.animateItem(),
                 onOpen = { onOpen(folder) },
+                onManage = onManage?.let { manage -> { manage(folder) } },
             )
         }
     }
@@ -104,18 +131,114 @@ private fun FolderPocket(
     inside: List<CapSummary>,
     modifier: Modifier,
     onOpen: () -> Unit,
+    onManage: (() -> Unit)?,
 ) {
-    val count =
-        pluralStringResource(R.plurals.folder_cap_count, folder.videoCount, folder.videoCount)
-    val label = stringResource(R.string.folder_label, folder.name, count)
+    val pixels = with(LocalDensity.current) { thumbnailBucket(POCKET_PICTURE.toPx()) }
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Pocket(
+            name = folder.name,
+            count =
+                pluralStringResource(
+                    R.plurals.folder_cap_count,
+                    folder.videoCount,
+                    folder.videoCount,
+                ),
+            label = { name, count -> stringResource(R.string.folder_label, name, count) },
+            color = { folder.color.pocket(it) },
+            pictures = inside.size,
+            onOpen = onOpen,
+            onHold = onManage?.let { { open = true } },
+        ) { index, picture ->
+            val cap = inside[index]
+            val key = folderPictureKey(folder.id, cap.id)
+            CapPicture(
+                cap = cap,
+                pixels = pixels,
+                modifier =
+                    picture.then(if (index < FOLDER_FLIGHTS) Modifier.capShared(key) else Modifier),
+                showsLabels = false,
+            )
+        }
+        if (onManage != null) {
+            CapMenu(open, onDismiss = { open = false }) {
+                ManageFolderItem {
+                    open = false
+                    onManage()
+                }
+            }
+        }
+    }
+}
+
+// Cap's server lets a phone make folders and fill them, and nothing else.
+@Composable
+internal fun ManageFolderItem(onClick: () -> Unit) {
+    CapMenuItem(
+        stringResource(R.string.library_manage_folder),
+        icon = CapIcons.External,
+        detail = stringResource(R.string.library_on_website),
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun PhonePocket(
+    phone: OnThisPhone,
+    items: List<PhoneItem>,
+    modifier: Modifier,
+    onOpen: () -> Unit,
+) {
+    val inside = items.take(FOLDER_PEEKS)
+    Pocket(
+        name = stringResource(R.string.library_on_phone),
+        count = items.count(),
+        label = { name, amount -> "$name, $amount" },
+        color = { FolderColor.NORMAL.pocket(it) },
+        pictures = inside.size,
+        modifier = modifier,
+        onOpen = onOpen,
+    ) { index, picture ->
+        val item = inside[index]
+        PhonePicture(
+            phone,
+            item,
+            picture.then(
+                if (index < FOLDER_FLIGHTS) Modifier.capShared(phonePictureKey(item.id))
+                else Modifier
+            ),
+            showsDuration = false,
+        )
+    }
+}
+
+@Composable
+private fun Pocket(
+    name: String,
+    count: String,
+    label: @Composable (name: String, count: String) -> String,
+    color: @Composable (strength: Float) -> Color,
+    pictures: Int,
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+    onHold: (() -> Unit)? = null,
+    picture: @Composable (index: Int, modifier: Modifier) -> Unit,
+) {
+    val spoken = label(name, count)
     val scale = LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
     val front = POCKET_FRONT * scale
-    val back = folder.color.pocket(0.34f)
+    val back = color(0.34f)
+    val holds = stringResource(R.string.cap_actions_action)
     Box(
         modifier
             .size(POCKET_WIDTH * scale.coerceAtMost(1.3f), front + POCKET_RISE)
-            .clickable(role = Role.Button, onClick = onOpen)
-            .clearAndSetSemantics { contentDescription = label }
+            .combinedClickable(
+                role = Role.Button,
+                onLongClickLabel = holds.takeIf { onHold != null },
+                onLongClick = onHold,
+                onClick = onOpen,
+            )
+            .semantics { contentDescription = spoken }
     ) {
         Box(
             Modifier.fillMaxSize().padding(top = 18.dp).drawBehind {
@@ -129,21 +252,23 @@ private fun FolderPocket(
                 )
             }
         )
-        FolderPictures(
-            folder,
-            inside,
-            Modifier.padding(top = 2.dp + POCKET_STEP * (FOLDER_PEEKS - inside.size)),
+        PocketPictures(
+            pictures,
+            back,
+            Modifier.padding(top = 2.dp + POCKET_STEP * (FOLDER_PEEKS - pictures)),
+            picture,
         )
         Column(
             Modifier.align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .height(front)
-                .background(folder.color.pocket(0.16f), RoundedCornerShape(14.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .background(color(0.16f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .clearAndSetSemantics {},
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
-                folder.name,
+                name,
                 color = CapTheme.colors.onCanvas,
                 style = CapType.secondary.copy(fontWeight = CapType.control.fontWeight),
                 maxLines = 1,
@@ -170,31 +295,32 @@ private fun FolderColor.pocket(strength: Float): Color =
 // The newest lies in front; the ones behind it only show their top edge. A picture ends just inside
 // the pocket, so one that flies home never covers the folder's name.
 @Composable
-private fun FolderPictures(folder: Folder, inside: List<CapSummary>, modifier: Modifier) {
-    val pixels = with(LocalDensity.current) { thumbnailBucket(POCKET_PICTURE.toPx()) }
-    val gap = folder.color.pocket(0.34f)
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        inside.indices.reversed().forEach { index ->
-            val cap = inside[index]
+private fun PocketPictures(
+    count: Int,
+    gap: Color,
+    modifier: Modifier,
+    picture: @Composable (index: Int, modifier: Modifier) -> Unit,
+) {
+    Box(
+        modifier.fillMaxWidth().clearAndSetSemantics {},
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        repeat(count) { behind ->
+            val index = count - 1 - behind
             val width = POCKET_PICTURE - POCKET_STEP * 2 * index
-            val key = folderPictureKey(folder.id, cap.id)
-            CapPicture(
-                cap = cap,
-                pixels = pixels,
-                modifier =
-                    Modifier.padding(top = POCKET_STEP * (inside.lastIndex - index))
-                        .drawBehind {
-                            val edge = 1.5.dp.toPx()
-                            drawRoundRect(
-                                gap,
-                                Offset(-edge, -edge),
-                                Size(size.width + edge * 2, size.height + edge * 2),
-                                CornerRadius(CapTheme.thumbnailRadius.toPx()),
-                            )
-                        }
-                        .size(width, POCKET_SHOWN)
-                        .then(if (index < FOLDER_FLIGHTS) Modifier.capShared(key) else Modifier),
-                showsLabels = false,
+            picture(
+                index,
+                Modifier.padding(top = POCKET_STEP * behind)
+                    .drawBehind {
+                        val edge = 1.5.dp.toPx()
+                        drawRoundRect(
+                            gap,
+                            Offset(-edge, -edge),
+                            Size(size.width + edge * 2, size.height + edge * 2),
+                            CornerRadius(CapTheme.thumbnailRadius.toPx()),
+                        )
+                    }
+                    .size(width, POCKET_SHOWN),
             )
         }
     }

@@ -55,7 +55,11 @@ class AnalyticsModel(
         val range: AnalyticsRange,
         val snapshot: AnalyticsSnapshot,
         val wider: AnalyticsSnapshot? = null,
-    )
+    ) {
+        // Nobody watched in this range or in the longer one behind it.
+        val isUnwatched: Boolean
+            get() = snapshot.data.counts.views == 0 && (wider?.data?.counts?.views ?: 0) == 0
+    }
 
     var metric by mutableStateOf(AnalyticsMetric.VIEWS)
 
@@ -155,13 +159,7 @@ class AnalyticsModel(
         return job
     }
 
-    private fun wider(key: Key): Key? =
-        when (key.range) {
-            AnalyticsRange.DAY,
-            AnalyticsRange.WEEK -> AnalyticsRange.MONTH
-            AnalyticsRange.MONTH -> AnalyticsRange.LIFETIME
-            AnalyticsRange.LIFETIME -> null
-        }?.let { key.copy(range = it) }
+    private fun wider(key: Key): Key? = key.range.wider?.let { key.copy(range = it) }
 
     private fun present(key: Key) {
         if (key != this.key) return
