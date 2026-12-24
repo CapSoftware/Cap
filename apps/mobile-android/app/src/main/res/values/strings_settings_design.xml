@@ -24,10 +24,13 @@
     <string name="settings_signing_out">Signing out</string>
     <string name="settings_sign_out_detail">Your Caps stay in your account.</string>
     <string name="settings_sign_out_loss">%1$s will be deleted from this phone for good.</string>
-    <string name="settings_sign_out_both">%1$s and %2$s</string>
     <plurals name="settings_projects">
         <item quantity="one">%1$d Studio project</item>
         <item quantity="other">%1$d Studio projects</item>
+    </plurals>
+    <plurals name="settings_screenshots">
+        <item quantity="one">%1$d screenshot</item>
+        <item quantity="other">%1$d screenshots</item>
     </plurals>
     <plurals name="settings_unsent">
         <item quantity="one">%1$d upload that hasn\'t finished</item>
@@ -214,7 +217,6 @@
     <string name="delete_account_caps">Your Caps, comments and analytics</string>
     <string name="delete_account_caps_detail">People with a link lose access</string>
     <string name="delete_account_organisation_detail">You own it, so it goes for everyone in it</string>
-    <string name="delete_account_phone">Recordings on this phone</string>
     <string name="delete_account_phone_detail">%1$s, not backed up anywhere</string>
     <string name="delete_account_footer">Cap Support completes deletion requests and emails you when it\'s done.</string>
     <string name="delete_account_placeholder">Type %1$s to continue</string>
