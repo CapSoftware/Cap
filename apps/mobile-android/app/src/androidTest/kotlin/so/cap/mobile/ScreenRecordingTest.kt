@@ -3,7 +3,6 @@ package so.cap.mobile
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.media.MediaMetadataRetriever
@@ -13,6 +12,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.view.Display
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -124,6 +124,25 @@ class ScreenRecordingTest {
         compose.onNode(hasText("Screen")).assertDoesNotExist()
         compose.onNode(hasContentDescription("Cancel")).performClick()
         awaitCountdownCancelled()
+    }
+
+    @Test
+    fun whatIsTurnedOffOnHomeIsOffInStudioAndFromOutsideCapToo() {
+        val cameraOff = app.getString(R.string.recorder_camera_preview_off)
+        compose.onNode(hasContentDescription(cameraOff)).performClick()
+        compose.onNode(hasContentDescription("Microphone")).performClick()
+
+        val saved = runBlocking {
+            withTimeoutOrNull(5_000) {
+                app.services.settings.recordingDefaults.first { !it.cameraOn && !it.microphoneOn }
+            }
+        }
+        assertNotNull(saved)
+        compose.onNode(hasText("Studio")).performClick()
+        compose
+            .onNode(hasContentDescription(app.getString(R.string.recorder_camera_preview_on)))
+            .assertIsDisplayed()
+        compose.onNode(hasContentDescription("Microphone")).assertIsOff()
     }
 
     @Test
@@ -338,38 +357,28 @@ class ScreenRecordingTest {
     }
 
     @Test
-    fun tappingTheNotificationStopsTheRecordingAndOpensCap() {
+    fun tappingTheNotificationOpensCapAndTheRecordingGoesOn() {
         relay.createsRecordings = true
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         runBlocking {
             ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
         }
-        val privateStop =
-            PendingIntent.getActivity(
-                app,
-                0,
-                Intent().setClassName(app, MainActivity.STOP_SCREEN_RECORDING),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
-            )
-        assertNotNull(privateStop)
-        compose.waitUntil(WAIT_MILLIS) {
-            app.getSystemService(NotificationManager::class.java).activeNotifications.any {
-                it.notification.contentIntent == privateStop
-            }
-        }
         device.pressHome()
         device.openNotification()
         val notification = device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS)
         assertNotNull(notification)
         notification.click()
-        runBlocking { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
 
         assertTrue(device.wait(Until.hasObject(By.pkg(app.packageName).depth(0)), WAIT_MILLIS))
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasContentDescription("Stop recording")).fetchSemanticsNodes().any()
+        }
+        assertTrue(ScreenRecordingService.current.value is ScreenRecordingState.Recording)
     }
 
     @Test
-    fun tappingTheNotificationStopsTheRecordingWhileOtherCapNotificationsShow() {
+    fun stopOnTheNotificationIsInReachWhileOtherCapNotificationsShow() {
         val others = listOf("other-1", "other-2", "other-3")
         for (tag in others) {
             app.services.notifications.post(
@@ -391,9 +400,10 @@ class ScreenRecordingTest {
             }
             device.pressHome()
             device.openNotification()
-            val notification = device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS)
-            assertNotNull(notification)
-            notification.click()
+            assertNotNull(device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS))
+            val stop = device.wait(Until.findObject(By.text(STOP)), WAIT_MILLIS)
+            assertNotNull(stop)
+            stop.click()
 
             assertNotNull(
                 runBlocking {

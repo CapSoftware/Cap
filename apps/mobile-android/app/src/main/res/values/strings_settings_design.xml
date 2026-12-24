@@ -166,13 +166,18 @@
     <string name="storage_unfinished">Being saved</string>
     <string name="storage_project_detail">%1$s, %2$s</string>
     <string name="storage_projects_note">A Studio project is the original recording and your edits. It\'s only on this phone.</string>
-    <string name="storage_project_open">Open</string>
+    <string name="storage_open">Open</string>
     <string name="storage_project_delete">Delete project</string>
     <string name="storage_project_delete_title">Delete this project?</string>
     <string name="storage_project_delete_detail">%1$s and its edits are only on this phone, so they can\'t be brought back.</string>
     <string name="storage_project_deleted">%1$s freed</string>
-    <string name="storage_project_failed">Couldn\'t delete that project. Try again.</string>
-    <string name="storage_show_all">Show all %1$d</string>
+    <string name="storage_delete_failed">Couldn\'t delete it. Try again.</string>
+    <string name="storage_screenshots_note">Every screenshot stays on this phone, with its marks, until you delete it.</string>
+    <string name="storage_screenshot_delete">Delete screenshot</string>
+    <string name="storage_screenshot_delete_title">Delete this screenshot?</string>
+    <string name="storage_screenshot_delete_detail">It\'s only on this phone, so it can\'t be brought back.</string>
+    <string name="storage_screenshot_delete_uploaded">The one in your library stays.</string>
+    <string name="storage_show_more">Show more</string>
 
     <string name="plan_title">Plan</string>
     <string name="plan_pro">Cap Pro</string>
@@ -225,4 +230,11 @@
     <string name="captions_state">Status</string>
     <string name="storage_project_untitled">Untitled recording</string>
     <string name="delete_account_error_detail">Couldn\'t send your request. %1$s</string>
+    <string name="anywhere_title">Record from any app</string>
+    <string name="anywhere_added">Added</string>
+    <string name="anywhere_tile">Quick Settings tile</string>
+    <string name="anywhere_tile_detail">Swipe down and tap Cap to record</string>
+    <string name="anywhere_tile_by_hand">Swipe down twice, tap the pencil and drag Cap in</string>
+    <string name="anywhere_widget">Home screen widget</string>
+    <string name="anywhere_widget_detail">One tap to record, and your latest Caps</string>
 </resources>

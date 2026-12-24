@@ -31,7 +31,12 @@ class RecorderTileService : TileService() {
 
     override fun onTileAdded() {
         super.onTileAdded()
-        (application as CapApplication).services.firstRun.settleTile()
+        (application as CapApplication).services.firstRun.setTile(true)
+    }
+
+    override fun onTileRemoved() {
+        (application as CapApplication).services.firstRun.setTile(false)
+        super.onTileRemoved()
     }
 
     override fun onStartListening() {
