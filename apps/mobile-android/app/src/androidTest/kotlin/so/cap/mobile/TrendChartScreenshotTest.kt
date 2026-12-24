@@ -88,29 +88,41 @@ class TrendChartScreenshotTest {
     }
 
     @Test
-    fun onlyTheLineAndTheScaleMoveWhenTheDaysStayTheSame() {
+    fun onlyTheLineMovesWhenTheDaysStayTheSameAndTheScaleIsNeverAnOddNumber() {
         val other = dailyViews(*IntArray(31) { it * 11 % 7 + 400 })
         trend.scales = listOf(trend.scene.axis, other.axis)
         trend.show()
-        trend.chart.performScrollTo()
-        val dates = datesOf(picture())
+        val before = picture()
+        val dates = datesOf(before)
 
         compose.mainClock.autoAdvance = false
         compose.runOnUiThread { trend.scene = other }
         val scales = buildList {
             repeat(FRAMES) {
                 compose.mainClock.advanceTimeByFrame()
-                assertTrue("frame $it", dates.contentEquals(datesOf(shot())))
-                add(checkNotNull(trend.state.scale))
+                val shot = shot()
+                assertTrue("frame $it", dates.contentEquals(datesOf(shot)))
+                add(scaleOf(shot))
             }
         }
         compose.mainClock.autoAdvance = true
-        compose.waitForIdle()
+        val after = scaleOf(picture())
 
-        val (before, after) = checkNotNull(trend.scales).map { it.top }
-        assertEquals(scales.sorted(), scales)
-        assertTrue("$scales", scales.first() >= before && scales.any { it in before + 1..<after })
-        assertEquals(after, trend.state.scale)
+        val either = scaleOf(before) + after
+        scales.forEachIndexed { frame, ink ->
+            assertEquals("frame $frame", emptySet<Int>(), ink - either)
+        }
+        assertTrue(scales.first() == scaleOf(before) && after != scaleOf(before))
+    }
+
+    private fun scaleOf(picture: PixelMap): Set<Int> {
+        val canvas = LightCapColors.canvas.toArgb()
+        val gutter = checkNotNull(trend.state.frame).gutter.roundToInt() - 1
+        val from = picture.width - gutter
+        val rows = picture.height - checkNotNull(trend.state.frame).footer.roundToInt() - 8
+        return (0 until rows * gutter)
+            .filter { picture[from + it % gutter, it / gutter].toArgb() != canvas }
+            .toSet()
     }
 
     private fun shot() = trend.chart.captureToImage().toPixelMap()

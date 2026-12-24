@@ -47,7 +47,15 @@ class TrendTest {
         range: AnalyticsRange,
         current: AnalyticsSnapshot,
         wider: AnalyticsSnapshot?,
-    ) = TrendComparison.of(range, AnalyticsMetric.VIEWS, current, wider)
+        metric: AnalyticsMetric = AnalyticsMetric.VIEWS,
+    ): TrendComparison? {
+        val next =
+            if (range == AnalyticsRange.MONTH) AnalyticsRange.LIFETIME else AnalyticsRange.MONTH
+        val behind = wider?.let { Trend.of(it, next, metric) }
+        val shown = Trend.of(current, range, metric).completedBy(behind)
+        val window = TrendWindow.of(shown, range, metric.total(current.data.counts))
+        return TrendComparison.of(range, shown, window, behind)
+    }
 
     @Test
     fun bucketsThatAreNotDatesAreDroppedAndTheRestAreInOrder() {
@@ -224,7 +232,7 @@ class TrendTest {
         for (metric in listOf(AnalyticsMetric.VIEWS, AnalyticsMetric.COMMENTS)) {
             assertEquals(
                 TrendComparison.DailyAverage(20.0),
-                TrendComparison.of(AnalyticsRange.DAY, metric, day, month),
+                compare(AnalyticsRange.DAY, day, month, metric),
             )
         }
     }
@@ -260,7 +268,61 @@ class TrendTest {
 
         assertEquals(
             TrendComparison.Percent(12, TrendBaseline.WEEK_BEFORE),
-            TrendComparison.of(AnalyticsRange.WEEK, AnalyticsMetric.COMMENTS, week, month),
+            compare(AnalyticsRange.WEEK, week, month, AnalyticsMetric.COMMENTS),
+        )
+    }
+
+    @Test
+    fun theBigNumberAddsUpTheWholeDaysItIsNamedAfterAndCountsTodayApart() {
+        val week = daily(7) { if (it == 0) 5 else 10 }
+        val window =
+            TrendWindow.of(views(week, AnalyticsRange.WEEK), AnalyticsRange.WEEK, counted = 75)
+
+        assertEquals(70, window.total)
+        assertEquals(7, window.wholeDays)
+        assertEquals(5, window.sinceThen?.value)
+        assertEquals(75, window.total + checkNotNull(window.sinceThen).value)
+    }
+
+    @Test
+    fun aCutFirstDayIsMadeWholeByTheLongerRangeOrTheServersTotalStands() {
+        val metric = AnalyticsMetric.COMMENTS
+        val week = Trend.of(daily(7) { if (it == 7) 1 else 10 }, AnalyticsRange.WEEK, metric)
+        val month = Trend.of(daily(30) { 10 }, AnalyticsRange.MONTH, metric)
+
+        val whole = TrendWindow.of(week.completedBy(month), AnalyticsRange.WEEK, counted = 71)
+        assertEquals(70, whole.total)
+        assertEquals(7, whole.wholeDays)
+        assertEquals(
+            TrendWindow(71),
+            TrendWindow.of(week.completedBy(null), AnalyticsRange.WEEK, counted = 71),
+        )
+        val stale = month.copy(points = month.points.map { it.copy(isUnfinished = true) })
+        assertEquals(week, week.completedBy(stale))
+    }
+
+    @Test
+    fun aRangeThatIsNotMadeOfWholeDaysKeepsTheServersTotal() {
+        for (range in listOf(AnalyticsRange.DAY, AnalyticsRange.LIFETIME)) {
+            assertEquals(TrendWindow(12), TrendWindow.of(views(daily(7) { 1 }, range), range, 12))
+        }
+        val short = views(daily(4) { 1 }, AnalyticsRange.WEEK)
+        assertEquals(TrendWindow(9), TrendWindow.of(short, AnalyticsRange.WEEK, 9))
+    }
+
+    @Test
+    fun ninetyDaysOfViewsAreLabelledByTheMonthLikeALongerHistory() {
+        val points =
+            (209 downTo 0 step 3).map {
+                AnalyticsPoint(daysAgo(it).toString(), views = if (it < 90) 5 else 0)
+            }
+        val trend = views(snapshot(points), AnalyticsRange.LIFETIME).fromFirstKept(now)
+        val labelled = TrendLabels.candidates(trend, AnalyticsRange.LIFETIME, ZoneOffset.UTC)[0]
+
+        assertTrue(trend.spansMonths)
+        assertEquals(
+            listOf(10, 11, 12),
+            labelled.map { trend.points[it].at.atZone(ZoneOffset.UTC).monthValue },
         )
     }
 
