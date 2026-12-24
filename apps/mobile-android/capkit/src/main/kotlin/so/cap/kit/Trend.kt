@@ -70,6 +70,13 @@ data class Trend(val points: List<TrendPoint>, val breaks: Set<Int> = emptySet()
     val lastActive: TrendPoint?
         get() = points.lastOrNull { it.value > 0 }
 
+    // The longer range holds the whole of a day that this one only has the end of.
+    fun completedBy(wider: Trend?): Trend {
+        if (wider == null || points.none { it.isCut }) return this
+        val whole = wider.points.filter { it.isWhole }.associateBy { it.start to it.end }
+        return copy(points = points.map { if (it.isCut) whole[it.start to it.end] ?: it else it })
+    }
+
     // Cap keeps page views for 90 days (scripts/analytics/tinybird/datasources), yet all time
     // starts at the first Cap and says 0 for the days whose views are gone. Those days aren't
     // shown as quiet: the line starts where there are views to count.
@@ -88,7 +95,7 @@ data class Trend(val points: List<TrendPoint>, val breaks: Set<Int> = emptySet()
     }
 
     companion object {
-        private val MONTHS_FROM = Duration.ofDays(150)
+        private val MONTHS_FROM = Duration.ofDays(75)
         private val VIEWS_KEPT_BEFORE_TODAY = Duration.ofDays(89)
 
         fun of(snapshot: AnalyticsSnapshot, range: AnalyticsRange, metric: AnalyticsMetric): Trend {
@@ -210,6 +217,33 @@ class TrendCurve(private val xs: DoubleArray, private val ys: DoubleArray, break
     }
 }
 
+// The days the big number adds up. A range of days is its whole days, so the number, its name and
+// what it is compared with are about the same ones, and the day still going on is counted apart.
+// Without a whole first day it is the server's own total, which goes back from this very moment.
+data class TrendWindow(
+    val total: Int,
+    val wholeDays: Int? = null,
+    val sinceThen: TrendPoint? = null,
+) {
+    companion object {
+        fun of(trend: Trend, range: AnalyticsRange, counted: Int): TrendWindow {
+            val days =
+                when (range) {
+                    AnalyticsRange.WEEK -> 7
+                    AnalyticsRange.MONTH -> 30
+                    AnalyticsRange.DAY,
+                    AnalyticsRange.LIFETIME -> return TrendWindow(counted)
+                }
+            val whole = trend.points.filter { it.isWhole }
+            if (whole.size != days || trend.breaks.isNotEmpty() || trend.points.any { it.isCut }) {
+                return TrendWindow(counted)
+            }
+            val sinceThen = trend.points.last().takeIf { it.isUnfinished && it.value > 0 }
+            return TrendWindow(whole.sumOf { it.value }, days, sinceThen)
+        }
+    }
+}
+
 enum class TrendBaseline {
     WEEK_BEFORE,
     MONTH_BEFORE,
@@ -230,52 +264,41 @@ sealed interface TrendComparison {
         private const val TOO_FEW_FOR_PERCENT = 20
         private const val WEEK = 7
 
+        // Compares the number the window shows, so only a window of whole days has a before.
         fun of(
             range: AnalyticsRange,
-            metric: AnalyticsMetric,
-            current: AnalyticsSnapshot,
-            wider: AnalyticsSnapshot?,
+            shown: Trend,
+            window: TrendWindow,
+            wider: Trend?,
         ): TrendComparison? {
             if (wider == null) return null
-            val shown = Trend.of(current, range, metric)
             return when (range) {
                 AnalyticsRange.DAY -> {
-                    val days =
-                        Trend.of(wider, AnalyticsRange.MONTH, metric)
-                            .points
-                            .filter { it.isWhole }
-                            .takeLast(WEEK)
+                    val days = wider.points.filter { it.isWhole }.takeLast(WEEK)
                     val average = days.sumOf { it.value.toDouble() } / WEEK
                     DailyAverage(average).takeIf { days.size == WEEK && average > 0 }
                 }
-                AnalyticsRange.WEEK ->
-                    previous(shown, Trend.of(wider, AnalyticsRange.MONTH, metric))?.let {
-                        between(it.first, it.second, TrendBaseline.WEEK_BEFORE)
-                    }
-                AnalyticsRange.MONTH ->
-                    previous(shown, Trend.of(wider, AnalyticsRange.LIFETIME, metric))?.let {
-                        between(it.first, it.second, TrendBaseline.MONTH_BEFORE)
-                    }
+                AnalyticsRange.WEEK,
+                AnalyticsRange.MONTH -> {
+                    val before = before(shown, window.wholeDays ?: return null, wider)
+                    val baseline =
+                        if (range == AnalyticsRange.WEEK) TrendBaseline.WEEK_BEFORE
+                        else TrendBaseline.MONTH_BEFORE
+                    before?.let { between(window.total, it, baseline) }
+                }
                 AnalyticsRange.LIFETIME -> null
             }
         }
 
-        // Both sides are whole days from one series, so a day that is still going on doesn't
-        // read as a drop.
-        private fun previous(shown: Trend, wider: Trend): Pair<Int, Int>? {
+        private fun before(shown: Trend, length: Int, wider: Trend): Int? {
             val day = Duration.ofDays(1)
             val days =
-                wider.points.filter { !it.isCut && it.end - day == it.start }.associateBy { it.at }
-            val window = shown.points.filterNot { it.isUnfinished }
-            if (window.isEmpty()) return null
-            val length = day.multipliedBy(window.size.toLong())
-            var now = 0
-            var before = 0
-            for (point in window) {
-                now += (days[point.at] ?: return null).value
-                before += (days[point.at - length] ?: return null).value
-            }
-            return now to before
+                wider.points.filter { it.isWhole && it.end - day == it.start }.associateBy { it.at }
+            return shown.points
+                .filter { it.isWhole }
+                .sumOf {
+                    (days[it.at - day.multipliedBy(length.toLong())] ?: return null).value
+                }
         }
 
         private fun between(now: Int, before: Int, baseline: TrendBaseline): TrendComparison? {
@@ -304,7 +327,10 @@ object TrendLabels {
             when (range) {
                 AnalyticsRange.DAY ->
                     listOf(3, 6, 12).map { hours ->
-                        points.indices.filter { points[it].at.atZone(zone).hour % hours == 0 }
+                        // The first two hours have no room to stand centred under their ticks.
+                        points.indices.drop(2).filter {
+                            points[it].at.atZone(zone).hour % hours == 0
+                        }
                     }
                 AnalyticsRange.WEEK -> listOf(1, 2, 3).map(::every)
                 AnalyticsRange.MONTH -> listOf(7, 10, 15).map(::every)

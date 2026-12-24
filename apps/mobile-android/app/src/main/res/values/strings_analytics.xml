@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="analytics_all_time">in all time</string>
-    <string name="analytics_average">The last 7 days averaged %1$s a day</string>
+    <string name="analytics_average">The last 7 full days averaged %1$s a day</string>
     <string name="analytics_between">from %1$s</string>
     <string name="analytics_browsers">Browsers</string>
     <string name="analytics_busiest">Busiest %1$s, with %2$s</string>
@@ -54,18 +54,27 @@
     <string name="analytics_failed_title">Couldn\'t load your numbers</string>
     <string name="analytics_fewer">%1$s fewer than %2$s</string>
     <string name="analytics_in_day">in the last 24 hours</string>
+    <string name="analytics_in_full_month">in the last 30 full days</string>
+    <string name="analytics_in_full_week">in the last 7 full days</string>
     <string name="analytics_in_month">in the last 30 days</string>
     <string name="analytics_in_week">in the last 7 days</string>
     <string name="analytics_level">Level with %1$s</string>
+    <string name="analytics_counting">Counting</string>
     <string name="analytics_loading">Loading analytics</string>
     <string name="analytics_month_before">the 30 days before</string>
     <string name="analytics_more">%1$s more than %2$s</string>
+    <string name="analytics_more_on">%1$s more on %2$s</string>
+    <string name="analytics_more_today">%1$s more today</string>
     <string name="analytics_most_watched">Most watched</string>
     <string name="analytics_none_before">None in %1$s</string>
     <string name="analytics_of_total">%1$s of the total</string>
     <string name="analytics_on">on %1$s</string>
     <string name="analytics_os">Systems</string>
     <string name="analytics_part_of_day">Only part of the day</string>
+    <plurals name="analytics_part_of_days">
+        <item quantity="one">Only %1$s day, the rest are %2$s</item>
+        <item quantity="other">Only %1$s days, the rest are %2$s</item>
+    </plurals>
     <string name="analytics_part_of_hour">Only part of the hour</string>
     <string name="analytics_pro_cap_message">Cap Pro adds views over time, where people watched from and what they used.</string>
     <string name="analytics_pro_message">Cap Pro adds views over time, your most watched Caps, where people watched from and what they used.</string>
@@ -85,6 +94,7 @@
     <string name="analytics_range_week_short">7 d</string>
     <string name="analytics_range_week">7 days</string>
     <string name="analytics_reactions">Reactions</string>
+    <string name="analytics_share">Share %1$s</string>
     <string name="analytics_show_all">Show all %1$d</string>
     <string name="analytics_show_less">Show less</string>
     <string name="analytics_since">since %1$s</string>
@@ -104,4 +114,6 @@
     <string name="analytics_viewers_use">What they used</string>
     <string name="analytics_views">Views</string>
     <string name="analytics_week_before">the week before</string>
+    <string name="analytics_with_day">%1$s included</string>
+    <string name="analytics_with_today">Today included</string>
 </resources>
