@@ -52,6 +52,9 @@ class StudioProjects(
 
     fun sound(id: String): File = File(directory(id), "sound")
 
+    /** The picture an edit opens on. It can be made again from the recording. */
+    fun opening(id: String): File = File(directory(id), "opening")
+
     fun export(project: StudioProject, aspect: SocialAspect? = null): File {
         val name = exportName(project.title)
         val directory = File(exports, project.id).apply { mkdirs() }

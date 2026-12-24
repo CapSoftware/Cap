@@ -389,4 +389,28 @@ class StudioTest {
             project.restoring(EditRange(6.0, 7.0)).clips.toSet(),
         )
     }
+
+    private fun stoppedFrom(closing: Double) =
+        project.copy(
+            recording = project.recording.copy(cap = CapInPicture(listOf(EditRange(closing, 20.0))))
+        )
+
+    @Test
+    fun theWayToStopIsLeftOutOnceAndCanComeBack() {
+        val left = stoppedFrom(18.4).leavingOutTheEnd()
+        assertEquals(listOf(EditRange(0.0, 18.4)), left.clips)
+        assertEquals(20.0, left.recording.duration, 0.0)
+
+        val back = left.bringingBackTheEnd()
+        assertEquals(listOf(EditRange(0.0, 20.0)), back.clips)
+        assertEquals(back, back.leavingOutTheEnd())
+    }
+
+    @Test
+    fun theEndStaysWhenItIsMoreThanTheWayToStopOrTheEditHasBegun() {
+        assertEquals(project, project.leavingOutTheEnd())
+        assertEquals(project.clips, stoppedFrom(6.0).leavingOutTheEnd().clips)
+        val begun = stoppedFrom(18.4).cutting(listOf(EditRange(2.0, 3.0)))
+        assertEquals(begun.clips, begun.leavingOutTheEnd().clips)
+    }
 }
