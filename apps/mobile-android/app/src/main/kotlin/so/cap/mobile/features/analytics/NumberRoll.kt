@@ -86,4 +86,5 @@ internal fun DrawScope.drawRoll(
     draw(to, from, coming, travel * (1f - coming))
 }
 
-private const val ROLL = 0.25f
+// As far as the digits can go without touching the words under them.
+private const val ROLL = 0.1f
