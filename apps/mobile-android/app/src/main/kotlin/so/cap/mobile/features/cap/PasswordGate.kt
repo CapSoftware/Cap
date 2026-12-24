@@ -31,9 +31,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-
-/** Keeps an empty field's cursor in front of its placeholder, not on the first letter. */
-internal val CURSOR_ROOM = 3.dp
+import so.cap.mobile.designsystem.clearOfCursor
 
 @Composable
 internal fun PasswordField(
@@ -83,7 +81,7 @@ internal fun PasswordField(
                 if (password.text.isEmpty()) {
                     Text(
                         text = label,
-                        modifier = Modifier.padding(start = CURSOR_ROOM),
+                        modifier = Modifier.clearOfCursor(),
                         color = ink.copy(alpha = 0.75f),
                         style = CapType.bodyText,
                     )

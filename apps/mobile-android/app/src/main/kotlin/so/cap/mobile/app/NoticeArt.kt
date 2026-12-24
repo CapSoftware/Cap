@@ -129,7 +129,7 @@ class NoticeArt(private val directory: File) {
 
     companion object {
         private const val KEPT = 12
-        private const val LONGEST = 640
+        private const val LONGEST = 1280
 
         internal fun fitted(width: Int, height: Int): Pair<Int, Int> {
             val scale = min(1.0, LONGEST.toDouble() / max(width, height))

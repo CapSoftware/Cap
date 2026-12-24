@@ -1,5 +1,6 @@
 package so.cap.mobile.app
 
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -485,7 +486,9 @@ class RecordingCoordinator(
         val item = recent.firstOrNull() ?: return
         if (item.jobId != jobId || item.linkCopied || item.shareUrl == null) return
         copyLink(item)
-        if (!isRecorderVisible) session?.toasts?.show("Link copied", CapIcons.Link)
+        if (!isRecorderVisible && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            session?.toasts?.show("Link copied", CapIcons.Link)
+        }
     }
 
     companion object {

@@ -54,6 +54,21 @@ class ToastCenterTest {
     }
 
     @Test
+    fun aMessageThatTakesTwoLinesStaysForFourSecondsToo() = runTest {
+        val center = ToastCenter(backgroundScope)
+        val long = "Cap closed while you were recording, so it ends at 0:14. It's saved."
+        center.show(long, style = Toast.Style.Info)
+
+        advanceTimeBy(3999.milliseconds)
+        runCurrent()
+        assertEquals(long, center.current.value?.message)
+
+        advanceTimeBy(1.milliseconds)
+        runCurrent()
+        assertNull(center.current.value)
+    }
+
+    @Test
     fun anApiErrorShowsItsDescriptionAsAnErrorToast() = runTest {
         val center = ToastCenter(backgroundScope)
 

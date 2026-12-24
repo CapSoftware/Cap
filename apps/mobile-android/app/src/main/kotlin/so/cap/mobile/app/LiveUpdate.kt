@@ -1,6 +1,7 @@
 package so.cap.mobile.app
 
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -11,7 +12,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import so.cap.kit.CapId
 import so.cap.kit.RecordingCut
-import so.cap.mobile.features.record.recordingClock
 
 enum class LiveKind {
     Video,
@@ -82,12 +82,11 @@ object RecordingCopy {
         stopping: Boolean,
         studio: Boolean = false,
         paused: Boolean = false,
-        elapsedSeconds: Long? = null,
+        clock: String? = null,
     ): String? =
         when {
             stopping -> null
-            paused && elapsedSeconds != null ->
-                "Paused at ${recordingClock(elapsedSeconds)}. Nothing is being recorded."
+            paused && clock != null -> "Paused at $clock. Nothing is being recorded."
             paused -> "Paused. Nothing is being recorded."
             studio -> "Ready to edit when you stop"
             else -> "Your link is ready when you stop"
@@ -123,8 +122,8 @@ class LiveUpdate(
             !force &&
                 state.phase == LivePhase.Uploading &&
                 previous != null &&
-                state.fraction - lastFraction < MIN_STEP &&
-                previous.elapsedNow() < MIN_INTERVAL
+                previous.elapsedNow() <
+                    if (state.fraction - lastFraction < MIN_STEP) MIN_INTERVAL else MIN_GAP
         ) {
             return
         }
@@ -147,6 +146,9 @@ class LiveUpdate(
     companion object {
         const val MIN_STEP = 0.02
         val MIN_INTERVAL = 2.seconds
+
+        // Android drops an app's updates when it sends more than five a second, also the last one.
+        val MIN_GAP = 500.milliseconds
         val STALE_AFTER = 45.seconds
     }
 }
