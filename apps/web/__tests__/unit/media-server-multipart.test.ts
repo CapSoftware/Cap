@@ -5,6 +5,7 @@ import type { DesktopRecordingJob } from "@/lib/desktop-recording-jobs";
 
 const mocks = vi.hoisted(() => ({
 	secret: "media-secret" as string | undefined,
+	importerUrl: undefined as string | undefined,
 	rows: [] as unknown[],
 	getState: vi.fn(),
 	storage: vi.fn(),
@@ -28,7 +29,10 @@ vi.mock("@cap/database/schema", () => ({
 	videoUploads: { videoId: "uploads.videoId" },
 }));
 vi.mock("@cap/env", () => ({
-	serverEnv: () => ({ MEDIA_SERVER_WEBHOOK_SECRET: mocks.secret }),
+	serverEnv: () => ({
+		MEDIA_SERVER_WEBHOOK_SECRET: mocks.secret,
+		LOOM_IMPORTER_URL: mocks.importerUrl,
+	}),
 }));
 vi.mock("@cap/web-backend", () => ({
 	Storage: { getAccessForVideo: mocks.storage },
@@ -153,11 +157,14 @@ function useStorage(provider = "s3") {
 describe("media-server multipart fencing", () => {
 	beforeEach(() => {
 		mocks.secret = "media-secret";
+		mocks.importerUrl = undefined;
 		mocks.rows = [
 			{ id: videoId, ownerId, source: { type: "desktopSegments" } },
 		];
 		mocks.getState.mockReset().mockResolvedValue(currentJob());
-		mocks.signPublicPart.mockReset();
+		mocks.signPublicPart
+			.mockReset()
+			.mockReturnValue(Effect.succeed("https://public.test/part"));
 		mocks.signPart
 			.mockReset()
 			.mockReturnValue(Effect.succeed("https://storage.test/part"));
@@ -479,6 +486,27 @@ describe("media-server multipart fencing", () => {
 			);
 		},
 	);
+
+	it("keeps the public address only for Loom uploads by a separate importer", async () => {
+		mocks.importerUrl = "https://importer.test/loom-importer";
+		expect(await (await request("sign-part")).json()).toEqual({
+			url: "https://storage.test/part",
+		});
+		expect(mocks.signPublicPart).not.toHaveBeenCalled();
+
+		mocks.signPart.mockClear();
+		const { body } = loomUpload();
+		expect(await (await request("sign-part", body)).json()).toEqual({
+			url: "https://public.test/part",
+		});
+		expect(mocks.signPublicPart).toHaveBeenCalledWith(
+			body.key,
+			body.uploadId,
+			1,
+			{ ContentLength: body.contentLength },
+		);
+		expect(mocks.signPart).not.toHaveBeenCalled();
+	});
 
 	it.each([
 		{ loomImportAttemptId: "old-run:0" },
