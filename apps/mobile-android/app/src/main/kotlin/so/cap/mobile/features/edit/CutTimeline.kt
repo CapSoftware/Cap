@@ -431,9 +431,12 @@ private fun DrawScope.drawRuler(
 ) {
     val axis = cut.axis
     val end = cut.motion.length
-    val ruler = TimelineRuler(axis.scale, 64.dp.toPx().toDouble())
+    val widest = measurer.measure(clockLabel(end, 1.0), style).size.width
+    val apart = maxOf(64.dp.toPx(), widest + 16.dp.toPx())
+    val ruler = TimelineRuler(axis.scale, apart.toDouble())
     val last = minOf(end, axis.time(size.width.toDouble()))
     val small = ruler.step / ruler.marks
+    val clear = (widest / 2 + 6.dp.toPx()) / (small * axis.scale)
     var index = ruler.first(axis.time(0.0)) * ruler.marks
     while (index * small <= last) {
         val x = axis.position(index * small).toFloat()
@@ -450,7 +453,7 @@ private fun DrawScope.drawRuler(
                         whole(left, left + text.size.width),
                     ),
             )
-        } else {
+        } else if (minOf(index % ruler.marks, ruler.marks - index % ruler.marks) >= clear) {
             drawCircle(
                 colors.onCanvasSecondary.copy(alpha = 0.55f),
                 1.dp.toPx(),

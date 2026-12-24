@@ -6,6 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.ViewModel
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -282,6 +284,20 @@ class CapDetailModels(
 
     fun editorPreview(id: CapId): RemotePreview? = editors[id.rawValue]?.preview
 
+    /** Keeps the picture the page is on, so the editor opens on it, and then goes [on]. */
+    fun beforeEditing(route: Route.Cap, on: () -> Unit) {
+        val entry = entries[route]
+        val player = entry?.player
+        if (player?.hasFrame != true) return on()
+        player.screen.copy(player.videoAspect) {
+            entry.model.leftOn = it?.asImageBitmap()
+            on()
+        }
+    }
+
+    fun leftOn(id: CapId): ImageBitmap? =
+        entries.entries.lastOrNull { it.key.id == id.rawValue }?.value?.model?.leftOn
+
     /** The Cap the editor was opened from, for its picture until the first frame is there. */
     fun editorCap(id: CapId): CapSummary? =
         entries.entries.lastOrNull { it.key.id == id.rawValue }?.value?.model?.detail?.cap
@@ -294,6 +310,7 @@ class CapDetailModels(
                 entry.model.preview = null
                 entry.preview?.release()
             }
+            entries.filterKeys { it.id == id }.values.forEach { it.model.leftOn = null }
         }
     }
 

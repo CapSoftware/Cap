@@ -78,10 +78,17 @@ internal fun Stage(
     if (player != null) PresentedEffect(player)
     // The thumbnail is rarely the frame the video starts on, so it melts into it.
     val moving = player?.hasFrame == true
-    val cover =
-        animateFloatAsState(if (moving) 0f else 1f, if (moving) CapMotion.fade() else snap())
-    val covered by remember { derivedStateOf { cover.value > 0f } }
     val held = model.held
+    val cover =
+        animateFloatAsState(
+            if (moving) 0f else 1f,
+            when {
+                !moving -> snap()
+                held != null -> CapMotion.gentle()
+                else -> CapMotion.fade()
+            },
+        )
+    val covered by remember { derivedStateOf { cover.value > 0f } }
     val isHeld by
         remember(model, player) {
             derivedStateOf { model.held != null && player?.hasFrame != true }
@@ -100,7 +107,10 @@ internal fun Stage(
             player?.isPictureInPicture == true ||
             !viewer.isSettled
     }
-    val overlay = rememberComesBack(CapMotion.fade()) { isHeld || isAway() }
+    // What plays the video comes once the words about the edit have gone.
+    val spoken by
+        remember(model) { derivedStateOf { model.held != null && cover.value > WORDS_FROM } }
+    val overlay = rememberComesBack(CapMotion.fade()) { spoken || isAway() }
     val status =
         rememberComesBack(if (held == null) CapMotion.fade() else CapMotion.gentle(), isAway)
     Box(
@@ -142,13 +152,19 @@ internal fun Stage(
                     )
                 }
                 if (held == null || leaving.value > 0f) {
-                    PosterImage(
-                        poster,
-                        Modifier.graphicsLayer {
-                            val melting = melted(leaving.value)
-                            alpha = if (held == null) max(cover.value, melting) else melting
-                        },
-                    )
+                    val melting = Modifier.graphicsLayer {
+                        val melting = melted(leaving.value)
+                        alpha = if (held == null) max(cover.value, melting) else melting
+                    }
+                    val leftOn = model.leftOn
+                    if (leftOn == null) PosterImage(poster, melting)
+                    else
+                        Image(
+                            leftOn,
+                            null,
+                            Modifier.fillMaxSize().then(melting),
+                            contentScale = ContentScale.FillBounds,
+                        )
                 }
             }
         }
@@ -186,13 +202,17 @@ internal fun Stage(
                 }
         )
         if (player == null || (held != null && covered)) {
+            val shade = { status() * cover.value }
             Box(
                 Modifier.aspectRatio(ratio).stagePicture(viewer).graphicsLayer {
-                    alpha = status() * cover.value
+                    alpha = shade()
                 },
                 Alignment.Center,
             ) {
-                StageStatus(model, detail, poster.failed)
+                StageStatus(model, detail, poster.failed) {
+                    if (held == null) 1f
+                    else ((shade() - WORDS_FROM) / (1f - WORDS_FROM)).coerceIn(0f, 1f)
+                }
             }
         }
         if (player == null) {
@@ -206,11 +226,15 @@ internal fun Stage(
                 ratio,
                 hasCaptions = captions != null,
                 presence = overlay,
+                shade = { if (held == null) 1f else 1f - cover.value },
                 onReply = onReply,
             )
         }
     }
 }
+
+/** How dark the edited picture is before words can be read on it. */
+private const val WORDS_FROM = 0.6f
 
 internal val STAGE_CORNER = CapTheme.thumbnailRadius
 

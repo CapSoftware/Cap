@@ -73,7 +73,12 @@ import so.cap.mobile.designsystem.openInBrowser
 
 /** What covers the poster while there is no video to play. */
 @Composable
-internal fun StageStatus(model: CapDetailModel, detail: CapDetail?, posterFailed: Boolean) {
+internal fun StageStatus(
+    model: CapDetailModel,
+    detail: CapDetail?,
+    posterFailed: Boolean,
+    words: () -> Float,
+) {
     val upload = detail?.cap?.upload
     val last = remember(model) { Ref<UploadProgress>() }
     if (upload != null && detail.cap.isProcessing) last.value = upload
@@ -100,7 +105,7 @@ internal fun StageStatus(model: CapDetailModel, detail: CapDetail?, posterFailed
                 stringResource(R.string.viewer_upload_failed),
                 stringResource(R.string.viewer_upload_failed_message),
             )
-        upload != null && detail.cap.isProcessing -> UploadStatus(upload)
+        upload != null && detail.cap.isProcessing -> UploadStatus(upload, words)
         model.playbackFailed -> {
             val scope = rememberCoroutineScope()
             var retrying by remember { mutableStateOf(false) }
@@ -125,7 +130,7 @@ internal fun StageStatus(model: CapDetailModel, detail: CapDetail?, posterFailed
         else -> {
             val applied = last.value.takeIf { model.held != null }
             // Done on the server, and still to come on this screen.
-            if (applied != null) UploadStatus(applied) else Waiting(Modifier.size(48.dp))
+            if (applied != null) UploadStatus(applied, words) else Waiting(Modifier.size(48.dp))
         }
     }
 }
@@ -134,8 +139,8 @@ internal fun StageStatus(model: CapDetailModel, detail: CapDetail?, posterFailed
 private val StageShade =
     Brush.verticalGradient(
         0f to Color.Black.copy(alpha = 0.76f),
-        0.3f to Color.Black.copy(alpha = 0.9f),
-        0.7f to Color.Black.copy(alpha = 0.9f),
+        0.3f to Color.Black.copy(alpha = 0.93f),
+        0.7f to Color.Black.copy(alpha = 0.93f),
         1f to Color.Black.copy(alpha = 0.76f),
     )
 
@@ -189,7 +194,7 @@ private fun StageNotice(@DrawableRes icon: Int, text: String) {
 }
 
 @Composable
-private fun UploadStatus(upload: UploadProgress) {
+private fun UploadStatus(upload: UploadProgress, words: () -> Float) {
     val done by
         animateFloatAsState(
             upload.fractionCompleted.toFloat(),
@@ -200,7 +205,9 @@ private fun UploadStatus(upload: UploadProgress) {
     val counted by animateFloatAsState(if (counts) 1f else 0f, CapMotion.fade(), label = "counted")
     Box(Modifier.fillMaxSize().background(StageShade)) {
         Column(
-            Modifier.align(Alignment.Center).padding(horizontal = 20.dp),
+            Modifier.align(Alignment.Center)
+                .graphicsLayer { alpha = words() }
+                .padding(horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {

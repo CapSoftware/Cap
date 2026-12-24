@@ -1,6 +1,10 @@
 package so.cap.mobile.features.cap
 
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceControl
 import android.view.SurfaceHolder
@@ -13,6 +17,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.createBitmap
 import kotlin.math.roundToInt
 
 /**
@@ -39,6 +44,21 @@ internal class VideoScreen {
         if (host !== view) return
         host = null
         SurfaceControl.Transaction().reparent(control, null).apply()
+    }
+
+    /** The picture that is on it, or null when the system won't give it. */
+    fun copy(aspect: Float, onCopied: (Bitmap?) -> Unit) {
+        val bitmap = createBitmap(widthOf(aspect), SCREEN_HEIGHT)
+        try {
+            PixelCopy.request(
+                surface,
+                bitmap,
+                { onCopied(bitmap.takeIf { _ -> it == PixelCopy.SUCCESS }) },
+                Handler(Looper.getMainLooper()),
+            )
+        } catch (_: IllegalArgumentException) {
+            onCopied(null)
+        }
     }
 
     fun release() {

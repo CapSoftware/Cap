@@ -341,10 +341,13 @@ class CapDetailModel(
         content = Content.Loaded(current.copy(cap = change(current.cap)))
     }
 
-    /** An edit being saved from this phone, which the page doesn't have to ask the server about. */
     /** What an edit was saved on, which stands for the video until the new one is there. */
     internal var held: HeldFrame? by mutableStateOf(null)
 
+    /** What the video was on when the editor opened, which is what the editor opens on. */
+    internal var leftOn: ImageBitmap? by mutableStateOf(null)
+
+    /** An edit being saved from this phone, which the page doesn't have to ask the server about. */
     internal fun showProgress(upload: UploadProgress) {
         val current = detail ?: return
         content = Content.Loaded(current.copy(cap = current.cap.copy(upload = upload)))

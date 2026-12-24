@@ -92,6 +92,7 @@ import so.cap.mobile.features.cap.CapDetailScreen
 import so.cap.mobile.features.cap.ViewerGeometry
 import so.cap.mobile.features.edit.EditorMotion
 import so.cap.mobile.features.edit.EditorOutcome
+import so.cap.mobile.features.edit.EditorPicture
 import so.cap.mobile.features.edit.EditorPoster
 import so.cap.mobile.features.edit.EditorScreen
 import so.cap.mobile.features.home.AddAction
@@ -356,7 +357,9 @@ fun MainShell(
             val page = open as Route.Cap? ?: Route.Cap(id.rawValue)
             if (open == null) backStack.openCap(page, splits)
             val model = capModels.model(page, session)
-            model.openEditor { state -> backStack.openEdit(page.editing(model, state)) }
+            model.openEditor { state ->
+                capModels.beforeEditing(page) { backStack.openEdit(page.editing(model, state)) }
+            }
         }
     }
     if (loomSheetOpen) {
@@ -564,8 +567,10 @@ fun MainShell(
                             session = session,
                             onBack = { backStack.popCurrent(route) },
                             onEdit = { state ->
-                                if (backStack.lastOrNull() == route) {
-                                    backStack.openEdit(route.editing(model, state))
+                                capModels.beforeEditing(route) {
+                                    if (backStack.lastOrNull() == route) {
+                                        backStack.openEdit(route.editing(model, state))
+                                    }
                                 }
                             },
                             onAnalytics = { cap ->
@@ -620,7 +625,11 @@ fun MainShell(
                         EditorScreen(
                             model = capModels.editor(id, route.title, state),
                             preview = capModels.editorPreview(id),
-                            poster = { capModels.editorCap(id)?.let { EditorPoster(it) } },
+                            poster = {
+                                val left = capModels.leftOn(id)
+                                if (left != null) EditorPicture(left)
+                                else capModels.editorCap(id)?.let { EditorPoster(it) }
+                            },
                             page = LocalNavAnimatedContentScope.current,
                             pictureKey = "cap-thumb-${route.id}".takeUnless { twoPane },
                             onFinished = { outcome ->

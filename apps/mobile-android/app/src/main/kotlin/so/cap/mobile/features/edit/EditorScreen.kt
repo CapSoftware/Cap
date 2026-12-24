@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -181,6 +182,11 @@ fun EditorScreen(
             null -> Unit
         }
     }
+}
+
+@Composable
+fun EditorPicture(picture: ImageBitmap) {
+    Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
 }
 
 /** The Cap's own picture, the size the video will be, until its first frame is there. */
@@ -399,12 +405,7 @@ private fun Picture(
                     ?.takeUnless { isLeaving && still != null }
                     ?.let { PlayerSurface(it, Modifier.fillMaxSize()) }
                 if (still != null) {
-                    Image(
-                        still,
-                        null,
-                        Modifier.fillMaxSize(),
-                        contentScale = ContentScale.FillBounds,
-                    )
+                    EditorPicture(still)
                 } else if (preview?.opening == null) {
                     poster()
                 }
@@ -551,17 +552,17 @@ private fun Tools(model: EditorModel, modifier: Modifier) {
         val width = with(LocalDensity.current) { (maxWidth / 3 - 8.dp).roundToPx() }
         val look = rememberToolLook(width)
         Row {
-            for (tool in listOf(first, Tool.Split, last)) {
-                AnimatedContent(
-                    tool,
-                    Modifier.weight(1f),
-                    transitionSpec = { swap() },
-                    label = "tool",
-                ) { shown ->
-                    ToolButton(model, shown, look, isGone = shown != tool)
-                }
-            }
+            ChangingTool(model, first, look, Modifier.weight(1f))
+            Box(Modifier.weight(1f)) { ToolButton(model, Tool.Split, look, isGone = false) }
+            ChangingTool(model, last, look, Modifier.weight(1f))
         }
+    }
+}
+
+@Composable
+private fun ChangingTool(model: EditorModel, tool: Tool, look: ToolLook, modifier: Modifier) {
+    AnimatedContent(tool, modifier, transitionSpec = { swap() }, label = "tool") { shown ->
+        ToolButton(model, shown, look, isGone = shown != tool)
     }
 }
 
@@ -591,7 +592,7 @@ private fun rememberToolLook(width: Int): ToolLook {
 @Composable
 private fun ToolButton(model: EditorModel, tool: Tool, look: ToolLook, isGone: Boolean) {
     // One on its way out keeps the look it had: what it could do is over, not switched off.
-    val worked = remember { booleanArrayOf(true) }
+    val worked = remember { booleanArrayOf(tool.works(model)) }
     val works = if (isGone) worked[0] else tool.works(model).also { worked[0] = it }
     val colors = CapTheme.colors
     val ink = if (works) colors.onCanvas else colors.onCanvasSecondary.copy(alpha = 0.55f)
@@ -620,6 +621,12 @@ private fun ToolButton(model: EditorModel, tool: Tool, look: ToolLook, isGone: B
     }
 }
 
+private enum class Outcome {
+    Facts,
+    Restore,
+    StartOver,
+}
+
 /** The next step, and under it what saving will do. Both keep their place whatever they say. */
 @Composable
 private fun Guidance(
@@ -634,13 +641,17 @@ private fun Guidance(
     Column(modifier) {
         AnimatedContent(
             model.problem to model.nextStep,
-            Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin),
+            // Beside the tools it starts where the words in the button under it do.
+            Modifier.fillMaxWidth()
+                .padding(
+                    horizontal = if (side == Alignment.Start) 12.dp else CapTheme.compactMargin
+                ),
             transitionSpec = { swap() },
             contentAlignment = place,
             label = "next step",
         ) { (problem, step) ->
             Box(Modifier.fillMaxWidth().heightIn(min = 40.dp), place) {
-                if (problem != null) ProblemLine(model, problem)
+                if (problem != null) ProblemLine(problem)
                 else
                     Text(
                         stringResource(step.message),
@@ -652,8 +663,9 @@ private fun Guidance(
         }
         val choice =
             when {
-                model.hasChanges -> EditorSheet.Facts
-                model.state.hasEdits -> EditorSheet.Restore
+                model.problem == EditorModel.Problem.Changed -> Outcome.StartOver
+                model.hasChanges -> Outcome.Facts
+                model.state.hasEdits -> Outcome.Restore
                 else -> null
             }
         AnimatedContent(
@@ -666,13 +678,24 @@ private fun Guidance(
             Box(Modifier.fillMaxWidth(), place) {
                 if (shown == null) return@Box
                 CapButton(
-                    { onSheet(shown) },
-                    style = CapButtonStyle.Plain,
+                    {
+                        when (shown) {
+                            Outcome.Facts -> onSheet(EditorSheet.Facts)
+                            Outcome.Restore -> onSheet(EditorSheet.Restore)
+                            Outcome.StartOver -> model.startOver()
+                        }
+                    },
+                    style =
+                        if (shown == Outcome.StartOver) CapButtonStyle.Quiet
+                        else CapButtonStyle.Plain,
                     size = CapButtonSize.Medium,
                     enabled = !model.isSaving && shown == choice,
                 ) {
-                    if (shown == EditorSheet.Facts) Summary(model, motion)
-                    else Text(stringResource(R.string.editor_restore))
+                    when (shown) {
+                        Outcome.Facts -> Summary(model, motion)
+                        Outcome.Restore -> Text(stringResource(R.string.editor_restore))
+                        Outcome.StartOver -> Text(stringResource(R.string.remote_edit_start_over))
+                    }
                 }
             }
         }
@@ -771,7 +794,7 @@ private fun fewer(model: EditorModel): String {
 }
 
 @Composable
-private fun ProblemLine(model: EditorModel, problem: EditorModel.Problem) {
+private fun ProblemLine(problem: EditorModel.Problem) {
     Row(
         Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -788,16 +811,8 @@ private fun ProblemLine(model: EditorModel, problem: EditorModel.Problem) {
         Text(
             stringResource(problem.message),
             Modifier.weight(1f, fill = false),
-            style = CapType.secondary,
+            style = CapType.secondary.copy(lineBreak = LineBreak.Heading),
         )
-        if (problem == EditorModel.Problem.Changed) {
-            CapButton(
-                stringResource(R.string.remote_edit_start_over),
-                { model.startOver() },
-                style = CapButtonStyle.Quiet,
-                size = CapButtonSize.Medium,
-            )
-        }
     }
 }
 
