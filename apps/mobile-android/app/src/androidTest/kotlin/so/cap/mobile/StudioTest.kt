@@ -9,6 +9,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -18,6 +21,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import android.view.KeyEvent
 import android.view.Surface
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -42,8 +46,10 @@ import androidx.test.uiautomator.Until
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.regex.Pattern
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.sin
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -65,6 +71,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.AudioPeaks
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
 import so.cap.kit.CaptionSettings
@@ -74,6 +81,7 @@ import so.cap.kit.DeviceFinish
 import so.cap.kit.DeviceFrames
 import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
+import so.cap.kit.RecordingCut
 import so.cap.kit.Rgb
 import so.cap.kit.SocialAspect
 import so.cap.kit.SpokenWord
@@ -87,12 +95,15 @@ import so.cap.kit.ZoomSegment
 import so.cap.kit.reframed
 import so.cap.media.TrackFile
 import so.cap.mobile.features.studio.ExportQuality
+import so.cap.mobile.features.studio.FilmSound
 import so.cap.mobile.features.studio.StudioBatch
 import so.cap.mobile.features.studio.StudioBatchItem
 import so.cap.mobile.features.studio.StudioBatchResult
 import so.cap.mobile.features.studio.StudioExportResult
 import so.cap.mobile.features.studio.startStudioBatch
 import so.cap.mobile.features.studio.startStudioExport
+import so.cap.mobile.services.LiveRecordings
+import so.cap.mobile.services.RecorderStartActivity
 import so.cap.mobile.services.StudioAssembly
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
@@ -161,6 +172,10 @@ class StudioTest {
             relay.close()
             app.services.vault.clear()
             app.services.studioProjects.removeAll()
+            // Otherwise the next test's Cap opens the editor of a project that is gone.
+            (StudioRecordingService.current.value as? StudioRecordingState.Saved)?.let {
+                StudioRecordingService.opened(it.projectId)
+            }
         }
     }
 
@@ -222,7 +237,8 @@ class StudioTest {
         awaitServiceCountdown()
         awaitCountdownCancelButton()
 
-        device.pressBack()
+        // UiDevice waits for a still screen before it presses, and a countdown never is one.
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitCountdownCancelled()
 
         val started = runBlocking {
@@ -375,7 +391,7 @@ class StudioTest {
         }
 
         compose.waitUntil(WAIT_MILLIS) {
-            notificationTexts().any { it.matches(KEPT_NOTIFICATION) }
+            notificationTexts().any { "so it ends at 0:0" in it }
         }
     }
 
@@ -1159,6 +1175,7 @@ class StudioTest {
 
         val recovered = checkNotNull(StudioAssembly.finishUnfinished(projects))
         assertEquals(cutOff, recovered.id)
+        assertEquals(RecordingCut.CAP_CLOSED, recovered.recording.cut)
         val kept = recovered.recording.duration
         val video = trackDuration(projects.screen(cutOff), "video")
         assertTrue("$video vs $kept", kept >= 1.5 && abs(video - kept) < TRACK_SLACK)
@@ -1166,6 +1183,7 @@ class StudioTest {
         assertNotNull(recovered.recording.camera)
         assertTrue(checkNotNull(recovered.recording.cameraDuration) > 0.0)
         val saved = checkNotNull(projects.load(id)).recording
+        assertNull(saved.cut)
         assertEquals(saved.cameraOffset, recovered.recording.cameraOffset, 1e-6)
         assertEquals(saved.insets.size, recovered.recording.insets.size)
         assertEquals(emptyList<String>(), projects.unfinished())
@@ -1254,6 +1272,106 @@ class StudioTest {
         continueLastRecording()
 
         awaitZoomAnalysis()
+    }
+
+    @Test
+    fun aRecordingStartedStraightAwayOpensOnTheAppBehindTheQuestionAndHasItsSound() {
+        app.services.settings.run {
+            setRecordingCountdownSeconds(0)
+            setRecordingMicrophoneOn(false)
+            setRecordingCameraOn(false)
+        }
+        runBlocking {
+            app.services.settings.recordingDefaults.first {
+                it.countdownSeconds == 0 && !it.microphoneOn && !it.cameraOn
+            }
+        }
+        val tests = InstrumentationRegistry.getInstrumentation().context
+        app.startActivity(
+            Intent()
+                .setClassName(tests.packageName, PlainPageActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        assertNotNull(device.wait(Until.findObject(By.desc(PLAIN_PAGE)), WAIT_MILLIS))
+        val saved =
+            Tone().use {
+                app.startActivity(
+                    Intent(app, RecorderStartActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                acceptCaptureConsent()
+                awaitRecording()
+                val recording =
+                    checkNotNull(app.services.studioProjects.directory("").listFiles()).single()
+                val screen = app.services.studioProjects.screen(recording.name)
+                compose.waitUntil(SAVE_MILLIS) { recordedSeconds(screen) >= 2 }
+                assertTrue(checkNotNull(LiveRecordings.current.value).appSound)
+                StudioRecordingService.stop(app)
+                awaitStudio("save", SAVE_MILLIS) { it is StudioRecordingState.Saved }
+                app.services.studioProjects.all().single()
+            }
+
+        val screen = app.services.studioProjects.screen(saved.id)
+        val retriever = MediaMetadataRetriever().apply { setDataSource(screen.path) }
+        val first = frame(retriever, 0.0)
+        retriever.release()
+        val page =
+            Rgb(
+                Color.red(PLAIN_PAGE_COLOUR),
+                Color.green(PLAIN_PAGE_COLOUR),
+                Color.blue(PLAIN_PAGE_COLOUR),
+            )
+        for (down in 3..17) {
+            for (across in 1..9) {
+                assertColour(
+                    page,
+                    first.getPixel(first.width * across / 10, first.height * down / 20),
+                )
+            }
+        }
+        val levels = app.services.studioProjects.sound(saved.id)
+        val reading = MainScope()
+        FilmSound(screen, levels, reading)
+        compose.waitUntil(WAIT_MILLIS) { levels.isFile }
+        reading.cancel()
+        val sound = AudioPeaks(levels.readBytes())
+        assertTrue("${sound.peak(0.5, 1.5)}", sound.peak(0.5, 1.5) > 0.3f)
+    }
+
+    private class Tone : AutoCloseable {
+        private val track =
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(RATE * Short.SIZE_BYTES)
+                .build()
+                .apply {
+                    val second =
+                        ShortArray(RATE) {
+                            (sin(2 * PI * PITCH * it / RATE) * Short.MAX_VALUE / 2)
+                                .toInt()
+                                .toShort()
+                        }
+                    write(second, 0, second.size)
+                    setLoopPoints(0, second.size, -1)
+                    play()
+                }
+
+        override fun close() = track.release()
+
+        private companion object {
+            const val RATE = 48_000
+            const val PITCH = 440.0
+        }
     }
 
     private fun awaitZoomAnalysis() {

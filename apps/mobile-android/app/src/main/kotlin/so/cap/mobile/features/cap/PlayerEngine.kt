@@ -63,7 +63,14 @@ object WatchedCache {
 
 @OptIn(UnstableApi::class)
 internal class PlayerEngine(private val context: Context, client: OkHttpClient) {
-    class Lease(val player: ExoPlayer, val failedDecoders: FailedDecoderTracker)
+    class Lease(val player: ExoPlayer, val failedDecoders: FailedDecoderTracker) {
+        val screen = VideoScreen().also { player.setVideoSurface(it.surface) }
+
+        fun release() {
+            player.release()
+            screen.release()
+        }
+    }
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val network = OkHttpDataSource.Factory(client)
@@ -86,7 +93,7 @@ internal class PlayerEngine(private val context: Context, client: OkHttpClient) 
     fun recycle(lease: Lease) {
         lease.failedDecoders.reset()
         if (idle != null) {
-            lease.player.release()
+            lease.release()
             return
         }
         lease.player.run {
@@ -181,7 +188,7 @@ internal class PlayerEngine(private val context: Context, client: OkHttpClient) 
 
     fun close() {
         cooling?.cancel()
-        idle?.player?.release()
+        idle?.release()
         idle = null
     }
 

@@ -22,7 +22,7 @@ import androidx.navigation3.ui.LocalNavAnimatedContentScope
 @OptIn(ExperimentalSharedTransitionApi::class)
 val LocalCapSharedScope = staticCompositionLocalOf<SharedTransitionScope?> { null }
 
-private val LocalCapSharedVisibility = compositionLocalOf<AnimatedVisibilityScope?> { null }
+internal val LocalCapSharedVisibility = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable

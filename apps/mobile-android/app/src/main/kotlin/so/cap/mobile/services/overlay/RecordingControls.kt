@@ -71,6 +71,9 @@ internal class RecordingControls(
 
         fun beat()
 
+        /** Where the controls are on the display, and whether the card with Stop is open. */
+        fun shown(controls: OverlayBounds?, open: Boolean)
+
         fun lifted()
 
         fun pull(x: Float, y: Float, reach: Float): PointF?
@@ -289,6 +292,7 @@ internal class RecordingControls(
         loop.stop()
         dialWindow.remove()
         sheetWindow.remove()
+        actions.shown(null, open = false)
     }
 
     fun relayout(area: OverlayArea) {
@@ -472,6 +476,7 @@ internal class RecordingControls(
             radius.moveTo(half.toDouble())
         }
         thin.moveTo(if (state == State.SLIVER) 1.0 else 0.0)
+        tell(outline { it.value }.around(outline { it.target }))
         arrange()
     }
 
@@ -538,7 +543,21 @@ internal class RecordingControls(
             base.root.visibility = View.GONE
             sheet.root.visibility = View.GONE
         }
+        if (!moving && !face.gesture.dragging) tell(outline { it.value }.takeUnless { absent })
         return moving
+    }
+
+    private fun tell(controls: OverlayBounds?) = actions.shown(controls, state == State.CARD)
+
+    private fun outline(edge: (SpringValue) -> Double): OverlayBounds {
+        val x = edge(centreX)
+        val y = edge(centreY)
+        return OverlayBounds(
+            (x + edge(left)).roundToInt() - pad.toInt(),
+            (y + edge(top)).roundToInt() - pad.toInt(),
+            (x + edge(right)).roundToInt() + pad.toInt(),
+            (y + edge(bottom)).roundToInt() + pad.toInt(),
+        )
     }
 
     /**
@@ -940,6 +959,7 @@ internal class RecordingControls(
             centreX.snapTo(startX)
             centreY.snapTo(startY)
             pulled = false
+            tell(OverlayBounds(area.left, area.top, area.right, area.bottom))
             actions.lifted()
         }
 

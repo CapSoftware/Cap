@@ -25,7 +25,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -68,24 +67,24 @@ fun StudioTimeline(
     val decay = rememberSplineBasedDecay<Float>()
     val haptics = rememberCapHaptics()
     val screen = model.project.recording.screen
-    val resources = LocalResources.current
     val zoom = rememberSaveable(model) { mutableDoubleStateOf(0.0) }
     val view =
-        remember(model, density, haptics, resources) {
+        remember(model, density, haptics) {
             TimelineView(
                 model,
                 scope,
                 decay,
                 haptics,
-                { resources.getString(R.string.studio_seconds, it) },
                 density.density,
                 tileWidth(screen, density.density),
                 zoom,
             )
         }
     val lanes = timelineLanes(model, captions)
+    val clips = model.timeline.clips
     SideEffect {
-        view.lanes = lanes
+        view.show(lanes)
+        view.notice(clips)
         view.sound = media?.sound?.peaks
     }
     val colors = CapTheme.colors
@@ -155,12 +154,17 @@ private fun TimelineMotion(view: TimelineView, painter: TimelinePainter, media: 
         painter.arriving = { arriving }
     }
     LaunchedEffect(view) { view.follow() }
+    LaunchedEffect(painter) { rehearse(painter) }
     LaunchedEffect(view) { snapshotFlow { view.filmTarget }.collectLatest(view::settleFilm) }
     LaunchedEffect(view) {
+        snapshotFlow { view.grip?.label != null }
+            .collectLatest { view.bubble.animateTo(if (it) 1f else 0f, CapMotion.snappy()) }
+    }
+    LaunchedEffect(view, painter) {
         snapshotFlow { view.model.activeClip }
             .collectLatest { clip ->
-                emphasis.snapTo(0f)
-                if (clip != null) emphasis.animateTo(1f, CapMotion.snappy())
+                if (painter.pick(clip ?: -1)) emphasis.snapTo(0f)
+                emphasis.animateTo(1f, CapMotion.snappy())
             }
     }
     LaunchedEffect(view) {

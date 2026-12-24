@@ -211,29 +211,30 @@ class ModelStore(private val directory: File, private val client: OkHttpClient) 
                     var received = offset
                     var reported = offset
                     try {
-                        FileOutputStream(part, offset > 0).use { output ->
-                            response.body.byteStream().use { input ->
-                                while (true) {
-                                    ensureActive()
-                                    val read = input.read(buffer)
-                                    if (read < 0) break
-                                    if (received + read > model.bytes) {
-                                        output.close()
-                                        part.delete()
-                                        throw ModelDownloadException(
-                                            ModelFailure.SIZE,
-                                            "The model is larger than expected",
-                                        )
-                                    }
-                                    output.write(buffer, 0, read)
-                                    received += read
-                                    if (received - reported >= REPORT_EVERY) {
-                                        reported = received
-                                        onState(ModelState.Downloading(received, model.bytes))
+                        saving { FileOutputStream(part, offset > 0) }
+                            .use { output ->
+                                response.body.byteStream().use { input ->
+                                    while (true) {
+                                        ensureActive()
+                                        val read = input.read(buffer)
+                                        if (read < 0) break
+                                        if (received + read > model.bytes) {
+                                            output.close()
+                                            part.delete()
+                                            throw ModelDownloadException(
+                                                ModelFailure.SIZE,
+                                                "The model is larger than expected",
+                                            )
+                                        }
+                                        saving { output.write(buffer, 0, read) }
+                                        received += read
+                                        if (received - reported >= REPORT_EVERY) {
+                                            reported = received
+                                            onState(ModelState.Downloading(received, model.bytes))
+                                        }
                                     }
                                 }
                             }
-                        }
                     } catch (exception: ModelDownloadException) {
                         throw exception
                     } catch (exception: IOException) {
@@ -247,6 +248,14 @@ class ModelStore(private val directory: File, private val client: OkHttpClient) 
             }
         }
     }
+
+    /** A phone that can't keep the file is not a connection that broke: trying again won't help. */
+    private inline fun <T> saving(work: () -> T): T =
+        try {
+            work()
+        } catch (exception: IOException) {
+            throw ModelDownloadException(ModelFailure.STORAGE, "The model couldn't be saved")
+        }
 
     companion object {
         private const val CHUNK = 64 * 1024
