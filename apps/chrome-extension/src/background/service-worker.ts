@@ -1984,9 +1984,10 @@ const handleRequest = async (
 
 	if (
 		message.type === "pause-recording" ||
-		message.type === "resume-recording"
+		message.type === "resume-recording" ||
+		message.type === "restart-recording"
 	) {
-		const response = await forwardToOffscreen(message.type);
+		const response = await sendOffscreen({ ...message, target: "offscreen" });
 		if (response.ok && response.status) {
 			setRecordingStatusAndBroadcast(response.status);
 		}

@@ -105,6 +105,12 @@ vi.mock("@/lib/developer-credits", () => ({ addCreditsToAccount: vi.fn() }));
 vi.mock("@/lib/server-analytics", () => ({ trackServerEvent: vi.fn() }));
 const recovery = vi.hoisted(() => ({ recoverExpiredCheckout: vi.fn() }));
 vi.mock("@/lib/checkout/recovery", () => recovery);
+const proGift = vi.hoisted(() => ({
+	emailProGiftLinks: vi.fn(),
+	recordProGiftClaim: vi.fn(),
+	revokeProGift: vi.fn(),
+}));
+vi.mock("@/lib/checkout/pro-gift-server", () => proGift);
 
 const mockStripe = {
 	webhooks: { constructEvent: vi.fn() },
@@ -268,6 +274,61 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 		expect(mockStripe.customers.update).toHaveBeenCalledWith("cus_1", {
 			metadata: { userId: "user-1", source: "app" },
 		});
+	});
+
+	it("emails gift links without putting the buyer on Pro", async () => {
+		state.users = [
+			{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
+		];
+		for (const type of [
+			"checkout.session.completed",
+			"checkout.session.async_payment_succeeded",
+		]) {
+			const event = completed({ type: "pro_gift" }, { subscription: "" });
+			mockStripe.webhooks.constructEvent.mockReturnValue({ ...event, type });
+			expect((await POST(request())).status).toBe(200);
+		}
+		expect(proGift.emailProGiftLinks).toHaveBeenCalledTimes(2);
+		expect(state.updates).toEqual([]);
+		expect(state.inserts).toEqual([]);
+	});
+
+	it("puts whoever claimed a gift on Pro from the creation event", async () => {
+		state.users = [
+			{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
+		];
+		mockStripe.customers.retrieve.mockResolvedValue({
+			id: "cus_1",
+			email: "paid@example.com",
+			metadata: { userId: "user-1" },
+		});
+		const gift = {
+			...fakeSubscription("sub_gift", "cus_1", 1),
+			metadata: { type: "pro_gift" },
+		};
+		const bought = fakeSubscription("sub_bought", "cus_1", 1);
+		stripeSubscriptions([gift]);
+
+		mockStripe.webhooks.constructEvent.mockReturnValue(
+			subscriptionEvent("customer.subscription.created", bought),
+		);
+		expect((await POST(request())).status).toBe(200);
+		expect(proGift.recordProGiftClaim).not.toHaveBeenCalled();
+		expect(state.updates).toEqual([]);
+
+		mockStripe.webhooks.constructEvent.mockReturnValue(
+			subscriptionEvent("customer.subscription.created", gift),
+		);
+		expect((await POST(request())).status).toBe(200);
+		expect(proGift.recordProGiftClaim).toHaveBeenCalledWith(gift);
+		expect(state.updates).toEqual([
+			{
+				stripeSubscriptionId: "sub_gift",
+				stripeSubscriptionStatus: "active",
+				stripeCustomerId: "cus_1",
+				inviteQuota: 1,
+			},
+		]);
 	});
 
 	it("leaves the customer alone when its userId already matches", async () => {
