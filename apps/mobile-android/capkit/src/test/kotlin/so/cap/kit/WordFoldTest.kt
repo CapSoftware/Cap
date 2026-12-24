@@ -53,6 +53,14 @@ class WordFoldTest {
             val shown = fold.at(time)
             val lines = shown.groupBy { it.box.line }
             for (line in lines.values) apart(line)?.let { error("$what at $time: $it") }
+            for (line in lines.values) {
+                val edge =
+                    if (to.rightToLeft) metrics.width - line.maxOf { it.box.right }
+                    else line.minOf { it.box.left }
+                assertEquals("$what at $time", 0f, edge, 0.01f)
+                assertTrue("$what at $time", line.all { it.box.left >= -OVER })
+                assertTrue("$what at $time", line.all { it.box.right <= metrics.width + OVER })
+            }
             assertTrue("$what at $time", lines.keys.max() + 1 <= fold.lines(time) + 0.01f)
 
             val words = shown.filter { !it.box.cut && it.box.tokens.first in stay }
@@ -107,19 +115,20 @@ class WordFoldTest {
     }
 
     @Test
-    fun wordsThatKeepTheirLineAreNeverFaint() {
+    fun theLineOfTheCutClosesUpAndTheRestChangesInOnePiece() {
         val words =
             "um hello everyone so uh today I want to show you the new um the new share page it loads"
                 .split(" ")
-        val from = lay(words, emptySet())
-        val to = lay(words, setOf(0, 4, 13))
-        val fold = WordFold(from, to)
-        val kept = to.boxes.filter { !it.cut && from.box(it.tokens.first)?.line == it.line }
+        val fold = WordFold(lay(words, emptySet()), lay(words, setOf(0, 4, 13)))
 
-        assertTrue(kept.size > words.size / 2)
         for (time in steps) {
-            val solid = fold.at(time).filter { it.alpha == 1f }.map { it.box.tokens }
-            assertTrue("$time", solid.containsAll(kept.map { it.tokens }))
+            val shown = fold.at(time)
+            val first = shown.filter { it.box.tokens.first in setOf(1, 2, 3, 5) }
+            assertTrue("$time", first.all { it.alpha == 1f && it.box.line == 0 })
+            for (line in shown.filter { it.box.line > 0 }.groupBy { it.box.line }.values) {
+                val alphas = line.mapTo(mutableSetOf()) { it.alpha }
+                assertTrue("$time", alphas.size == 1 || line.minBy { it.box.left }.alpha == 1f)
+            }
         }
     }
 
@@ -133,7 +142,7 @@ class WordFoldTest {
                 val shown = fold.at(time)
                 assertTrue(
                     "$time",
-                    shown.filter { 1 in it.box.tokens }.sumOf { it.alpha.toDouble() } > 0.99,
+                    shown.filter { 1 in it.box.tokens }.maxOf { it.alpha } > WordFold.FAINT,
                 )
                 val line = shown.filter { it.box.line == 0 }.sortedBy { it.box.left }
                 line.zipWithNext { one, next ->
@@ -149,7 +158,7 @@ class WordFoldTest {
         val fold = WordFold(lay(words, emptySet()), lay(words, setOf(1, 2)))
 
         assertEquals(listOf(FlowBand(0, 61f, 177f)), fold.cutting(0f))
-        val later = fold.cutting(0.4f).single()
+        val later = fold.cutting(0.2f).single()
         assertTrue(later.right - later.left < 116f)
         assertTrue(fold.cutting(1f).isEmpty())
     }
@@ -164,5 +173,10 @@ class WordFoldTest {
             assertEquals(61f, first.box.left)
             assertEquals(1f, first.alpha)
         }
+    }
+
+    private companion object {
+        /** The margin beside the text is 20. */
+        const val OVER = 18f
     }
 }

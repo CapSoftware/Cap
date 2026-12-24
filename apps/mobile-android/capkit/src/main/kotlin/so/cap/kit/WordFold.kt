@@ -1,15 +1,13 @@
 package so.cap.kit
 
-import kotlin.math.abs
-
 /** A box on its way from one setting of a paragraph to the next. */
 data class FoldedBox(val box: FlowBox, val alpha: Float, val squeeze: Float = 1f)
 
 /**
- * Closes a paragraph over its cuts, or opens it again. Words that keep their line slide along it.
- * Words that change line turn faint, change line together in one instant and come back, so at every
- * moment each word is there once and no line stands empty. Cut words are squeezed into their mark
- * while it appears in their place.
+ * Closes a paragraph over its cuts, or opens it again. A line that keeps its start closes up by
+ * sliding, with the cut words squeezed into their mark. The lines after it are broken anew: they
+ * turn faint, change together in one instant and come back. So at every moment each word is there
+ * once, no line stands empty and the edge of the text stays straight.
  */
 class WordFold(private val from: WordFlow, private val to: WordFlow) {
     private enum class Role {
@@ -24,8 +22,8 @@ class WordFold(private val from: WordFlow, private val to: WordFlow) {
         fun alpha(time: Float): Float =
             when (this) {
                 STAYS -> 1f
-                FOLDS -> 1 - along(time, 0f, CROSSED)
-                OPENS -> along(time, 0f, CROSSED)
+                FOLDS -> 1 - along(time, 0f, FOLDED)
+                OPENS -> along(time, OPENING, OPENED)
                 LEAVES -> if (time < TURN) 1 - (1 - FAINT) * along(time, 0f, TURN) else 0f
                 COMES -> if (time < TURN) 0f else FAINT + (1 - FAINT) * along(time, TURN, BACK)
                 CLOSES -> 1 - along(time, 0f, TURN)
@@ -48,7 +46,7 @@ class WordFold(private val from: WordFlow, private val to: WordFlow) {
             val before = from.on(line)
             val after = to.on(line)
             if (before == after) after.map { it.staying() }
-            else sliding(before, after) ?: (before.map(::leaving) + after.map(::coming))
+            else sliding(before, after) ?: changing(before, after)
         }
 
     fun at(time: Float): List<FoldedBox> {
@@ -114,15 +112,31 @@ class WordFold(private val from: WordFlow, private val to: WordFlow) {
             row += crossing(old, next)
         }
         row.sortBy { it.box.tokens.first }
-        val first = row.indexOfFirst { it.isPlaced }
-        if (first < 0) return null
-        val moved = row.filter { it.isPlaced }.maxOf(::travel)
-        if (moved > extent * FARTHEST) return null
-        for (index in first - 1 downTo 0) row[index].placeBefore(row[index + 1])
-        for (index in first + 1..row.lastIndex) {
+        if (row.firstOrNull()?.isPlaced != true) return null
+        for (index in 1..row.lastIndex) {
             if (!row[index].isPlaced) row[index].placeAfter(row[index - 1])
         }
-        return row
+        return row.takeIf { it.all(::isOnThePage) }
+    }
+
+    private fun changing(before: List<FlowBox>, after: List<FlowBox>): List<Part> {
+        val still = after.filter { it in before }
+        return still.map { it.staying() } +
+            (before - still).map { box ->
+                Part(box, Role.LEAVES).also { it.put(box.place, box.place) }
+            } +
+            (after - still).map { box ->
+                Part(box, Role.COMES).also { it.put(box.place, box.place) }
+            }
+    }
+
+    /** Words that change line are farthest out at the turn, so that is where to look. */
+    private fun isOnThePage(part: Part): Boolean {
+        if (part.role == Role.STAYS) return true
+        val before = part.before ?: return false
+        val after = part.after ?: return false
+        val turn = before.end + (after.end - before.end) * slide(TURN)
+        return turn <= (if (to.rightToLeft) 0f else extent) + extent * OVER
     }
 
     /** Words and the mark they fold into fill the same room all the way, however wide it is. */
@@ -151,23 +165,6 @@ class WordFold(private val from: WordFlow, private val to: WordFlow) {
     private val Part.isPlaced: Boolean
         get() = before != null && after != null
 
-    private fun travel(part: Part): Float {
-        val before = part.before ?: return 0f
-        val after = part.after ?: return 0f
-        return abs(after.start - before.start)
-    }
-
-    private fun Part.placeBefore(next: Part) {
-        val was = next.before?.start ?: return
-        val will = next.after?.start ?: return
-        when (role) {
-            Role.CLOSES -> put(box.place, Place(will, will))
-            Role.GROWS -> put(Place(was, was), box.place)
-            Role.COMES -> put(box.place.by(was - will), box.place)
-            else -> put(box.place, box.place.by(will - was))
-        }
-    }
-
     private fun Part.placeAfter(previous: Part) {
         val was = previous.before?.end ?: return
         val will = previous.after?.end ?: return
@@ -188,10 +185,6 @@ class WordFold(private val from: WordFlow, private val to: WordFlow) {
 
     private fun FlowBox.staying(before: FlowBox = this) =
         Part(this, Role.STAYS).also { it.put(before.place, place) }
-
-    private fun leaving(box: FlowBox) = Part(box, Role.LEAVES).also { it.put(box.place, box.place) }
-
-    private fun coming(box: FlowBox) = Part(box, Role.COMES).also { it.put(box.place, box.place) }
 
     private val FlowBox.begin: Float
         get() = if (to.rightToLeft) -right else left
@@ -233,12 +226,14 @@ class WordFold(private val from: WordFlow, private val to: WordFlow) {
 
         /** When words change line. */
         const val TURN = 0.3f
-        private const val CROSSED = 0.5f
+        private const val FOLDED = 0.36f
+        private const val OPENING = 0.1f
+        private const val OPENED = 0.5f
         private const val BACK = 0.75f
         private const val SLID = 0.75f
 
-        /** A line that has to go farther than this share of the page changes in place instead. */
-        private const val FARTHEST = 0.4f
+        /** How far past the text a word may start on its way in, as a share of its width. */
+        private const val OVER = 0.03f
 
         private fun along(time: Float, start: Float, end: Float) =
             ((time - start) / (end - start)).coerceIn(0f, 1f)
