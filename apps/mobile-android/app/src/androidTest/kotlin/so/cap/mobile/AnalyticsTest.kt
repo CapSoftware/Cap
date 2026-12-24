@@ -94,7 +94,8 @@ class AnalyticsTest {
         compose.runOnIdle { analytics.organizationChanged("org_cap") }
         await { analytics.loaded(AnalyticsRange.MONTH) != null }
         await { analytics.loaded(AnalyticsRange.DAY) != null }
-        assertEquals(request("7d"), analyticsRequests.first())
+        // The week and the month it's compared with are asked for side by side.
+        assertEquals(setOf("7d", "30d").map(::request).toSet(), analyticsRequests.take(2).toSet())
         assertEquals(setOf("7d", "30d", "24h").map(::request).toSet(), analyticsRequests.toSet())
         compose.onNode(tab("7 days")).assertIsSelected()
 
