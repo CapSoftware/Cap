@@ -162,7 +162,7 @@ const CommandItem: CommandItemComponent = React.forwardRef<
 	<CommandPrimitive.Item
 		ref={ref}
 		className={classNames(
-			"relative flex cursor-pointer text-gray-8 select-none items-center rounded-xs px-2 py-2 text-[0.875rem] outline-hidden data-disabled:pointer-events-none data-disabled:opacity-50",
+			"relative flex cursor-pointer text-gray-8 select-none items-center rounded-xs px-2 py-2 text-[0.875rem] outline-hidden data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50",
 			className,
 		)}
 		{...props}
