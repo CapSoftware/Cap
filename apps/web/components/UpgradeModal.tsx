@@ -36,6 +36,7 @@ import { DashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import { useStripeContext } from "@/app/Layout/StripeContext";
 import { PRICING } from "@/data/pricing";
 import { CHECKOUT_RATE_LIMITED_MESSAGE } from "@/lib/checkout/messages";
+import type { CheckoutSource } from "@/lib/checkout/plans";
 import { Fit, Layout, useRive } from "@/lib/rive";
 
 export interface UpgradeModalProps {
@@ -45,6 +46,8 @@ export interface UpgradeModalProps {
 	onCheckout?: () => Promise<void>;
 	dismissible?: boolean;
 	organizationId?: string;
+	source?: CheckoutSource;
+	checkoutInNewTab?: boolean;
 }
 
 const modalVariants = {
@@ -160,6 +163,8 @@ const UpgradeModalImpl = ({
 	onboarding,
 	dismissible = true,
 	organizationId,
+	source,
+	checkoutInNewTab = false,
 }: UpgradeModalProps) => {
 	const stripeCtx = useStripeContext();
 	const { currency } = useCurrency();
@@ -217,46 +222,76 @@ const UpgradeModalImpl = ({
 	const billingText = isAnnual ? "billed annually" : "billed monthly";
 
 	const proCheckoutMutation = useMutation({
-		mutationFn: async () => {
-			const planId = stripeCtx.plans[isAnnual ? "yearly" : "monthly"];
+		mutationFn: async (checkoutTab: Window | null) => {
+			let navigated = false;
+			const navigate = (url: string) => {
+				navigated = true;
+				if (checkoutTab)
+					checkoutTab.location.href = new URL(url, window.location.href).href;
+				else window.location.href = url;
+			};
+			try {
+				const planId = stripeCtx.plans[isAnnual ? "yearly" : "monthly"];
 
-			const response = await fetch(`/api/settings/billing/subscribe`, {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-				},
-				body: JSON.stringify({
-					priceId: planId,
-					quantity: proQuantity,
-					isOnBoarding: onboarding,
-				}),
-			});
-			const data = await response.json();
+				const response = await fetch(`/api/settings/billing/subscribe`, {
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						priceId: planId,
+						quantity: proQuantity,
+						isOnBoarding: onboarding,
+						...(source ? { source } : {}),
+					}),
+				});
+				const data = await response.json();
 
-			if (data.auth === false) {
-				localStorage.setItem("pendingPriceId", planId);
-				localStorage.setItem("pendingQuantity", proQuantity.toString());
-				push(`/login?next=/dashboard`);
-				return;
-			}
+				if (data.auth === false) {
+					localStorage.setItem("pendingPriceId", planId);
+					localStorage.setItem("pendingQuantity", proQuantity.toString());
+					if (checkoutTab) navigate("/login?next=/dashboard");
+					else push(`/login?next=/dashboard`);
+					return;
+				}
 
-			if (data.subscription === true) {
-				toast.success("You are already on the Cap Pro plan");
-				onOpenChange(false);
-			}
+				if (data.subscription === true) {
+					toast.success("You are already on the Cap Pro plan");
+					onOpenChange(false);
+				}
 
-			if (response.status === 429) {
-				toast.error(CHECKOUT_RATE_LIMITED_MESSAGE);
-				return;
-			}
+				if (response.status === 429) {
+					toast.error(CHECKOUT_RATE_LIMITED_MESSAGE);
+					return;
+				}
 
-			await onCheckout?.();
+				await onCheckout?.();
 
-			if (data.url) {
-				window.location.href = data.url;
+				if (data.url) {
+					navigate(data.url);
+				}
+			} finally {
+				if (!navigated) checkoutTab?.close();
 			}
 		},
 	});
+
+	// The recorder keeps its recording and upload in this tab, so checkout
+	// opens in a new one. The tab is opened inside the click so the browser
+	// treats it as user initiated, then pointed at checkout once it is ready.
+	const startCheckout = () => {
+		if (proCheckoutMutation.isPending) return;
+		let checkoutTab: Window | null = null;
+		if (checkoutInNewTab) {
+			checkoutTab = window.open("", "_blank");
+			if (!checkoutTab) {
+				toast.error("Allow pop-ups for Cap to open checkout in a new tab.");
+				return;
+			}
+			checkoutTab.opener = null;
+		}
+		proCheckoutMutation.mutate(checkoutTab);
+	};
 
 	const handleOpenChange = (nextOpen: boolean) => {
 		if (nextOpen || dismissible) {
@@ -293,7 +328,7 @@ const UpgradeModalImpl = ({
 					)
 						return;
 					event.preventDefault();
-					if (!proCheckoutMutation.isPending) proCheckoutMutation.mutate();
+					startCheckout();
 				}}
 				className={[
 					"sm:max-w-[1100px] w-[calc(100%-20px)] custom-scroll bg-gray-2 border border-gray-4 overflow-y-auto max-h-[90vh] p-0",
@@ -416,7 +451,7 @@ const UpgradeModalImpl = ({
 											aria-keyshortcuts="Space"
 											onClick={(e) => {
 												e.preventDefault();
-												proCheckoutMutation.mutate();
+												startCheckout();
 											}}
 											className="flex-col gap-1.5 mt-5 w-full max-w-sm h-16 text-base"
 											disabled={proCheckoutMutation.isPending}

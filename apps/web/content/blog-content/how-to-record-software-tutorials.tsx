@@ -32,7 +32,7 @@ export const howToRecordSoftwareTutorialsContent = {
 				{
 					title: "Turn on the settings tutorials need",
 					content: `
-            <p>Open <strong>Settings</strong> &gt; <strong>General</strong> and check these before you record:</p>
+            <p>Open <strong>Settings</strong> > <strong>General</strong> and check these before you record:</p>
             <ul>
               <li><strong>Custom cursor capture (Studio)</strong> captures the cursor separately, so you can change its size and smoothing in the editor.</li>
               <li><strong>Auto zoom on clicks</strong> adds zoom segments around your clicks in Studio recordings, so the viewer sees the button you pressed.</li>
@@ -68,7 +68,7 @@ export const howToRecordSoftwareTutorialsContent = {
 					title: "Keep going when you make a mistake",
 					content: `
             <p>If you click the wrong thing or lose a sentence, stop talking for a moment, then say it again and carry on. You can cut the first attempt in the editor.</p>
-            <p>On a Mac, when you record a display or an area, you can draw on screen while you record, with a pen, highlighter, arrows and rectangles. On a Mac or Windows PC, the editor can add arrows, boxes, circles and highlights after you record.</p>
+            <p>On a Mac or Windows PC, the editor can add arrows, boxes, circles and highlights after you record.</p>
             <p>Cap records in fragments that can be recovered after a crash or power loss, and this is on by default.</p>
           `,
 				},
@@ -105,7 +105,7 @@ export const howToRecordSoftwareTutorialsContent = {
 					title: "Add captions",
 					content: `
             <p>Open the <strong>Captions</strong> tab. If you have not downloaded a model yet, click the download button first, then click <strong>Generate Captions</strong>. Captions are generated on your own computer.</p>
-            <p>Pick a style such as Classic, Highlight, Karaoke, Minimal or Pop. To put the captions on a help page or in a course, download them as <strong>SubRip (.srt)</strong> or <strong>WebVTT (.vtt)</strong>.</p>
+            <p>Pick a style such as Classic, Highlight, Karaoke, Minimal or Pop.</p>
           `,
 				},
 				{
@@ -239,7 +239,7 @@ export const howToRecordSoftwareTutorialsContent = {
 		{
 			question: "How do I add captions to a tutorial video?",
 			answer:
-				"Open the Captions tab in the Studio editor, download a model the first time, then click Generate Captions. Captions are generated on your own computer, with styles such as Classic, Highlight, Karaoke, Minimal and Pop. You can download them as SRT or VTT files.",
+				"Open the Captions tab in the Studio editor, download a model the first time, then click Generate Captions. Captions are generated on your own computer, with styles such as Classic, Highlight, Karaoke, Minimal and Pop.",
 		},
 		{
 			question: "How do teammates ask questions about a tutorial?",

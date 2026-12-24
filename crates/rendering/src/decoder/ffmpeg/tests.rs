@@ -420,3 +420,86 @@ fn nv12_4k_plane_copy_benchmark() {
         mib / borrow.as_secs_f64(),
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_decodes_on_vaapi_only_when_asked() {
+    use ffmpeg::sys::AVHWDeviceType::{AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_VAAPI};
+
+    // Software stays the default, with or without an Intel or AMD GPU.
+    assert_eq!(linux_hw_device_type(None, true), None);
+    assert_eq!(linux_hw_device_type(None, false), None);
+    assert_eq!(linux_hw_device_type(Some(""), true), None);
+    assert_eq!(
+        linux_hw_device_type(Some("vaapi"), true),
+        Some(AV_HWDEVICE_TYPE_VAAPI)
+    );
+    assert_eq!(linux_hw_device_type(Some("vaapi"), false), None);
+    // Render farm workers opt in to NVDEC.
+    assert_eq!(
+        linux_hw_device_type(Some("cuda"), true),
+        Some(AV_HWDEVICE_TYPE_CUDA)
+    );
+    assert_eq!(
+        linux_hw_device_type(Some("cuda"), false),
+        Some(AV_HWDEVICE_TYPE_CUDA)
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn scripted_worker_with_device(
+    device: ffmpeg::sys::AVHWDeviceType,
+) -> (cap_video_decode::scripted::Registration, DecoderInitResult) {
+    use cap_video_decode::scripted::{Script, ScriptFrame, register};
+
+    let registration = register(Script {
+        time_base: (1, 30),
+        frames: (0..60)
+            .map(|pts| ScriptFrame {
+                pts,
+                keyframe: pts % 30 == 0,
+            })
+            .collect(),
+        last_duration: 1,
+    });
+    registration.fall_back_to_software_after_the_first_hardware_frame();
+    let path = registration.path().to_path_buf();
+    TEST_HW_INPUTS.lock().unwrap().push((path.clone(), device));
+
+    let (sender, receiver) = mpsc::channel();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let join =
+        FfmpegDecoder::spawn_ordinary_test_worker(path.clone(), 30, receiver, ready_tx, true);
+    let init = ready_rx.blocking_recv().unwrap().unwrap();
+    TEST_HW_INPUTS
+        .lock()
+        .unwrap()
+        .retain(|(input, _)| input != &path);
+    drop(sender);
+    join.join().unwrap();
+    (registration, init)
+}
+
+/// VA-API whose driver cannot decode the stream hands back software frames
+/// after the first one. The worker reopens the input in software, with the
+/// usual frame threads, instead of decoding on the hardware decoder.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_vaapi_that_falls_back_after_the_first_frame_reopens_in_software() {
+    let (registration, init) =
+        scripted_worker_with_device(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI);
+    assert_eq!(init.decoder_type, DecoderType::FFmpegSoftware);
+    // The hardware reader decoded sample 0; the software reader then opened
+    // the input from the start and decoded it again.
+    assert_eq!(registration.take_vended(), vec![0, 0]);
+}
+
+/// The NVDEC path keeps its behaviour: no reopen after a fallback.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_cuda_that_falls_back_after_the_first_frame_is_not_reopened() {
+    let (registration, init) =
+        scripted_worker_with_device(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA);
+    assert_eq!(init.decoder_type, DecoderType::FFmpegSoftware);
+    assert_eq!(registration.take_vended(), vec![0]);
+}

@@ -77,6 +77,14 @@ const { circumference } = getProgressCircleConfig();
 // every render and re-run everything that depends on the prop.
 const NO_CAPTIONS: CaptionOption[] = [];
 
+// A recording grows from time zero. Treating it as a sliding live window skips
+// the start and rewinds on every reload if audio runs past the last video frame.
+class RecordingHls extends Hls {
+	override get liveSyncPosition() {
+		return null;
+	}
+}
+
 // Audio and video playlists each number their fragments from zero.
 function getFragmentKey(frag: Fragment | undefined) {
 	return frag && `${frag.type}:${frag.sn}`;
@@ -399,22 +407,21 @@ export function HLSVideoPlayer({
 		setHlsInitFailed(false);
 
 		if (Hls.isSupported()) {
-			const hls = new Hls({
+			const Player =
+				isLiveSegments && !isBackgroundPreview ? RecordingHls : Hls;
+			const hls = new Player({
 				enableWorker: true,
 				lowLatencyMode: false,
 				backBufferLength: 90,
 				startFragPrefetch: true,
 				...(isLiveSegments
 					? {
-							liveSyncDurationCount: 3,
 							// Safari's ManagedMediaSource freezes after a seek in segment
 							// playlists, so they use MediaSource wherever that exists.
 							preferManagedMediaSource: false,
-							// Early playback watches from the start while the playlist
-							// grows, so it must never jump ahead to the live edge.
-							...(isEarlyPlayback
-								? { startPosition: 0 }
-								: { liveMaxLatencyDurationCount: 6 }),
+							...(isBackgroundPreview
+								? { liveSyncDurationCount: 3, liveMaxLatencyDurationCount: 6 }
+								: { startPosition: 0 }),
 							manifestLoadingRetryDelay: 2000,
 							manifestLoadingMaxRetry: 30,
 							levelLoadingRetryDelay: 2000,
@@ -628,6 +635,7 @@ export function HLSVideoPlayer({
 	}, [
 		playbackSrc,
 		isLiveSegments,
+		isBackgroundPreview,
 		isEarlyPlayback,
 		isPlaybackSourceReady,
 		reloadPlayback,

@@ -8,6 +8,7 @@ import {
 	rememberMicrophoneSelection,
 	rememberRecordingMode,
 } from "../shared/preferences";
+import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
 	defaultSettings,
@@ -264,7 +265,12 @@ function App() {
 	useEffect(() => {
 		if (!IS_EMBEDDED) return;
 		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") postPanelMessage({ type: "dismiss" });
+			if (
+				event.key === "Escape" &&
+				!event.defaultPrevented &&
+				!document.querySelector("[role=listbox]")
+			)
+				postPanelMessage({ type: "dismiss" });
 		};
 		window.addEventListener("keydown", handleKeyDown);
 		return () => window.removeEventListener("keydown", handleKeyDown);
@@ -714,10 +720,11 @@ function App() {
 							<div className="cap-fade-up">
 								<RecordingBar
 									status={recordingBarStatus}
-									hasAudioTrack={settings.microphone.enabled}
+									hasAudioTrack={recordingBarStatus.microphone === "live"}
 									disabled={busy}
 									onStop={() => void stop()}
 									onPauseResume={() => void pauseOrResume()}
+									onStatus={setStatus}
 								/>
 							</div>
 						)}
@@ -768,4 +775,5 @@ function App() {
 	);
 }
 
+enablePrimaryAction();
 createRoot(document.getElementById("root") as HTMLElement).render(<App />);

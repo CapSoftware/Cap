@@ -90,13 +90,25 @@ pub fn append_transcription_audio(
         boundaries.push((first, true));
         boundaries.push((end, false));
         let source_start = (first as i128 + offset as i128) as usize;
-        for (sum, frame) in sums[first..end].iter_mut().zip(
-            source
-                .samples
-                .chunks_exact(source.channels)
-                .skip(source_start),
-        ) {
-            *sum += frame.iter().copied().sum::<f32>() / source.channels as f32;
+        let samples = &source.samples[source_start * source.channels..];
+        let output = &mut sums[first..end];
+        match source.channels {
+            1 => {
+                for (sum, sample) in output.iter_mut().zip(samples) {
+                    *sum += *sample;
+                }
+            }
+            2 => {
+                let (frames, _) = samples.as_chunks::<2>();
+                for (sum, &[left, right]) in output.iter_mut().zip(frames) {
+                    *sum += (left + right) / 2.0;
+                }
+            }
+            channels => {
+                for (sum, frame) in output.iter_mut().zip(samples.chunks_exact(channels)) {
+                    *sum += frame.iter().copied().sum::<f32>() / channels as f32;
+                }
+            }
         }
     }
 
@@ -319,6 +331,33 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn mixed_channel_counts_match_the_reference_across_unaligned_boundaries() {
+        let mut state = 0x9793_fc13_u32;
+        let mut samples = |len| {
+            (0..len)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state as i32) as f32 / i32::MAX as f32
+                })
+                .collect()
+        };
+        for frames in [1, 7, 15, 16, 17, 479, 480, 481, 48_013] {
+            let take = take(
+                frames as f64 / 48_000.0,
+                vec![
+                    source(samples((frames + 11) * 2), 2, 7.0 / 48_000.0),
+                    source(samples(frames), 1, -3.0 / 48_000.0),
+                    source(samples((frames / 2) * 6), 6, 0.0),
+                ],
+            );
+            let mut output = vec![0.5, -0.5, -0.0];
+            append_transcription_audio(&mut output, &take, 48_000).unwrap();
+            assert_eq!(bits(&output[..3]), bits(&[0.5, -0.5, -0.0]));
+            assert_eq!(bits(&output[3..]), bits(&reference(&take, 48_000)));
         }
     }
 
