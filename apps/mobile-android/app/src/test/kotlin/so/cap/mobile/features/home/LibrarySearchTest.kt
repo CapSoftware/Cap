@@ -311,9 +311,9 @@ class LibrarySearchTest {
                                 PhoneItem(
                                     "named",
                                     Instant.EPOCH,
-                                    PhoneItem.Video("Checkout flow", 4.0, 0.5f),
+                                    PhoneItem.Video("Checkout flow", 4.0),
                                 ),
-                                PhoneItem("bare", Instant.EPOCH, PhoneItem.Video("", 4.0, 0.5f)),
+                                PhoneItem("bare", Instant.EPOCH, PhoneItem.Video("", 4.0)),
                             ),
                     )
                 fun found(text: String) = index.rows(text).onPhone.map { it.id }

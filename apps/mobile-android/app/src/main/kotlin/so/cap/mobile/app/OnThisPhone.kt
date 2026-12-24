@@ -3,7 +3,6 @@ package so.cap.mobile.app
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.Rect
-import android.media.MediaMetadataRetriever
 import android.util.LruCache
 import android.util.Size
 import androidx.compose.runtime.Immutable
@@ -31,7 +30,7 @@ data class PhoneItem(
     val video: Video? = null,
     val screenshot: Screenshot? = null,
 ) {
-    data class Video(val title: String, val durationSeconds: Double, val aspect: Float)
+    data class Video(val title: String, val durationSeconds: Double)
 
     data class Screenshot(val file: File, val statusBar: Int, val isUploaded: Boolean)
 
@@ -105,7 +104,13 @@ class OnThisPhone(
                 pictures.get(item.pictureKey)
                     ?: withContext(Dispatchers.IO) {
                             item.screenshot?.let(::decode)
-                                ?: item.video?.let { frame(projects.screen(item.id), it) }
+                                ?: item.video?.let {
+                                    videoFrame(
+                                        projects.screen(item.id),
+                                        minOf(1.0, it.durationSeconds / 2),
+                                        PICTURE_WIDTH,
+                                    )
+                                }
                         }
                         ?.also { pictures.put(item.pictureKey, it) }
             }
@@ -131,41 +136,11 @@ class OnThisPhone(
         return Size(size.width / sample, (size.height / sample).coerceAtLeast(1))
     }
 
-    private fun frame(file: File, video: PhoneItem.Video): Bitmap? {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(file.path)
-            val at = minOf(1.0, video.durationSeconds / 2)
-            retriever
-                .getScaledFrameAtTime(
-                    (at * MICROS).toLong(),
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    PICTURE_WIDTH,
-                    (PICTURE_WIDTH / video.aspect).toInt().coerceAtLeast(1),
-                )
-                ?.let(::cropped)
-        } catch (_: RuntimeException) {
-            null
-        } finally {
-            retriever.release()
-        }
-    }
-
-    private fun cropped(frame: Bitmap): Bitmap {
-        val height = (frame.width * 9 / 16).coerceAtMost(frame.height)
-        return Bitmap.createBitmap(frame, 0, (frame.height - height) / 2, frame.width, height)
-    }
-
     private fun StudioProject.onPhone() =
         PhoneItem(
             id,
             Instant.ofEpochMilli(createdAt),
-            video =
-                PhoneItem.Video(
-                    title,
-                    timeline.outputDuration,
-                    recording.screen.width.toFloat() / recording.screen.height,
-                ),
+            video = PhoneItem.Video(title, timeline.outputDuration),
         )
 
     private fun KeptScreenshot.onPhone() =
@@ -183,6 +158,5 @@ class OnThisPhone(
     private companion object {
         const val KEPT_PICTURES = 24
         const val PICTURE_WIDTH = 640
-        const val MICROS = 1_000_000
     }
 }

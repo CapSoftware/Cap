@@ -71,14 +71,10 @@ class OutgoingCaps(
      */
     suspend fun picture(id: String): Bitmap? =
         withContext(Dispatchers.IO) {
-            art.of(id)
-                ?: jobOf(id)?.let { job ->
-                    art.of(job)
-                        ?: recordings.picture(job)?.let {
-                            art.saveVideo(job, it)
-                            art.of(job)
-                        }
-                }
+            val video =
+                jobOf(id)?.let(recordings::picture)
+                    ?: importOf(id)?.takeUnless { it.isImage }?.let { File(it.sourceFile) }
+            video?.let { videoFrame(it, atSeconds = 0.0, PICTURE_WIDTH) } ?: art.of(id)
         }
 
     /** The whole of it, for as long as every part is still here. */
@@ -88,8 +84,8 @@ class OutgoingCaps(
             if (job != null) {
                 recordings.film(job)?.let { OutgoingFilm(it.toUri(), PlaybackKind.HLS) }
             } else {
-                imports.records
-                    .firstOrNull { it.capId == id && !it.isImage }
+                importOf(id)
+                    ?.takeUnless { it.isImage }
                     ?.let { File(it.sourceFile) }
                     ?.takeIf { it.isFile }
                     ?.let { OutgoingFilm(it.toUri(), PlaybackKind.MP4) }
@@ -99,8 +95,10 @@ class OutgoingCaps(
     private fun jobOf(id: String): String? =
         recordings.jobs.firstOrNull { it.id == id || it.capId == id }?.id
 
+    private fun importOf(id: String) = imports.records.firstOrNull { it.capId == id }
+
     private fun UploadJob.outgoing(capId: String): OutgoingCap? {
-        val record = imports.records.firstOrNull { it.capId == capId } ?: return null
+        val record = importOf(capId) ?: return null
         return OutgoingCap(
             id = capId,
             userId = record.userId,
@@ -129,4 +127,8 @@ class OutgoingCaps(
             isWaiting = job.failure == null && (isOffline || waitingForNetwork),
             failure = job.failure,
         )
+
+    companion object {
+        internal const val PICTURE_WIDTH = 1080
+    }
 }

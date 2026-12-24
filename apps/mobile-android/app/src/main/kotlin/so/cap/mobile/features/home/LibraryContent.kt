@@ -63,6 +63,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -397,6 +398,10 @@ internal fun LibraryContent(
                 !searching
         }
         val waitingForNetwork = stringResource(R.string.library_waiting_for_network)
+        val resources = LocalResources.current
+        val failure: (String) -> String = {
+            resources.getString(R.string.library_upload_failed, it)
+        }
         val state: (LibraryEntry) -> CapItemState = { entry ->
             val cap = entry.cap
             val leaving = outgoing.of(cap.id)
@@ -415,7 +420,8 @@ internal fun LibraryContent(
                 opensFromHere = !opensFolder,
                 ownFrame = ownFrames[cap.id],
                 status =
-                    leaving?.failure ?: waitingForNetwork.takeIf { leaving?.isWaiting == true },
+                    leaving?.failure?.let { failure(it) }
+                        ?: waitingForNetwork.takeIf { leaving?.isWaiting == true },
             )
         }
 
@@ -597,9 +603,11 @@ internal fun LibraryContent(
                     }
                     if (waiting != null) {
                         wide("upload:${waiting.id}") {
+                            val picture = waiting.picture
+                            val early = remember(picture) { picture?.asImageBitmap() }
                             UploadTile(
                                 waiting,
-                                ownFrame = waiting.capId?.let(ownFrames::get),
+                                ownFrame = waiting.capId?.let(ownFrames::get) ?: early,
                                 isOffline = outgoing.isOffline,
                                 onChooseFile =
                                     if (showsAdd) ({ onAdd(AddAction.UploadFiles) }) else null,

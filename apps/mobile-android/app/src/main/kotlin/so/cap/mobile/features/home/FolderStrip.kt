@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,9 +90,17 @@ internal fun FolderStrip(
     modifier: Modifier = Modifier,
 ) {
     val onPhone = phone?.here?.items.orEmpty()
+    val strip = rememberLazyListState()
+    // The phone's pocket arrives in front of the folders. A strip at its start has to show it.
+    DisposableEffect(strip, onPhone.isEmpty()) {
+        if (strip.firstVisibleItemIndex == 0 && strip.firstVisibleItemScrollOffset == 0) {
+            strip.requestScrollToItem(0)
+        }
+        onDispose {}
+    }
     LazyRow(
         modifier = modifier.fillMaxWidth(),
-        state = rememberLazyListState(),
+        state = strip,
         contentPadding = PaddingValues(horizontal = margin),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

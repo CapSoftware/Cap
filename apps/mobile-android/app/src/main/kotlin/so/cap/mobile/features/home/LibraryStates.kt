@@ -181,7 +181,9 @@ internal fun UploadTile(
     val percent = ((phase as? UploadPhase.Uploading)?.fraction ?: 0.0) * 100
     val status =
         when (phase) {
-            UploadPhase.Preparing -> stringResource(R.string.library_preparing_upload)
+            UploadPhase.Preparing ->
+                if (isOffline) stringResource(R.string.library_waiting_for_network)
+                else stringResource(R.string.library_preparing_upload)
             is UploadPhase.Uploading ->
                 if (isOffline) stringResource(R.string.library_waiting_for_network)
                 else stringResource(R.string.upload_uploading_detail, percent.toInt())
@@ -206,13 +208,14 @@ internal fun UnsentTile(
 ) {
     LeavingTile(
         cap.title,
-        cap.failure
+        cap.failure?.let { stringResource(R.string.library_upload_failed, it) }
             ?: if (cap.isWaiting) stringResource(R.string.library_waiting_for_network)
             else stringResource(R.string.upload_uploading_detail, (cap.fraction * 100).toInt()),
         ownFrame,
         CapProgress(cap.fraction.toFloat()).takeUnless { cap.isWaiting || cap.failure != null },
         modifier.clickable(role = Role.Button, onClick = onOpen),
         cap.durationSeconds,
+        hasFailed = cap.failure != null,
     )
 }
 
@@ -224,6 +227,7 @@ private fun LeavingTile(
     progress: CapProgress?,
     modifier: Modifier,
     durationSeconds: Double? = null,
+    hasFailed: Boolean = false,
 ) {
     Column(modifier.fillMaxWidth()) {
         Box(
@@ -252,7 +256,7 @@ private fun LeavingTile(
         Text(
             status,
             Modifier.padding(top = 1.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            color = CapTheme.colors.onCanvasSecondary,
+            color = if (hasFailed) CapTheme.colors.warning else CapTheme.colors.onCanvasSecondary,
             style = CapType.secondary,
         )
     }
