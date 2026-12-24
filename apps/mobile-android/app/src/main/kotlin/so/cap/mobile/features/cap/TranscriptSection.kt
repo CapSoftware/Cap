@@ -354,6 +354,7 @@ private fun LazyListScope.matchedSentences(
             EmptyState(
                 icon = CapIcons.Search,
                 title = stringResource(R.string.transcript_no_results, reading.query),
+                modifier = appear,
                 description = stringResource(R.string.transcript_no_results_hint),
                 actions = {
                     TextButton(onClick = { reading.field.clearText() }) {
@@ -442,6 +443,7 @@ private fun MatchRow(
 internal fun TranscriptSearch(
     model: CapDetailModel,
     reading: TranscriptReading,
+    modifier: Modifier,
 ) {
     val colors = CapTheme.colors
     val label = stringResource(R.string.transcript_search)
@@ -454,7 +456,7 @@ internal fun TranscriptSearch(
     }
     BackHandler(enabled = searching) { stop() }
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
+        modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(

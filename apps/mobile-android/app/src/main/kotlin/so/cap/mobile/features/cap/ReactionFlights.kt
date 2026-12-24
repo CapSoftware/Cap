@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -88,12 +89,25 @@ internal class ReactionFlightState {
         sent.remove(from)?.let { sent[to] = it }
     }
 
-    /** Where a reaction at [along] of the video goes: into its bar, or the strip's progress. */
-    fun landing(along: Float, bar: Float): Offset? =
-        strip?.let { Offset(it.left + it.width * along, it.bottom) }
-            ?: timeline?.let {
-                Offset(it.left + it.width * along, it.top + it.height * TRACK_LINE - bar / 2)
-            }
+    /**
+     * Where a reaction at [along] of the video goes: into its bar, or the strip's progress. It
+     * comes down in full view first, [clear] above that and beside the hand.
+     */
+    fun landing(along: Float, bar: Float, clear: Float): Landing? {
+        strip?.let {
+            val mark = Offset(it.left + it.width * along, it.bottom)
+            val x = mark.x.coerceIn(it.left + clear, maxOf(it.left + clear, it.right - clear))
+            return Landing(mark, Offset(x, mark.y - clear))
+        }
+        return timeline?.let {
+            val x = it.left + it.width * along
+            val y = it.top + it.height * TRACK_LINE - bar / 2
+            val side = if (x + clear * 2 > it.right) -1f else 1f
+            Landing(Offset(x, y), Offset(x + clear * 1.4f * side, y - clear))
+        }
+    }
+
+    class Landing(val mark: Offset, val rest: Offset)
 
     fun finish(id: Long) {
         flights = flights.filter { it.id != id }
@@ -125,6 +139,7 @@ internal fun ReactionFlights(model: CapDetailModel, player: CapPlayer?) {
     val state = model.flights
     val duration = player?.duration ?: return
     val bar = with(LocalDensity.current) { REACTION_BAR.toPx() }
+    val clear = with(LocalDensity.current) { CLEAR.toPx() }
     var corner by remember { mutableStateOf(Offset.Zero) }
     Box(
         Modifier.fillMaxSize()
@@ -138,9 +153,10 @@ internal fun ReactionFlights(model: CapDetailModel, player: CapPlayer?) {
                     flight,
                     landing = {
                         val along = (flight.time / duration).coerceIn(0.0, 1.0).toFloat()
-                        state.landing(along, bar)?.minus(corner)
+                        state.landing(along, bar, clear)
                     },
-                    from = flight.from - corner,
+                    from = flight.from,
+                    corner = { corner },
                     onFinished = { state.finish(flight.id) },
                 )
             }
@@ -151,8 +167,9 @@ internal fun ReactionFlights(model: CapDetailModel, player: CapPlayer?) {
 @Composable
 private fun FlyingReaction(
     flight: ReactionFlightState.Flight,
-    landing: () -> Offset?,
+    landing: () -> ReactionFlightState.Landing?,
     from: Offset,
+    corner: () -> Offset,
     onFinished: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -177,20 +194,20 @@ private fun FlyingReaction(
         modifier =
             Modifier.graphicsLayer {
                 val to = landing()
-                alpha = if (to == null) 0f else 1f - leave.value * leave.value
+                alpha = if (to == null) 0f else ((1f - leave.value) / GONE_BY).coerceAtMost(1f)
                 if (to == null) return@graphicsLayer
                 val at = travel.value
-                val lift = ARC.toPx() * 4 * at * (1 - at)
-                val x = from.x + (to.x - from.x) * at
-                val y = from.y + (to.y - from.y) * at - lift
-                val rest = 1f - 0.35f * at
+                val lift = Offset(0f, ARC.toPx() * 4 * at * (1 - at))
+                val flown = lerp(from, to.rest, at) - lift
+                val place = lerp(flown, to.mark, leave.value) - corner()
                 val swell = 0.9f * 4 * at * (1 - at)
-                val scale = (rest + swell) * (1f - 0.8f * leave.value)
+                val rest = 1f - (1f - LANDED_SIZE) * at + swell
+                val scale = rest * (1f - 0.8f * leave.value)
                 scaleX = scale * (1f + squash.value)
                 scaleY = scale * (1f - squash.value)
-                rotationZ = (1 - at) * at * if (to.x < from.x) -40f else 40f
-                translationX = x - this.size.width / 2
-                translationY = y - this.size.height / 2
+                rotationZ = (1 - at) * at * if (to.rest.x < from.x) -40f else 40f
+                translationX = place.x - this.size.width / 2
+                translationY = place.y - this.size.height / 2
             },
     )
 }
@@ -198,5 +215,10 @@ private fun FlyingReaction(
 private val FLIGHT_SIZE = 26.dp
 private val ARC = 56.dp
 private const val FLIGHT_MILLIS = 460
-private const val SINK_MILLIS = 200
+private const val SINK_MILLIS = 150
+private const val LANDED_SIZE = 0.65f
+private const val GONE_BY = 0.5f
+
+/** Half of a landed reaction, and a little air. */
+private val CLEAR = 12.dp
 private const val LANDING_SPEED = 7f

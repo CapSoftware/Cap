@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -28,13 +29,14 @@ internal data class HandSpot(val key: Any, val part: Int = 0)
 @Stable
 internal class MarginHandState(
     private val list: LazyListState,
+    first: HandSpot?,
     private val place: (HandSpot, Int) -> Float?,
 ) {
-    var spot: HandSpot? by mutableStateOf(null)
+    var spot: HandSpot? by mutableStateOf(first)
 
     val slide = Animatable(0f)
 
-    val presence = Animatable(0f)
+    val presence = Animatable(if (first == null) 0f else 1f)
 
     fun y(): Float? {
         val spot = spot ?: return null
@@ -52,7 +54,12 @@ internal fun rememberMarginHand(
 ): MarginHandState {
     val placed by rememberUpdatedState(place)
     val spotted by rememberUpdatedState(spot)
-    val state = remember(list) { MarginHandState(list) { at, size -> placed(at, size) } }
+    // Where the time already is when a page opens, the hand is there with the page.
+    val state =
+        remember(list) {
+            val first = Snapshot.withoutReadObservation { spot() }
+            MarginHandState(list, first) { at, size -> placed(at, size) }
+        }
     val now by remember { derivedStateOf { spotted() } }
     LaunchedEffect(state) {
         snapshotFlow { now }
@@ -76,6 +83,7 @@ internal fun Modifier.marginHand(
     state: MarginHandState,
     list: LazyListState,
     headerKey: Any,
+    alpha: () -> Float,
 ): Modifier {
     val red = CapTheme.colors.playhead
     return drawWithContent {
@@ -86,7 +94,7 @@ internal fun Modifier.marginHand(
             if (header == null) 0f
             else (header.offset + header.size - list.layoutInfo.viewportStartOffset).toFloat()
         if (y < ceiling + HAND_WIDTH.toPx() || y > size.height) return@drawWithContent
-        drawHand(red, y, state.presence.value)
+        drawHand(red.copy(alpha = alpha()), y, state.presence.value)
     }
 }
 

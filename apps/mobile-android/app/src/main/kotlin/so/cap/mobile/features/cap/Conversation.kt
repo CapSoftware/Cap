@@ -1,11 +1,14 @@
 package so.cap.mobile.features.cap
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,7 +19,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,13 +26,14 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,9 +49,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -72,9 +74,9 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTabs
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.capIconSize
 import so.cap.mobile.features.cap.CapDetailModel.Section
 import so.cap.mobile.features.home.CapAccess
+import so.cap.mobile.features.home.CapFacts
 
 @Stable
 internal class ConversationState(
@@ -235,12 +237,19 @@ internal fun ConversationFeed(
     // Made with the page it belongs to: reset from an effect, a page would show whole for a frame.
     var arrived by remember { mutableStateOf(false) }
     val appear = remember(current) { Animatable(if (arrived) 0f else 1f) }
+    val turn = rememberPageTurn()
+    val pulled = remember(model) { PulledComment() }
+    var tabsHeight by remember { mutableIntStateOf(0) }
+    DisposableEffect(current, list) {
+        onDispose { turn.leave(list.tabsTop() + tabsHeight) }
+    }
     LaunchedEffect(appear) {
         arrived = true
         appear.animateTo(1f, CapMotion.smooth())
+        turn.forget(density)
     }
     val entrance = Modifier.graphicsLayer {
-        alpha = FAINTEST + (1f - FAINTEST) * appear.value
+        alpha = appear.value
         translationY = (1f - appear.value) * 10.dp.toPx()
     }
     val reads = current == Section.Transcript && text != null
@@ -251,12 +260,12 @@ internal fun ConversationFeed(
             CapMotion.smooth(),
             label = "foot",
         )
-    Box(modifier.fillMaxSize()) {
+    Box(modifier.fillMaxSize().then(turn.drawn { appear.value })) {
         LazyColumn(
             modifier =
                 Modifier.fillMaxSize()
                     .softEdges(list, CapTheme.colors.canvas) { foot.value }
-                    .marginHand(hand, list, SECTIONS_KEY),
+                    .marginHand(hand, list, SECTIONS_KEY) { appear.value },
             state = list,
             contentPadding =
                 PaddingValues(
@@ -278,20 +287,38 @@ internal fun ConversationFeed(
                                 state.carry(current, it)
                                 model.section = it
                             },
+                            modifier = Modifier.onSizeChanged { tabsHeight = it.height },
                         ) {
-                            if (reads) {
-                                TranscriptOptions(detail.cap.title, text, session.toasts)
-                            } else if (current == Section.Comments && showsCommentOrder(model)) {
-                                CommentOrder(model)
+                            SectionTool(
+                                when {
+                                    reads -> Section.Transcript
+                                    current == Section.Comments && showsCommentOrder(model) ->
+                                        current
+                                    else -> null
+                                }
+                            ) {
+                                when (it) {
+                                    Section.Transcript ->
+                                        text?.let { words ->
+                                            TranscriptOptions(
+                                                detail.cap.title,
+                                                words,
+                                                session.toasts,
+                                            )
+                                        }
+                                    Section.Comments -> CommentOrder(model)
+                                    else -> {}
+                                }
                             }
                         }
-                        if (reads) TranscriptSearch(model, reading)
+                        if (reads) TranscriptSearch(model, reading, entrance)
                     }
                 }
             }
             reading.lead = lead
             when (current) {
-                Section.Comments -> commentsSection(model, player, session, activeComment, entrance)
+                Section.Comments ->
+                    commentsSection(model, player, session, activeComment, pulled, entrance)
                 Section.Summary -> summarySection(model, player, contents, activeChapter, entrance)
                 Section.Transcript ->
                     transcriptSection(model, player, reading, matches, activeSentence, entrance)
@@ -305,9 +332,29 @@ internal fun ConversationFeed(
                 text,
                 activeSentence,
                 session.toasts,
-                Modifier.align(Alignment.BottomCenter),
+                Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = appear.value },
             )
         }
+    }
+}
+
+private fun LazyListState.tabsTop(): Float = layoutInfo.run {
+    val tabs = visibleItemsInfo.firstOrNull { it.key == SECTIONS_KEY }
+    ((tabs?.offset ?: 0) - viewportStartOffset).toFloat()
+}
+
+/** What a tab offers has the same place at the end of the row on every tab, so no tab moves. */
+@Composable
+private fun SectionTool(section: Section?, content: @Composable (Section?) -> Unit) {
+    AnimatedContent(
+        section,
+        Modifier.size(CapTheme.touchTarget),
+        transitionSpec = {
+            fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) using null
+        },
+        label = "tool",
+    ) {
+        content(it)
     }
 }
 
@@ -321,11 +368,11 @@ private fun Modifier.softEdges(
     canvas: Color,
     foot: () -> Dp,
 ): Modifier = drawWithCache {
-    val fade = SOFT_EDGE.toPx()
+    val fade = SOFT_EDGE.toPx() * fontScale.coerceIn(1f, 2f)
     val clear = canvas.copy(alpha = 0f)
     val bottom = size.height - foot().toPx() - fade
     val below = Brush.verticalGradient(listOf(clear, canvas), bottom, bottom + fade)
-    val under = Brush.verticalGradient(listOf(canvas, clear), 0f, fade)
+    val under = Brush.verticalGradient(0f to canvas, 0.3f to canvas, 1f to clear, endY = fade)
     onDrawWithContent {
         drawContent()
         drawRect(below, Offset(0f, bottom), Size(size.width, size.height - bottom))
@@ -382,6 +429,7 @@ private fun SectionPicker(
     sections: List<Section>,
     current: Section,
     onSelect: (Section) -> Unit,
+    modifier: Modifier,
     trailing: @Composable () -> Unit,
 ) {
     val ordered = sections.sortedBy { it == Section.Summary }
@@ -395,7 +443,7 @@ private fun SectionPicker(
         },
         ordered.indexOf(current),
         onSelect = { onSelect(ordered[it]) },
-        modifier = Modifier.padding(start = MARGIN, end = 8.dp),
+        modifier = modifier.padding(start = MARGIN, end = 8.dp),
         trailing = trailing,
     )
 }
@@ -461,7 +509,7 @@ internal fun rememberConversationRoom(title: String?): Density.(width: Int) -> F
                         .toFloat()
             FEED_TOP.toPx() +
                 lines +
-                lineOf(CapType.secondary) * (if (fontScale < LARGE_TEXT) 1 else 2) +
+                lineOf(CapType.secondary) +
                 (HEADER_GAP * 2 + CapTheme.touchTarget).toPx() +
                 firstComment() +
                 SOFT_EDGE.toPx() +
@@ -478,10 +526,8 @@ private fun CapHeader(
     modifier: Modifier,
 ) {
     val cap = detail.cap
-    val owned = model.isOwner
-    val colors = CapTheme.colors
-    val owner =
-        if (owned) stringResource(R.string.viewer_you)
+    val name =
+        if (model.isOwner) stringResource(R.string.viewer_you)
         else
             cap.ownerName.takeIf { it.isNotBlank() }
                 ?: stringResource(
@@ -503,22 +549,14 @@ private fun CapHeader(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val access = CapAccess.of(cap).takeIf { owned }
-            WhoAndWhen(
-                if (access == null || access == CapAccess.Public) owner
-                else stringResource(access.label),
-                "${CapFormat.relative(cap.createdAt)} · $views",
-                Modifier.weight(1f).semantics(mergeDescendants = true) {},
-            ) {
-                if (access != null) {
-                    Icon(
-                        painterResource(access.icon),
-                        stringResource(access.label).takeIf { access == CapAccess.Public },
-                        tint = colors.onCanvasSecondary,
-                        modifier = Modifier.size(capIconSize(15.dp)),
-                    )
-                }
-            }
+            CapFacts(
+                CapAccess.of(cap),
+                name,
+                CapFormat.relative(cap.createdAt),
+                views,
+                Modifier.weight(1f),
+                CapType.secondary,
+            )
             AnimatedVisibility(
                 visible = model.reactionsEnabled && model.reactions.isNotEmpty(),
                 enter = scaleIn(CapMotion.bouncy(), 0.6f) + fadeIn(CapMotion.snappy()),
@@ -530,58 +568,10 @@ private fun CapHeader(
     }
 }
 
-/** A long name gives way to when and how often. Large text gives them a line of their own. */
-@Composable
-private fun WhoAndWhen(
-    who: String,
-    seen: String,
-    modifier: Modifier,
-    mark: @Composable () -> Unit,
-) {
-    @Composable
-    fun Words(text: String) {
-        Text(
-            text,
-            color = CapTheme.colors.onCanvasSecondary,
-            style = CapType.secondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-    Layout(
-        contents = listOf(mark, { Words(who) }, { Words(" · ") }, { Words(seen) }),
-        modifier = modifier,
-    ) { (marks, names, dots, times), constraints ->
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val icon = marks.firstOrNull()?.measure(loose)
-        val start = if (icon == null) 0 else icon.width + MARK_GAP.roundToPx()
-        val time = times.single().measure(loose)
-        val dot = dots.single().measure(loose)
-        val room = (constraints.maxWidth - start).coerceAtLeast(0)
-        val left = room - dot.width - time.width
-        val needs = names.single().maxIntrinsicWidth(loose.maxHeight)
-        val fits = left >= minOf(needs, SHORT_NAME.roundToPx())
-        val name = names.single().measure(loose.copy(maxWidth = if (fits) left else room))
-        layout(constraints.maxWidth, if (fits) name.height else name.height + time.height) {
-            icon?.placeRelative(0, (name.height - icon.height) / 2)
-            name.placeRelative(start, 0)
-            if (fits) {
-                dot.placeRelative(start + name.width, 0)
-                time.placeRelative(start + name.width + dot.width, 0)
-            } else {
-                time.placeRelative(0, name.height)
-            }
-        }
-    }
-}
-
 private const val HEADER_KEY = "header"
 internal const val SECTIONS_KEY = "sections"
 internal val FEED_TOP = 16.dp
 private val HEADER_GAP = 4.dp
-private const val FAINTEST = 0.25f
 private val SOFT_EDGE = 20.dp
-private val SHORT_NAME = 72.dp
-private val MARK_GAP = 6.dp
 private const val TITLE_LINES = 2
 private val HIGHLIGHT_DURATION = 3.seconds
