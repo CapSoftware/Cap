@@ -51,6 +51,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -381,7 +382,8 @@ private fun StudioSession(
     }
     val stills by
         produceState(StudioStills.NONE, frames) {
-            snapshotFlow { covered.shown to frames.cameraFrame }
+            snapshotFlow { (covered.shown to frames.cameraFrame).takeUnless { model.isScrubbing } }
+                .filterNotNull()
                 .filter { it.first != null }
                 .collectLatest { (screen, camera) -> value = StudioStills.of(screen, camera) }
         }
@@ -443,6 +445,7 @@ private fun StudioSession(
                             modelStatus,
                             speechModels.model.bytes,
                             listening.isFetching,
+                            rememberConnection(),
                         ),
                         CaptionsActions(
                             onBegin = { listening.begin(modelStatus) },

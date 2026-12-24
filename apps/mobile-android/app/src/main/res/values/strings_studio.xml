@@ -135,7 +135,6 @@
         <item quantity="other">Saves %1$d seconds</item>
     </plurals>
     <string name="studio_delete">Delete</string>
-    <string name="studio_seconds">%1$.1f s</string>
     <string name="studio_step_back">Previous frame</string>
     <string name="studio_step_forward">Next frame</string>
     <string name="studio_time_spoken">%1$s of %2$s</string>

@@ -135,8 +135,7 @@ class WordFlow(val boxes: List<FlowBox>, val lines: Int, val rightToLeft: Boolea
         ): List<FlowBox> {
             val levels = levels(pieces.map { Script.direction(tokens[it.tokens.first].text) }, base)
             val order = visual(levels)
-            val used = pieces.sumOf { (it.gap + it.width).toDouble() }.toFloat()
-            var x = if (base == Script.Direction.RIGHT_TO_LEFT) width - used else 0f
+            var x = 0f
             val lefts = FloatArray(pieces.size)
             order.forEachIndexed { position, index ->
                 val before = order.getOrNull(position - 1)
@@ -144,8 +143,9 @@ class WordFlow(val boxes: List<FlowBox>, val lines: Int, val rightToLeft: Boolea
                 lefts[index] = x
                 x += pieces[index].width
             }
+            val from = if (base == Script.Direction.RIGHT_TO_LEFT) width - x else 0f
             return pieces.mapIndexed { index, piece ->
-                FlowBox(piece.tokens, line, lefts[index], piece.width, piece.cut)
+                FlowBox(piece.tokens, line, from + lefts[index], piece.width, piece.cut)
             }
         }
 
