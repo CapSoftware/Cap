@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import so.cap.mobile.R
 
@@ -104,6 +105,8 @@ class LaunchMark {
             )
         }
 
+    // The ring swings out to the margin before it climbs, so it passes beside the words, not over
+    // them.
     private fun flyTo(cover: View, icon: View, done: () -> Unit) {
         val target = ring
         if (!ValueAnimator.areAnimatorsEnabled()) {
@@ -124,9 +127,10 @@ class LaunchMark {
         play(
             { at ->
                 val moved = TRAVEL.getInterpolation(at)
-                icon.translationX = dx * moved
+                val across = 1f - (1f - moved).pow(3)
+                icon.translationX = dx * across
                 icon.translationY = dy * moved
-                icon.scaleX = 1f + shrink * moved
+                icon.scaleX = 1f + shrink * across
                 icon.scaleY = icon.scaleX
                 val belowTheRing =
                     place[1] +
