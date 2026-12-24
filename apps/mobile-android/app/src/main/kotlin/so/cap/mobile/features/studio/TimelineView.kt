@@ -239,6 +239,7 @@ internal class TimelineView(
         val lane = shownLanes[laneAt]
         for (held in lane.blocks.indices) {
             if (lane.editing == null || lane.selection(held) != model.selection) continue
+            if (lane.blocks[held].onTap != null) continue
             val start = position(lane.blocks[held].start)
             val end = position(lane.blocks[held].end)
             val inside = min(BLOCK_REACH_IN * density, (end - start) / 3)
@@ -278,6 +279,11 @@ internal class TimelineView(
             is Hit.Block -> {
                 val lane = shownLanes.getOrNull(hit.lane) ?: return
                 val block = lane.blocks.getOrNull(hit.index) ?: return
+                block.onTap?.let {
+                    haptics.detent()
+                    it()
+                    return
+                }
                 val next = lane.selection(hit.index)
                 pick(next)
                 val doubt = block.doubts.firstOrNull { timeAt(x) in it.start..it.end }

@@ -63,7 +63,7 @@ class HideModelTest {
         assertEquals(area, hide.current)
         assertFalse(area.needsFollowing)
         assertEquals(box.y - 1.0 * (FRAMES - 1) / HEIGHT, area.boxAt(DURATION).y, 0.02)
-        assertNull(hide.progress)
+        assertNull(editor.hideHints.following)
         editor.undo()
         assertTrue(hide.areas.isEmpty())
         assertNull(hide.current)
@@ -75,7 +75,7 @@ class HideModelTest {
         hide.hide(box)
         val id = hide.areas.single().id
         hide.move(id, box.copy(y = 0.3))
-        assertNull(hide.progress)
+        assertNull(editor.hideHints.following)
         hide.finish()
         hide.followed()
         assertEquals(0.3, hide.areas.single().boxAt(0.0).y, 0.001)

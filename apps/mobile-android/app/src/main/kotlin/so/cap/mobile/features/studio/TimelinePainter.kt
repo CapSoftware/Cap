@@ -387,12 +387,12 @@ internal class TimelinePainter(
             val blocks = lane.blocks
             val selection = view.model.selection
             for (at in blocks.indices) {
-                if (lane.selection(at) != selection)
+                if (lane.selection(at) != selection || blocks[at].onTap != null)
                     drawBlock(canvas, blocks[at], top, bottom, shown, false)
             }
             if (selection == TimelineSelection.Nothing) continue
             for (at in blocks.indices) {
-                if (lane.selection(at) == selection)
+                if (lane.selection(at) == selection && blocks[at].onTap == null)
                     drawBlock(canvas, blocks[at], top, bottom, shown, true)
             }
         }
@@ -422,14 +422,28 @@ internal class TimelinePainter(
             to.inset(0.625f * d, 0.625f * d)
             canvas.drawRoundRect(to, radius, radius, line)
         } else {
+            val ready = block.ready()
             fill.color = if (held) picked else if (isLine) light else quiet
-            fill.alpha =
-                (shown *
-                        if (held) 255
-                        else if (isLine) 130
-                        else if (block.look == TimelineBlock.Look.QUIET) 140 else 255)
-                    .toInt()
+            val strength =
+                shown *
+                    if (held) 255
+                    else if (isLine) 130
+                    else if (block.look == TimelineBlock.Look.QUIET) 140 else 255
+            fill.alpha = (if (ready == null) strength else strength * WAITING).toInt()
             canvas.drawRoundRect(to, radius, radius, fill)
+            if (ready != null) {
+                fill.alpha = strength.toInt()
+                for (part in ready) {
+                    canvas.withClip(
+                        view.position(part.start),
+                        top,
+                        view.position(part.end),
+                        bottom,
+                    ) {
+                        canvas.drawRoundRect(to, radius, radius, fill)
+                    }
+                }
+            }
         }
         for (doubt in block.doubts) {
             fill.color = ground
@@ -551,6 +565,7 @@ internal class TimelinePainter(
 
     private companion object {
         const val WHITE = -1
+        const val WAITING = 0.35f
         const val GAP = 2f
         const val RADIUS = 8f
         const val PICKED_RADIUS = 3f

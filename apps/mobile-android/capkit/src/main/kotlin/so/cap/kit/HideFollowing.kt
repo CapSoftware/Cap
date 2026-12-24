@@ -18,55 +18,75 @@ fun interface HideFrames {
         backwards: Boolean,
         each: (LumaFrame) -> Boolean,
     )
+
+    /** Says that frames from [from] on are likely to be read next. */
+    fun prepare(from: Double) = Unit
+
+    /** Says that nothing is likely to be read soon. */
+    fun release() = Unit
 }
 
-/**
- * [path] covers the area's own time. [earlier] is where the same thing was before it was hidden.
- */
-data class HideFollowed(val path: HidePath, val earlier: HideEarlier? = null)
-
+/** Where the thing being hidden was on screen before that. */
 data class HideEarlier(val from: Double, val keys: List<HideKey>)
 
 object HideFollowing {
-    private class Sample(val time: Double, val box: HideBox, val state: HideTracker.State) {
+    private class Sample(
+        val time: Double,
+        val box: HideBox,
+        val state: HideTracker.State,
+        val limits: HideLimits = HideLimits.NONE,
+    ) {
         val lost: Boolean
             get() = state == HideTracker.State.LOST
+
+        val key: HideKey
+            get() = HideKey(time, box, above = limits.above, below = limits.below)
     }
 
+    /** Follows the box through frames as they come, and where it can be seen in each of them. */
+    private class Walk(private val start: HideBox) {
+        private val found = mutableListOf<Sample>()
+        private var tracker: HideTracker? = null
+        private var edges: HideEdges? = null
+
+        fun add(frame: LumaFrame): HideTracker.State {
+            val following = tracker ?: HideTracker(frame, start).also { tracker = it }
+            val state = if (found.isEmpty()) HideTracker.State.FOLLOWING else following.add(frame)
+            (edges ?: HideEdges(frame, start).also { edges = it }).add(frame, following.box, state)
+            found += Sample(frame.time, following.box, state)
+            return state
+        }
+
+        fun samples(): List<Sample> {
+            val limits = edges?.limits() ?: return emptyList()
+            return found.zip(limits) { sample, seen ->
+                Sample(sample.time, sample.box, sample.state, seen)
+            }
+        }
+    }
+
+    /** [report] gets the stretch of the recording that has been followed so far. */
     suspend fun follow(
         area: HiddenArea,
         frames: HideFrames,
-        report: (Float) -> Unit = {},
-    ): HideFollowed {
+        report: (EditRange) -> Unit = {},
+    ): HidePath {
         val placed = area.placedKeys
         val first = placed.first()
         val last = placed.last()
-        val looksBack = first.time - area.start < Hiding.SAME_MOMENT
-        val before = if (looksBack) min(LOOK_BACK, area.start) else 0.0
-        val total = max(1e-6, area.end - min(area.start, first.time) + before)
-        var done = 0.0
-        suspend fun run(from: HideKey, to: Double, share: Boolean = true): List<Sample> {
-            val length = abs(to - from.time)
-            val samples =
-                samples(from, to, frames) { reached ->
-                    if (share) report(((done + abs(reached - from.time)) / total).toFloat())
-                }
-            if (share) done += length
-            return samples
-        }
+        var from = first.time
+        var to = first.time
+        suspend fun run(start: HideKey, end: Double): List<Sample> =
+            samples(start, end, frames) { reached ->
+                from = min(from, reached)
+                to = max(to, reached)
+                report(EditRange(from, to))
+            }
         val found = mutableListOf<Sample>()
         if (first.time > area.start) found += run(first, area.start)
-        for ((from, to) in placed.zipWithNext()) found += between(from, to) { a, b -> run(a, b) }
+        for ((key, next) in placed.zipWithNext()) found += between(key, next, ::run)
         if (last.time < area.end) found += run(last, area.end)
-        val path = path(found, placed)
-        val earlier =
-            if (looksBack)
-                earlier(first, area.start, frames) { reached ->
-                    report(((done + area.start - reached) / total).toFloat().coerceAtMost(1f))
-                }
-            else null
-        report(1f)
-        return HideFollowed(path, earlier)
+        return path(found, placed)
     }
 
     private suspend fun samples(
@@ -75,22 +95,13 @@ object HideFollowing {
         frames: HideFrames,
         report: (Double) -> Unit,
     ): List<Sample> {
-        val backwards = to < from.time
-        var tracker: HideTracker? = null
-        val samples = mutableListOf<Sample>()
-        frames.read(min(from.time, to), max(from.time, to), backwards) { frame ->
-            val following = tracker
-            if (following == null) {
-                tracker = HideTracker(frame, from.box)
-                samples += Sample(frame.time, from.box, HideTracker.State.FOLLOWING)
-            } else {
-                val state = following.add(frame)
-                samples += Sample(frame.time, following.box, state)
-            }
+        val walk = Walk(from.box)
+        frames.read(min(from.time, to), max(from.time, to), backwards = to < from.time) { frame ->
+            walk.add(frame)
             report(frame.time)
             true
         }
-        return settled(samples)
+        return settled(walk.samples())
     }
 
     /**
@@ -126,28 +137,16 @@ object HideFollowing {
         }
     }
 
-    private suspend fun earlier(
-        first: HideKey,
-        start: Double,
-        frames: HideFrames,
-        report: (Double) -> Unit,
-    ): HideEarlier? {
-        val samples = mutableListOf<Sample>()
-        var tracker: HideTracker? = null
-        frames.read(max(0.0, start - LOOK_BACK), start, true) { frame ->
-            report(frame.time)
-            val following = tracker
-            if (following == null) {
-                tracker = HideTracker(frame, first.box)
-                samples += Sample(frame.time, first.box, HideTracker.State.FOLLOWING)
-                true
-            } else {
-                val state = following.add(frame)
-                if (state != HideTracker.State.LOST)
-                    samples += Sample(frame.time, following.box, state)
-                state != HideTracker.State.LOST
-            }
+    /** Looks back from where [area] was put at its start, for as long as the same thing shows. */
+    suspend fun earlier(area: HiddenArea, frames: HideFrames): HideEarlier? {
+        val first = area.placedKeys.first()
+        val start = area.start
+        if (first.time - start >= Hiding.SAME_MOMENT) return null
+        val walk = Walk(first.box)
+        frames.read(max(0.0, start - LOOK_BACK), start, backwards = true) {
+            walk.add(it) != HideTracker.State.LOST
         }
+        val samples = walk.samples().filterNot { it.lost }
         val since =
             samples.lastOrNull { it.state == HideTracker.State.FOLLOWING && it.box.visible }?.time
                 ?: return null
@@ -197,8 +196,8 @@ object HideFollowing {
         ordered.forEachIndexed { index, sample ->
             val before = ordered.getOrNull(index - 1)
             if (before != null && sample.time - before.time > HOLD)
-                keys += HideKey(sample.time - HOLD_EDGE, before.box)
-            keys += HideKey(sample.time, sample.box)
+                keys += before.key.copy(time = sample.time - HOLD_EDGE)
+            keys += sample.key
             if (sample.lost && since == null) since = sample.time
             val from = since
             if (from != null && (!sample.lost || index == ordered.lastIndex)) {
@@ -236,15 +235,7 @@ object HideFollowing {
             var at = -1
             for (index in range.first + 1 until range.last) {
                 val key = keys[index]
-                val straight =
-                    start.box.towards(end.box, (key.time - start.time) / (end.time - start.time))
-                val off =
-                    maxOf(
-                        abs(straight.x - key.box.x),
-                        abs(straight.y - key.box.y) * TALL,
-                        abs(straight.right - key.box.right),
-                        abs(straight.bottom - key.box.bottom) * TALL,
-                    )
+                val off = start.towards(end, key.time).distance(key)
                 if (off > worst) {
                     worst = off
                     at = index
@@ -257,6 +248,19 @@ object HideFollowing {
         }
         return keys.filterIndexed { index, _ -> keep[index] }
     }
+
+    private fun HideKey.distance(other: HideKey): Double =
+        maxOf(
+            abs(box.x - other.box.x),
+            abs(box.right - other.box.right),
+            TALL *
+                maxOf(
+                    abs(box.y - other.box.y),
+                    abs(box.bottom - other.box.bottom),
+                    abs(above - other.above),
+                    abs(below - other.below),
+                ),
+        )
 
     private fun near(a: HideBox, b: HideBox): Boolean =
         maxOf(
