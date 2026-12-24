@@ -437,10 +437,10 @@ function ChatView({
 			const saved = data.messages.filter(
 				(m) => !m.id.startsWith("optimistic-"),
 			);
-			const sentMessageArrived = saved.some(
-				(m) =>
-					m.role === "user" && !messages.some((known) => known.id === m.id),
-			);
+			const known = new Set(messages.map((m) => m.id));
+			const sentMessageArrived =
+				saved.length < data.messages.length &&
+				saved.some((m) => m.role === "user" && !known.has(m.id));
 			setMessages(sentMessageArrived ? saved : data.messages);
 			setConversation(data.conversation);
 
