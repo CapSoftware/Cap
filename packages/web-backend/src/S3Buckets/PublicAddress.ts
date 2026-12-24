@@ -39,6 +39,7 @@ for (const [network, prefix] of [
 // (64:ff9b::/96) forms are blocked outright.
 for (const [network, prefix] of [
 	["::", 96],
+	["::ffff:0:0:0", 96],
 	["64:ff9b::", 96],
 	["fc00::", 7],
 	["fe80::", 10],
@@ -54,9 +55,12 @@ for (const [network, prefix] of [
 for (const [network, prefix] of [
 	["64:ff9b:1::", 48],
 	["100::", 64],
-	["2001::", 32],
+	["100:0:0:1::", 64],
+	["2001::", 23],
 	["2001:db8::", 32],
 	["2002::", 16],
+	["3fff::", 20],
+	["5f00::", 16],
 ] as const) {
 	reservedRanges.addSubnet(network, prefix, "ipv6");
 }
