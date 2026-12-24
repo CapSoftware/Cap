@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.view.Display
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -123,6 +124,25 @@ class ScreenRecordingTest {
         compose.onNode(hasText("Screen")).assertDoesNotExist()
         compose.onNode(hasContentDescription("Cancel")).performClick()
         awaitCountdownCancelled()
+    }
+
+    @Test
+    fun whatIsTurnedOffOnHomeIsOffInStudioAndFromOutsideCapToo() {
+        val cameraOff = app.getString(R.string.recorder_camera_preview_off)
+        compose.onNode(hasContentDescription(cameraOff)).performClick()
+        compose.onNode(hasContentDescription("Microphone")).performClick()
+
+        val saved = runBlocking {
+            withTimeoutOrNull(5_000) {
+                app.services.settings.recordingDefaults.first { !it.cameraOn && !it.microphoneOn }
+            }
+        }
+        assertNotNull(saved)
+        compose.onNode(hasText("Studio")).performClick()
+        compose
+            .onNode(hasContentDescription(app.getString(R.string.recorder_camera_preview_on)))
+            .assertIsDisplayed()
+        compose.onNode(hasContentDescription("Microphone")).assertIsOff()
     }
 
     @Test
