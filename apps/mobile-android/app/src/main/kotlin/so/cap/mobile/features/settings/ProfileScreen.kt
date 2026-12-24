@@ -33,6 +33,13 @@ fun ProfileScreen(session: SessionModel, onDelete: () -> Unit, onBack: (() -> Un
             val last = rememberTextFieldState(shownLast)
             LaunchedEffect(shownFirst) { first.setTextAndPlaceCursorAtEnd(shownFirst) }
             LaunchedEffect(shownLast) { last.setTextAndPlaceCursorAtEnd(shownLast) }
+            LaunchedEffect(model.refusal) {
+                val refused = model.refusal ?: return@LaunchedEffect
+                if (first.text.contentEquals(refused.first))
+                    first.setTextAndPlaceCursorAtEnd(shownFirst)
+                if (last.text.contentEquals(refused.last))
+                    last.setTextAndPlaceCursorAtEnd(shownLast)
+            }
             val changed = stringResource(R.string.profile_updated)
             val undo = stringResource(R.string.settings_undo)
             val invalid = stringResource(R.string.profile_name_invalid)

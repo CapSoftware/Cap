@@ -11,6 +11,7 @@ import java.net.SocketException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import okhttp3.OkHttpClient
@@ -120,6 +121,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
     @Volatile var planBody: String? = null
 
     @Volatile var planStatus: Int? = null
+
+    /** Plan reads whose answer is already decided, so changing it reaches only the next one. */
+    val planAnswers = AtomicInteger()
 
     @Volatile
     var capTitles: List<String> = emptyList()
@@ -334,6 +338,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         if (method == "GET" && target == "/api/desktop/plan") {
             val status = planStatus
             val replacement = planBody
+            planAnswers.incrementAndGet()
             if (status != null || replacement != null) {
                 val response = if (status == null || status == 200) replacement.orEmpty() else "{}"
                 return Reply(status ?: 200, "application/json", response.toByteArray())
