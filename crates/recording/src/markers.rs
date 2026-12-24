@@ -238,14 +238,15 @@ fn write_marker_file(path: &Path, markers: &[RecordedMarker]) -> std::io::Result
     crate::cursor::write_atomically(path, &[&bytes])
 }
 
-pub fn read_recorded_markers(project_path: &Path) -> Vec<RecordedMarker> {
-    let Ok(raw) = std::fs::read(project_path.join(RECORDING_MARKERS_FILE)) else {
-        return Vec::new();
+pub fn read_recorded_markers(project_path: &Path) -> std::io::Result<Vec<RecordedMarker>> {
+    let raw = match std::fs::read(project_path.join(RECORDING_MARKERS_FILE)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        raw => raw?,
     };
-    serde_json::from_slice::<MarkerFile>(&raw)
+    Ok(serde_json::from_slice::<MarkerFile>(&raw)
         .map(|file| file.markers)
         .inspect_err(|error| warn!(%error, "Ignoring unreadable recording markers"))
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// Where a recorded segment sits in the editor's source clock: its latest
@@ -508,10 +509,13 @@ mod tests {
             markers.add(Instant::now());
         }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while read_recorded_markers(dir.path()).len() != 25 && Instant::now() < deadline {
+        while read_recorded_markers(dir.path()).unwrap().len() != 25 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(read_recorded_markers(dir.path()), markers.snapshot());
+        assert_eq!(
+            read_recorded_markers(dir.path()).unwrap(),
+            markers.snapshot()
+        );
     }
 
     #[test]
@@ -519,7 +523,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("content")).unwrap();
         std::fs::write(dir.path().join(RECORDING_MARKERS_FILE), b"{oops").unwrap();
-        assert!(read_recorded_markers(dir.path()).is_empty());
-        assert!(read_recorded_markers(&dir.path().join("missing")).is_empty());
+        assert!(read_recorded_markers(dir.path()).unwrap().is_empty());
+        assert!(
+            read_recorded_markers(&dir.path().join("missing"))
+                .unwrap()
+                .is_empty()
+        );
     }
 }
