@@ -401,7 +401,7 @@ class CapDetailModel(
                 }
         val fresh =
             try {
-                api.cap(id)
+                fetch()
             } catch (failure: CapApiException) {
                 early?.cancel()
                 mediaUrl = null
@@ -454,6 +454,14 @@ class CapDetailModel(
         else Content.Restricted
     }
 
+    /** While an edit of ours is being applied, an answer from before it doesn't say it is done. */
+    private suspend fun fetch(): CapDetail {
+        val fresh = api.cap(id)
+        val editing = session.editSaves.progress(id)
+        return if (editing == null || fresh.cap.isProcessing) fresh
+        else fresh.copy(cap = fresh.cap.copy(upload = editing))
+    }
+
     private fun apply(fresh: CapDetail, asked: Int) {
         show(fresh, asked)
         startPollingIfNeeded(fresh)
@@ -492,7 +500,7 @@ class CapDetailModel(
                     val asked = edits.count
                     val fresh =
                         try {
-                            api.cap(id)
+                            fetch()
                         } catch (_: CapApiException) {
                             return@repeat
                         }
@@ -1063,7 +1071,7 @@ class CapDetailModel(
         val asked = edits.count
         val fresh =
             try {
-                api.cap(id)
+                fetch()
             } catch (failure: CapApiException) {
                 session.toasts.show(failure.error)
                 return@launch

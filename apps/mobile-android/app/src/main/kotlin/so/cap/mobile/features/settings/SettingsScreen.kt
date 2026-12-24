@@ -42,6 +42,7 @@ import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StorageUse
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
@@ -315,18 +316,16 @@ private fun Identity(
 
 @Composable
 private fun SignOutSheet(use: StorageUse?, onStay: () -> Unit, onSignOut: () -> Unit) {
-    SettingsSheet(stringResource(R.string.settings_sign_out_title), onStay) {
-        val lost = use?.let { phoneOnly(it) }
-        SettingsNote(
+    val lost = use?.let { phoneOnly(it) }
+    CapConfirm(
+        title = stringResource(R.string.settings_sign_out_title),
+        body =
             if (lost == null) stringResource(R.string.settings_sign_out_detail)
-            else stringResource(R.string.settings_sign_out_loss, lost)
-        )
-        SettingsSheetActions(
-            keep = stringResource(R.string.settings_stay),
-            act = stringResource(R.string.settings_sign_out),
-            onAct = onSignOut,
-        )
-    }
+            else stringResource(R.string.settings_sign_out_loss, lost),
+        act = stringResource(R.string.settings_sign_out),
+        onAct = onSignOut,
+        onDismiss = onStay,
+    )
 }
 
 @Composable
