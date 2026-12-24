@@ -49,6 +49,7 @@ class SessionModel(
     val scope: CoroutineScope,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     deletionWork: DeletionWork? = null,
+    onDeleted: (String) -> Unit = {},
 ) {
     val toasts = ToastCenter(scope)
 
@@ -84,7 +85,7 @@ class SessionModel(
     private var switching: Job? = null
     private var scopeRestoredFor: String? = null
     private val libraries = mutableMapOf<LibraryKey, LibraryModel>()
-    private val edits = CapEdits()
+    private val edits = CapEdits(onDeleted)
     val libraryPreferences = LibraryPreferences(cache, credentials.userId, scope)
     val deletions =
         CapDeletions(api, edits, scope, libraries::values, deletionWork) { message, style ->

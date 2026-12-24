@@ -50,6 +50,8 @@ data class OverlayBounds(val left: Int, val top: Int, val right: Int, val bottom
             bottom > other.top - gap
 }
 
+data class OverlaySize(val width: Int, val height: Int)
+
 data class DockSpot(val side: OverlaySide, val along: Double) {
     fun held(): DockSpot = copy(along = along.coerceIn(0.0, 1.0))
 
@@ -68,30 +70,130 @@ object Throwing {
         else OverlaySide.RIGHT
 }
 
+/**
+ * Who moves when two floating pieces want the same place. The keyboard and Cap's own buttons stand,
+ * the controls keep their place, the camera gives way to them, and a message fits in what is left.
+ */
+object OverlayRoom {
+    const val GAP = 8.0
+    private const val MESSAGE_LIFT = 20.0
+
+    /**
+     * The nearest place to [wanted] that leaves [controls] free. The camera only gets smaller where
+     * no side of the controls has room for all of it.
+     */
+    fun giveWay(
+        wanted: OverlayPlacement,
+        area: OverlayArea,
+        controls: OverlayBounds?,
+    ): OverlayPlacement {
+        val gap = px(GAP, area)
+        if (controls == null || !wanted.bounds.touches(controls, gap)) return wanted
+        val margin = px(BubbleLayout.MARGIN, area)
+        val whole =
+            OverlayBounds(
+                area.left + margin,
+                area.top + margin,
+                area.right - margin,
+                area.floor - margin,
+            )
+        return listOf(
+                whole.copy(bottom = controls.top - gap),
+                whole.copy(top = controls.bottom + gap),
+                whole.copy(right = controls.left - gap),
+                whole.copy(left = controls.right + gap),
+            )
+            .filter { it.right > it.left && it.bottom > it.top }
+            .map { side ->
+                val size = min(wanted.size, min(side.right - side.left, side.bottom - side.top))
+                OverlayPlacement(
+                    wanted.x.coerceIn(side.left, side.right - size),
+                    wanted.y.coerceIn(side.top, side.bottom - size),
+                    size,
+                )
+            }
+            .minWithOrNull(
+                compareByDescending(OverlayPlacement::size).thenBy {
+                    abs(it.x - wanted.x) + abs(it.y - wanted.y)
+                }
+            ) ?: wanted
+    }
+
+    /**
+     * The lowest place for a message: in the middle if that is free, else beside [others], else
+     * above them. [shapes] are the ways it can be set, the best one first.
+     */
+    fun message(
+        shapes: List<OverlaySize>,
+        area: OverlayArea,
+        others: List<OverlayBounds>,
+    ): OverlayBounds {
+        val gap = px(GAP, area)
+        val lowest = area.floor - px(MESSAGE_LIFT, area)
+        val levels =
+            listOf(lowest) + others.map { it.top - gap }.filter { it < lowest }.sorted().reversed()
+        for (bottom in levels) {
+            for (shape in shapes) {
+                val top = bottom - shape.height
+                if (top < area.top) continue
+                val left = across(shape.width, top, bottom, area, others) ?: continue
+                return OverlayBounds(left, top, left + shape.width, bottom)
+            }
+        }
+        val shape = shapes.first()
+        val left = (area.left + area.right - shape.width) / 2
+        return OverlayBounds(left, lowest - shape.height, left + shape.width, lowest)
+    }
+
+    private fun across(
+        width: Int,
+        top: Int,
+        bottom: Int,
+        area: OverlayArea,
+        others: List<OverlayBounds>,
+    ): Int? {
+        val gap = px(GAP, area)
+        val margin = px(BubbleLayout.MARGIN, area)
+        val middle = (area.left + area.right - width) / 2
+        val level = others.filter { it.top < bottom + gap && it.bottom > top - gap }
+        val edges =
+            (listOf(area.left + margin, middle, area.right - margin - width) +
+                level.flatMap { listOf(it.left - gap - width, it.right + gap) })
+        val free = edges.filter { left ->
+            left >= area.left + margin &&
+                left + width <= area.right - margin &&
+                level.none { it.left - gap < left + width && it.right + gap > left }
+        }
+        val nearest = free.minByOrNull { abs(it - middle) } ?: return null
+        if (nearest == middle) return nearest
+        // In the middle of the space that is left, rather than against its edge.
+        val from =
+            level.filter { it.right + gap <= nearest }.maxOfOrNull { it.right + gap }
+                ?: (area.left + margin)
+        val to =
+            level.filter { it.left - gap >= nearest + width }.minOfOrNull { it.left - gap }
+                ?: (area.right - margin)
+        return (from + to - width) / 2
+    }
+
+    private fun px(dp: Double, area: OverlayArea): Int = (dp * area.density).roundToInt()
+}
+
 object DockLayout {
     const val MARGIN = 6.0
-    const val GAP = 8.0
 
-    fun place(
-        spot: DockSpot,
-        size: Int,
-        area: OverlayArea,
-        avoid: OverlayBounds? = null,
-    ): OverlayPlacement {
+    fun place(spot: DockSpot, size: Int, area: OverlayArea): OverlayPlacement {
         val margin = (MARGIN * area.density).roundToInt()
-        val gap = (GAP * area.density).roundToInt()
         val x =
             if (spot.side == OverlaySide.LEFT) area.left + margin else area.right - margin - size
         val first = area.top + margin
         val last = max(first, area.bottom - margin - size)
         val lowest = max(first, area.floor - margin - size)
-        val y = min(first + (spot.along.coerceIn(0.0, 1.0) * (last - first)).roundToInt(), lowest)
-        val wanted = OverlayPlacement(x, y, size)
-        if (avoid == null || !wanted.bounds.touches(avoid, gap)) return wanted
-        return listOf(avoid.top - gap - size, avoid.bottom + gap)
-            .filter { it in first..min(last, lowest) }
-            .minByOrNull { abs(it - y) }
-            ?.let { wanted.copy(y = it) } ?: wanted
+        return OverlayPlacement(
+            x,
+            min(first + (spot.along.coerceIn(0.0, 1.0) * (last - first)).roundToInt(), lowest),
+            size,
+        )
     }
 
     fun land(

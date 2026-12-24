@@ -111,8 +111,12 @@ class ScreenshotViewport {
         val next = Glide(value, to)
         glide = next
         scope.launch {
-            animate(0f, 1f, animationSpec = CapMotion.smooth(0.001f)) { part, _ ->
-                next.part = part
+            try {
+                animate(0f, 1f, animationSpec = CapMotion.smooth(0.001f)) { part, _ ->
+                    next.part = part
+                }
+            } finally {
+                next.part = 1f
             }
             if (glide === next) take()
         }

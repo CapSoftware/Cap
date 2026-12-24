@@ -14,7 +14,9 @@ import androidx.work.workDataOf
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
@@ -63,7 +65,10 @@ class CapDeletionWorker(context: Context, parameters: WorkerParameters) :
         val deletion =
             CapDeletion(signedIn = { services.vault.credentials?.userId }, services.api::deleteCap)
         return when (deletion.run(id, owner)) {
-            CapDeletion.Outcome.Done -> Result.success()
+            CapDeletion.Outcome.Done -> {
+                withContext(Dispatchers.IO) { services.editFiles.forget(capId) }
+                Result.success()
+            }
             CapDeletion.Outcome.Retry -> Result.retry()
             CapDeletion.Outcome.Failed -> Result.failure()
         }

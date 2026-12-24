@@ -42,9 +42,9 @@ class WordsModel(private val editor: StudioEditorModel) {
         page.gone(editor.history.current.timeline)
     }
 
-    val fillers: List<IntRange> by derivedStateOf { page.fillers(gone) }
+    val fillers: List<IntRange> by derivedStateOf { possible(page.fillers(gone)) }
 
-    val pauses: List<IntRange> by derivedStateOf { page.pauses(gone) }
+    val pauses: List<IntRange> by derivedStateOf { possible(page.pauses(gone)) }
 
     val picked: List<IntRange> by derivedStateOf {
         when (suggestion) {
@@ -56,10 +56,7 @@ class WordsModel(private val editor: StudioEditorModel) {
 
     val cuts: List<EditRange> by derivedStateOf { page.plan(picked, gone) }
 
-    val seconds: Double by derivedStateOf {
-        val project = editor.history.current
-        project.timeline.outputDuration - project.cutting(cuts).timeline.outputDuration
-    }
+    val seconds: Double by derivedStateOf { shorterBy(cuts) }
 
     val pickedWords: Int by derivedStateOf {
         picked.sumOf { run ->
@@ -80,6 +77,15 @@ class WordsModel(private val editor: StudioEditorModel) {
     val matches: List<IntRange> by derivedStateOf { query?.let(page::search).orEmpty() }
 
     val found: IntRange? by derivedStateOf { matches.getOrNull(match) }
+
+    private fun shorterBy(cuts: List<EditRange>): Double {
+        val project = editor.history.current
+        return project.timeline.outputDuration - project.cutting(cuts).timeline.outputDuration
+    }
+
+    /** Cutting everything there is gets refused, so it is not offered either. */
+    private fun possible(runs: List<IntRange>): List<IntRange> =
+        if (runs.isEmpty() || shorterBy(page.plan(runs, gone)) > 0) runs else emptyList()
 
     fun show(next: SpokenPage) {
         if (next.tokens.size != page.tokens.size) {

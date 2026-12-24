@@ -171,7 +171,7 @@ class CapMenuTest {
 
     private val passwordFooter =
         "Viewers will need this password to watch. " +
-            "You and your organization can still open it in Cap."
+            "You and your organisation can still open it in Cap."
 
     private val CapDetailModel.cap
         get() = checkNotNull(detail).cap
@@ -182,11 +182,11 @@ class CapMenuTest {
 
         choose("Anyone with the link")
         awaitToast("Anyone with the link can view")
-        choose("Only people in your organization")
+        choose("Your organisation")
         awaitToast("Only your organization's emails can view")
         choose("Only you and your team")
         awaitToast("Only you and your team can view")
-        choose("Only people in your organization")
+        choose("Your organisation")
         awaitToast("Only your organization's emails can view")
 
         assertTrue(model.cap.isPublic)
@@ -201,7 +201,7 @@ class CapMenuTest {
         openShareSheet()
 
         choose("Anyone with the link")
-        compose.onNode(hasText("Only people in your organization")).assertDoesNotExist()
+        compose.onNode(hasText("Your organisation")).assertDoesNotExist()
         awaitToast("Anyone with the link can view")
         assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_monaco/sharing"))
     }
@@ -215,7 +215,7 @@ class CapMenuTest {
 
         choose("Only you and your team")
         awaitToast("Only you and your team can view")
-        choose("Only people in your organization")
+        choose("Your organisation")
         compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
         awaitToast("Only your organization's emails can view")
         assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_link/sharing"))
@@ -244,7 +244,7 @@ class CapMenuTest {
 
         compose.waitUntil(10_000) {
             compose
-                .onAllNodes(hasText("Only people in your organization") and hasClickAction())
+                .onAllNodes(hasText("Your organisation") and hasClickAction())
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
@@ -376,8 +376,8 @@ class CapMenuTest {
 
         openShareSheet()
 
-        compose.onNode(hasText("Who can watch")).assertDoesNotExist()
-        compose.onNode(hasText("Download to this phone") and hasClickAction()).assertIsDisplayed()
+        compose.onNode(hasText("Who can open it")).assertDoesNotExist()
+        compose.onNode(hasText("Save to phone") and hasClickAction()).assertIsDisplayed()
     }
 
     @Test
@@ -396,7 +396,7 @@ class CapMenuTest {
                 .orEmpty()
         saved().forEach { resolver.delete(ContentUris.withAppendedId(videos, it), null, null) }
 
-        choose("Download to this phone")
+        choose("Save to phone")
         awaitToast("Saved to your device")
 
         val added = saved()

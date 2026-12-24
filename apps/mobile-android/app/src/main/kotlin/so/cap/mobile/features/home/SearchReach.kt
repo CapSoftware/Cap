@@ -1,6 +1,7 @@
 package so.cap.mobile.features.home
 
 import androidx.compose.runtime.Stable
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -46,7 +47,7 @@ internal class SearchReach(
         }
     }
 
-    fun loadMore(): Boolean = all.count { it.loadMoreForSearch() != null } > 0
+    fun loadMore(): List<Job> = all.mapNotNull { it.loadMoreForSearch() }
 
     private companion object {
         const val AT_ONCE = 4

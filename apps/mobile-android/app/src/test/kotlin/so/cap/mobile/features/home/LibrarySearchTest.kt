@@ -1,10 +1,8 @@
 package so.cap.mobile.features.home
 
-import androidx.compose.runtime.snapshotFlow
 import java.io.File
 import java.time.Instant
 import kotlin.time.Duration.Companion.minutes
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -263,8 +261,7 @@ class LibrarySearchTest {
                 assertEquals(1, LibraryIndex(library, "", "").rows(null).caps.size)
 
                 assertTrue(reach.hasMore)
-                assertTrue(reach.loadMore())
-                snapshotFlow { reach.isLoadingMore }.first { !it }
+                assertEquals(1, reach.loadMore().onEach { it.join() }.size)
                 assertFalse(reach.hasMore)
                 assertEquals(1, LibraryIndex(library, "", "", reach.inFolders).rows("notes").count)
             }

@@ -18,7 +18,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -31,7 +30,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import so.cap.kit.CapApiError
 import so.cap.kit.Folder
 import so.cap.kit.ShareLinkParser
@@ -218,9 +217,11 @@ private fun OlderCaps(reach: SearchReach, query: String) {
     val idle = !reach.isLoadingMore && !reach.isRefreshing && !reach.isOffline
     val stopped = pages >= PAGES_PER_SEARCH || reach.loadMoreError != null
     LaunchedEffect(idle, stopped, reach, query) {
-        while (idle && !stopped && reach.loadMore()) {
+        while (idle && !stopped) {
+            val more = reach.loadMore()
+            if (more.isEmpty()) break
             pages += 1
-            snapshotFlow { reach.isLoadingMore }.first { !it }
+            more.joinAll()
         }
     }
     Row(

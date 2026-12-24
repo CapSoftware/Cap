@@ -63,6 +63,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -98,13 +99,11 @@ import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.features.studio.FilmFrames
 import so.cap.mobile.features.studio.FilmSound
 
-internal val CutTimelineHeight = 148.dp
-
-private val RulerHeight = 26.dp
 private val FilmHeight = 56.dp
 private val WaveHeight = 22.dp
 private val LaneHeight = FilmHeight + WaveHeight
-private val ChipHeight = 26.dp
+private val RulerSpace = 10.dp
+private val ChipSpace = 10.dp
 private val ChipGap = 8.dp
 private val Corner = 10.dp
 private val HandleWidth = 14.dp
@@ -120,6 +119,7 @@ private class CutFilm(
     val model: EditorModel,
     private val density: Density,
     val haptics: CapHaptics,
+    private val lineHeight: Dp,
 ) {
     var width by mutableDoubleStateOf(0.0)
     var tile by mutableDoubleStateOf(1.0)
@@ -159,6 +159,11 @@ private class CutFilm(
     /** Starts from what is on screen, so an undo in the middle of a cut turns it around. */
     fun changeTo(next: EditTimeline) {
         if (model.isTrimming) return
+        if (next.sourceDuration != fold.timeline.sourceDuration) {
+            fold = FilmFold(next, model.outputTime)
+            progress = 1.0
+            return
+        }
         val hand = if (progress < 1.0) fold.hand(progress) else model.leftAt
         fold = fold.towards(next, model.outputTime, progress, hand)
         progress = 0.0
@@ -173,7 +178,7 @@ private class CutFilm(
     }
 
     suspend fun close(still: Boolean) {
-        if (still) {
+        if (still || progress == 1.0) {
             progress = 1.0
             return
         }
@@ -199,7 +204,17 @@ private class CutFilm(
         }
     }
 
-    fun px(dp: androidx.compose.ui.unit.Dp): Float = with(density) { dp.toPx() }
+    /** The numbers and marks grow with the text size, so they never touch the film. */
+    val ruler: Dp
+        get() = lineHeight + RulerSpace
+
+    val chip: Dp
+        get() = lineHeight + ChipSpace
+
+    val height: Dp
+        get() = ruler + LaneHeight + ChipGap + chip + ChipGap
+
+    fun px(dp: Dp): Float = with(density) { dp.toPx() }
 
     fun partAt(x: Double): Int? {
         val time = axis.time(x)
@@ -254,11 +269,15 @@ internal fun CutTimeline(
 ) {
     val density = LocalDensity.current
     val haptics = rememberCapHaptics()
-    val cut = remember(model, density, haptics) { CutFilm(model, density, haptics) }
     val measurer = rememberTextMeasurer(cacheSize = 32)
     val colors = CapTheme.colors
     val timeStyle = CapType.label.monospacedDigit()
-    BoxWithConstraints(modifier.fillMaxWidth().height(CutTimelineHeight)) {
+    val cut =
+        remember(model, density, haptics, timeStyle) {
+            val line = with(density) { measurer.measure("0:00", timeStyle).size.height.toDp() }
+            CutFilm(model, density, haptics, line)
+        }
+    BoxWithConstraints(modifier.fillMaxWidth().height(cut.height)) {
         cut.width = with(density) { maxWidth.toPx().toDouble() }
         cut.tile = with(density) { FilmHeight.toPx().toDouble() } * aspect
         FollowChanges(cut, reducedMotion)
@@ -312,9 +331,9 @@ internal fun CutTimeline(
                     drawCapHand(
                         Offset(
                             size.width / 2,
-                            RulerHeight.toPx() + LaneHeight.toPx() + 6.dp.toPx(),
+                            cut.ruler.toPx() + LaneHeight.toPx() + 6.dp.toPx(),
                         ),
-                        LaneHeight.toPx() + 28.dp.toPx(),
+                        (cut.ruler + LaneHeight + 2.dp).toPx(),
                         colors.playhead,
                     )
                 }
@@ -384,7 +403,7 @@ private suspend fun PointerInputScope.cutGestures(
         val wasGliding = gliding?.isActive == true
         gliding?.cancel()
         val start = down.position
-        val lane = start.y in RulerHeight.toPx()..(RulerHeight + LaneHeight).toPx()
+        val lane = start.y in cut.ruler.toPx()..(cut.ruler + LaneHeight).toPx()
         val edge = if (lane) cut.edgeAt(start.x.toDouble()) else null
         val velocity = VelocityTracker()
         velocity.addPosition(down.uptimeMillis, start)
@@ -485,7 +504,7 @@ private fun DrawScope.drawRuler(
             drawCircle(
                 colors.onCanvasSecondary.copy(alpha = 0.55f),
                 1.dp.toPx(),
-                Offset(x, 10.dp.toPx()),
+                Offset(x, 2.dp.toPx() + (cut.ruler - RulerSpace).toPx() / 2),
             )
         }
         index++
@@ -513,7 +532,7 @@ private fun DrawScope.drawFilm(
     val axis = cut.axis
     val positions = DoubleArray(fold.size + 1)
     fold.positions(progress, positions)
-    val top = RulerHeight.toPx()
+    val top = cut.ruler.toPx()
     val gap = PartGap.toPx() / 2
     var index = 0
     val outline = Path()
@@ -669,14 +688,20 @@ private fun DrawScope.drawChips(
 ) {
     val model = cut.model
     val axis = cut.axis
-    val alpha = cut.shownProgress.toFloat()
-    val top = (RulerHeight + LaneHeight + ChipGap).toPx()
-    val height = ChipHeight.toPx()
+    val fold = cut.shown
+    val progress = cut.shownProgress
+    val late = ((progress - CHIP_FROM) / (1 - CHIP_FROM)).coerceIn(0.0, 1.0).toFloat()
+    val top = (cut.ruler + LaneHeight + ChipGap).toPx()
+    val height = cut.chip.toPx()
     var free = Float.NEGATIVE_INFINITY
     for (seam in model.seams) {
-        val centre = axis.position(seam.output).toFloat()
+        val alpha = if (fold.isLeaving(seam.removed)) late else 1f
+        val open = fold.place(seam.removed.start, progress)
+        val shut = fold.place(seam.removed.end, progress)
+        val centre = axis.position((open + shut) / 2).toFloat()
         val chosen = (model.selection as? EditorModel.Selection.Cut)?.removed == seam.removed
-        val text: TextLayoutResult = measurer.measure(length(seam.removed.duration), style)
+        val text: TextLayoutResult =
+            measurer.measure(CapFormat.length(seam.removed.duration), style)
         val width = text.size.width + 34.dp.toPx()
         if (centre + width < 0 || centre - width > size.width) continue
         val fits = centre - width / 2 > free
@@ -727,11 +752,11 @@ private fun Marks(cut: CutFilm) {
                     R.string.remote_edit_part_label,
                     index + 1,
                     timeline.clips.size,
-                    CapFormat.timestamp(clip.duration),
+                    CapFormat.length(clip.duration),
                 )
             val chosen = selectedPart(model) == index
             Box(
-                Modifier.absoluteOffset(dp(left), RulerHeight)
+                Modifier.absoluteOffset(dp(left), cut.ruler)
                     .width(dp(right - left))
                     .height(LaneHeight)
                     .semantics {
@@ -758,7 +783,7 @@ private fun Marks(cut: CutFilm) {
                 Box(
                     Modifier.absoluteOffset(
                             dp(at.coerceIn(0.0, cut.width)) - CapTheme.touchTarget / 2,
-                            RulerHeight,
+                            cut.ruler,
                         )
                         .size(CapTheme.touchTarget, LaneHeight)
                         .semantics {
@@ -782,11 +807,14 @@ private fun Marks(cut: CutFilm) {
             val at = axis.position(seam.output)
             if (at < 0 || at > cut.width) return@forEach
             val name =
-                stringResource(R.string.remote_edit_removed_label, length(seam.removed.duration))
+                stringResource(
+                    R.string.remote_edit_removed_label,
+                    CapFormat.length(seam.removed.duration),
+                )
             Box(
                 Modifier.absoluteOffset(
                         dp(at) - CapTheme.touchTarget / 2,
-                        CutTimelineHeight - CapTheme.touchTarget,
+                        cut.height - CapTheme.touchTarget,
                     )
                     .size(CapTheme.touchTarget)
                     .semantics {
@@ -802,12 +830,10 @@ private fun Marks(cut: CutFilm) {
     }
 }
 
-/** "0:25", or "4.2 s" when that says more. */
-internal fun length(seconds: Double): String =
-    if (seconds >= 10) CapFormat.timestamp(seconds)
-    else String.format(java.util.Locale.ROOT, "%.1f s", seconds)
-
 private const val MINIMUM_FLING = 160f
+
+/** A mark appears once the part it stands for has all but closed up. */
+private const val CHIP_FROM = 0.75
 
 /** What a screen reader says for a time. */
 internal fun seconds(time: Double): String =
