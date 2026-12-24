@@ -140,11 +140,23 @@ internal class ExportWork(
                     }
                 copied + needs(drawn, recordedFormats(screen).first()).bytes
             }
-        val sound =
-            if (project.recording.microphone) SOUND_BITRATE / 8 * project.timeline.outputDuration
-            else 0.0
-        return ExportSize(pictures + sound.roundToLong(), exact = false)
+        return ExportSize(pictures + soundBytes(), exact = false)
     }
+
+    /** Clips at their own speed keep the recording's sound, and the others get new packets. */
+    private fun soundBytes(): Long =
+        TrackReader.open(recording, "audio/")?.use { reader ->
+            var recorded = 0L
+            while (!reader.ended) {
+                recorded += reader.size
+                reader.advance()
+            }
+            val (kept, changed) = project.timeline.clips.partition { it.speed == 1.0 }
+            val bytes =
+                recorded * kept.sumOf { it.duration } / project.timeline.sourceDuration +
+                    SOUND_BITRATE / 8 * changed.sumOf { it.outputDuration }
+            bytes.roundToLong()
+        } ?: 0L
 
     private fun zooms(shot: ExportFrame) = ExportScene.zooms(project.zoomSegments, shot)
 
