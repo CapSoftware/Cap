@@ -36,6 +36,8 @@ private constructor(
 ) : Closeable {
     private class Waiting(val buffer: Int, val time: Long)
 
+    private class Sample(val time: Long, val size: Int)
+
     private val info = MediaCodec.BufferInfo()
     private var format: MediaFormat? = null
     private val waiting = ArrayDeque<Waiting>()
@@ -48,6 +50,15 @@ private constructor(
     /** The time of the frame [follow] gave last. */
     var position = NOWHERE
         private set
+
+    /** Seconds from the first key frame to the next, or 0 when there is only one. */
+    val keySpacing: Double
+        get() {
+            index.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val first = index.sampleTime
+            index.seekTo(first + 1, MediaExtractor.SEEK_TO_NEXT_SYNC)
+            return max(0, index.sampleTime - first) / 1e6
+        }
 
     /** The start of the group of frames [time] is in. Two times in one group are cheap to reach. */
     fun group(time: Long): Long {
@@ -188,22 +199,65 @@ private constructor(
         stopFollowing()
         var next = 0
         while (next < times.size && keepGoing()) {
-            extractor.seekTo(times[next], MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-            if (extractor.sampleTime < 0 || abs(extractor.sampleTime - times[next]) > tolerance) {
-                extractor.seekTo(times[next], MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            }
-            val sync = extractor.sampleTime
-            if (sync < 0) return
-            if (abs(sync - times[next]) <= tolerance) {
-                val at = next
-                decode(1, keepGoing) { image, _ -> onFrame(at, sampler.sample(image, format)) }
-                next++
+            val near = nearSyncs(times, next, tolerance)
+            if (near.isNotEmpty()) {
+                decodeSyncs(near, next, sampler, keepGoing, onFrame)
+                next += near.size
                 continue
             }
+            val sync = syncBefore(times[next])
+            if (sync < 0) return
             var last = next
             while (last < times.lastIndex && syncBefore(times[last + 1]) == sync) last++
             next = decodeUpTo(times, next, last, sync, sampler, keepGoing, onFrame)
         }
+    }
+
+    /** The key frames that can stand in for [times], from [first] on until one has none near. */
+    private fun nearSyncs(times: LongArray, first: Int, tolerance: Long): LongArray {
+        val syncs = LongArray(times.size - first)
+        var found = 0
+        while (found < syncs.size) {
+            val time = times[first + found]
+            extractor.seekTo(time, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            if (extractor.sampleTime < 0 || abs(extractor.sampleTime - time) > tolerance) break
+            syncs[found++] = extractor.sampleTime
+        }
+        return syncs.copyOf(found)
+    }
+
+    /** Key frames need nothing before them, so they go through the decoder in one run. */
+    private fun decodeSyncs(
+        syncs: LongArray,
+        first: Int,
+        sampler: FrameSampler,
+        keepGoing: () -> Boolean,
+        onFrame: (index: Int, frame: Bitmap) -> Unit,
+    ) {
+        var feeding = 0
+        var next = 0
+        decode(
+            keepGoing,
+            sample = { buffer ->
+                while (
+                    feeding in 1 until syncs.size && syncs[feeding] == syncs[feeding - 1]
+                ) feeding++
+                if (feeding == syncs.size) null
+                else {
+                    extractor.seekTo(syncs[feeding++], MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    buffer.takeSample()
+                }
+            },
+        ) { image, time ->
+            val frame = sampler.sample(image, format)
+            while (next < syncs.size && syncs[next] <= time) onFrame(first + next++, frame)
+        }
+    }
+
+    /** Copies the sample the extractor is at and gives its time and size, or null at the end. */
+    private fun ByteBuffer.takeSample(): Sample? {
+        val size = extractor.readSampleData(this, 0)
+        return if (size < 0) null else Sample(extractor.sampleTime, size)
     }
 
     private fun syncBefore(time: Long): Long {
@@ -224,7 +278,19 @@ private constructor(
         shownAt(index, times, first, sync, shown)
         var next = first
         extractor.seekTo(sync, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-        decode(Int.MAX_VALUE, keepGoing, until = shown[last - first]) { image, time ->
+        val until = shown[last - first]
+        var past = 0
+        decode(
+            keepGoing,
+            sample = { buffer ->
+                val sample = if (past < REORDER_DEPTH) buffer.takeSample() else null
+                if (sample != null) {
+                    if (sample.time > until) past++
+                    extractor.advance()
+                }
+                sample
+            },
+        ) { image, time ->
             if (next > last || time != shown[next - first]) return@decode
             val frame = sampler.sample(image, format)
             while (next <= last && shown[next - first] == time) onFrame(next++, frame)
@@ -255,26 +321,26 @@ private constructor(
         }
     }
 
+    /** Decodes what [sample] puts in each buffer it is given, until it gives null. */
     private fun decode(
-        samples: Int,
         keepGoing: () -> Boolean,
-        until: Long = Long.MAX_VALUE,
+        sample: (ByteBuffer) -> Sample?,
         onImage: (Image, Long) -> Unit,
     ) {
-        var fed = 0
-        var past = 0
+        var fed = false
         var ended = false
         moved()
         while (keepGoing()) {
             if (!ended) {
-                val input = codec.dequeueInputBuffer(if (fed == 0) WAIT_MICROS else 0)
+                val input = codec.dequeueInputBuffer(if (fed) 0 else WAIT_MICROS)
                 if (input >= 0) {
-                    val size =
-                        if (fed >= samples || past >= REORDER_DEPTH) -1
-                        else extractor.readSampleData(checkNotNull(codec.getInputBuffer(input)), 0)
+                    val next = sample(checkNotNull(codec.getInputBuffer(input)))
                     moved()
                     used = true
-                    if (size < 0) {
+                    fed = true
+                    ended = next == null
+                    if (next != null) codec.queueInputBuffer(input, 0, next.size, next.time, 0)
+                    else
                         codec.queueInputBuffer(
                             input,
                             0,
@@ -282,14 +348,6 @@ private constructor(
                             0,
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                         )
-                        ended = true
-                    } else {
-                        val time = extractor.sampleTime
-                        codec.queueInputBuffer(input, 0, size, time, 0)
-                        if (time > until) past++
-                        extractor.advance()
-                        fed++
-                    }
                 }
             }
             val output = codec.dequeueOutputBuffer(info, if (ended) WAIT_MICROS else SHORT_WAIT)
