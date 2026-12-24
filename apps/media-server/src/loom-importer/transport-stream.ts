@@ -72,7 +72,7 @@ function readPmt(bytes: Uint8Array, packet: number) {
 		: null;
 }
 
-function* packets(bytes: Uint8Array): Generator<number> {
+export function* packets(bytes: Uint8Array): Generator<number> {
 	for (
 		let packet = 0;
 		packet + PACKET_BYTES <= bytes.length;
