@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import {
 	UNSUBSCRIBE_COOKIE,
 	unsubscribeCookieOptions,
+	unsubscribeCookieValue,
 } from "@/lib/unsubscribe-cookie";
 
 // Moves the signed address out of the page's own URL, which analytics record.
@@ -21,7 +22,7 @@ export function GET(request: Request) {
 	if (valid) {
 		response.cookies.set(
 			UNSUBSCRIBE_COOKIE,
-			new URLSearchParams({ email, token }).toString(),
+			unsubscribeCookieValue({ email, token }),
 			unsubscribeCookieOptions,
 		);
 	}

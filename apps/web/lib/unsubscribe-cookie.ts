@@ -11,12 +11,28 @@ export const unsubscribeCookieOptions = {
 	maxAge: 60 * 60,
 } as const;
 
+export const unsubscribeCookieValue = (link: {
+	email: string;
+	token: string;
+	status?: "done" | "failed";
+}) => Buffer.from(JSON.stringify(link)).toString("base64url");
+
+const parseUnsubscribeCookie = (value: string) => {
+	try {
+		return new Map<string, unknown>(
+			Object.entries(JSON.parse(Buffer.from(value, "base64url").toString())),
+		);
+	} catch {
+		return new Map<string, unknown>();
+	}
+};
+
 export async function readUnsubscribeCookie() {
-	const link = new URLSearchParams(
-		(await cookies()).get(UNSUBSCRIBE_COOKIE)?.value,
+	const link = parseUnsubscribeCookie(
+		(await cookies()).get(UNSUBSCRIBE_COOKIE)?.value ?? "",
 	);
-	const email = link.get("email") ?? "";
-	const token = link.get("token") ?? "";
+	const email = String(link.get("email") ?? "");
+	const token = String(link.get("token") ?? "");
 	return isUnsubscribeToken(email, token)
 		? { email, token, status: link.get("status") }
 		: null;

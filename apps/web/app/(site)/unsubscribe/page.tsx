@@ -2,12 +2,12 @@ import { isUnsubscribeToken } from "@cap/database/emails/unsubscribe";
 import { Button } from "@cap/ui";
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
 import { unsubscribeFromMarketing } from "@/lib/marketing-consent";
 import {
 	readUnsubscribeCookie,
 	UNSUBSCRIBE_COOKIE,
 	unsubscribeCookieOptions,
+	unsubscribeCookieValue,
 } from "@/lib/unsubscribe-cookie";
 
 export const dynamic = "force-dynamic";
@@ -26,17 +26,12 @@ async function unsubscribe(email: string, token: string) {
 			console.error("Failed to unsubscribe an email address:", error);
 			return false;
 		}));
-	const result = new URLSearchParams({
-		email,
-		token,
-		status: done ? "done" : "failed",
-	});
+	// Setting the cookie renders this page again with the result.
 	(await cookies()).set(
 		UNSUBSCRIBE_COOKIE,
-		result.toString(),
+		unsubscribeCookieValue({ email, token, status: done ? "done" : "failed" }),
 		unsubscribeCookieOptions,
 	);
-	redirect("/unsubscribe");
 }
 
 export default async function UnsubscribePage(props: {
