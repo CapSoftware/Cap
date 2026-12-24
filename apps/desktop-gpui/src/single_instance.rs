@@ -129,13 +129,13 @@ fn acquire_linux_instance(
                 tracing::info!(pid, "Requested the existing Cap GPUI controls");
                 return Ok(LinuxLaunch::HandedOff);
             }
-            Err(error) if linux_reopen_unreachable(&error) => {
-                tracing::warn!(pid, %error, "The running Cap GPUI did not answer the reopen request")
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                return Err(format!(
+                    "Cap is already running (process {pid}) and its activation queue is busy: {error}. Wait a moment, then open Cap again."
+                ));
             }
             Err(error) => {
-                return Err(format!(
-                    "Cap is already running (process {pid}) and did not accept the request: {error}. Wait a moment, then open Cap again."
-                ));
+                tracing::warn!(pid, %error, "The running Cap GPUI did not answer the reopen request")
             }
         }
         let confirmed_pid = confirmed.as_ref().map(|(pid, _)| *pid);
@@ -177,19 +177,6 @@ fn acquire_linux_instance(
             }
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-fn linux_reopen_unreachable(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::TimedOut
-            | std::io::ErrorKind::UnexpectedEof
-            | std::io::ErrorKind::ConnectionRefused
-            | std::io::ErrorKind::ConnectionReset
-            | std::io::ErrorKind::BrokenPipe
-            | std::io::ErrorKind::NotFound
-    )
 }
 
 #[cfg(target_os = "linux")]
@@ -1176,7 +1163,17 @@ fn send_linux_reopen_with_token(
         }
         write_linux_reopen_request(&mut stream, owner, sending, token)?;
         let mut reply = [0];
-        stream.read_exact(&mut reply)?;
+        if let Err(error) = stream.read_exact(&mut reply) {
+            return Err(match error.kind() {
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                    std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "The activation owner did not answer",
+                    )
+                }
+                _ => error,
+            });
+        }
         if reply == [LINUX_REOPEN_BUSY] {
             if started.elapsed() < std::time::Duration::from_millis(1500) {
                 sending = retry_payload;
@@ -3148,6 +3145,29 @@ mod linux_reopen_tests {
     }
 
     #[test]
+    fn a_silent_owner_read_timeout_is_reported_as_unresponsive() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(format!(
+            "cap-gpui-silent-owner-{}",
+            crate::store::new_uuid_v4()
+        ))
+        .unwrap();
+        let listener = UnixListener::bind_addr(&address).unwrap();
+        let (release, released) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut frame = [0_u8; 56];
+            stream.read_exact(&mut frame).unwrap();
+            let _ = released.recv();
+        });
+        let error = send_linux_reopen_with_token(address, owner, &[], &[], Some("launcher-token"))
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        release.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn a_busy_queue_keeps_the_activation_token_on_retry() {
         let owner = linux_instance_identity(std::process::id()).unwrap();
         let address = std::os::unix::net::SocketAddr::from_abstract_name(format!(
@@ -4199,11 +4219,6 @@ mod linux_takeover_tests {
         );
         assert!(launch.is_err());
         assert!(busy.running());
-        assert!(linux_reopen_unreachable(&unanswered(0).unwrap_err()));
-        assert!(!linux_reopen_unreachable(&std::io::Error::new(
-            std::io::ErrorKind::WouldBlock,
-            "busy"
-        )));
     }
 
     #[test]

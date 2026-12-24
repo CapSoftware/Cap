@@ -1858,7 +1858,7 @@ pub fn reload_open_settings(cx: &mut App) {
 /// the user picks the slot.
 pub fn open_screenshot_shortcuts(cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_request(cx, |cx| open_screenshot_shortcuts(cx)) {
+    if defer_window_request(cx, open_screenshot_shortcuts) {
         return;
     }
     open_settings(Page::Shortcuts, cx);
@@ -1877,7 +1877,7 @@ pub fn open_screenshot_shortcuts(cx: &mut App) {
 /// popover's More settings.
 pub fn open_recording_settings(cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_request(cx, |cx| open_recording_settings(cx)) {
+    if defer_window_request(cx, open_recording_settings) {
         return;
     }
     open_settings(Page::General, cx);
@@ -1894,7 +1894,7 @@ pub fn open_recording_settings(cx: &mut App) {
 
 pub fn open_after_capture_settings(cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_request(cx, |cx| open_after_capture_settings(cx)) {
+    if defer_window_request(cx, open_after_capture_settings) {
         return;
     }
     open_settings(Page::General, cx);
@@ -2091,7 +2091,7 @@ pub fn settings_closed(cx: &mut App) {
 
 pub fn open_onboarding(cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_request(cx, |cx| open_onboarding(cx)) {
+    if defer_window_request(cx, open_onboarding) {
         return;
     }
     if let Some(handle) = cx.global::<AppWindows>().onboarding {
@@ -2334,6 +2334,11 @@ fn reveal_main_after_settings_close(
 
 // -- Mode select ------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
+fn retry_open_mode_select(cx: &mut App) {
+    let _ = open_mode_select(cx);
+}
+
 /// Open the 580x340 mode picker, and hide the main window.
 ///
 /// `ShowCapWindow::ModeSelect` hides Main first (`windows.rs:2083-2085`) and
@@ -2352,9 +2357,7 @@ pub fn open_mode_select(cx: &mut App) -> bool {
         return false;
     }
     #[cfg(target_os = "linux")]
-    if defer_window_request(cx, |cx| {
-        open_mode_select(cx);
-    }) {
+    if defer_window_request(cx, retry_open_mode_select) {
         return false;
     }
     let main = cx.global::<AppWindows>().main;
@@ -2534,7 +2537,7 @@ pub fn area_picker_mode_changed(before: Mode, cx: &mut App) {
 /// `unminimize()`/`show()`/`setFocus()` and otherwise builds a new one.
 pub fn open_teleprompter(cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if defer_window_request(cx, |cx| open_teleprompter(cx)) {
+    if defer_window_request(cx, open_teleprompter) {
         return;
     }
     if let Some(handle) = cx.global::<AppWindows>().teleprompter {
