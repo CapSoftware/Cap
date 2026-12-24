@@ -1,3 +1,4 @@
+import { isUnsubscribeToken } from "@cap/database/emails/unsubscribe";
 import { NextResponse } from "next/server";
 import {
 	UNSUBSCRIBE_COOKIE,
@@ -7,18 +8,22 @@ import {
 // Moves the signed address out of the page's own URL, which analytics record.
 export function GET(request: Request) {
 	const { searchParams } = new URL(request.url);
-	const link = new URLSearchParams({
-		email: searchParams.get("email") ?? "",
-		token: searchParams.get("token") ?? "",
-	});
+	const email = searchParams.get("email") ?? "";
+	const token = searchParams.get("token") ?? "";
+	const valid = isUnsubscribeToken(email, token);
 	const response = new NextResponse(null, {
 		status: 303,
-		headers: { Location: "/unsubscribe", "Cache-Control": "no-store" },
+		headers: {
+			Location: valid ? "/unsubscribe" : "/unsubscribe?invalid=1",
+			"Cache-Control": "no-store",
+		},
 	});
-	response.cookies.set(
-		UNSUBSCRIBE_COOKIE,
-		link.toString(),
-		unsubscribeCookieOptions,
-	);
+	if (valid) {
+		response.cookies.set(
+			UNSUBSCRIBE_COOKIE,
+			new URLSearchParams({ email, token }).toString(),
+			unsubscribeCookieOptions,
+		);
+	}
 	return response;
 }

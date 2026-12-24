@@ -11,12 +11,13 @@ export const unsubscribeCookieOptions = {
 	maxAge: 60 * 60,
 } as const;
 
-export async function unsubscribeAddress() {
+export async function readUnsubscribeCookie() {
 	const link = new URLSearchParams(
 		(await cookies()).get(UNSUBSCRIBE_COOKIE)?.value,
 	);
-	const email = link.get("email");
-	return email && isUnsubscribeToken(email, link.get("token") ?? "")
-		? email
+	const email = link.get("email") ?? "";
+	const token = link.get("token") ?? "";
+	return isUnsubscribeToken(email, token)
+		? { email, token, status: link.get("status") }
 		: null;
 }

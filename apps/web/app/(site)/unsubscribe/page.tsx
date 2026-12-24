@@ -1,8 +1,14 @@
+import { isUnsubscribeToken } from "@cap/database/emails/unsubscribe";
 import { Button } from "@cap/ui";
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { unsubscribeFromMarketing } from "@/lib/marketing-consent";
-import { unsubscribeAddress } from "@/lib/unsubscribe-cookie";
+import {
+	readUnsubscribeCookie,
+	UNSUBSCRIBE_COOKIE,
+	unsubscribeCookieOptions,
+} from "@/lib/unsubscribe-cookie";
 
 export const dynamic = "force-dynamic";
 
@@ -11,34 +17,41 @@ export const metadata: Metadata = {
 	robots: { index: false, follow: false },
 };
 
-async function unsubscribe() {
+async function unsubscribe(email: string, token: string) {
 	"use server";
 
-	const email = await unsubscribeAddress();
 	const done =
-		email !== null &&
+		isUnsubscribeToken(email, token) &&
 		(await unsubscribeFromMarketing(email).catch((error) => {
 			console.error("Failed to unsubscribe an email address:", error);
 			return false;
 		}));
-	redirect(`/unsubscribe?status=${done ? "done" : "failed"}`);
+	const result = new URLSearchParams({
+		email,
+		token,
+		status: done ? "done" : "failed",
+	});
+	(await cookies()).set(
+		UNSUBSCRIBE_COOKIE,
+		result.toString(),
+		unsubscribeCookieOptions,
+	);
+	redirect("/unsubscribe");
 }
 
 export default async function UnsubscribePage(props: {
-	searchParams: Promise<{ status?: string | string[] }>;
+	searchParams: Promise<{ invalid?: string }>;
 }) {
-	const [{ status }, email] = await Promise.all([
-		props.searchParams,
-		unsubscribeAddress(),
-	]);
+	const { invalid } = await props.searchParams;
+	const link = invalid ? null : await readUnsubscribeCookie();
 
 	return (
 		<div className="flex flex-col justify-center items-center px-5 py-32 mx-auto max-w-md text-center min-h-[60vh]">
 			<h1 className="text-3xl font-medium text-gray-12">
-				{email && status === "done" ? "You're unsubscribed" : "Unsubscribe"}
+				{link?.status === "done" ? "You're unsubscribed" : "Unsubscribe"}
 			</h1>
 			<p className="mt-3 text-base text-gray-11 text-pretty">
-				{!email ? (
+				{!link ? (
 					<>
 						This link isn't valid. Email{" "}
 						<a href="mailto:hello@cap.so" className="text-gray-12 underline">
@@ -46,27 +59,30 @@ export default async function UnsubscribePage(props: {
 						</a>{" "}
 						and we'll take you off the list.
 					</>
-				) : status === "done" ? (
+				) : link.status === "done" ? (
 					<>
-						<span className="text-gray-12 break-words">{email}</span> won't get
-						news or tips from Cap any more.
+						<span className="text-gray-12 break-words">{link.email}</span> won't
+						get news or tips from Cap any more.
 					</>
 				) : (
 					<>
 						Stop news and tips from Cap to{" "}
-						<span className="text-gray-12 break-words">{email}</span>. You'll
-						still get sign-in codes, receipts and notifications.
+						<span className="text-gray-12 break-words">{link.email}</span>.
+						You'll still get sign-in codes, receipts and notifications.
 					</>
 				)}
 			</p>
-			{email && status !== "done" && (
-				<form action={unsubscribe} className="mt-6">
+			{link && link.status !== "done" && (
+				<form
+					action={unsubscribe.bind(null, link.email, link.token)}
+					className="mt-6"
+				>
 					<Button type="submit" variant="dark">
 						Unsubscribe
 					</Button>
 				</form>
 			)}
-			{email && status === "failed" && (
+			{link?.status === "failed" && (
 				<p role="alert" className="mt-4 text-sm text-gray-11">
 					That didn't work. Try again, or email hello@cap.so.
 				</p>
