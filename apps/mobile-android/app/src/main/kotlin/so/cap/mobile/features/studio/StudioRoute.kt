@@ -281,7 +281,7 @@ private fun StudioSession(
         }
     }
     val screenFile = remember { projects.screen(initial.id) }
-    val hide = remember { HideModel(model, recordedFrames(screenFile), scope) }
+    val hide = remember { HideModel(model, FollowedFrames(screenFile, scope), scope) }
     val covered = remember { HideStills(scope) }
     val hidden = model.project.hidden
     LaunchedEffect(model.history.current.hidden) { hide.follow() }

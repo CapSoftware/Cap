@@ -41,6 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.SessionHolder
+import so.cap.mobile.services.LiveRecordings
 
 @RunWith(AndroidJUnit4::class)
 class RecorderTest {
@@ -146,11 +147,11 @@ class RecorderTest {
         } finally {
             audio.unregisterAudioRecordingCallback(callback)
             // A recording that was left running is the page the next launch opens on.
-            val coordinator = app.services.recordingCoordinator
-            scenario.onActivity {
-                coordinator.activeModel?.discard()
-                coordinator.dismissAfter()
+            if (LiveRecordings.current.value != null) {
+                compose.onNode(hasContentDescription("Stop recording")).performClick()
+                compose.waitUntil(15_000) { LiveRecordings.current.value == null }
             }
+            scenario.onActivity { app.services.recordingCoordinator.dismissAfter() }
         }
     }
 

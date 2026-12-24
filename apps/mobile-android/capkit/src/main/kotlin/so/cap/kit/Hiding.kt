@@ -23,7 +23,7 @@ data class HideBox(val x: Double, val y: Double, val width: Double, val height: 
         get() = y + height
 
     val visible: Boolean
-        get() = right > 0 && bottom > 0 && x < 1 && y < 1
+        get() = right > 0 && bottom > 0 && x < 1 && y < 1 && width > THINNEST && height > THINNEST
 
     fun contains(px: Double, py: Double): Boolean = px in x..right && py in y..bottom
 
@@ -60,6 +60,9 @@ data class HideBox(val x: Double, val y: Double, val width: Double, val height: 
         )
 
     companion object {
+        // Less than a pixel of a phone's picture, which is what rounding can leave of nothing.
+        private const val THINNEST = 0.0004
+
         fun of(left: Double, top: Double, right: Double, bottom: Double): HideBox =
             HideBox(left, top, right - left, bottom - top)
 
@@ -70,8 +73,22 @@ data class HideBox(val x: Double, val y: Double, val width: Double, val height: 
 
 data class HideInsets(val left: Double, val top: Double, val right: Double, val bottom: Double)
 
-/** Where a hidden area is at one moment of the recording. [placed] keys were put there by hand. */
-@Serializable data class HideKey(val time: Double, val box: HideBox, val placed: Boolean = false)
+/**
+ * Where a hidden area is at one moment of the recording. [placed] keys were put there by hand. Only
+ * what lies between [above] and [below] is covered, because a header or a keyboard is over the
+ * rest.
+ */
+@Serializable
+data class HideKey(
+    val time: Double,
+    val box: HideBox,
+    val placed: Boolean = false,
+    val above: Double = 0.0,
+    val below: Double = 1.0,
+) {
+    val limits: HideLimits
+        get() = HideLimits(above, below)
+}
 
 /**
  * Something private, covered from [start] to [end]. All times are source seconds, so cutting the
@@ -98,25 +115,34 @@ data class HiddenArea(
                 start < followed.start - Hiding.SAME_MOMENT ||
                 end > followed.end + Hiding.SAME_MOMENT
 
-    fun boxAt(time: Double): HideBox {
+    /** Where the hidden thing is, also while something lies over it. */
+    fun boxAt(time: Double): HideBox = keyAt(time).box
+
+    private fun keyAt(time: Double): HideKey {
         val next = firstKeyAfter(time)
-        if (next == 0) return keys.first().box
-        if (next == keys.size) return keys.last().box
-        val before = keys[next - 1]
-        val after = keys[next]
-        return before.box.towards(
-            after.box,
-            (time - before.time) / (after.time - before.time),
-        )
+        if (next == 0) return keys.first()
+        if (next == keys.size) return keys.last()
+        return keys[next - 1].towards(keys[next], time)
     }
 
-    /** Everything the area touches between two moments, or null while it is not hidden. */
+    /** Everything that is covered between two moments, or null when nothing is. */
     fun coverOver(from: Double, to: Double): HideBox? {
         if (to < start || from > end) return null
-        var cover = boxAt(from).union(boxAt(to))
+        var cover = keyAt(from).cover
+        fun add(more: HideBox?) {
+            cover = cover?.let { if (more == null) it else it.union(more) } ?: more
+        }
+        add(keyAt(to).cover)
         var index = firstKeyAfter(from)
-        while (index < keys.size && keys[index].time < to) cover = cover.union(keys[index++].box)
+        while (index < keys.size && keys[index].time < to) add(keys[index++].cover)
         return cover
+    }
+
+    /** What moving the cover seen at [time] to [box] by hand does to the whole of the area. */
+    fun moving(time: Double, box: HideBox): HiddenArea {
+        val whole = boxAt(time)
+        val seen = coverOver(time, time) ?: whole
+        return placing(time, whole.copy(x = whole.x + box.x - seen.x, y = whole.y + box.y - seen.y))
     }
 
     /** Puts the box somewhere by hand. What following found after it no longer applies. */
@@ -135,10 +161,13 @@ data class HiddenArea(
 
     /** Resizes the area everywhere by moving its edges the way they moved at [time]. */
     fun resizing(time: Double, box: HideBox): HiddenArea {
-        val now = boxAt(time)
+        val now = coverOver(time, time) ?: boxAt(time)
         val change =
             HideInsets(now.x - box.x, now.y - box.y, box.right - now.right, box.bottom - now.bottom)
-        return copy(keys = keys.map { it.copy(box = it.box.grown(change)) })
+        return copy(
+            keys = keys.map { HideKey(it.time, it.box.grown(change), it.placed) },
+            followed = null,
+        )
     }
 
     fun following(range: EditRange, path: HidePath): HiddenArea =
@@ -173,6 +202,24 @@ data class HiddenArea(
         return low
     }
 }
+
+internal fun HideKey.towards(next: HideKey, at: Double): HideKey {
+    val fraction = (at - time) / (next.time - time)
+    return HideKey(
+        at,
+        box.towards(next.box, fraction),
+        above = above + (next.above - above) * fraction,
+        below = below + (next.below - below) * fraction,
+    )
+}
+
+private val HideKey.cover: HideBox?
+    get() {
+        if (above <= 0 && below >= 1) return box
+        val top = max(box.y, above)
+        val bottom = min(box.bottom, below)
+        return if (bottom > top) HideBox.of(box.x, top, box.right, bottom) else null
+    }
 
 data class HidePath(val keys: List<HideKey>, val lost: List<EditRange> = emptyList())
 

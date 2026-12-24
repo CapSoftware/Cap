@@ -145,7 +145,7 @@ class HideEditorTest {
         val scrolled = -4.0 * LIST_ROW / LIST_HEIGHT
         assertTrue("moved $moved of $scrolled", abs(moved - scrolled) < 0.12 * abs(scrolled))
         compose.onNodeWithTag("hidden-area-1").assertExists()
-        compose.onNode(hasContentDescription("Undo hidden area")).performClick()
+        compose.onNode(hasContentDescription("Undo hiding it")).performClick()
         compose.waitUntil { hidden.isEmpty() }
     }
 
@@ -177,6 +177,7 @@ class HideEditorTest {
         }
         val box = hidden.single().boxAt(0.0)
         assertTrue("$box", box.height < 0.6 * LIST_ROW / LIST_HEIGHT && box.width in 0.1..0.7)
+        compose.onNodeWithTag("hide-style").performClick()
         compose.onNodeWithText("Solid").performClick()
         compose.waitUntil { hidden.single().style == HideStyle.SOLID }
         compose.onNodeWithTag("hide-colour").assertIsDisplayed()

@@ -8,7 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import java.io.File
+import java.lang.ref.WeakReference
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -47,6 +49,7 @@ class OutgoingCaps(
     online: Flow<Boolean>,
     scope: CoroutineScope,
 ) {
+    private val tiles = ConcurrentHashMap<String, WeakReference<Bitmap>>()
     private var unsent: List<UnsentRecording> by mutableStateOf(emptyList())
 
     var isOffline: Boolean by mutableStateOf(false)
@@ -67,23 +70,27 @@ class OutgoingCaps(
 
     /**
      * A frame of it, for the time before the server has made one. [id] is the recording's own, or
-     * its Cap's.
+     * its Cap's. It has the shape of a tile, or the [whole] picture's own.
      */
-    suspend fun picture(id: String): Bitmap? =
+    suspend fun picture(id: String, whole: Boolean = false): Bitmap? =
         withContext(Dispatchers.IO) {
-            val video =
-                jobOf(id)?.let(recordings::picture)
-                    ?: importOf(id)?.takeUnless { it.isImage }?.file?.let { File(it.path) }
-            video?.let { videoFrame(it, atSeconds = 0.0, PICTURE_WIDTH) }
-                ?: art.of(id)
-                ?: importOf(id)
-                    ?.takeIf { it.isImage }
-                    ?.file
-                    ?.let {
-                        art.saveImage(id, File(it.path))
-                        art.of(id)
-                    }
-        }
+                val video =
+                    jobOf(id)?.let(recordings::picture)
+                        ?: importOf(id)?.takeUnless { it.isImage }?.file?.let { File(it.path) }
+                video?.let { videoFrame(it, atSeconds = 0.0, PICTURE_WIDTH, whole) }
+                    ?: art.of(id)
+                    ?: importOf(id)
+                        ?.takeIf { it.isImage }
+                        ?.file
+                        ?.let {
+                            art.saveImage(id, File(it.path))
+                            art.of(id)
+                        }
+            }
+            ?.also { if (!whole) tiles[id] = WeakReference(it) }
+
+    /** The [picture] a tile is showing right now, for the page that grows out of it. */
+    fun tile(id: String): Bitmap? = tiles[id]?.get()
 
     /** The whole of it, for as long as every part is still here. */
     suspend fun film(id: String): OutgoingFilm? =
@@ -117,7 +124,7 @@ class OutgoingCaps(
             createdAt = record.createdAt,
             durationSeconds = record.file?.durationSeconds,
             fraction = fraction,
-            isWaiting = isOffline,
+            isWaiting = isOffline || isHeldUp,
             failure = null,
         )
     }
