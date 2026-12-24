@@ -22,6 +22,7 @@
     <string name="cap_rename_field">Title</string>
     <string name="cap_rename_title">Rename Cap</string>
     <string name="cap_report_title">Why are you reporting this Cap?</string>
+    <string name="cap_reported">Thanks. Cap Support will review this.</string>
     <string name="cap_audience_anyone">Anyone with the link</string>
     <string name="cap_audience_organization">Your organisation</string>
     <string name="cap_audience_private">Only you and your team</string>
@@ -29,6 +30,7 @@
     <string name="cap_retry">Try again</string>
     <string name="cap_share_who_can_open">Who can open it</string>
     <string name="cap_action_save_to_phone">Save to phone</string>
+    <string name="cap_saved_to_phone">Saved to your phone</string>
     <string name="cap_done">Done</string>
     <string name="cap_copied">Copied</string>
     <string name="cap_downloading">Downloading</string>

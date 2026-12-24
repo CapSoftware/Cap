@@ -777,7 +777,7 @@ internal fun LibraryContent(
     renaming?.let { cap ->
         RenameSheet(
             title = cap.title,
-            onSave = { session.rename(cap, it) },
+            onSave = { session.rename(cap, it)?.await() },
             onDismiss = { renaming = null },
         )
     }

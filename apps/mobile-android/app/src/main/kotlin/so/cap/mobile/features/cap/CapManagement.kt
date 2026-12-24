@@ -47,6 +47,13 @@ class CapManagement(
     var passwordSaved by mutableStateOf(false)
         private set
 
+    var passwordProblem by mutableStateOf<CapApiError?>(null)
+        private set
+
+    /** What the open Share sheet has to say. Once it is closed a toast says it instead. */
+    var shareNotes by mutableStateOf<ShareNotes?>(null)
+        private set
+
     var sharingAudience by mutableStateOf<SharingAudience?>(null)
         private set
 
@@ -86,7 +93,10 @@ class CapManagement(
     private fun updateSharing(isPublic: Boolean, linkAccess: LinkAccess?): Job? {
         val cap = model.detail?.cap ?: return null
         if (updatingSharing || (linkAccess != null && !isPublic)) return null
-        val saving = session.setPublic(cap, isPublic, linkAccess) ?: return null
+        val saving =
+            session.setPublic(cap, isPublic, linkAccess, isShown = { shareNotes != null })
+                ?: return null
+        note { it.copy(sharing = null) }
         updatingSharing = true
         model.capUpdated { it.copy(isPublic = isPublic, linkAccess = linkAccess ?: it.linkAccess) }
         return scope.launch {
@@ -100,7 +110,7 @@ class CapManagement(
                                 linkRestricted = result.cap.linkRestricted,
                             )
                         }
-                    is SharingResult.Refused ->
+                    is SharingResult.Refused -> {
                         model.capUpdated {
                             it.copy(
                                 isPublic = result.isPublic,
@@ -108,6 +118,8 @@ class CapManagement(
                                 linkRestricted = result.linkRestricted,
                             )
                         }
+                        note { it.copy(sharing = result.error) }
+                    }
                     is SharingResult.Superseded ->
                         result.isPublic?.let { isPublic ->
                             model.capUpdated { it.copy(isPublic = isPublic) }
@@ -119,21 +131,21 @@ class CapManagement(
         }
     }
 
-    fun rename(title: String): Job? {
+    fun rename(title: String): Deferred<CapApiError?>? {
         val cap = model.detail?.cap ?: return null
         val trimmed = title.trim()
         if (trimmed.isEmpty() || trimmed == cap.title) return null
         val wanted = trimmed.take(MAX_TITLE)
         model.capUpdated { it.copy(title = wanted) }
-        return scope.launch {
+        return scope.async {
             try {
                 val updated = api.updateTitle(model.id, wanted)
                 model.capUpdated { it.copy(title = updated.title) }
                 session.capChanged(updated.id) { it.copy(title = updated.title) }
-                session.toasts.show("Title updated", CapIcons.Edit)
+                null
             } catch (failure: CapApiException) {
                 model.capUpdated { if (it.title == wanted) it.copy(title = cap.title) else it }
-                session.toasts.show(failure.error)
+                failure.error
             }
         }
     }
@@ -143,22 +155,26 @@ class CapManagement(
         if (password != null && password.length > MAX_PASSWORD) return null
         val wasProtected = model.detail?.cap?.isProtected == true
         savingPassword = true
+        passwordProblem = null
+        note { it.copy(password = null) }
         if (password == null) model.capUpdated { it.copy(isProtected = false) }
         return scope.async {
             try {
                 val updated = api.updatePassword(model.id, password)
                 model.capUpdated { it.copy(isProtected = updated.isProtected) }
                 session.capChanged(updated.id) { it.copy(isProtected = updated.isProtected) }
-                if (password == null) {
+                if (password != null) passwordSaved = true
+                else if (shareNotes == null) {
                     session.toasts.show("Password removed", CapIcons.Unlock)
-                } else {
-                    session.toasts.show("Password set", CapIcons.Lock)
                 }
-                passwordSaved = true
                 true
             } catch (failure: CapApiException) {
                 model.capUpdated { it.copy(isProtected = wasProtected) }
-                session.toasts.show(failure.error)
+                when {
+                    password != null -> passwordProblem = failure.error
+                    shareNotes != null -> note { it.copy(password = failure.error) }
+                    else -> session.toasts.show(failure.error)
+                }
                 false
             } finally {
                 savingPassword = false
@@ -166,20 +182,33 @@ class CapManagement(
         }
     }
 
-    fun forgetPasswordSaved() {
+    fun forgetPasswordOutcome() {
         passwordSaved = false
+        passwordProblem = null
     }
 
-    fun report(reason: ContentReportReason): Job = scope.launch {
+    fun shareOpened() {
+        shareNotes = ShareNotes()
+    }
+
+    fun shareClosed() {
+        shareNotes = null
+    }
+
+    private fun note(change: (ShareNotes) -> ShareNotes) {
+        shareNotes = shareNotes?.let(change)
+    }
+
+    fun report(reason: ContentReportReason): Deferred<CapApiError?> = scope.async {
         try {
             api.reportCap(model.id, reason)
-            session.toasts.show("Thanks. Cap Support will review this.", CapIcons.Flag)
+            null
         } catch (failure: CapApiException) {
-            session.toasts.show(failure.error)
+            failure.error
         }
     }
 
-    fun blockOwner(): Deferred<Boolean>? {
+    fun blockOwner(): Deferred<CapApiError?>? {
         val ownerId = model.detail?.cap?.ownerId ?: return null
         return scope.async {
             try {
@@ -187,10 +216,9 @@ class CapManagement(
                 session.ownerBlocked(model.id.rawValue)
                 session.toasts.show("User blocked", CapIcons.Block)
                 isGone = true
-                true
+                null
             } catch (failure: CapApiException) {
-                session.toasts.show(failure.error)
-                false
+                failure.error
             }
         }
     }
@@ -199,6 +227,7 @@ class CapManagement(
         if (isSaving) return null
         isSaving = true
         saveProgress = null
+        note { it.copy(save = null, isSaved = false) }
         return scope.launch {
             val saved =
                 try {
@@ -233,6 +262,7 @@ class CapManagement(
         if (isSaving) return null
         isSaving = true
         saveProgress = null
+        note { it.copy(save = null, isSaved = false) }
         return scope.launch {
             try {
                 val url =
@@ -248,10 +278,22 @@ class CapManagement(
         }
     }
 
-    private fun saved() = session.toasts.show("Saved to your phone", CapIcons.CheckCircle)
+    private fun saved() {
+        if (shareNotes != null) note { it.copy(isSaved = true) }
+        else session.toasts.show("Saved to your phone", CapIcons.CheckCircle)
+    }
 
-    private fun notSaved(message: String) =
-        session.toasts.show(message, CapIcons.Warning, Toast.Style.Error)
+    private fun notSaved(message: String) {
+        if (shareNotes != null) note { it.copy(save = message) }
+        else session.toasts.show(message, CapIcons.Warning, Toast.Style.Error)
+    }
+
+    data class ShareNotes(
+        val sharing: CapApiError? = null,
+        val password: CapApiError? = null,
+        val save: String? = null,
+        val isSaved: Boolean = false,
+    )
 
     internal companion object {
         private const val MAX_TITLE = 255
