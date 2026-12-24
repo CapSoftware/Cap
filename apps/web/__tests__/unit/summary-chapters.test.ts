@@ -191,3 +191,39 @@ describe("Summary tab chapter settings", () => {
 		},
 	);
 });
+
+describe("SummaryChapters summary text", () => {
+	const renderSummary = async (summary: string) => {
+		await act(async () => {
+			root.render(
+				React.createElement(SummaryChapters, {
+					isSummaryDisabled: false,
+					areChaptersDisabled: false,
+					handleSeek: () => {},
+					aiData: {
+						title: null,
+						summary,
+						chapters: null,
+						aiGenerationStatus: "COMPLETE",
+					},
+					aiLoading: false,
+					renderedSummary: {
+						source: "From the **server**",
+						content: React.createElement("strong", null, "From the server"),
+					},
+				}),
+			);
+		});
+		return container.querySelector(".prose");
+	};
+
+	it("shows what the server rendered", async () => {
+		const summary = await renderSummary("From the **server**");
+		expect(summary?.innerHTML).toBe("<strong>From the server</strong>");
+	});
+
+	it("renders a summary that changed since", async () => {
+		const summary = await renderSummary("Edited since");
+		expect(summary?.textContent).toBe("Edited since");
+	});
+});

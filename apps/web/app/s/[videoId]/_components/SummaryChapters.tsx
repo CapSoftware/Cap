@@ -1,5 +1,14 @@
-import ReactMarkdown from "react-markdown";
+import dynamic from "next/dynamic";
+import type { ReactNode } from "react";
 import { formatPlayerTime } from "@/lib/player-time";
+
+// Only for a summary that changed after the page was served.
+const ReactMarkdown = dynamic(() =>
+	import("react-markdown").then((m) => m.default),
+);
+
+/** A summary the server already turned into elements, and the text it was. */
+export type RenderedSummary = { source: string; content: ReactNode };
 
 type AiGenerationStatus =
 	| "QUEUED"
@@ -24,6 +33,7 @@ interface SummaryChaptersProps {
 		aiGenerationStatus: AiGenerationStatus | null;
 	};
 	aiLoading: boolean;
+	renderedSummary?: RenderedSummary | null;
 }
 
 const SummaryChapters = ({
@@ -32,6 +42,7 @@ const SummaryChapters = ({
 	handleSeek,
 	aiData,
 	aiLoading,
+	renderedSummary = null,
 }: SummaryChaptersProps) => {
 	const hasSummary = !isSummaryDisabled && !!aiData?.summary;
 	const hasChapters =
@@ -47,7 +58,11 @@ const SummaryChapters = ({
 				<>
 					<h3 className="text-lg font-medium">Summary</h3>
 					<div className="text-sm prose prose-sm prose-gray max-w-none prose-p:my-2 prose-ul:my-2 prose-li:my-0 prose-strong:text-gray-12">
-						<ReactMarkdown>{aiData.summary}</ReactMarkdown>
+						{aiData.summary === renderedSummary?.source ? (
+							renderedSummary?.content
+						) : (
+							<ReactMarkdown>{aiData.summary}</ReactMarkdown>
+						)}
 					</div>
 				</>
 			)}
