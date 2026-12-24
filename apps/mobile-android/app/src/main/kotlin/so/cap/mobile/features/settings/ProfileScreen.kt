@@ -111,7 +111,7 @@ internal fun AccountUnavailable(session: SessionModel) {
         SettingsGroup {
             SettingsFailure(
                 stringResource(R.string.settings_account_unavailable),
-                error.description,
+                error,
             ) {
                 session.reloadBootstrap()
             }

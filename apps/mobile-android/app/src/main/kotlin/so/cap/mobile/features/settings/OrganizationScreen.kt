@@ -82,7 +82,7 @@ fun OrganizationScreen(session: SessionModel, onBack: (() -> Unit)?) {
                 SettingsGroup {
                     SettingsFailure(
                         stringResource(R.string.organisation_unavailable),
-                        failure.description,
+                        failure,
                     ) {
                         scope.launch { model.load() }
                     }
