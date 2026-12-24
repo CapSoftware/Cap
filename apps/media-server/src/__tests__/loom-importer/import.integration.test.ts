@@ -22,7 +22,7 @@ import {
 import { selectHlsTracks } from "../../loom-importer/streaming";
 
 const SIGNATURE = "Policy=signed&Signature=s&Key-Pair-Id=k";
-const LOOM_ID = "006c0b2f77f9465fb8b020d1031652d1";
+const LOOM_ID = "0123456789abcdef0123456789abcdef";
 const LOOM_RESOURCE = `id/${LOOM_ID}/rev/${LOOM_ID}/resource/hls`;
 
 function ffmpeg(args: string[], cwd: string) {
