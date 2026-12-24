@@ -49,8 +49,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlin.time.Duration
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.DeepLink
@@ -58,6 +60,7 @@ import so.cap.kit.OverlayPermissionFlow
 import so.cap.kit.OverlayStep
 import so.cap.kit.RecorderLaunchMode
 import so.cap.media.VideoEncoderCapabilities
+import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.CaptureSelection
@@ -81,6 +84,7 @@ import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.permissions.openOverlaySettings
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.screenshot.importScreenshot
+import so.cap.mobile.features.studio.news
 import so.cap.mobile.services.AppStatusBar
 import so.cap.mobile.services.LiveRecordings
 import so.cap.mobile.services.RecorderSurfaceAvailability
@@ -251,6 +255,11 @@ internal fun RecordScreen(
             }
         }
     var lastProject by remember { mutableStateOf<String?>(null) }
+    val exporting by remember {
+        val exports = (context.applicationContext as CapApplication).services.studioExports
+        exports.state.map { it?.news() }.distinctUntilChanged()
+    }
+        .collectAsState(null)
     LaunchedEffect(captureMode, studio) {
         if (captureMode != CaptureMode.STUDIO) return@LaunchedEffect
         lastProject = withContext(Dispatchers.IO) { studioProjects.all().firstOrNull()?.id }
@@ -783,6 +792,7 @@ internal fun RecordScreen(
                         camera = studioCamera && cameraGranted,
                         microphone = studioMicrophone,
                         lastProject = lastProject,
+                        export = exporting,
                         onToggleCamera = toggleStudioCamera,
                         onToggleMicrophone = toggleStudioMicrophone,
                         onRecord = startStudioCapture,

@@ -319,7 +319,7 @@ private class SoundEncoder(
                     MediaFormat.KEY_AAC_PROFILE,
                     MediaCodecInfo.CodecProfileLevel.AACObjectLC,
                 )
-                setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
+                setInteger(MediaFormat.KEY_BIT_RATE, SOUND_BITRATE)
                 setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, block.capacity())
             }
@@ -419,8 +419,6 @@ private class SoundEncoder(
     }
 
     private companion object {
-        const val BIT_RATE = 131_072
-
         /** MediaFormat names it from Android 11, but the encoder says it before that too. */
         const val ENCODER_DELAY = "encoder-delay"
         const val TAIL_PACKETS = 4
@@ -453,6 +451,7 @@ private fun misreportsDelay(context: Context): Boolean {
     }
 }
 
+internal const val SOUND_BITRATE = 131_072
 private const val PACKET = 1_024
 private const val MAXIMUM_PACKET = 1 shl 16
 private const val FADE_MILLIS = 4

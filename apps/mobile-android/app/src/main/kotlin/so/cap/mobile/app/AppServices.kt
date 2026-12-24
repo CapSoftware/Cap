@@ -54,6 +54,7 @@ import so.cap.mobile.services.UploadWorker
 import so.cap.mobile.services.WidgetPreview
 import so.cap.mobile.services.capture.CaptureCards
 import so.cap.mobile.services.capture.CaptureNotices
+import so.cap.mobile.services.saveRecordingInMovies
 
 class AppVersion(val name: String, val build: Long)
 
@@ -145,7 +146,6 @@ class AppServices(
             engine = uploads,
             currentUserId = { vault.credentials?.userId },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-            hasRoom = { StatFs(context.noBackupFilesDir.path).availableBytes > ROOM_TO_KEEP },
         )
     }
 
@@ -189,12 +189,18 @@ class AppServices(
                 stopScreenRecording = { jobId, message ->
                     ScreenRecordingService.uploadFailed(context, jobId, message)
                 },
+                saveVideo = { title, tracks ->
+                    withContext(Dispatchers.IO) {
+                        saveRecordingInMovies(context, title, tracks) != null
+                    }
+                },
             )
             .also {
                 RecordingNotices(
                         notifications,
                         capturing = ScreenRecordingService::isCapturing,
                         onScreen = context::capOnScreen,
+                        resources = context.resources,
                     )
                     .follow(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), it)
             }
@@ -344,6 +350,5 @@ class AppServices(
 
     private companion object {
         val DISCARD_TIMEOUT = 5.seconds
-        const val ROOM_TO_KEEP = 2L * 1024 * 1024 * 1024
     }
 }

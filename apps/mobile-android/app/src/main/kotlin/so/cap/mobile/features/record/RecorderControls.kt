@@ -45,6 +45,7 @@ import so.cap.mobile.features.permissions.PermissionOutcome
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionRequester
 import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.studio.StudioExportNews
 import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.LiveRecording
 import so.cap.mobile.services.LiveRecordings
@@ -68,6 +69,7 @@ internal class StudioControls(
     val camera: Boolean,
     val microphone: Boolean,
     val lastProject: String?,
+    val export: StudioExportNews?,
     val onToggleCamera: () -> Unit,
     val onToggleMicrophone: () -> Unit,
     val onRecord: () -> Unit,
@@ -420,7 +422,9 @@ internal fun RecorderControls(
                         if (captureMode == CaptureMode.STUDIO) studio.onToggleCamera
                         else overlay.onToggleScreenCamera,
                     microphoneOn = microphoneOn,
-                    soundsWhenMuted = screenMode && !live,
+                    soundsWhenMuted =
+                        if (live) recording?.appSound == true
+                        else model.hasMicrophone && !cameraMode,
                     onMicrophone = microphone,
                     onDiscard = if (live && cameraMode) onConfirmCameraDiscard else null,
                 )
@@ -498,7 +502,20 @@ internal fun RecorderControls(
                 }
             )
         }
-        if (captureMode == CaptureMode.STUDIO && folder == null) {
+        val export = studio.export
+        if (export != null) {
+            add(
+                RecorderHint(
+                    "export",
+                    stringResource(export.message, export.percent),
+                    CapIcons.Film,
+                    tag = "studio-export-state",
+                ) {
+                    studio.onResume(export.projectId)
+                }
+            )
+        }
+        if (captureMode == CaptureMode.STUDIO && folder == null && export == null) {
             studio.lastProject?.let { id ->
                 add(
                     RecorderHint(
@@ -835,8 +852,8 @@ internal fun recordingChoices(
                 stringResource(
                     when {
                         microphoneOn == true -> R.string.recorder_microphone
-                        microphoneOn == null -> R.string.recorder_no_sound
                         soundsWhenMuted -> R.string.recorder_app_sound
+                        microphoneOn == null -> R.string.recorder_no_sound
                         else -> R.string.recorder_mic_off
                     }
                 ),

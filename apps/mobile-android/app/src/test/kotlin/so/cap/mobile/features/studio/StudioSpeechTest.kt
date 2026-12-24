@@ -146,6 +146,7 @@ class StudioSpeechTest {
     fun wordsShowWhileTheRestIsStillBeingRead() = runTest {
         val (speech, projects, id) = follow()
         val run = UUID.randomUUID()
+        var saves = 0
         suspend fun heard(seconds: Double, vararg words: SpokenWord) {
             val transcript =
                 Transcript("whisper.cpp", "base.en-q8_0", "en", words.toList(), aligned = true)
@@ -157,7 +158,7 @@ class StudioSpeechTest {
                     progress =
                         workDataOf(
                             TranscriptionWorker.PHASE to TranscriptionWorker.TRANSCRIBING,
-                            TranscriptionWorker.HEARD to seconds,
+                            TranscriptionWorker.SAVED to ++saves,
                         ),
                 )
             )
