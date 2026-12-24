@@ -82,6 +82,7 @@ internal fun ShareSheet(
     CapSheet(
         onDismiss = onDismiss,
         title = stringResource(R.string.cap_action_share),
+        typing = false,
         closeLabel = null,
     ) {
         val link = SafeUrl.web(cap.shareUrl)
