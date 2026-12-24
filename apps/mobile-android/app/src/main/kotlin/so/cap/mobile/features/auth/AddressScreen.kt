@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -73,6 +75,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -113,12 +116,12 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
     BackHandler(onBack = back)
     val locked = model.activity != null && model.activity !is Activity.Provider
     val short = onShortPhone()
-    val titleInBar = short && LocalDensity.current.fontScale <= LARGEST_BAR_TEXT
     val scroll = rememberScrollState()
     val status = addressStatus(model)
     val hairline = CapTheme.colors.hairline
     val page = remember { PagePlace() }
     var lines by remember { mutableStateOf(AddressLines()) }
+    val air = with(LocalDensity.current) { AIR.roundToPx() }
     Box(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter,
@@ -142,23 +145,26 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
                     back,
                     Modifier.padding(4.dp).semantics { if (locked) disabled() },
                 )
-                if (titleInBar) AddressTitle(sent, CapType.heading)
+                if (short) {
+                    Box(Modifier.padding(end = CapTheme.compactMargin)) {
+                        AddressTitle(sent, CapType.heading)
+                    }
+                }
             }
             BoxWithConstraints(Modifier.weight(1f)) {
                 val room = constraints.maxHeight
                 val stuck = status?.problem == true
-                LaunchedEffect(lines, room, stuck) { scroll.settleOn(lines.stop(room, stuck)) }
+                val stop = lines.stop(room, stuck)
+                LaunchedEffect(stop, room) { scroll.settleOn(stop) }
                 Column(
                     Modifier.verticalScroll(scroll)
-                        .heightIn(min = maxHeight)
+                        .heightIn(min = maxHeight + with(LocalDensity.current) { stop.toDp() })
                         .onPlaced { page.coordinates = it }
                         .padding(horizontal = CapTheme.compactMargin),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column {
-                        if (!titleInBar) {
-                            AddressTitle(sent, if (short) CapType.heading else CapType.opening)
-                        }
+                        if (!short) AddressTitle(sent, CapType.opening)
                         Box(Modifier.onPlaced { lines = lines.copy(detail = page.top(it)) }) {
                             AddressDetail(model, sent)
                         }
@@ -179,10 +185,13 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
                             lines = 0,
                         )
                     }
-                    Column(Modifier.padding(bottom = 4.dp)) {
+                    Column(
+                        Modifier.onSizeChanged { lines = lines.copy(actions = it.height) }
+                            .padding(bottom = AIR)
+                    ) {
                         Box(
-                            Modifier.onPlaced {
-                                lines = lines.copy(actionEnd = page.top(it) + it.size.height)
+                            Modifier.onSizeChanged {
+                                lines = lines.copy(action = it.height + air)
                             }
                         ) {
                             if (sent == null) EmailAction(model) else CodeAction(model)
@@ -214,8 +223,12 @@ private suspend fun ScrollState.settleOn(target: Int) =
 
 private val HAIRLINE_FADE = 12.dp
 
-/** Larger than this, the title needs lines the bar hasn't got, so it leaves with the page. */
-private const val LARGEST_BAR_TEXT = 1.3f
+/** Kept free between the actions and the keyboard. */
+private val AIR = 8.dp
+
+/** Words that can't wrap take a smaller size than asked for before they lose their end. */
+internal fun TextStyle.toFit() =
+    TextAutoSize.StepBased(minFontSize = fontSize * 0.6f, maxFontSize = fontSize)
 
 /** With the keyboard up there is no room for the title above the field, so the bar has it. */
 @Composable
@@ -237,6 +250,8 @@ private fun AddressTitle(sent: Step.Code?, style: TextStyle) {
             Modifier.fillMaxWidth().semantics { heading() },
             style = style,
             color = CapTheme.colors.onCanvas,
+            autoSize = style.toFit(),
+            maxLines = 1,
         )
     }
 }
@@ -383,8 +398,8 @@ private fun EmailField(
                         Modifier.clearOfCursor(),
                         color = colors.onCanvasSecondary,
                         style = CapType.heading,
+                        autoSize = CapType.heading.toFit(),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 field()
@@ -470,6 +485,7 @@ private fun BesideCode(model: SignInModel) {
                 ),
                 style = CapType.bodyText,
                 color = CapTheme.colors.onCanvasSecondary,
+                textAlign = TextAlign.Center,
             )
         else -> PlainAction(R.string.sign_in_send_new_code, { model.resend() })
     }
@@ -488,12 +504,13 @@ private fun SecondAction(content: @Composable () -> Unit) {
 @Composable
 private fun PlainAction(text: Int, onClick: () -> Unit, enabled: Boolean = true) {
     CapButton(
-        stringResource(text),
         onClick,
         style = CapButtonStyle.Plain,
         size = CapButtonSize.Medium,
         enabled = enabled,
-    )
+    ) {
+        Text(stringResource(text), autoSize = CapType.control.toFit(), maxLines = 1)
+    }
 }
 
 /**

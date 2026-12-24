@@ -3,13 +3,12 @@ package so.cap.mobile.features.analytics
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.text.BasicText
@@ -21,8 +20,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -34,10 +33,11 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
@@ -58,14 +58,14 @@ private class Readout(
 
 private const val LONGEST_IN_FULL = 7
 private const val PATIENCE_MILLIS = 300
-private val Settle = 10.dp
+private val Settle = 6.dp
 private val BesideGap = 16.dp
 
 private fun TrendFormat.headline(value: Int): String =
     number(value).let { if (it.length > LONGEST_IN_FULL) CapFormat.count(value) else it }
 
-// The number and its sentence are one statement: they are replaced together, in one frame, and
-// settle into place while the line under them moves.
+// The number and its sentence are one statement: they are replaced together, while the line under
+// them moves.
 @Composable
 internal fun Headline(
     text: HeadlineText,
@@ -139,50 +139,59 @@ internal fun Headline(
         val detailStyle = CapType.bodyText.copy(color = colors.onCanvasSecondary)
         val detail =
             remember(text, textWidth, density, lines) {
-                val whole =
+                fun measure(value: String) =
                     measurer.measure(
-                        text.whole,
+                        value,
                         detailStyle,
                         maxLines = lines,
                         constraints = Constraints(maxWidth = textWidth),
                     )
-                if (whole.hasVisualOverflow) text.detail else text.whole
-            }
-        Box(
-            Modifier.height(height).graphicsLayer {
-                alpha = if (state.held >= 0) 0f else 1f
-                translationY = Settle.toPx() * (1f - state.settled)
-            }
-        ) {
-            if (number == null) Counting(counting, size, numberHeight, isBeside)
-            else {
-                Canvas(Modifier.fillMaxWidth().height(numberHeight)) {
-                    drawNumber(number.map(digit), this.size.height)
+                val whole = measure(text.whole)
+                val stacked = "${text.detail}\n${text.apart}"
+                when {
+                    lines > 1 &&
+                        whole.lineCount > 1 &&
+                        text.apart.isNotEmpty() &&
+                        !measure(stacked).hasVisualOverflow -> stacked
+                    whole.hasVisualOverflow -> text.detail
+                    else -> text.whole
                 }
             }
-            Column(
-                with(density) {
-                    Modifier.padding(
-                            start = besideStart.toDp(),
-                            top = if (isBeside) 0.dp else slots.first,
-                        )
-                        .fillMaxHeight()
-                },
-                verticalArrangement = if (isBeside) Arrangement.Center else Arrangement.Top,
-            ) {
-                BasicText(
-                    text.caption,
-                    style = CapType.reading.copy(color = colors.onCanvas),
-                    maxLines = lines,
-                    overflow = TextOverflow.Ellipsis,
+        val roll = rememberNumberRoll(scene.total, text.caption, detail)
+        val captionStyle = CapType.reading.copy(color = colors.onCanvas)
+        val textTop = if (isBeside) (height - slots.second) / 2 else slots.first
+        Box(Modifier.height(height).graphicsLayer { alpha = if (state.held >= 0) 0f else 1f }) {
+            if (number == null) {
+                Counting(
+                    counting,
+                    size,
+                    if (!isBeside) Modifier.height(slots.first).wrapContentHeight(Alignment.Bottom)
+                    else
+                        Modifier.offset {
+                            val beside = measurer.measure(text.caption, captionStyle, maxLines = 1)
+                            val own = measurer.measure(counting, countingStyle(size), maxLines = 1)
+                            val rise = beside.firstBaseline - own.firstBaseline
+                            IntOffset(0, (textTop.toPx() + rise).roundToInt())
+                        },
                 )
-                if (detail.isNotEmpty()) {
-                    BasicText(
-                        detail,
-                        style = detailStyle,
-                        maxLines = lines,
-                        overflow = TextOverflow.Ellipsis,
+            } else {
+                val before = roll.from?.total
+                val from = before?.let(format::headline).orEmpty()
+                Canvas(Modifier.fillMaxWidth().height(numberHeight)) {
+                    drawRoll(
+                        from,
+                        number,
+                        isMore = scene.total >= (before ?: 0),
+                        roll,
+                        digit,
+                        this.size.height,
                     )
+                }
+            }
+            Column(with(density) { Modifier.padding(start = besideStart.toDp(), top = textTop) }) {
+                Sentence(roll.from?.caption, text.caption, roll, captionStyle, lines)
+                if (detail.isNotEmpty()) {
+                    Sentence(roll.from?.detail, detail, roll, detailStyle, lines)
                 }
             }
         }
@@ -227,7 +236,7 @@ internal fun Headline(
                             .also { readouts[index] = it }
                     }
             val left = besideStart.toFloat()
-            val top = if (isBeside) (height - slots.second).toPx() / 2 else slots.first.toPx()
+            val top = textTop.toPx()
             drawNumber(readout.digits, numberHeight.toPx())
             drawText(readout.caption, topLeft = Offset(left, top))
             drawText(
@@ -238,19 +247,55 @@ internal fun Headline(
     }
 }
 
-// Reads on into the caption under it. Numbers that come at once never show it.
 @Composable
-private fun Counting(text: String, size: TextUnit, height: Dp, isBeside: Boolean) {
+private fun Sentence(
+    from: String?,
+    to: String,
+    roll: NumberRoll,
+    style: TextStyle,
+    lines: Int,
+) {
+    val isNew = from != null && from != to
+    Box {
+        if (isNew) {
+            BasicText(
+                from,
+                modifier =
+                    Modifier.layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            layout(0, 0) { placeable.place(0, 0) }
+                        }
+                        .graphicsLayer { alpha = roll.going() },
+                style = style,
+                maxLines = lines,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        BasicText(
+            to,
+            modifier =
+                Modifier.graphicsLayer {
+                    alpha = if (isNew) roll.coming() else 1f
+                    translationY = if (isNew) Settle.toPx() * (1f - roll.coming()) else 0f
+                },
+            style = style,
+            maxLines = lines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+// Reads on into the caption, on its line where they stand side by side. Numbers that come at once
+// never show it.
+@Composable
+private fun Counting(text: String, size: TextUnit, modifier: Modifier) {
     val presence = remember { Animatable(0f) }
     LaunchedEffect(presence) {
         presence.animateTo(1f, tween(CapMotion.IMAGE_FADE_MILLIS, delayMillis = PATIENCE_MILLIS))
     }
     BasicText(
         text,
-        modifier =
-            Modifier.graphicsLayer { alpha = presence.value }
-                .height(height)
-                .wrapContentHeight(if (isBeside) Alignment.CenterVertically else Alignment.Bottom),
+        modifier = modifier.graphicsLayer { alpha = presence.value },
         style = countingStyle(size).copy(color = CapTheme.colors.onCanvasSecondary),
         maxLines = 1,
         softWrap = false,
@@ -264,14 +309,6 @@ private fun countingStyle(size: TextUnit): TextStyle =
         fontSize = size * COUNTING_SCALE,
         lineHeight = size * COUNTING_SCALE * 1.2f,
     )
-
-private fun DrawScope.drawNumber(digits: List<TextLayoutResult>, height: Float) {
-    var x = 0f
-    for (digit in digits) {
-        drawText(digit, topLeft = Offset(x, (height - digit.size.height) / 2))
-        x += digit.size.width
-    }
-}
 
 internal fun TrendFormat.sentence(scene: TrendScene, text: HeadlineText): String =
     listOf(scene.total?.let { "${number(it)} ${text.caption}" }.orEmpty(), text.whole)

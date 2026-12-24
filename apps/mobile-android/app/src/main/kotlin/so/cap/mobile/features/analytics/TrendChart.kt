@@ -1,6 +1,5 @@
 package so.cap.mobile.features.analytics
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
@@ -78,6 +77,12 @@ internal class TrendFrame(
     val footer: Float,
 ) {
     val scale: Int? = scene.axis.top.takeIf { scene.trend.largest > 0 }
+    val row =
+        DateRow(
+            dates.map { it.layoutInput.text.text },
+            DoubleArray(labelled.size) { scene.times[labelled[it]] },
+            FloatArray(dates.size) { dates[it].size.width.toFloat() },
+        )
 
     fun hasTimesOf(other: TrendFrame): Boolean =
         scene.range == other.scene.range && scene.times.contentEquals(other.scene.times)
@@ -96,7 +101,6 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     var hand by mutableFloatStateOf(0f)
         private set
 
-    val presence = Animatable(0f)
     val shape = TrendShape()
 
     var progress by mutableFloatStateOf(1f)
@@ -161,8 +165,9 @@ internal class TrendChartState(private val scope: CoroutineScope) {
         }
     }
 
-    // The hand stands on a day, never between two, so it, the dot and the number always say
-    // the same thing. Each day keeps its grip until the finger is clearly past it.
+    // The hand stands on a day, never between two, and comes and goes with [held], so it, the dot
+    // and the number always say the same thing. Each day keeps its grip until the finger is
+    // clearly past it.
     fun follow(position: Float): Boolean {
         val positions = frame?.scene?.positions ?: return false
         return hold(gripped(position, held, positions))
@@ -172,7 +177,6 @@ internal class TrendChartState(private val scope: CoroutineScope) {
         val scene = frame?.scene ?: return false
         if (scene.isAwaited || index == held || index !in scene.positions.indices) return false
         hand = scene.positions[index]
-        if (held < 0) scope.launch { presence.animateTo(1f, CapMotion.snappy()) }
         held = index
         return true
     }
@@ -191,7 +195,6 @@ internal class TrendChartState(private val scope: CoroutineScope) {
         if (held < 0) return
         held = -1
         isPinned = false
-        scope.launch { presence.animateTo(0f, CapMotion.snappy()) }
     }
 
     fun pinch(scale: Float) {
@@ -530,8 +533,8 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
     }
 
     val keepsTime = previous != null && frame.hasTimesOf(previous)
-    val fresh = if (previous == null || keepsTime) 1f else ((settled - HANDOVER) / HANDOVER).part()
-    val stale = if (previous == null || keepsTime) 0f else (1f - settled / HANDOVER).part()
+    val fresh = if (previous == null || keepsTime) 1f else arriving(settled)
+    val stale = if (previous == null || keepsTime) 0f else leaving(settled)
     val right = size.width - gutter
     val hairline = 1.dp.toPx()
     if (
@@ -551,11 +554,12 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
             drawScale(ink.count(scale), top, alpha)
             drawScale(ink.count(scale / 2), centre, alpha)
         }
-        // Only ever the round numbers of one line or the other, never a count between them.
+        // Only ever the round numbers of one line or the other, never a count between them, and
+        // never both.
         if (previous == null || previous.scale == frame.scale) drawScale(frame.scale, 1f)
         else {
-            drawScale(previous.scale, 1f - ((settled - 0.1f) / 0.3f).part())
-            drawScale(frame.scale, ((settled - 0.25f) / 0.3f).part())
+            drawScale(previous.scale, leaving(settled))
+            drawScale(frame.scale, arriving(settled))
         }
     }
 
@@ -580,18 +584,17 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
     val waiting = wasAwaited + (awaited - wasAwaited) * settled
     val tint = lerp(colors.action, colors.mutedControl, waiting)
     val breath = state.breath
-    val presence = state.presence.value
+    val isHeld = state.held >= 0
     val handX = left + plot * state.hand
     clipRect(left = left - 4.dp.toPx(), right = left + plot + 4.dp.toPx()) {
-        if (presence > 0f) {
+        if (isHeld) {
             clipRect(right = handX) {
                 drawPath(ink.line, tint, style = ink.stroke)
                 drawPath(ink.rest, tint, style = ink.dashed)
             }
             clipRect(left = handX) {
-                val dim = dimmed(presence)
-                drawPath(ink.line, tint, alpha = dim, style = ink.stroke)
-                drawPath(ink.rest, tint, alpha = dim, style = ink.dashed)
+                drawPath(ink.line, tint, alpha = PAST_THE_HAND, style = ink.stroke)
+                drawPath(ink.rest, tint, alpha = PAST_THE_HAND, style = ink.dashed)
             }
         } else {
             drawPath(ink.line, tint, alpha = breath, style = ink.stroke)
@@ -609,8 +612,7 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
             bottom,
             height,
             stale,
-            handX,
-            0f,
+            Float.POSITIVE_INFINITY,
             colors,
         )
     }
@@ -623,30 +625,25 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
         bottom,
         height,
         fresh,
-        handX,
-        presence,
+        if (isHeld) handX else Float.POSITIVE_INFINITY,
         colors,
     )
 
-    if (presence > 0f) {
+    if (isHeld) {
         val value = scene.heights.getOrNull(state.held) ?: shape.heightAt(state.hand)
         val y = bottom - height * if (value.isNaN()) 0f else value
         val tip = ruler + 9.dp.toPx()
         drawCapHand(
             tip = Offset(handX, tip),
-            length = tip * (0.92f + 0.08f * presence),
-            color = colors.playhead.copy(alpha = presence.part()),
+            length = tip,
+            color = colors.playhead,
         )
-        drawCircle(colors.canvas, 8.dp.toPx() * presence, Offset(handX, y))
-        drawCircle(colors.action, 5.5.dp.toPx() * presence, Offset(handX, y))
+        drawCircle(colors.canvas, 8.dp.toPx(), Offset(handX, y))
+        drawCircle(colors.action, 5.5.dp.toPx(), Offset(handX, y))
     }
 }
 
-private const val HANDOVER = 0.3f
-
-private fun Float.part(): Float = coerceIn(0f, 1f)
-
-private fun dimmed(presence: Float): Float = 1f - 0.68f * presence.part()
+private const val PAST_THE_HAND = 0.32f
 
 private fun DrawScope.drawPoints(
     frame: TrendFrame,
@@ -658,7 +655,6 @@ private fun DrawScope.drawPoints(
     height: Float,
     size: Float,
     handX: Float,
-    presence: Float,
     colors: CapColors,
 ) {
     val scene = frame.scene
@@ -673,7 +669,7 @@ private fun DrawScope.drawPoints(
         if (x < left - 1f || x > left + plot + 1f) continue
         val drawn = if (isAlone) Float.NaN else shape.heightAt(position)
         val y = bottom - height * if (drawn.isNaN()) scene.heights[index] else drawn
-        val dim = if (presence > 0f && x > handX) dimmed(presence) else 1f
+        val dim = if (x > handX) PAST_THE_HAND else 1f
         val radius = (if (isAlone) 5.dp else 3.5.dp).toPx() * size
         if (!isAlone) drawCircle(colors.canvas, radius + 1.5.dp.toPx() * size, Offset(x, y))
         drawCircle(colors.action, radius, Offset(x, y), alpha = dim)
@@ -720,15 +716,6 @@ private fun DrawScope.drawTicks(
     }
 }
 
-private class PlacedDate(val text: TextLayoutResult, val start: Float, val alpha: Float) {
-    val end: Float
-        get() = start + text.size.width
-
-    fun roomTo(other: PlacedDate): Float = maxOf(other.start - end, start - other.end)
-}
-
-// The dates of both ranges at once, so the axis is never bare: a new date shows as soon as it has
-// room, and an old one stays until a new one needs its place or its day has left the chart.
 private fun DrawScope.drawDates(
     frame: TrendFrame,
     previous: TrendFrame?,
@@ -737,71 +724,22 @@ private fun DrawScope.drawDates(
     plot: Float,
     settled: Float,
 ) {
-    if (previous == null) {
-        placedDates(frame, shape::position, left, plot, 1f).forEach { draw(it, it.alpha) }
-        return
-    }
-    val isNarrowing =
-        frame.scene.run { end - start } < previous.scene.run { end - start } && shape.travels
-    val arrived = (settled / 0.2f).part()
-    val gone = if (isNarrowing) (settled - 0.6f) / 0.25f else (settled - 0.15f) / 0.3f
-    val dates = placedDates(frame, shape::position, left, plot, arrived)
-    for (old in placedDates(previous, shape::oldPosition, left, plot, 1f - gone.part())) {
-        var alpha = old.alpha
-        for (date in dates) {
-            val clear = (old.roomTo(date) / DateGap.toPx()).part()
-            alpha *= 1f - date.alpha * (1f - clear)
-        }
-        draw(old, alpha)
-    }
-    dates.forEach { draw(it, it.alpha) }
-}
-
-private fun DrawScope.draw(date: PlacedDate, alpha: Float) {
-    if (alpha <= 0f) return
-    drawText(
-        date.text,
-        topLeft = Offset(date.start, size.height - date.text.size.height),
-        alpha = alpha,
-    )
-}
-
-// A date travels with its day. While the days are close together only every second, fourth or
-// eighth is named, counted from the last, and the others join as soon as there is room.
-private fun DrawScope.placedDates(
-    frame: TrendFrame,
-    place: (Double) -> Float,
-    left: Float,
-    plot: Float,
-    alpha: Float,
-): List<PlacedDate> {
-    val last = frame.dates.lastIndex
-    if (alpha <= 0f || last < 0) return emptyList()
-    val positions = FloatArray(last + 1) { place(frame.scene.times[frame.labelled[it]]) }
-    val starts =
-        FloatArray(last + 1) {
-            TrendLabels.place(
-                left + plot * positions[it],
-                frame.dates[it].size.width.toFloat(),
-                size.width,
-            )
-        }
-    fun clear(step: Int): Float {
-        var room = Float.POSITIVE_INFINITY
-        var end = Float.NEGATIVE_INFINITY
-        for (index in (last % step)..last step step) {
-            if (positions[index] !in -0.001f..1.001f) continue
-            room = minOf(room, starts[index] - end)
-            end = starts[index] + frame.dates[index].size.width
-        }
-        return (room / DateGap.toPx() * 1.01f).part()
-    }
-    return positions.indices.mapNotNull { index ->
-        val outside = maxOf(-positions[index], positions[index] - 1f, 0f)
-        val near = (1f - outside * 12f).part()
-        if (near <= 0f) return@mapNotNull null
-        val fromLast = last - index
-        val room = if (fromLast == 0) 1f else clear(fromLast.takeLowestOneBit())
-        PlacedDate(frame.dates[index], starts[index], alpha * near * room * room)
+    fun TrendFrame.span() = scene.end - scene.start
+    val dates =
+        placedDates(
+            frame.row,
+            previous?.row,
+            shape,
+            DateSpace(left, plot, size.width, DateGap.toPx()),
+            settled,
+            isNarrowing = previous != null && shape.travels && frame.span() < previous.span(),
+        )
+    for (date in dates) {
+        val text = (if (date.isOld) previous ?: frame else frame).dates[date.index]
+        drawText(
+            text,
+            topLeft = Offset(date.start, size.height - text.size.height),
+            alpha = date.alpha,
+        )
     }
 }

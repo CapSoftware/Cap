@@ -56,7 +56,8 @@ sealed interface ShareInStatus {
 
     data object Sending : ShareInStatus
 
-    class Sent(val count: Int) : ShareInStatus
+    /** Without a network it [isWaiting] for one, and there is no link yet. */
+    class Sent(val count: Int, val isWaiting: Boolean) : ShareInStatus
 }
 
 internal fun acceptsShared(scheme: String?, authority: String?, packageName: String): Boolean =
@@ -69,7 +70,7 @@ internal fun acceptsShared(scheme: String?, authority: String?, packageName: Str
 class ShareInModel(application: Application) : AndroidViewModel(application) {
     private val services = (application as CapApplication).services
     private var owner: UploadOwner? = null
-    private val links = linkedMapOf<Uri, String>()
+    private val links = linkedMapOf<Uri, String?>()
 
     val name = TextFieldState()
     var items: List<SharedItem> by mutableStateOf(emptyList())
@@ -139,36 +140,40 @@ class ShareInModel(application: Application) : AndroidViewModel(application) {
                         item.isVideo,
                         owner,
                         folder?.id,
-                        copyShareLink = items.size == 1,
+                        copiedTogether = items.size > 1,
                     )
                 val failure = handedOver(job)
                 if (failure != null) {
                     services.uploadCenter.dismiss(job)
                     error = failure
                     status = ShareInStatus.Ready
+                    copyTogether()
                     return@launch
                 }
-                links[item.uri] = job.shareUrl.orEmpty()
+                links[item.uri] = job.shareUrl
             }
-            if (items.size > 1) copyAll()
+            copyTogether()
             folder?.let { rememberShareTarget(getApplication(), it) }
-            status = ShareInStatus.Sent(items.size)
+            status = ShareInStatus.Sent(items.size, isWaiting = links.values.any { it == null })
         }
     }
 
     private suspend fun handedOver(job: UploadJob): String? {
-        val phase = snapshotFlow { job.phase }.first { it != UploadPhase.Preparing }
-        return (phase as? UploadPhase.Failed)?.message
+        snapshotFlow { job.phase != UploadPhase.Preparing || services.uploadCenter.isWaiting(job) }
+            .first { it }
+        return (job.phase as? UploadPhase.Failed)?.message
     }
 
-    private fun copyAll() {
+    private fun copyTogether() {
+        val made = links.values.filterNotNull()
+        if (items.size == 1 || made.isEmpty()) return
         val application = getApplication<Application>()
         application
             .getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(
                 ClipData.newPlainText(
                     application.getString(R.string.cap_link_clip_label),
-                    links.values.joinToString("\n"),
+                    made.joinToString("\n"),
                 )
             )
     }

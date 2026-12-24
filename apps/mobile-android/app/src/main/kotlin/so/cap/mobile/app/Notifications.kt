@@ -189,6 +189,7 @@ class Notifications(
         studio: Boolean = false,
         paused: Boolean = false,
         pausedAtMillis: Long? = null,
+        refused: Boolean = false,
     ): Notification =
         builder(
                 RECORDING,
@@ -219,6 +220,7 @@ class Notifications(
                     pausedAtMillis?.let {
                         DateUtils.formatElapsedTime((it - startedAtMillis) / 1000)
                     },
+                    refused,
                 )
             )
             .setOngoing(true)
@@ -325,16 +327,23 @@ class Notifications(
             .build()
     }
 
-    fun screenshotCountdown(captureAtMillis: Long, cancel: PendingIntent): Notification =
+    /** For the picture itself the icon goes, and what is left of its place comes last. */
+    fun screenshotCountdown(
+        captureAtMillis: Long,
+        cancel: PendingIntent,
+        iconShows: Boolean,
+    ): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_counting), null)
             .setGroup(LIVE)
-            .setSmallIcon(CapIcons.Timer)
+            .setSmallIcon(if (iconShows) CapIcons.Timer else R.drawable.ic_blank)
             .setContentText(context.getString(R.string.screenshot_counting_detail))
             .setOngoing(true)
-            .setShowWhen(true)
-            .setWhen(captureAtMillis)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
+            .setShowWhen(iconShows)
+            .setWhen(
+                if (iconShows) captureAtMillis else captureAtMillis - OLDEST.inWholeMilliseconds
+            )
+            .setUsesChronometer(iconShows)
+            .setChronometerCountDown(iconShows)
             .addAction(action(R.string.action_cancel, cancel))
             .build()
 
@@ -372,7 +381,8 @@ class Notifications(
         stale: Boolean,
         failed: FailedRecording? = null,
         ending: String? = null,
-    ): Notification = uploadBuilder(title, kind, state, stale, failed, ending).build()
+        retry: String? = null,
+    ): Notification = uploadBuilder(title, kind, state, stale, failed, ending, retry).build()
 
     internal fun temporaryPreparation(title: String, kind: LiveKind): Notification =
         uploadBuilder(title, kind, LiveState(LivePhase.Preparing), stale = false)
@@ -386,6 +396,7 @@ class Notifications(
         stale: Boolean,
         failed: FailedRecording? = null,
         ending: String? = null,
+        retry: String? = null,
     ): Notification.Builder {
         val line = LiveCopy.line(kind, state, stale)
         val done = state.phase == LivePhase.Done
@@ -476,6 +487,11 @@ class Notifications(
                             R.string.notice_try_again,
                             UploadActions.retryRecording(context, failed.jobId, capId),
                         )
+                    )
+                }
+                if (retry != null) {
+                    builder.addAction(
+                        action(R.string.notice_try_again, UploadActions.retryUpload(context, retry))
                     )
                 }
                 builder
@@ -763,6 +779,8 @@ class Notifications(
 
         // The notice is the only way back to a screenshot that was never shared.
         private val SCREENSHOT_TIMEOUT = 1.days
+        // Last in the status bar, but not from 1970: Android 17 ignores a notice that old.
+        private val OLDEST = 1.days
         private val FAILED_TIMEOUT = 24.hours
 
         fun uploadId(capId: String): Int = capId.hashCode()

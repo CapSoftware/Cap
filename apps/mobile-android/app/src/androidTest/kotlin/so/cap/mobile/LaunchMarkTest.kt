@@ -5,14 +5,13 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.mobile.features.launch.LaunchFlight
 
-/**
- * The ring flies from the splash to the first screen only if that screen says where its mark is.
- */
+/** The splash's ring lands on the first screen's own mark, in the time that screen gives it. */
 @RunWith(AndroidJUnit4::class)
 class LaunchMarkTest {
     @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
@@ -22,23 +21,26 @@ class LaunchMarkTest {
     private val fixture = "http://localhost:4310"
 
     @Test
-    fun theSignInScreenGivesTheRingAPlace() {
-        opensWithAPlaceForTheRing(session = null)
+    fun signInIsIntroducedByTheRing() {
+        assertEquals(LaunchFlight.Introduction, flightOfTheRing(session = null))
     }
 
     @Test
-    fun theRecorderGivesTheRingAPlace() {
-        opensWithAPlaceForTheRing(session = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie")
+    fun theRecorderKeepsNobodyWaitingForTheRing() {
+        val session = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie"
+        assertEquals(LaunchFlight.Return, flightOfTheRing(session))
     }
 
-    private fun opensWithAPlaceForTheRing(session: String?) {
+    private fun flightOfTheRing(session: String?): LaunchFlight? {
         val launch =
             Intent(app, MainActivity::class.java)
                 .putExtra(LaunchArguments.API_BASE_URL, fixture)
                 .putExtra(LaunchArguments.DEBUG_SESSION, session)
-        ActivityScenario.launch<MainActivity>(launch).use { scenario ->
+        return ActivityScenario.launch<MainActivity>(launch).use { scenario ->
             compose.waitForIdle()
-            scenario.onActivity { assertNotNull(it.launchMark.ring) }
+            var flight: LaunchFlight? = null
+            scenario.onActivity { flight = it.launchMark.landing?.flight }
+            flight
         }
     }
 }

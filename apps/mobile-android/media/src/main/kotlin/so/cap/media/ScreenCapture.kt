@@ -115,8 +115,14 @@ class ScreenCapture(
     private val renderer = GlFrameRenderer()
     private var display: VirtualDisplay? = null
     private var stopped = false
+    private val sight =
+        object : MediaProjection.Callback() {
+            override fun onCapturedContentVisibilityChanged(isVisible: Boolean) =
+                renderer.setOutOfSight(!isVisible)
+        }
 
     init {
+        projection.registerCallback(sight, renderer.handler)
         renderer.encodeInto(writer, size.width, size.height)
         renderer.attachScreen(size.width, size.height, fps) { surface ->
             main.post {
@@ -147,6 +153,7 @@ class ScreenCapture(
 
     fun stop(stopped: () -> Unit) {
         this.stopped = true
+        projection.unregisterCallback(sight)
         display?.release()
         display = null
         renderer.stopEncoding {

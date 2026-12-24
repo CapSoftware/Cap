@@ -6,6 +6,7 @@ import android.icu.util.DateInterval
 import android.icu.util.TimeZone
 import android.icu.util.ULocale
 import android.text.format.DateFormat
+import android.text.format.DateUtils
 import java.text.FieldPosition
 import java.text.NumberFormat
 import java.time.Duration
@@ -17,7 +18,6 @@ import java.util.Locale
 import kotlin.math.abs
 import so.cap.kit.AnalyticsMetric
 import so.cap.kit.AnalyticsRange
-import so.cap.kit.CapFormat
 import so.cap.kit.Trend
 import so.cap.kit.TrendBaseline
 import so.cap.kit.TrendComparison
@@ -118,6 +118,13 @@ internal class TrendFormat(
     fun counted(metric: AnalyticsMetric, count: Int): String =
         context.resources.getQuantityString(metric.counted, count, number(count))
 
+    fun viewsInAll(count: Int): String =
+        context.resources.getQuantityString(
+            R.plurals.analytics_count_views_in_all,
+            count,
+            number(count),
+        )
+
     fun comparison(comparison: TrendComparison): String =
         when (comparison) {
             is TrendComparison.Percent ->
@@ -202,7 +209,17 @@ internal class TrendFormat(
     fun day(point: TrendPoint): String = longDay.format(point.at)
 
     fun age(fetchedAt: Instant, now: Instant): String =
-        CapFormat.relative(fetchedAt, now, zone).replaceFirstChar { it.lowercase(locale) }
+        if (Duration.between(fetchedAt, now) < Duration.ofMinutes(1)) {
+            text(R.string.analytics_just_now)
+        } else {
+            DateUtils.getRelativeTimeSpanString(
+                    fetchedAt.toEpochMilli(),
+                    now.toEpochMilli(),
+                    DateUtils.MINUTE_IN_MILLIS,
+                )
+                .toString()
+                .replaceFirstChar { it.lowercase(locale) }
+        }
 
     fun dayStart(now: Instant): String? {
         val offset = zone.rules.getOffset(now)

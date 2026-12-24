@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -25,7 +26,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.rememberCapHaptics
@@ -92,7 +92,9 @@ internal fun SignInStatusLine(
     AnimatedContent(
         targetState = status,
         modifier = modifier.fillMaxWidth().heightIn(min = kept).shaken(shake),
-        transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
+        transitionSpec = {
+            fadeIn(tween(LINE_FADE_MILLIS)) togetherWith fadeOut(tween(LINE_FADE_MILLIS / 2))
+        },
         contentKey = { it?.text },
         label = "sign-in status",
     ) { shown ->
@@ -125,4 +127,5 @@ internal fun Modifier.shaken(by: Animatable<Float, AnimationVector1D>) = offset 
     IntOffset((by.value * density).roundToInt(), 0)
 }
 
+private const val LINE_FADE_MILLIS = 120
 private const val SHAKE_SPEED = 900f

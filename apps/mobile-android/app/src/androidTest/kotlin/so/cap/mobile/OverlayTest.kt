@@ -28,6 +28,8 @@ import android.provider.Settings
 import android.view.Choreographer
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.WindowInsets
+import android.view.WindowManager
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -36,6 +38,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -45,9 +48,14 @@ import java.util.regex.Pattern
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
@@ -64,19 +72,27 @@ import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.BubbleLayout
 import so.cap.kit.BubbleSpot
 import so.cap.kit.DockSpot
 import so.cap.kit.InkChoice
+import so.cap.kit.OverlayArea
+import so.cap.kit.OverlayBounds
 import so.cap.kit.OverlaySide
 import so.cap.media.CameraCapture
 import so.cap.media.TrackFile
 import so.cap.mobile.services.BubbleCamera
+import so.cap.mobile.services.LiveRecording
 import so.cap.mobile.services.RecorderStartActivity
+import so.cap.mobile.services.RecordingKind
+import so.cap.mobile.services.RecordingOverlay
+import so.cap.mobile.services.RecordingStage
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 import so.cap.mobile.services.TimedRecordingState
+import so.cap.mobile.services.overlay.OverlayFloor
 
 @RunWith(AndroidJUnit4::class)
 class OverlayTest {
@@ -504,6 +520,58 @@ class OverlayTest {
     }
 
     @Test
+    fun theCountdownStandsOverCapItselfOnceAskedSoCapCanLeave() {
+        overlay(allowed = true)
+        val live = LiveRecording(RecordingKind.INSTANT)
+        live.stage = RecordingStage.COUNTING
+        live.recordingAt = System.currentTimeMillis() + 60_000
+        var cancelled = false
+        val scope = CoroutineScope(Dispatchers.Main + Job())
+        val overlay = onMain {
+            RecordingOverlay(
+                app,
+                app.services.capture,
+                scope,
+                live,
+                mutedLevel = { 0f },
+                onPauseToggle = {},
+                onStop = { cancelled = true },
+                onMicrophoneToggle = {},
+            )
+        }
+        val (width, height) = displaySize()
+        try {
+            onMain {
+                OverlayFloor.leave(OverlayBounds(0, 0, width, height / 3))
+                assertTrue(overlay.show())
+            }
+            await { window(CONTROLS_WINDOW) != null }
+            assertFalse(device.hasObject(By.desc("Cancel")))
+
+            assertTrue(onMain { overlay.takeOver() })
+            assertNotNull(device.findObject(By.desc("Cancel")))
+
+            onMain { OverlayFloor.leave(null) }
+            device.waitForIdle()
+            tap("Cancel")
+            await { cancelled }
+
+            onMain {
+                OverlayFloor.leave(OverlayBounds(0, 0, width, height / 3))
+                overlay.clear()
+            }
+            compose.waitUntil(WAIT_MILLIS) { !device.hasObject(By.desc("Cancel")) }
+            compose.waitUntil(WAIT_MILLIS) { !device.hasObject(By.desc(HANDLE)) }
+        } finally {
+            onMain {
+                overlay.dismiss()
+                OverlayFloor.leave(null)
+            }
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun theCameraMakesWayForTheControlsAndGoesBackWhenTheyMoveOn() {
         overlay(allowed = true)
         waitFor { app.services.capture.setDock(DockSpot(OverlaySide.RIGHT, 1.0)) }
@@ -641,6 +709,7 @@ class OverlayTest {
     }
 
     @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.R)
     fun aDraggedBubbleSnapsToTheNearerEdgeAndIsThereNextTime() {
         overlay(allowed = true)
         startInstant()
@@ -653,8 +722,10 @@ class OverlayTest {
         bubble.drag(Point(device.displayWidth / 3, device.displayHeight / 3), DRAG_SPEED)
 
         val margin = (12 * app.resources.displayMetrics.density).roundToInt()
-        await { frame(BUBBLE_WINDOW)?.left == margin }
-        val snapped = frame(BUBBLE_WINDOW)
+        await { runBlocking { app.services.capture.bubble() }.side == OverlaySide.LEFT }
+        val resting = restingPlace(waitFor { app.services.capture.bubble() })
+        assertEquals(margin, resting.left)
+        await { frame(BUBBLE_WINDOW) == resting }
         ScreenRecordingService.stop(app)
         waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
         scenario.close()
@@ -669,7 +740,7 @@ class OverlayTest {
         awaitInstant()
         device.pressHome()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
-        await { frame(BUBBLE_WINDOW) == snapped }
+        await { frame(BUBBLE_WINDOW) == resting }
     }
 
     @Test
@@ -763,8 +834,7 @@ class OverlayTest {
         overlay(allowed = true)
         startInstant()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
-        val browser = instrumentation.context.packageName
-        shell("am start -W -n $browser/${FakeBrowserActivity::class.java.name}")
+        openPlainPage()
         try {
             try {
                 device.setOrientationLandscape()
@@ -782,8 +852,7 @@ class OverlayTest {
             val height = device.displayHeight
             await { frame(BUBBLE_WINDOW)?.let { it.onRightEdgeInside(width, height) } == true }
         } finally {
-            device.pressBack()
-            assertTrue(device.wait(Until.gone(By.pkg(browser)), WAIT_MILLIS))
+            leavePlainPage()
         }
     }
 
@@ -1069,8 +1138,7 @@ class OverlayTest {
         overlay(allowed = true)
         startInstant()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
-        val browser = instrumentation.context.packageName
-        shell("am start -W -n $browser/${FakeBrowserActivity::class.java.name}")
+        openPlainPage()
         try {
             device.setOrientationRight()
             await { displaySize().let { (width, height) -> width > height } }
@@ -1091,9 +1159,7 @@ class OverlayTest {
             save("overlay-reverse-landscape")
         } finally {
             device.setOrientationNatural()
-            await { displaySize().let { (width, height) -> width < height } }
-            device.pressBack()
-            assertTrue(device.wait(Until.gone(By.pkg(browser)), WAIT_MILLIS))
+            leavePlainPage()
         }
     }
 
@@ -1185,6 +1251,25 @@ class OverlayTest {
         return Rect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
     }
 
+    // Both ways across slide on their own, so one edge arriving says nothing about the other.
+    private fun restingPlace(spot: BubbleSpot): Rect {
+        val metrics = app.getSystemService(WindowManager::class.java).currentWindowMetrics
+        val insets =
+            metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+        val area =
+            OverlayArea(
+                metrics.bounds.left + insets.left,
+                metrics.bounds.top + insets.top,
+                metrics.bounds.right - insets.right,
+                metrics.bounds.bottom - insets.bottom,
+                app.resources.displayMetrics.density.toDouble(),
+            )
+        val place = BubbleLayout.place(spot, area)
+        return Rect(place.x, place.y, place.x + place.size, place.y + place.size)
+    }
+
     private fun controlsAre(width: Int): Boolean =
         frame(CONTROLS_WINDOW)?.let {
             abs(it.width() - width * app.resources.displayMetrics.density) <= 3f
@@ -1247,6 +1332,10 @@ class OverlayTest {
 
     private fun <T> waitFor(block: suspend () -> T): T = runBlocking {
         withTimeout(WAIT_MILLIS) { block() }
+    }
+
+    private fun <T> onMain(block: suspend () -> T): T = waitFor {
+        withContext(Dispatchers.Main) { block() }
     }
 
     private fun startFromTheTile() {
@@ -1342,6 +1431,18 @@ class OverlayTest {
     private fun resume() {
         tap(RESUME)
         assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
+    }
+
+    private fun openPlainPage() {
+        val page = "${instrumentation.context.packageName}/${PlainPageActivity::class.java.name}"
+        shell("am start -W -n $page")
+        assertTrue(device.wait(Until.hasObject(By.desc(PLAIN_PAGE)), WAIT_MILLIS))
+    }
+
+    // Home and not Back: a page being rebuilt for the turned screen has no window to hear Back.
+    private fun leavePlainPage() {
+        device.pressHome()
+        assertTrue(device.wait(Until.gone(By.desc(PLAIN_PAGE)), WAIT_MILLIS))
     }
 
     private fun awaitMore(track: File) {

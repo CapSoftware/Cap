@@ -16,27 +16,57 @@ import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
-import kotlin.math.roundToLong
-import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
+import so.cap.kit.SoundPlan
+import so.cap.kit.SoundRange
+import so.cap.kit.soundPieces
 
 /** Writes the edit's sound to [out], or does nothing for a recording without any. */
 internal fun writeSound(context: Context, recording: File, timeline: EditTimeline, out: Mp4Output) {
     val reader = TrackReader.open(recording, "audio/") ?: return
     reader.use {
-        if (timeline.isUnchanged) copySound(reader, out)
-        else
-            SoundDecoder(reader).use { decoder ->
-                val total = (timeline.outputDuration * decoder.rate).roundToLong()
-                SoundEncoder(context, decoder.rate, decoder.channels, total, out).use { encoder ->
-                    for (piece in soundPieces(timeline, decoder.rate)) {
-                        SoundPiece(piece, decoder, encoder).write()
-                    }
-                    encoder.finish()
-                }
-            }
+        if (timeline.isUnchanged) {
+            copySound(reader, out)
+            return
+        }
+        val pieces = soundPieces(timeline, reader.format.getInteger(MediaFormat.KEY_SAMPLE_RATE))
+        val startUs = reader.timeUs
+        if (JoinedSound(context, reader, pieces).write(out)) return
+        reader.seek(startUs)
+        SoundDecoder(reader, reader.format).use { decoder ->
+            val total = pieces.sumOf { it.length.toLong() }
+            compressSound(context, decoder, pieces, total, out)
+        }
     }
+}
+
+/** Compresses all of it anew. The file's edit list hides exactly the encoder's own delay. */
+private fun compressSound(
+    context: Context,
+    decoder: SoundDecoder,
+    pieces: List<SoundRange>,
+    total: Long,
+    out: Mp4Output,
+) {
+    val taken =
+        object : EncodedSound {
+            private var delay = 0
+
+            override fun started(format: MediaFormat, delay: Int) {
+                this.delay = delay
+                out.startSound(format)
+            }
+
+            override fun encoded(packet: Int, data: ByteBuffer) {
+                val frame = packet.toLong() * PACKET - delay
+                if (frame < total) out.sound(data, frame * 1_000_000 / decoder.rate)
+            }
+        }
+    SoundEncoder(context, decoder.rate, decoder.channels, taken).use { encoder ->
+        for (piece in pieces) SoundPiece(piece, decoder, encoder::write).write()
+        encoder.finish()
+    }
+    out.endSound(total * 1_000_000 / decoder.rate)
 }
 
 private fun copySound(reader: TrackReader, out: Mp4Output) {
@@ -58,47 +88,14 @@ private fun copySound(reader: TrackReader, out: Mp4Output) {
     out.endSound(if (saidUs > lastUs) minOf(wholeUs, saidUs) else wholeUs)
 }
 
-/** A clip's sound in frames: [first] until [end] of the recording fill [length] frames. */
-internal data class SoundRange(
-    val first: Long,
-    val end: Long,
-    val length: Int,
-    val speed: Double,
-    /** Whether the sound before and after this piece belongs to another moment. */
-    val cutBefore: Boolean,
-    val cutAfter: Boolean,
-)
-
-/** Every piece ends where the picture of its clip ends, so rounding never adds up over cuts. */
-internal fun soundPieces(timeline: EditTimeline, rate: Int): List<SoundRange> {
-    val clips = timeline.clips
-    val starts = timeline.outputStarts + timeline.outputDuration
-    fun joins(a: EditRange?, b: EditRange?) =
-        a != null && b != null && a.speed == b.speed && abs(b.start - a.end) < 1e-9
-    return clips.mapIndexed { index, clip ->
-        val before = clips.getOrNull(index - 1)
-        val after = clips.getOrNull(index + 1)
-        SoundRange(
-            first = (clip.start * rate).roundToLong(),
-            end = (clip.end * rate).roundToLong(),
-            length =
-                ((starts[index + 1] * rate).roundToLong() - (starts[index] * rate).roundToLong())
-                    .toInt(),
-            speed = clip.speed,
-            cutBefore = before != null && !joins(before, clip),
-            cutAfter = after != null && !joins(clip, after),
-        )
-    }
-}
-
-/** Sends one clip to the encoder: its own frames, at its speed, with the cuts' clicks taken off. */
+/** Hands on one clip: its own frames, at its speed, with the cuts' clicks taken off. */
 @OptIn(UnstableApi::class)
-private class SoundPiece(
+internal class SoundPiece(
     private val range: SoundRange,
     private val decoder: SoundDecoder,
-    private val encoder: SoundEncoder,
+    private val take: (ByteBuffer) -> Unit,
 ) {
-    private val fade = decoder.rate * FADE_MILLIS / 1_000
+    private val fade = fadeFrames(decoder.rate)
     private var written = 0
 
     fun write() {
@@ -134,7 +131,7 @@ private class SoundPiece(
         val nearCut =
             range.cutBefore && written < fade ||
                 range.cutAfter && written + frames > range.length - fade
-        encoder.write(if (nearCut) faded(piece, frames) else piece)
+        take(if (nearCut) faded(piece, frames) else piece)
         written += frames
     }
 
@@ -158,9 +155,9 @@ private class SoundPiece(
 }
 
 /** Decodes stretches of a track to the exact frame. */
-private class SoundDecoder(private val reader: TrackReader) : Closeable {
-    val rate = reader.format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-    val channels = reader.format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+internal class SoundDecoder(private val reader: Packets, format: MediaFormat) : Closeable {
+    val rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+    val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
     val frameBytes = 2 * channels
 
     private val codec: MediaCodec
@@ -174,10 +171,9 @@ private class SoundDecoder(private val reader: TrackReader) : Closeable {
     private var heldData: ByteBuffer? = null
 
     init {
-        val mime = checkNotNull(reader.format.getString(MediaFormat.KEY_MIME))
-        codec = MediaCodec.createDecoderByType(mime)
+        codec = MediaCodec.createDecoderByType(checkNotNull(format.getString(MediaFormat.KEY_MIME)))
         try {
-            codec.configure(reader.format, null, null, 0)
+            codec.configure(format, null, null, 0)
             codec.start()
         } catch (error: RuntimeException) {
             codec.release()
@@ -239,7 +235,7 @@ private class SoundDecoder(private val reader: TrackReader) : Closeable {
     private fun moveTo(frame: Long) {
         if (position < 0 && frame < rate / 2) return
         if (heldData != null) drop(0)
-        reader.seek((frame - HISTORY * PACKET).coerceAtLeast(0) * 1_000_000 / rate)
+        reader.seek((frame - HISTORY * PACKET) * 1_000_000 / rate)
         codec.flush()
         fed = false
         ended = false
@@ -296,21 +292,27 @@ private class SoundDecoder(private val reader: TrackReader) : Closeable {
     }
 }
 
-/** Compresses [total] frames to AAC whose edit list hides exactly the encoder's own delay. */
-private class SoundEncoder(
+/** What a [SoundEncoder] hands over. */
+internal interface EncodedSound {
+    /** What goes in comes out [delay] frames later. */
+    fun started(format: MediaFormat, delay: Int)
+
+    fun encoded(packet: Int, data: ByteBuffer)
+}
+
+/** Compresses sound to AAC. */
+internal class SoundEncoder(
     private val context: Context,
     private val rate: Int,
     channels: Int,
-    private val total: Long,
-    private val out: Mp4Output,
+    private val out: EncodedSound,
 ) : Closeable {
     private val frameBytes = 2 * channels
     private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
     private val info = MediaCodec.BufferInfo()
     private val block = ByteBuffer.allocateDirect(INPUT_PACKETS * PACKET * frameBytes)
-    private var delay = 0
     private var fed = 0L
-    private var packets = 0L
+    private var packets = 0
 
     init {
         val format =
@@ -331,9 +333,6 @@ private class SoundEncoder(
             throw error
         }
     }
-
-    private val needed: Long
-        get() = (total + delay + PACKET - 1) / PACKET
 
     /** Gathers a third of a second first: an encoder spends more on being asked than on sound. */
     fun write(samples: ByteBuffer) {
@@ -365,7 +364,7 @@ private class SoundEncoder(
         block.clear()
     }
 
-    /** Silence pushes the last real frames out of the encoder; packets of only silence are left. */
+    /** Silence pushes the last real frames out of the encoder. */
     fun finish() {
         write(ByteBuffer.allocateDirect(TAIL_PACKETS * PACKET * frameBytes))
         send()
@@ -379,25 +378,20 @@ private class SoundEncoder(
             drain(0)
         }
         while (!drain(WAIT_US)) {}
-        out.endSound(total * 1_000_000 / rate)
     }
 
     private fun drain(waitUs: Long): Boolean {
         while (true) {
             val index = codec.dequeueOutputBuffer(info, waitUs)
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                delay = delay(codec.outputFormat)
-                out.startSound(codec.outputFormat)
+                out.started(codec.outputFormat, delay(codec.outputFormat))
                 continue
             }
             if (index < 0) return false
             if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                if (packets < needed) {
-                    val data = checkNotNull(codec.getOutputBuffer(index))
-                    data.position(info.offset).limit(info.offset + info.size)
-                    out.sound(data, (packets * PACKET - delay) * 1_000_000 / rate)
-                }
-                packets++
+                val data = checkNotNull(codec.getOutputBuffer(index))
+                data.position(info.offset).limit(info.offset + info.size)
+                out.encoded(packets++, data)
             }
             codec.releaseOutputBuffer(index, false)
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return true
@@ -452,6 +446,8 @@ private fun misreportsDelay(context: Context): Boolean {
 }
 
 internal const val SOUND_BITRATE = 131_072
-private const val PACKET = 1_024
-private const val MAXIMUM_PACKET = 1 shl 16
-private const val FADE_MILLIS = 4
+private const val PACKET = SoundPlan.PACKET
+internal const val MAXIMUM_PACKET = 1 shl 16
+
+/** How long a cut's sides take to fade, so that neither starts or stops with a click. */
+internal fun fadeFrames(rate: Int): Int = rate * 4 / 1_000

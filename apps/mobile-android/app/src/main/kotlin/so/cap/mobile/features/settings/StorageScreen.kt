@@ -146,12 +146,12 @@ internal fun StorageContent(
             CapType.metric,
         )
         SettingsGroup(note = stringResource(R.string.storage_temporary_note)) {
-            if (use.studioBytes > UNFINISHED_NOISE)
+            if (use.studioBytes > LEFT_BEHIND)
                 SettingsRow(
                     stringResource(R.string.storage_studio),
                     value = fileSize(use.studioBytes),
                 )
-            if (use.unsentCount > 0 || use.unsentBytes > UNFINISHED_NOISE)
+            if (use.unsentCount > 0 || use.unsentBytes > LEFT_BEHIND)
                 SettingsRow(
                     stringResource(R.string.storage_unsent),
                     detail = stringResource(R.string.storage_unsent_note),
@@ -170,7 +170,7 @@ internal fun StorageContent(
                 )
             SettingsRow(
                 stringResource(R.string.storage_temporary),
-                value = fileSize(use.temporaryBytes),
+                value = fileSize(use.temporaryBytes.takeIf { it > LEFT_BEHIND } ?: 0),
             )
             if (clearing || use.temporaryBytes >= WORTH_CLEARING)
                 SettingsAction(
@@ -225,13 +225,13 @@ private fun title(kept: Kept): String =
 
 @Composable
 private fun Projects(use: StorageUse, onOpen: (String) -> Unit, onDelete: (Kept) -> Unit) {
-    if (use.projects.isEmpty() && use.unfinishedBytes <= UNFINISHED_NOISE) return
+    if (use.projects.isEmpty() && use.unfinishedBytes <= LEFT_BEHIND) return
     SettingsGroup(
         title = stringResource(R.string.storage_studio),
         note = stringResource(R.string.storage_projects_note),
     ) {
         KeptRows(use.projects.map { Kept.Project(it) }, onOpen, onDelete) {
-            if (use.unfinishedBytes > UNFINISHED_NOISE)
+            if (use.unfinishedBytes > LEFT_BEHIND)
                 SettingsRow(
                     stringResource(R.string.storage_unfinished),
                     value = fileSize(use.unfinishedBytes),
@@ -327,5 +327,7 @@ private val takenAtFormat =
 private const val THUMBNAIL_PIXELS = 160
 private const val FIRST_KEPT = 5
 private const val MORE_KEPT = 20
-private const val UNFINISHED_NOISE = 4_096L
+
+// An empty folder still holds a journal or an index. That isn't anything a person kept.
+private const val LEFT_BEHIND = 4_096L
 private const val WORTH_CLEARING = 1_000_000L

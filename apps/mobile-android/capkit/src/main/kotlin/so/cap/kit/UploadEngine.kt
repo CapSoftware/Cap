@@ -39,7 +39,7 @@ sealed interface UploadError {
             when (this) {
                 InsecureTarget -> "Cap returned an upload destination this app can't trust."
                 FileUnavailable -> "The video file is no longer available."
-                is Rejected -> "Storage rejected the upload. Try again."
+                is Rejected -> "Cap couldn't take the file. It is still on this phone."
                 TargetUnavailable -> "The upload link expired and couldn't be renewed yet."
                 is Transport -> error.description
             }

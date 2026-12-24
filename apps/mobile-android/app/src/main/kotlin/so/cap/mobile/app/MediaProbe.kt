@@ -1,10 +1,12 @@
 package so.cap.mobile.app
 
 import android.content.ContentResolver
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.storage.StorageManager
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import java.io.File
@@ -14,28 +16,18 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import so.cap.kit.StagedFile
 
-class PreparedUpload(
-    val file: File,
-    val fileName: String,
-    val contentType: String,
-    val size: Long,
-    val durationSeconds: Double? = null,
-    val width: Int? = null,
-    val height: Int? = null,
-    val fps: Double? = null,
-) {
-    val isImage: Boolean
-        get() = contentType.startsWith("image/")
-}
-
-class UploadPreparationException(message: String) : Exception(message) {
+open class UploadPreparationException(message: String) : Exception(message) {
     companion object {
         const val UNSUPPORTED = "That file isn't a video or photo Cap can upload."
         const val UNREADABLE = "That file couldn't be read. Try another one."
         const val EMPTY = "That file is empty."
     }
 }
+
+/** The phone is too full for Cap to keep a copy of [bytes] until it has been sent. */
+class NotEnoughRoomException(val bytes: Long) : UploadPreparationException("No room for $bytes")
 
 fun uploadFileName(suggested: String?, extension: String, fallback: String): String {
     val base = suggested.orEmpty().trim()
@@ -66,8 +58,20 @@ fun pickedType(resolver: ContentResolver, uri: Uri): String =
             .getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(uri.toString()))
             .orEmpty()
 
-class MediaProbe(private val resolver: ContentResolver, private val staging: File) {
-    fun prepare(uri: Uri, title: String? = null): PreparedUpload = readPicked {
+private fun pickedSize(resolver: ContentResolver, uri: Uri): Long? =
+    if (uri.scheme == ContentResolver.SCHEME_FILE) {
+        uri.path?.let { File(it).length() }
+    } else {
+        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null
+        }
+    }
+
+class MediaProbe(context: Context, private val staging: File) {
+    private val resolver = context.contentResolver
+    private val storage = context.getSystemService(StorageManager::class.java)
+
+    fun prepare(uri: Uri, title: String? = null): StagedFile = readPicked {
         val type = pickedType(resolver, uri)
         val name = title ?: displayName(resolver, uri)
         when {
@@ -82,7 +86,7 @@ class MediaProbe(private val resolver: ContentResolver, private val staging: Fil
         return File(staging, "${UUID.randomUUID()}.$extension")
     }
 
-    private fun prepareImage(uri: Uri, name: String?): PreparedUpload {
+    private fun prepareImage(uri: Uri, name: String?): StagedFile {
         val image =
             try {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) {
@@ -110,30 +114,44 @@ class MediaProbe(private val resolver: ContentResolver, private val staging: Fil
         } finally {
             image.recycle()
         }
-        return PreparedUpload(
-            file = destination,
+        return StagedFile(
+            path = destination.path,
             fileName = uploadFileName(name, "jpg", fallback = "Photo"),
             contentType = "image/jpeg",
             size = destination.length(),
         )
     }
 
-    private fun prepareVideo(uri: Uri, name: String?, type: String): PreparedUpload {
+    private fun prepareVideo(uri: Uri, name: String?, type: String): StagedFile {
         val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "mp4"
         val destination = stagingFile(extension)
+        val bytes = pickedSize(resolver, uri)
+        if (bytes != null && bytes > room() - SPARE_ROOM) throw NotEnoughRoomException(bytes)
         try {
+            // Android clears old caches of other apps for this, which a plain write doesn't ask
+            // for.
+            if (bytes != null) storage.allocateBytes(storage.getUuidForPath(staging), bytes)
             val input =
                 resolver.openInputStream(uri)
                     ?: throw UploadPreparationException(UploadPreparationException.UNREADABLE)
             input.use { source -> destination.outputStream().use { source.copyTo(it) } }
         } catch (_: IOException) {
+            val copied = destination.length()
             destination.delete()
+            if (room() - copied < SPARE_ROOM) throw NotEnoughRoomException(bytes ?: copied)
             throw UploadPreparationException(UploadPreparationException.UNREADABLE)
         }
         return probe(destination, uploadFileName(name, extension, fallback = "Video"), type)
     }
 
-    private fun probe(file: File, fileName: String, type: String): PreparedUpload {
+    private fun room(): Long =
+        try {
+            storage.getAllocatableBytes(storage.getUuidForPath(staging))
+        } catch (_: IOException) {
+            0
+        }
+
+    private fun probe(file: File, fileName: String, type: String): StagedFile {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(file.path)
@@ -163,8 +181,8 @@ class MediaProbe(private val resolver: ContentResolver, private val staging: Fil
             }
             val turned = rotation == 90 || rotation == 270
             val seconds = durationMillis?.let { it / 1000.0 }
-            return PreparedUpload(
-                file = file,
+            return StagedFile(
+                path = file.path,
                 fileName = fileName,
                 contentType = type,
                 size = file.length(),
@@ -188,6 +206,7 @@ class MediaProbe(private val resolver: ContentResolver, private val staging: Fil
 
     companion object {
         const val SCREENSHOT_PIXEL_LIMIT = 4096
+        private const val SPARE_ROOM = 100L * 1024 * 1024
         private const val LONG_PAGE = 2.6
         private const val MOST_PIXELS = 40_000_000.0
 

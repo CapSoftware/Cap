@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import java.io.File
 import java.io.IOException
 import java.time.Instant
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,15 +116,23 @@ class OnThisPhone(
                         ?.also { pictures.put(item.pictureKey, it) }
             }
 
-    // The top of a page says what it is; the status bar above it doesn't.
+    // The top of a page says what it is, unless it is empty; the status bar above it never does.
     private fun decode(screenshot: PhoneItem.Screenshot): Bitmap? =
         try {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(screenshot.file)) { decoder, info, _
-                ->
+            val source = ImageDecoder.createSource(screenshot.file)
+            var bar = 0f
+            val look =
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    bar = screenshot.statusBar.toFloat() / info.size.width
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val height = info.size.height * LOOK_WIDTH / info.size.width
+                    decoder.setTargetSize(LOOK_WIDTH, height.coerceAtLeast(1))
+                }
+            val start = look.tellingTop(usual = bar)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 val size = sampled(info.size)
                 val height = (size.width * 9 / 16).coerceAtMost(size.height)
-                val bar = screenshot.statusBar * size.width / info.size.width
-                val top = bar.coerceIn(0, size.height - height)
+                val top = (start * size.width).roundToInt().coerceIn(0, size.height - height)
                 decoder.setTargetSize(size.width, size.height)
                 decoder.crop = Rect(0, top, size.width, top + height)
             }
@@ -158,5 +167,6 @@ class OnThisPhone(
     private companion object {
         const val KEPT_PICTURES = 24
         const val PICTURE_WIDTH = 640
+        const val LOOK_WIDTH = 216
     }
 }
