@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { nanoId, nanoIdLong } from "@cap/database/helpers";
 import * as Db from "@cap/database/schema";
 import { Database } from "@cap/web-backend/src/Database";
-import { User } from "@cap/web-domain";
+import { Organisation, User } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import { Effect } from "effect";
@@ -40,9 +40,11 @@ const withAccount = (
 	withTestDatabase(async (db) => {
 		database = db;
 		const userId = User.UserId.make(nanoId());
-		await db
-			.insert(Db.users)
-			.values({ id: userId, email: `${userId}@example.com` });
+		await db.insert(Db.users).values({
+			id: userId,
+			email: `${userId}@example.com`,
+			activeOrganizationId: Organisation.OrganisationId.make(nanoId()),
+		});
 		await run(db, userId);
 	});
 
