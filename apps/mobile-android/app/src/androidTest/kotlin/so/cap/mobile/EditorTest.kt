@@ -43,6 +43,7 @@ import so.cap.kit.CapId
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.features.cap.CapDetailModel
 import so.cap.mobile.features.cap.CapDetailModels
+import so.cap.mobile.features.cap.WatchedCache
 import so.cap.mobile.features.edit.EditorModel
 
 @RunWith(AndroidJUnit4::class)
@@ -67,6 +68,7 @@ class EditorTest {
     fun forgetEverything() {
         app.services.vault.clear()
         runBlocking { app.services.cache.removeAll() }
+        WatchedCache.clear(app)
         relay.editDuration = STORED_SECONDS
     }
 
