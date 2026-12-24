@@ -214,7 +214,11 @@ class CapDetailTest {
         val player = player(route)
         await { player.knowsAspect && player.videoAspect < 1f }
         val model = model(route)
-        val opening = hasText(model.threads.first().root.content)
+        checkNotNull(scenario).onActivity {
+            model.reactions.filter(model::isMine).forEach { model.removeReaction(it) }
+        }
+        await { model.reactions.none(model::isMine) }
+        val opening = hasText(model.orderedThreads.first().root.content)
         fun place(what: SemanticsMatcher) =
             compose.onNode(what, useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
         fun tabs(): DpRect {
@@ -226,7 +230,6 @@ class CapDetailTest {
         }
 
         val before = tabs()
-        assertFalse(model.reactions.any(model::isMine))
         checkNotNull(scenario).onActivity { model.react("😍", 0.0) }
         compose.waitForIdle()
 

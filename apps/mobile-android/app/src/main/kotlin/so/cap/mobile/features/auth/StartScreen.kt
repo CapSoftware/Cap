@@ -2,7 +2,6 @@ package so.cap.mobile.features.auth
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawn
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -38,6 +36,7 @@ import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonSize
 import so.cap.mobile.designsystem.CapButtonStyle
+import so.cap.mobile.designsystem.CapLockup
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -77,14 +76,22 @@ private fun StartActions(model: SignInModel, waiting: Boolean, onProvider: (Stri
     val open = { method: String ->
         if (method == SignInModel.EMAIL) model.showEmail() else onProvider(method)
     }
-    if (model.activity == null) {
+    val busy =
+        when {
+            model.activity == null -> null
+            waiting -> R.string.sign_in_waiting
+            else -> R.string.sign_in_saving
+        }
+    if (leading == SignInModel.GOOGLE) {
+        GoogleButton({ open(leading) }, leading = true, busy = busy)
+    } else if (busy != null) {
+        BusyButton(busy)
+    } else {
         CapButton(
             stringResource(continueWith(leading)),
             { open(leading) },
             Modifier.fillMaxWidth(),
         )
-    } else {
-        BusyButton(if (waiting) R.string.sign_in_waiting else R.string.sign_in_saving)
     }
     when {
         waiting ->
@@ -94,13 +101,14 @@ private fun StartActions(model: SignInModel, waiting: Boolean, onProvider: (Stri
                 Modifier.fillMaxWidth(),
                 style = CapButtonStyle.Quiet,
             )
+        other == SignInModel.GOOGLE -> GoogleButton({ open(other) }, enabled = busy == null)
         other != null ->
             CapButton(
                 stringResource(continueWith(other)),
                 { open(other) },
                 Modifier.fillMaxWidth(),
                 style = CapButtonStyle.Quiet,
-                enabled = model.activity == null,
+                enabled = busy == null,
             )
     }
 }
@@ -186,11 +194,7 @@ private fun Lockup() {
         Modifier.height(64.dp).padding(start = CapTheme.compactMargin),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Image(
-            painterResource(CapTheme.lockup),
-            stringResource(R.string.app_name),
-            Modifier.size(106.dp, 40.dp).launchMark(),
-        )
+        CapLockup(ring = Modifier.launchMark())
     }
 }
 

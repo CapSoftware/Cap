@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
@@ -39,7 +42,9 @@ import so.cap.kit.CapSummary
 import so.cap.mobile.designsystem.CapColorTokens
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.record.CaptureMode
+import so.cap.mobile.features.record.DialWords
 import so.cap.mobile.features.record.RecorderVisualPhase
+import so.cap.mobile.features.record.dialWords
 
 class RecorderHomeEntryTest {
     @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
@@ -82,6 +87,27 @@ class RecorderHomeEntryTest {
             .assertIsDisplayed()
             .assert(hasContentDescription("Your camera in the recording"))
         assertNoMockArtwork("recorder-camera")
+    }
+
+    @Test
+    fun aRecordingNothingElseShowsSaysHowToStopIt() {
+        var alone by mutableStateOf(true)
+        lateinit var words: DialWords
+        compose.setContent {
+            words =
+                dialWords(
+                    RecorderVisualPhase.Live,
+                    CaptureMode.INSTANT,
+                    straightAway = false,
+                    nearLimit = false,
+                    videoOnly = false,
+                    preparing = false,
+                    onlyHere = alone,
+                )
+        }
+        compose.runOnIdle { assertEquals("Come back to Cap to stop", words.caption) }
+        alone = false
+        compose.runOnIdle { assertEquals("Recording", words.caption) }
     }
 
     @Test
@@ -296,7 +322,7 @@ class RecorderHomeEntryTest {
                 createdAt = Instant.parse("2026-12-05T10:00:00.000Z"),
                 updatedAt = Instant.parse("2026-12-05T10:00:00.000Z"),
                 ownerId = "user_richie",
-                ownerName = "Richie",
+                ownerName = "Maya",
                 durationSeconds = 42.0,
                 thumbnailUrl = "https://cap.so/api/thumbnail/cap_latest.jpg",
                 thumbnailCacheKey = null,

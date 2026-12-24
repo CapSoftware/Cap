@@ -9,12 +9,17 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -52,6 +57,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -86,6 +93,9 @@ import so.cap.mobile.features.auth.SignInModel.Step
 
 internal val CODE_GAP = 10.dp
 
+/** A plain button's own padding, taken back so its words line up with the text above them. */
+private val PLAIN_INSET = 12.dp
+
 /**
  * The address and its code share one line: the address leaves and the line parts for six digits.
  */
@@ -102,8 +112,9 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
     BackHandler(onBack = back)
     val locked = model.activity != null && model.activity !is Activity.Provider
     val short = onShortPhone()
+    val titleInBar = short && LocalDensity.current.fontScale <= LARGEST_BAR_TEXT
     val scroll = rememberScrollState()
-    LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+    var entry by remember { mutableStateOf(IntRange.EMPTY) }
     Box(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter,
@@ -116,31 +127,60 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
                     back,
                     Modifier.padding(4.dp).semantics { if (locked) disabled() },
                 )
-                if (short) AddressTitle(sent, CapType.heading)
+                if (titleInBar) AddressTitle(sent, CapType.heading)
             }
-            Column(
-                Modifier.weight(1f)
-                    .verticalScroll(scroll)
-                    .padding(horizontal = CapTheme.compactMargin)
-            ) {
-                if (!short) AddressTitle(sent, CapType.opening)
-                AddressDetail(model, sent)
-                EntryLine(model, sent != null, if (short) 56.dp else 72.dp)
-                SignInStatusLine(
-                    addressStatus(model),
-                    Modifier.padding(
-                        top = if (short) 4.dp else 14.dp,
-                        bottom = if (short) 10.dp else 14.dp,
-                    ),
-                    lines = 0,
-                )
-            }
-            Column(Modifier.padding(horizontal = CapTheme.compactMargin).padding(bottom = 4.dp)) {
-                if (sent == null) EmailActions(model, onProvider) else CodeActions(model)
+            BoxWithConstraints(Modifier.weight(1f)) {
+                val room = constraints.maxHeight
+                LaunchedEffect(entry, room) {
+                    scroll.settleOn(entry.first.coerceAtLeast(entry.last - room))
+                }
+                Column(
+                    Modifier.verticalScroll(scroll)
+                        .heightIn(min = maxHeight)
+                        .padding(horizontal = CapTheme.compactMargin),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        if (!titleInBar) {
+                            AddressTitle(sent, if (short) CapType.heading else CapType.opening)
+                        }
+                        Column(
+                            Modifier.onPlaced {
+                                val top = it.positionInParent().y.roundToInt()
+                                entry = top..top + it.size.height
+                            }
+                        ) {
+                            AddressDetail(model, sent)
+                            EntryLine(model, sent != null, if (short) 56.dp else 72.dp)
+                            SignInStatusLine(
+                                addressStatus(model),
+                                Modifier.padding(
+                                    top = if (short) 4.dp else 14.dp,
+                                    bottom = if (short) 10.dp else 14.dp,
+                                ),
+                                lines = 0,
+                            )
+                        }
+                    }
+                    Column(Modifier.padding(bottom = 4.dp)) {
+                        if (sent == null) EmailActions(model, onProvider) else CodeActions(model)
+                    }
+                }
             }
         }
     }
 }
+
+/** Outranks the field's own scrolling, which is content once its cursor shows. */
+private suspend fun ScrollState.settleOn(target: Int) =
+    scroll(MutatePriority.UserInput) {
+        animate(value.toFloat(), target.toFloat(), animationSpec = CapMotion.smooth()) { at, _ ->
+            scrollBy(at - value)
+        }
+    }
+
+/** Larger than this, the title needs lines the bar hasn't got, so it leaves with the page. */
+private const val LARGEST_BAR_TEXT = 1.3f
 
 /** With the keyboard up there is no room for the title above the field, so the bar has it. */
 @Composable
@@ -180,7 +220,7 @@ private fun AddressDetail(model: SignInModel, sent: Step.Code?) {
             Text(
                 if (shown == null) stringResource(R.string.sign_in_email_subtitle)
                 else stringResource(R.string.sign_in_code_sent_to, shown.email),
-                Modifier.padding(vertical = 4.dp),
+                Modifier.padding(top = 4.dp, end = 8.dp, bottom = 4.dp),
                 style = CapType.bodyText,
                 color = CapTheme.colors.onCanvasSecondary,
                 maxLines = 3,
@@ -190,6 +230,7 @@ private fun AddressDetail(model: SignInModel, sent: Step.Code?) {
                 CapButton(
                     stringResource(R.string.sign_in_change_email),
                     model::useDifferentEmail,
+                    Modifier.offset(x = -PLAIN_INSET),
                     style = CapButtonStyle.Plain,
                     size = CapButtonSize.Medium,
                     enabled = model.activity == null,
@@ -306,6 +347,8 @@ private fun EmailField(
                         stringResource(R.string.sign_in_email_placeholder),
                         color = colors.onCanvasSecondary,
                         style = CapType.heading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 field()
@@ -334,6 +377,12 @@ private fun EmailActions(model: SignInModel, onProvider: (String) -> Unit) {
     SecondAction {
         if (waiting) {
             PlainAction(R.string.sign_in_cancel, model::cancelProvider)
+        } else if (beside == SignInModel.GOOGLE) {
+            GoogleButton(
+                { onProvider(beside) },
+                size = CapButtonSize.Medium,
+                enabled = activity == null,
+            )
         } else if (beside != null) {
             PlainAction(continueWith(beside), { onProvider(beside) }, enabled = activity == null)
         }

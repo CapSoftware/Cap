@@ -113,16 +113,17 @@ internal fun CaptionDetail(
                 tint = if (isOpen) colors.onCanvasSecondary else colors.onCanvas,
             )
             Text(
-                stamp,
-                color = colors.onCanvasSecondary,
+                if (isOpen) "" else stringResource(access.label),
+                color = colors.onCanvas,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = style,
             )
             Text(
-                if (isOpen) "" else stringResource(access.label) + " · ",
-                color = colors.onCanvas,
+                if (isOpen) stamp else " · $stamp",
+                color = colors.onCanvasSecondary,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 style = style,
             )
             Text(
@@ -136,34 +137,35 @@ internal fun CaptionDetail(
     )
 }
 
-// A narrow card has no room for everything. The icon and the time always show, then the word, then
-// the views. A word cut in half says nothing, so what doesn't fit is left out; only a name may end
-// in dots.
+// A narrow card has no room for everything. Who can open it always shows, then the time, then the
+// views. A word cut in half says nothing, so what doesn't fit is left out; only a name may end in
+// dots.
 @Composable
 private fun AccessLine(modifier: Modifier, content: @Composable () -> Unit) {
-    Layout(content = content, modifier = modifier) { (icon, stamp, word, more), constraints ->
+    Layout(content = content, modifier = modifier) { (icon, word, stamp, more), constraints ->
         val gap = 4.dp.roundToPx()
         val mark = icon.measure(Constraints())
+        var left = (constraints.maxWidth - mark.width - gap).coerceAtLeast(0)
+        val said = word.measure(Constraints(maxWidth = left))
+        left -= said.width
         val time =
-            stamp.measure(
-                Constraints(maxWidth = (constraints.maxWidth - mark.width - gap).coerceAtLeast(0))
-            )
-        var left = constraints.maxWidth - mark.width - gap - time.width
-        val said = word.measure(Constraints()).takeIf { it.width <= left }
-        left -= said?.width ?: 0
+            if (said.width == 0 || stamp.maxIntrinsicWidth(Constraints.Infinity) <= left)
+                stamp.measure(Constraints(maxWidth = left))
+            else null
+        left -= time?.width ?: left
         val rest =
             if (more.maxIntrinsicWidth(Constraints.Infinity) <= left || left >= 72.dp.roundToPx())
                 more.measure(Constraints(maxWidth = left))
             else null
-        val height = maxOf(mark.height, time.height)
+        val height = maxOf(mark.height, said.height, time?.height ?: 0)
         layout(constraints.maxWidth, height) {
             var x = 0
             mark.placeRelative(x, (height - mark.height) / 2)
             x += mark.width + gap
-            said?.placeRelative(x, (height - said.height) / 2)
-            x += said?.width ?: 0
-            time.placeRelative(x, (height - time.height) / 2)
-            rest?.placeRelative(x + time.width, (height - rest.height) / 2)
+            for (part in listOfNotNull(said, time, rest)) {
+                part.placeRelative(x, (height - part.height) / 2)
+                x += part.width
+            }
         }
     }
 }
