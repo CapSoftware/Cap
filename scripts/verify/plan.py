@@ -12,6 +12,9 @@
   plan.py recording [--files FILE | --all]
       run=, reason= for the real-capture workflow: whether a change reaches
       the recorder's or the stimulus's dependency closure or the harness.
+  plan.py packages --packages a,b [--files FILE] [--also PATTERN ...]
+      run=, reason= for tests of single packages: whether a change reaches
+      their dependency closure, the build inputs or an extra pattern.
   plan.py risk --files F [--summary FILE] [--output FILE]
       changed files -> high-risk regions and guards (scripts/verify/guards.toml):
       escalate=, regions=, guards= lines plus ::warning annotations.
@@ -417,6 +420,36 @@ def recording_affected(config, files, metadata):
     return False, "no recording code changed"
 
 
+def packages_affected(config, files, metadata, packages, also=()):
+    """(run, reason) for a job that only tests `packages`."""
+    dirs, deps = workspace_graph(metadata)
+    unknown = set(packages) - set(dirs)
+    if unknown:
+        sys.exit(f"unknown packages: {', '.join(sorted(unknown))}")
+    reach = set().union(*(closure(p, deps) for p in packages))
+    for path in files:
+        for pattern in [*config["always"], *also]:
+            if match(path, pattern):
+                return True, f"{path} affects every package"
+        package = owning_package(path, dirs)
+        if package in reach:
+            return True, f"{path} ({package}) is in the dependency closure of {', '.join(packages)}"
+    return False, f"nothing {', '.join(packages)} depends on changed"
+
+
+def cmd_packages(args):
+    with open(args.files) as f:
+        files = [line.strip() for line in f if line.strip()]
+    if len(files) >= args.max_files:
+        run, reason = True, f"{len(files)} changed files (list may be truncated)"
+    else:
+        run, reason = packages_affected(
+            load_config(), files, load_metadata(args.metadata), args.packages.split(","), args.also
+        )
+    print(f"run={'true' if run else 'false'}")
+    print(f"reason={reason}")
+
+
 def cmd_recording(args):
     config = load_config()
     if args.all:
@@ -520,6 +553,20 @@ def cmd_test(_args):
         ok = got == expected
         failed += not ok
         print(f"{'ok ' if ok else 'BAD'} recording {files} -> {got}")
+    encoders = ["cap-enc-ffmpeg", "cap-enc-avfoundation"]
+    for files, expected in [
+        (["crates/enc-ffmpeg/src/video/h264.rs"], True),
+        (["crates/enc-avfoundation/src/mp4.rs"], True),
+        (["crates/media-info/src/lib.rs"], True),
+        (["Cargo.lock"], True),
+        (["scripts/capbench.py"], True),
+        (["crates/recording/src/studio_recording.rs", "apps/cli/src/main.rs"], False),
+        (["crates/rendering/src/lib.rs"], False),
+    ]:
+        got = packages_affected(config, files, metadata, encoders, ["scripts/capbench.py"])[0]
+        ok = got == expected
+        failed += not ok
+        print(f"{'ok ' if ok else 'BAD'} packages {files} -> {got}")
     names = [s["name"] for s in config["suites"]]
     for files, expected in [
         (["crates/enc-ffmpeg/src/video/h264.rs"], True),
@@ -568,6 +615,13 @@ def main():
     p.add_argument("--metadata")
     p.add_argument("--max-files", type=int, default=3000)
     p.set_defaults(func=cmd_recording)
+    p = sub.add_parser("packages")
+    p.add_argument("--packages", required=True)
+    p.add_argument("--files", required=True)
+    p.add_argument("--also", nargs="*", default=[])
+    p.add_argument("--metadata")
+    p.add_argument("--max-files", type=int, default=3000)
+    p.set_defaults(func=cmd_packages)
     p = sub.add_parser("risk")
     p.add_argument("--files", required=True)
     p.add_argument("--summary", help="append the markdown report to this file")

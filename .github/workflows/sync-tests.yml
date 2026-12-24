@@ -76,7 +76,7 @@ jobs:
   # macOS runs on Blacksmith: hosted macOS runs at most five jobs at once for
   # the organisation, and two hosted parts queued 6.5 and 25 minutes (run
   # 44154886695). Blacksmith Macs have no hardware video encoder, so the
-  # encoder crates also run on one hosted Mac, which has VideoToolbox's.
+  # encoder crates run on one hosted Mac, in the `encoders` job.
   sync-tests:
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.run != 'false' }}
@@ -90,8 +90,6 @@ jobs:
             rendering: true
           - runner: blacksmith-6vcpu-macos-15
             parts: units,matrix
-          - runner: macos-latest
-            parts: encoders
           - runner: windows-2022
             parts: timestamp
           - runner: windows-2022
@@ -205,7 +203,7 @@ jobs:
         # input into the runner's session (they send none without it).
         env:
           CAP_REQUIRE_INPUT_INJECTION: "1"
-        # On macOS cap-enc-ffmpeg runs in the encoders part, one test at a
+        # On macOS cap-enc-ffmpeg runs in the encoders job, one test at a
         # time: in parallel its VideoToolbox sessions fail with -12903.
         run: |
           if [[ "$RUNNER_OS" == "macOS" ]]; then
@@ -249,26 +247,6 @@ jobs:
         shell: bash
         run: |
           cargo check --locked -p cap-recording --tests
-
-      # The AVFoundation encoder (studio camera/display on macOS) has its own
-      # pts handling; its fps-matrix duration tests guard against re-timing
-      # sources that deliver at a different rate than configured.
-      - name: VideoToolbox FFmpeg encoder tests (macOS)
-        if: runner.os == 'macOS' && contains(format(',{0},', matrix.parts), ',encoders,')
-        shell: bash
-        # One test at a time: tests opening VideoToolbox sessions in
-        # parallel exhaust the runner's sessions (-12903). The variable turns
-        # a missing zero-copy VideoToolbox encoder into a failure instead of
-        # a skip.
-        env:
-          CAP_REQUIRE_VIDEOTOOLBOX: "1"
-        run: cargo test --locked -p cap-enc-ffmpeg -- --test-threads=1
-
-      - name: AVFoundation encoder tests (macOS)
-        if: runner.os == 'macOS' && contains(format(',{0},', matrix.parts), ',encoders,')
-        shell: bash
-        run: |
-          cargo test --locked -p cap-enc-avfoundation
 
       # Runs against the Scream endpoint installed above; the env var turns
       # a missing endpoint (driver install regression) into a hard failure
@@ -369,3 +347,85 @@ jobs:
         run: |
           echo "Synthetic sync matrix reported failures; see the job summary." >&2
           exit 1
+
+  # The encoder crates depend on few others, so most changes to the recorder,
+  # renderer or CLI cannot reach their tests. Without an answer the job runs.
+  encoder-scope:
+    name: Encoder scope
+    if: github.event_name == 'pull_request'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Scope
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
+          python3 scripts/verify/plan.py packages --packages cap-enc-ffmpeg,cap-enc-avfoundation \
+            --files "$RUNNER_TEMP/changed.txt" --also .github/workflows/sync-tests.yml > "$RUNNER_TEMP/scope.txt"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/scope.txt"
+          grep '^run=' "$RUNNER_TEMP/scope.txt" >> "$GITHUB_OUTPUT"
+
+  encoders:
+    needs: [scope, encoder-scope]
+    if: ${{ !cancelled() && needs.scope.outputs.run != 'false' && needs.encoder-scope.outputs.run != 'false' }}
+    name: sync-tests (macos-latest, encoders)
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.88.0
+
+      - name: Rust cache
+        uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-sync
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install desktop dependencies
+        uses: ./.github/actions/install-desktop-deps
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Native dependencies
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+        run: node scripts/setup.js
+
+      # The AVFoundation encoder (studio camera/display on macOS) has its own
+      # pts handling; its fps-matrix duration tests guard against re-timing
+      # sources that deliver at a different rate than configured.
+      - name: VideoToolbox FFmpeg encoder tests (macOS)
+        shell: bash
+        # One test at a time: tests opening VideoToolbox sessions in
+        # parallel exhaust the runner's sessions (-12903). The variable turns
+        # a missing zero-copy VideoToolbox encoder into a failure instead of
+        # a skip.
+        env:
+          CAP_REQUIRE_VIDEOTOOLBOX: "1"
+        run: cargo test --locked -p cap-enc-ffmpeg -- --test-threads=1
+
+      - name: AVFoundation encoder tests (macOS)
+        shell: bash
+        run: |
+          cargo test --locked -p cap-enc-avfoundation
