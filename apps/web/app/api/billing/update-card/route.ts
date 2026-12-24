@@ -14,6 +14,7 @@ import {
 	BILLING_PATH,
 	CARD_UPDATE_COOKIE,
 	CARD_UPDATE_TTL_MS,
+	lapsedPlanCheckoutPath,
 	newCardUpdateToken,
 	paymentRecoveryEnabled,
 	recordCardFixClick,
@@ -24,7 +25,7 @@ import { apiToHandler } from "@/lib/server";
 
 export const dynamic = "force-dynamic";
 
-const SOURCES = new Set(["first", "reminder", "final", "banner"]);
+const SOURCES = new Set(["first", "reminder", "final", "banner", "stripe"]);
 
 class Api extends HttpApi.make("CapCardUpdateApi").add(
 	HttpApiGroup.make("root").add(
@@ -79,6 +80,24 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 							),
 						),
 					);
+
+					const restart = yield* Effect.tryPromise(() =>
+						lapsedPlanCheckoutPath(user),
+					).pipe(
+						Effect.catchAll((error) =>
+							Effect.sync(() => {
+								console.error("Lapsed plan lookup failed", {
+									error: String(error),
+								});
+								return null;
+							}),
+						),
+					);
+					if (restart) {
+						return HttpServerResponse.redirect(new URL(restart, webUrl), {
+							status: 303,
+						});
+					}
 
 					const token = newCardUpdateToken();
 					const complete = new URL(`${UPDATE_CARD_PATH}/complete`, webUrl);

@@ -340,6 +340,8 @@ fn flush(buf: &mut String, nodes: &mut Vec<Node>) {
 fn parse(src: &str, in_link: bool) -> (String, Vec<Span>) {
     let mut nodes: Vec<Node> = Vec::new();
     let mut buf = String::new();
+    let mut failed_backtick_small = [false; 64];
+    let mut failed_backtick_large: Vec<usize> = Vec::new();
     let mut i = 0;
     while let Some(c) = char_at(src, i) {
         match c {
@@ -354,7 +356,12 @@ fn parse(src: &str, in_link: bool) -> (String, Vec<Span>) {
             }
             '`' => {
                 let n = run_len(src, i, b'`');
-                if let Some((content, end)) = code_span(src, i, n) {
+                let known_unmatched = if n < failed_backtick_small.len() {
+                    failed_backtick_small[n]
+                } else {
+                    failed_backtick_large.contains(&n)
+                };
+                if !known_unmatched && let Some((content, end)) = code_span(src, i, n) {
                     flush(&mut buf, &mut nodes);
                     let spans = vec![Span {
                         range: 0..content.len(),
@@ -366,6 +373,13 @@ fn parse(src: &str, in_link: bool) -> (String, Vec<Span>) {
                     });
                     i = end;
                 } else {
+                    if !known_unmatched {
+                        if n < failed_backtick_small.len() {
+                            failed_backtick_small[n] = true;
+                        } else {
+                            failed_backtick_large.push(n);
+                        }
+                    }
                     buf.push_str(&src[i..i + n]);
                     i += n;
                 }
@@ -474,8 +488,18 @@ fn parse(src: &str, in_link: bool) -> (String, Vec<Span>) {
     render_nodes(&nodes, &pairs)
 }
 
+fn delim_slot(ch: char) -> usize {
+    match ch {
+        '*' => 0,
+        '_' => 1,
+        '~' => 2,
+        _ => 3,
+    }
+}
+
 fn resolve(nodes: &mut [Node]) -> Vec<(usize, usize, Mark)> {
     let mut pairs = Vec::new();
+    let mut openers_bottom = [[[0usize; 2]; 3]; 4];
     for ci in 0..nodes.len() {
         loop {
             let (cch, ccount, corig, ccan_open) = match &nodes[ci] {
@@ -489,8 +513,10 @@ fn resolve(nodes: &mut [Node]) -> Vec<(usize, usize, Mark)> {
                 } if *count > 0 => (*ch, *count, *orig, *can_open),
                 _ => break,
             };
+            let slot = delim_slot(cch);
+            let bottom = openers_bottom[slot][corig % 3][usize::from(ccan_open)];
             let mut found = None;
-            for oi in (0..ci).rev() {
+            for oi in (bottom..ci).rev() {
                 if let Node::Delim {
                     ch,
                     count,
@@ -513,6 +539,7 @@ fn resolve(nodes: &mut [Node]) -> Vec<(usize, usize, Mark)> {
                 }
             }
             let Some((oi, ocount)) = found else {
+                openers_bottom[slot][corig % 3][usize::from(ccan_open)] = ci;
                 if !ccan_open && let Node::Delim { active, .. } = &mut nodes[ci] {
                     *active = false;
                 }
@@ -541,23 +568,39 @@ fn resolve(nodes: &mut [Node]) -> Vec<(usize, usize, Mark)> {
             }
         }
     }
+    let mut open_tags: Vec<(Mark, Vec<usize>)> = Vec::new();
     for ci in 0..nodes.len() {
-        let close_mark = match &nodes[ci] {
+        match &nodes[ci] {
             Node::Tag {
-                mark, open: false, ..
-            } => mark.clone(),
-            _ => continue,
-        };
-        let opener = (0..ci).rev().find(|&oi| {
-            matches!(&nodes[oi], Node::Tag { mark, open: true, matched: false, .. } if *mark == close_mark)
-        });
-        if let Some(oi) = opener {
-            for index in [oi, ci] {
-                if let Node::Tag { matched, .. } = &mut nodes[index] {
-                    *matched = true;
+                mark,
+                open: true,
+                matched: false,
+                ..
+            } => {
+                if let Some((_, stack)) = open_tags.iter_mut().find(|(m, _)| m == mark) {
+                    stack.push(ci);
+                } else {
+                    open_tags.push((mark.clone(), vec![ci]));
                 }
             }
-            pairs.push((oi, ci, close_mark));
+            Node::Tag {
+                mark, open: false, ..
+            } => {
+                let close_mark = mark.clone();
+                if let Some(oi) = open_tags
+                    .iter_mut()
+                    .find(|(m, _)| *m == close_mark)
+                    .and_then(|(_, stack)| stack.pop())
+                {
+                    for index in [oi, ci] {
+                        if let Node::Tag { matched, .. } = &mut nodes[index] {
+                            *matched = true;
+                        }
+                    }
+                    pairs.push((oi, ci, close_mark));
+                }
+            }
+            _ => {}
         }
     }
     pairs
@@ -619,8 +662,30 @@ pub(crate) fn exportable_spans(text: &str, spans: &[Span]) -> Vec<Span> {
     out
 }
 
+fn is_plain_inline_literal(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.first().is_some_and(|&b| matches!(b, b' ' | b'\t'))
+        || bytes.last().is_some_and(|&b| matches!(b, b' ' | b'\t'))
+    {
+        return false;
+    }
+    for (idx, &b) in bytes.iter().enumerate() {
+        match b {
+            b'\\' | b'`' | b'*' | b'_' | b'~' | b'=' | b'<' | b'>' | b'[' | b']' | b'&' => {
+                return false;
+            }
+            b':' if ends_with_scheme_word(&text[..idx]) => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 pub(crate) fn export_inline(text: &str, spans: &[Span]) -> String {
     let spans = exportable_spans(text, spans);
+    if spans.is_empty() && is_plain_inline_literal(text) {
+        return text.to_string();
+    }
     let compact = Exporter::new(text, &spans, false).render();
     let (parsed_text, parsed_spans) = parse_inline(trim_ws(&compact));
     if parsed_text == text && parsed_spans == spans {
@@ -917,4 +982,74 @@ fn ends_with_scheme_word(before: &str) -> bool {
                 .is_some_and(|tail| tail.eq_ignore_ascii_case(word));
         lower || secure
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_inline_fast_path_matches_full_exporter() {
+        let cases = [
+            "",
+            "Plain meeting notes with no syntax",
+            "Action item 1: follow up on deployment",
+            "Visit http://example.com or mailto:a@b.com",
+            " leading space",
+            "trailing space ",
+            "has *star* and `code` and &amp;",
+        ];
+        for text in cases {
+            let fast = export_inline(text, &[]);
+            let compact = Exporter::new(text, &[], false).render();
+            let (parsed_text, parsed_spans) = parse_inline(trim_ws(&compact));
+            let expected = if parsed_text == text && parsed_spans.is_empty() {
+                compact
+            } else {
+                Exporter::new(text, &[], true).render()
+            };
+            assert_eq!(fast, expected, "mismatch for {text:?}");
+        }
+    }
+
+    #[test]
+    fn parse_inline_handles_many_unmatched_backticks_as_literal_text() {
+        let mut src = String::new();
+        for n in 1..=200 {
+            src.push_str(&"`".repeat((n % 4) + 1));
+            src.push_str(" text ");
+        }
+        let unmatched_single = format!("`{}", " a ".repeat(300));
+        let (text, spans) = parse_inline(&unmatched_single);
+        assert_eq!(text, unmatched_single);
+        assert!(spans.is_empty());
+
+        let (mixed_text, mixed_spans) = parse_inline(&src);
+        assert!(!mixed_text.is_empty());
+        assert!(mixed_spans.iter().all(|s| s.mark == Mark::Code));
+    }
+
+    #[test]
+    fn parse_inline_handles_many_unmatched_emphasis_delimiters_literally() {
+        let cases = [
+            "a* ".repeat(400),
+            "a_ ".repeat(400),
+            "a~~ ".repeat(400),
+            "a== ".repeat(400),
+            "a* a_ a~~ a== ".repeat(200),
+        ];
+        for src in cases {
+            let trimmed = src.trim_end();
+            let (text, spans) = parse_inline(trimmed);
+            assert_eq!(text, trimmed);
+            assert!(spans.is_empty(), "expected no marks for {trimmed:?}");
+        }
+
+        let tail_paired = format!("{} *ok*", "a* a_ a~~ a== ".repeat(100));
+        let (text, spans) = parse_inline(&tail_paired);
+        assert!(text.ends_with(" ok"));
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].mark, Mark::Italic);
+        assert_eq!(&text[spans[0].range.clone()], "ok");
+    }
 }

@@ -71,6 +71,7 @@ SOLUTIONS:
 
 FREE ONLINE TOOLS (no account needed, works in browser):
 - Loom Video Downloader: https://cap.so/tools/loom-downloader (download any public Loom video)
+- Video Compressor: https://cap.so/tools/video-compressor (make a video file smaller in the browser, no upload)
 - Video Speed Controller: https://cap.so/tools/video-speed-controller (adjust video playback speed)
 - Video Trimmer: https://cap.so/tools/trim (trim videos in browser, no upload needed)
 - Video Converter: https://cap.so/tools/convert (convert between video formats)
@@ -79,6 +80,8 @@ FREE ONLINE TOOLS (no account needed, works in browser):
   - AVI to MP4: https://cap.so/tools/convert/avi-to-mp4
   - MKV to MP4: https://cap.so/tools/convert/mkv-to-mp4
   - MP4 to GIF: https://cap.so/tools/convert/mp4-to-gif
+  - GIF to MP4: https://cap.so/tools/convert/gif-to-mp4
+  - MP4 to MOV: https://cap.so/tools/convert/mp4-to-mov
   - MP4 to MP3: https://cap.so/tools/convert/mp4-to-mp3
   - MP4 to WebM: https://cap.so/tools/convert/mp4-to-webm
 

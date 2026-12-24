@@ -387,7 +387,11 @@ pub fn refine_blocking(
     if stop.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    let options = VerbatimOptions::default();
+    let options = VerbatimOptions {
+        align_words: model != super::NANO_MODEL,
+        recover_speech: is_parakeet_model(model),
+        ..VerbatimOptions::default()
+    };
     let segments = with_transcription_audio(
         project_path,
         &ranges,

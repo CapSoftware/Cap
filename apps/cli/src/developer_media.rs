@@ -130,7 +130,12 @@ pub fn without_upload_target(mut value: Value) -> Value {
     value
 }
 
-async fn put_file(target: &Value, path: &Path, content_length: u64) -> Result<(), AgentApiError> {
+async fn put_file(
+    target: &Value,
+    path: &Path,
+    content_length: u64,
+    check: &impl Fn(&Path) -> Result<(), String>,
+) -> Result<(), AgentApiError> {
     let url = target
         .get("url")
         .and_then(Value::as_str)
@@ -155,6 +160,7 @@ async fn put_file(target: &Value, path: &Path, content_length: u64) -> Result<()
             }
         }
     }
+    check(path).map_err(invalid)?;
     let response = request.send().await.map_err(|error| AgentApiError {
         code: "TEMPORARY_UNAVAILABLE".to_string(),
         message: format!("File upload failed: {}", error.without_url()),
@@ -164,7 +170,7 @@ async fn put_file(target: &Value, path: &Path, content_length: u64) -> Result<()
         ..Default::default()
     })?;
     if response.status().is_success() {
-        Ok(())
+        check(path).map_err(invalid)
     } else {
         Err(AgentApiError {
             code: "TEMPORARY_UNAVAILABLE".to_string(),
@@ -192,10 +198,13 @@ pub async fn create_transcript_from_file(
     path: &Path,
     options: &TranscriptOptions,
     created_resource: &Created,
+    check: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<Value, AgentApiError> {
     let app_id = opaque_id(app_id, "Developer app ID")?;
     let content_length = file_length(path, TRANSCRIPT_MAX_FILE_BYTES, "2 GB").await?;
+    check(path).map_err(invalid)?;
     ensure_audio_stream(path)?;
+    check(path).map_err(invalid)?;
     let created = client
         .mutate_json_confirmed(
             Method::POST,
@@ -210,7 +219,7 @@ pub async fn create_transcript_from_file(
             .get("upload")
             .filter(|target| !target.is_null())
             .ok_or_else(|| invalid("Cap did not return an upload target"))?;
-        put_file(target, path, content_length).await?;
+        put_file(target, path, content_length, &check).await?;
         client
             .mutate_json_confirmed(
                 Method::POST,
@@ -222,6 +231,7 @@ pub async fn create_transcript_from_file(
     let started = started
         .await
         .map_err(|error| error.with_detail("transcriptId", id.as_str()))?;
+    check(path).map_err(invalid)?;
     created_resource.record_from(&started, "transcript");
     Ok(started)
 }
@@ -697,6 +707,7 @@ pub async fn upload_video(
     name: Option<&str>,
     user_id: Option<&str>,
     created_resource: &Created,
+    check: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<Value, AgentApiError> {
     let app_id = opaque_id(app_id, "Developer app ID")?;
     let content_length = file_length(path, VIDEO_MAX_FILE_BYTES, "5 GB").await?;
@@ -707,6 +718,7 @@ pub async fn upload_video(
             path.display()
         )));
     }
+    check(path).map_err(invalid)?;
     let created = client
         .mutate_json_confirmed(
             Method::POST,
@@ -725,7 +737,7 @@ pub async fn upload_video(
         let target = created
             .get("upload")
             .ok_or_else(|| invalid("Cap did not return an upload target"))?;
-        put_file(target, path, content_length).await?;
+        put_file(target, path, content_length, &check).await?;
         client
             .mutate_json_confirmed(
                 Method::POST,
@@ -742,6 +754,7 @@ pub async fn upload_video(
     let completed = completed
         .await
         .map_err(|error| error.with_detail("videoId", video_id.as_str()))?;
+    check(path).map_err(invalid)?;
     created_resource.record_from(&completed, "video");
     Ok(completed)
 }
