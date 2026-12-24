@@ -140,21 +140,21 @@ class ShareInModel(application: Application) : AndroidViewModel(application) {
                         item.isVideo,
                         owner,
                         folder?.id,
-                        copyShareLink = items.size == 1,
+                        copiedTogether = items.size > 1,
                     )
                 val failure = handedOver(job)
                 if (failure != null) {
                     services.uploadCenter.dismiss(job)
                     error = failure
                     status = ShareInStatus.Ready
+                    copyTogether()
                     return@launch
                 }
                 links[item.uri] = job.shareUrl
             }
-            val isWaiting = links.values.any { it == null }
-            if (items.size > 1 && !isWaiting) copyAll()
+            copyTogether()
             folder?.let { rememberShareTarget(getApplication(), it) }
-            status = ShareInStatus.Sent(items.size, isWaiting)
+            status = ShareInStatus.Sent(items.size, isWaiting = links.values.any { it == null })
         }
     }
 
@@ -164,14 +164,16 @@ class ShareInModel(application: Application) : AndroidViewModel(application) {
         return (job.phase as? UploadPhase.Failed)?.message
     }
 
-    private fun copyAll() {
+    private fun copyTogether() {
+        val made = links.values.filterNotNull()
+        if (items.size == 1 || made.isEmpty()) return
         val application = getApplication<Application>()
         application
             .getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(
                 ClipData.newPlainText(
                     application.getString(R.string.cap_link_clip_label),
-                    links.values.joinToString("\n"),
+                    made.joinToString("\n"),
                 )
             )
     }
