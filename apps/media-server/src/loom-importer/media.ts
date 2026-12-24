@@ -72,6 +72,7 @@ interface ProbeStream {
 	height?: number;
 	avg_frame_rate?: string;
 	r_frame_rate?: string;
+	nb_frames?: string;
 	nb_read_packets?: string;
 	duration?: string;
 	channels?: number;
@@ -194,12 +195,31 @@ function parseRate(value: string | undefined): number {
 	return numerator / denominator;
 }
 
+const PROBE_OUTPUT_TIMEOUT_MS = 10 * 60_000;
+const POSITIVE_INTEGER = /^[1-9]\d*$/;
+
+function hasPlausibleFrameCount(
+	stream: ProbeStream,
+	duration: number,
+): boolean {
+	if (!stream.nb_frames || !POSITIVE_INTEGER.test(stream.nb_frames))
+		return false;
+	const frames = Number(stream.nb_frames);
+	if (!Number.isSafeInteger(frames) || duration <= 0) return false;
+	const measured = frames / duration;
+	return measured > 0 && measured <= 240;
+}
+
 export function resolveFps(
 	stream: ProbeStream,
 	duration: number,
 ): number | null {
 	const round = (value: number) => Math.round(value * 100) / 100;
-	const packets = Number(stream.nb_read_packets);
+	const rawPackets =
+		stream.nb_read_packets !== undefined && stream.nb_read_packets !== "N/A"
+			? stream.nb_read_packets
+			: stream.nb_frames;
+	const packets = Number(rawPackets);
 	if (packets > 0 && duration > 0) {
 		const measured = packets / duration;
 		if (measured > 0 && measured <= 240) return round(measured);
@@ -215,20 +235,20 @@ export async function probeOutput(
 	path: string,
 	signal: AbortSignal,
 ): Promise<VideoMetadata> {
+	const startedAt = performance.now();
 	const output = JSON.parse(
 		await runCommand(
 			[
 				"ffprobe",
 				"-v",
 				"error",
-				"-count_packets",
 				"-show_entries",
-				"format=duration,bit_rate:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_read_packets,duration,channels,sample_rate",
+				"format=duration,bit_rate:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,channels,sample_rate",
 				"-of",
 				"json",
 				path,
 			],
-			10 * 60_000,
+			PROBE_OUTPUT_TIMEOUT_MS,
 			signal,
 		),
 	) as ProbeOutput;
@@ -240,7 +260,34 @@ export async function probeOutput(
 		throw new Error("Imported Loom video has no readable video stream");
 	if (!Number.isFinite(duration) || duration <= 0)
 		throw new Error("Imported Loom video has no readable duration");
-	const fps = resolveFps(video, Number(video.duration) || duration);
+	const videoDuration = Number(video.duration) || duration;
+	if (!hasPlausibleFrameCount(video, videoDuration)) {
+		const remainingMs = Math.max(
+			1,
+			Math.ceil(PROBE_OUTPUT_TIMEOUT_MS - (performance.now() - startedAt)),
+		);
+		const counted = JSON.parse(
+			await runCommand(
+				[
+					"ffprobe",
+					"-v",
+					"error",
+					"-select_streams",
+					"v:0",
+					"-count_packets",
+					"-show_entries",
+					"stream=nb_read_packets",
+					"-of",
+					"json",
+					path,
+				],
+				remainingMs,
+				signal,
+			),
+		) as ProbeOutput;
+		video.nb_read_packets = counted.streams?.[0]?.nb_read_packets;
+	}
+	const fps = resolveFps(video, videoDuration);
 	if (!fps) throw new Error("Imported Loom video has no readable frame rate");
 	const fileSize = (await stat(path)).size;
 	return {
