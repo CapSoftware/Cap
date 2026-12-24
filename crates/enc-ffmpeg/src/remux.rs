@@ -363,18 +363,82 @@ impl StreamRemuxer {
     }
 }
 
+/// More reads than that do not fail one after the other in a damaged file. A list of files
+/// answers for ever with the error of one that it cannot read.
+const MAX_FAILED_READS: usize = 1_000_000;
+
+/// Reads every packet up to the end, or up to a read that the system refused. FFmpeg answers
+/// that with the end of the file, or with the same error for every packet after it, so whoever
+/// needs all of them asks [`Self::finish`] behind the last one.
+struct Packets<'a> {
+    input: &'a mut avformat::context::Input,
+    failed: usize,
+    /// How many came whole, how many cut, and how long all of them last.
+    read: [usize; 3],
+}
+
+impl<'a> Packets<'a> {
+    fn of(input: &'a mut avformat::context::Input) -> Self {
+        Self {
+            input,
+            failed: 0,
+            read: [0; 3],
+        }
+    }
+
+    fn refused(&self) -> i32 {
+        unsafe { (*self.input.as_ptr()).pb.as_ref() }.map_or(0, |io| io.error)
+    }
+
+    fn finish(self) -> Result<[usize; 3], ffmpeg::Error> {
+        if self.refused() < 0 {
+            return Err(self.refused().into());
+        }
+        if self.failed > MAX_FAILED_READS {
+            return Err(ffmpeg::ffi::AVERROR(ffmpeg::ffi::EIO).into());
+        }
+        Ok(self.read)
+    }
+}
+
+impl Iterator for Packets<'_> {
+    type Item = (usize, ffmpeg::Rational, ffmpeg::Packet);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.failed <= MAX_FAILED_READS {
+            let mut packet = ffmpeg::Packet::empty();
+            match packet.read(self.input) {
+                Ok(()) => {
+                    self.failed = 0;
+                    self.read[usize::from(packet.is_corrupt())] += 1;
+                    let length = packet.duration().max(0) as usize;
+                    self.read[2] = self.read[2].wrapping_add(length);
+                    let index = packet.stream();
+                    return Some((index, self.input.stream(index)?.time_base(), packet));
+                }
+                Err(ffmpeg::Error::Eof) => break,
+                Err(_) if self.refused() < 0 => break,
+                Err(_) => self.failed += 1,
+            }
+        }
+        None
+    }
+}
+
 fn remux_streams(
     ictx: &mut avformat::context::Input,
     octx: &mut avformat::context::Output,
-) -> Result<(), RemuxError> {
+) -> Result<[usize; 3], RemuxError> {
     let mut remuxer = StreamRemuxer::new(ictx, octx)?;
-    for (input_stream, packet) in ictx.packets() {
-        remuxer.write_packet(packet, input_stream.time_base(), octx)?;
+    let mut packets = Packets::of(ictx);
+    for (_, time_base, packet) in packets.by_ref() {
+        remuxer.write_packet(packet, time_base, octx)?;
     }
+    let read = packets.finish()?;
 
     octx.write_trailer()?;
 
-    Ok(())
+    Ok(read)
 }
 
 fn remux_streams_validated_with_reader(
@@ -465,7 +529,24 @@ fn concatenate_with_concat_demuxer(
     let mut ictx = open_input_with_format(concat_list_path, "concat", options)?;
     let mut octx = avformat::output(output)?;
 
-    remux_streams(&mut ictx, &mut octx)
+    let read = remux_streams(&mut ictx, &mut octx)?;
+    require_whole_list(concat_list_path, read)
+}
+
+/// FFmpeg's list keeps to itself that a read of one of its files was refused, and goes on behind
+/// it. So the list is read a second time, and has to give the same packets.
+fn require_whole_list(concat_list_path: &Path, read: [usize; 3]) -> Result<(), RemuxError> {
+    let mut options = ffmpeg::Dictionary::new();
+    options.set("safe", "0");
+    let mut input = open_input_with_format(concat_list_path, "concat", options)?;
+    let mut packets = Packets::of(&mut input);
+    packets.by_ref().for_each(drop);
+    if packets.finish()? != read {
+        return Err(RemuxError::Io(std::io::Error::other(
+            "A fragment could not be read to its end",
+        )));
+    }
+    Ok(())
 }
 
 pub fn concatenate_audio_to_ogg(fragments: &[PathBuf], output: &Path) -> Result<(), RemuxError> {
@@ -521,8 +602,9 @@ fn transcode_audio_to_ogg(concat_list_path: &Path, output: &Path) -> Result<(), 
 
     let mut decoded_frame = ffmpeg::frame::Audio::empty();
 
-    for (stream, packet) in ictx.packets() {
-        if stream.index() == input_stream_index {
+    let mut packets = Packets::of(&mut ictx);
+    for (index, _, packet) in packets.by_ref() {
+        if index == input_stream_index {
             decoder.send_packet(&packet)?;
 
             while decoder.receive_frame(&mut decoded_frame).is_ok() {
@@ -530,6 +612,7 @@ fn transcode_audio_to_ogg(concat_list_path: &Path, output: &Path) -> Result<(), 
             }
         }
     }
+    let read = packets.finish()?;
 
     decoder.send_eof()?;
 
@@ -541,7 +624,7 @@ fn transcode_audio_to_ogg(concat_list_path: &Path, output: &Path) -> Result<(), 
 
     octx.write_trailer()?;
 
-    Ok(())
+    require_whole_list(concat_list_path, read)
 }
 
 pub fn stream_copy_fragments(fragments: &[PathBuf], output: &Path) -> Result<(), RemuxError> {
@@ -608,8 +691,8 @@ fn probe_video_can_decode_inner(path: &Path) -> Result<bool, String> {
     let mut packets_tried = 0;
     const MAX_PACKETS: usize = 100;
 
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index {
+    for (index, _, packet) in Packets::of(&mut input) {
+        if index != stream_index {
             continue;
         }
 
@@ -784,8 +867,8 @@ fn probe_video_seek_point_with(
 
     let mut packets_tried = 0usize;
 
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index {
+    for (index, _, packet) in Packets::of(input) {
+        if index != stream_index {
             continue;
         }
 
@@ -1385,7 +1468,23 @@ fn remux_to_regular_mp4(input_path: &Path, output_path: &Path) -> Result<(), Rem
     let mut ictx = avformat::input(input_path)?;
     let mut octx = avformat::output(output_path)?;
 
-    remux_streams(&mut ictx, &mut octx)
+    let copied = remux_streams(&mut ictx, &mut octx)?;
+    drop((ictx, octx));
+    require_as_many(input_path, copied).inspect_err(|_| {
+        let _ = std::fs::remove_file(output_path);
+    })
+}
+
+/// FFmpeg looks for the parts of a file when it opens it. So the file is opened again, and has to
+/// give as many packets as were copied, and as long ones.
+fn require_as_many(input_path: &Path, copied: [usize; 3]) -> Result<(), RemuxError> {
+    let mut input = avformat::input(input_path)?;
+    let mut packets = Packets::of(&mut input);
+    packets.by_ref().for_each(drop);
+    if packets.finish()? != copied {
+        return Err(ffmpeg::Error::from(ffmpeg::ffi::AVERROR(ffmpeg::ffi::EIO)).into());
+    }
+    Ok(())
 }
 
 pub fn remux_file(input_path: &Path, output_path: &Path) -> Result<(), RemuxError> {
@@ -1446,13 +1545,11 @@ fn rescale_video_timestamps_inner(
 
     let mut last_dts: Vec<i64> = vec![i64::MIN; output_stream_index];
 
-    for (input_stream, packet) in ictx.packets() {
-        let input_stream_index = input_stream.index();
-
+    let mut packets = Packets::of(&mut ictx);
+    for (input_stream_index, input_time_base, packet) in packets.by_ref() {
         if let Some(Some(output_index)) = stream_mapping.get(input_stream_index) {
             let output_index = *output_index;
             let mut packet = packet;
-            let input_time_base = input_stream.time_base();
             let output_time_base = octx.stream(output_index).unwrap().time_base();
 
             let tick_scale = scale * f64::from(input_time_base) / f64::from(output_time_base);
@@ -1480,6 +1577,7 @@ fn rescale_video_timestamps_inner(
             packet.write_interleaved(&mut octx)?;
         }
     }
+    packets.finish()?;
 
     octx.write_trailer()?;
 
@@ -1542,11 +1640,12 @@ fn merge_video_audio_inner(
 
     let mut last_dts: Vec<i64> = vec![i64::MIN; out_idx];
 
-    for (stream, packet) in video_ctx.packets() {
-        if let Some(Some(oidx)) = video_stream_map.get(stream.index()) {
+    let mut packets = Packets::of(&mut video_ctx);
+    for (index, time_base, packet) in packets.by_ref() {
+        if let Some(Some(oidx)) = video_stream_map.get(index) {
             let oidx = *oidx;
             let mut packet = packet;
-            packet.rescale_ts(stream.time_base(), octx.stream(oidx).unwrap().time_base());
+            packet.rescale_ts(time_base, octx.stream(oidx).unwrap().time_base());
 
             let dts = packet.dts().unwrap_or(0);
             if last_dts[oidx] != i64::MIN && dts <= last_dts[oidx] {
@@ -1567,12 +1666,14 @@ fn merge_video_audio_inner(
             packet.write_interleaved(&mut octx)?;
         }
     }
+    packets.finish()?;
 
-    for (stream, packet) in audio_ctx.packets() {
-        if let Some(Some(oidx)) = audio_stream_map.get(stream.index()) {
+    let mut packets = Packets::of(&mut audio_ctx);
+    for (index, time_base, packet) in packets.by_ref() {
+        if let Some(Some(oidx)) = audio_stream_map.get(index) {
             let oidx = *oidx;
             let mut packet = packet;
-            packet.rescale_ts(stream.time_base(), octx.stream(oidx).unwrap().time_base());
+            packet.rescale_ts(time_base, octx.stream(oidx).unwrap().time_base());
 
             let dts = packet.dts().unwrap_or(0);
             if last_dts[oidx] != i64::MIN && dts <= last_dts[oidx] {
@@ -1593,6 +1694,7 @@ fn merge_video_audio_inner(
             packet.write_interleaved(&mut octx)?;
         }
     }
+    packets.finish()?;
 
     octx.write_trailer()?;
     Ok(())
@@ -2105,6 +2207,91 @@ mod tests {
         }
         output.finish().unwrap().unwrap();
         path
+    }
+
+    #[test]
+    fn a_copy_does_not_take_a_refused_read_for_the_end_of_the_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sound.m4a");
+        encode_test_m4a(&path, 48);
+        let mut input = ffmpeg::format::input(&path).unwrap();
+        let mut output = ffmpeg::format::output(&directory.path().join("copy.mp4")).unwrap();
+        // What FFmpeg notes when the system refuses a read.
+        unsafe {
+            (*(*input.as_mut_ptr()).pb).error = ffmpeg::ffi::AVERROR(ffmpeg::ffi::EIO);
+        }
+        assert!(super::remux_streams(&mut input, &mut output).is_err());
+    }
+
+    #[test]
+    fn a_sound_in_parts_is_copied_wherever_it_ends() {
+        let directory = tempfile::tempdir().unwrap();
+        let at = |name: &str| directory.path().join(name);
+        encode_test_m4a(&at("sound.m4a"), 48);
+        let mut input = ffmpeg::format::input(&at("sound.m4a")).unwrap();
+        let mut output = ffmpeg::format::output(&at("parts.m4a")).unwrap();
+        let mut stream = output
+            .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+            .unwrap();
+        stream.set_parameters(input.stream(0).unwrap().parameters());
+        unsafe { (*stream.parameters().as_mut_ptr()).codec_tag = 0 };
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("movflags", "frag_every_frame+empty_moov+skip_trailer");
+        output.write_header_with(options).unwrap();
+        for (_, mut packet) in input.packets() {
+            packet.set_position(-1);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+        drop(output);
+
+        let plain = |from: &Path, to: &Path| {
+            let mut input = ffmpeg::format::input(from)?;
+            super::remux_streams(&mut input, &mut ffmpeg::format::output(to)?)
+        };
+        let whole = std::fs::read(at("parts.m4a")).unwrap();
+        let mut copies = 0;
+        for cut in 0..=16 {
+            std::fs::write(at("cut.m4a"), &whole[..whole.len() * cut / 16]).unwrap();
+            let copied = plain(&at("cut.m4a"), &at("plain.m4a")).is_ok();
+            let twice = super::remux_file(&at("cut.m4a"), &at("copy.m4a")).is_ok();
+            assert_eq!(copied, twice, "{cut} of 16");
+            if copied {
+                let [plain, copy] = ["plain.m4a", "copy.m4a"].map(|name| std::fs::read(at(name)));
+                assert_eq!(plain.unwrap(), copy.unwrap(), "{cut} of 16");
+                copies += 1;
+            }
+        }
+        assert!(copies > 10, "{copies} of 17");
+
+        let mut input = ffmpeg::format::input(&at("parts.m4a")).unwrap();
+        let mut packets = super::Packets::of(&mut input);
+        packets.by_ref().for_each(drop);
+        let [whole, cut, long] = packets.finish().unwrap();
+        super::require_as_many(&at("parts.m4a"), [whole, cut, long]).unwrap();
+        assert!(super::require_as_many(&at("parts.m4a"), [whole - 1, cut, long]).is_err());
+        assert!(super::require_as_many(&at("parts.m4a"), [whole, cut, long - 1]).is_err());
+    }
+
+    #[test]
+    fn a_list_with_a_file_that_cannot_be_read_is_not_taken_for_whole() {
+        let directory = tempfile::tempdir().unwrap();
+        let files = [0, 1].map(|index| directory.path().join(format!("{index}.m4a")));
+        files.iter().for_each(|file| encode_test_m4a(file, 48));
+        let list = directory.path().join("list.txt");
+        write_concat_list(&files, &list).unwrap();
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("safe", "0");
+        let mut input = super::open_input_with_format(&list, "concat", options).unwrap();
+        let mut packets = super::Packets::of(&mut input);
+        packets.by_ref().for_each(drop);
+        let read = packets.finish().unwrap();
+        // Windows deletes no file that is open.
+        drop(input);
+
+        super::require_whole_list(&list, read).unwrap();
+        std::fs::remove_file(&files[1]).unwrap();
+        assert!(super::require_whole_list(&list, read).is_err());
     }
 
     fn assert_concat_roundtrip(parent_name: &str) {
