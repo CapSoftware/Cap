@@ -1,5 +1,7 @@
 package so.cap.mobile.features.home
 
+import java.io.File
+import java.time.Instant
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -20,6 +22,7 @@ import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.LibrarySort
 import so.cap.mobile.app.ModelClock
+import so.cap.mobile.app.PhoneItem
 import so.cap.mobile.app.Samples
 import so.cap.mobile.app.SessionModel
 
@@ -33,11 +36,12 @@ class LibrarySearchTest {
     private fun ApiServer.library(
         key: LibraryKey = personal,
         userId: String = Samples.richie.userId,
-    ): LibraryModel {
+    ): LibraryModel = session(userId).library(key)
+
+    private fun ApiServer.session(userId: String = Samples.richie.userId): SessionModel {
         val credentials = Samples.richie.copy(userId = userId)
         val api = CapApi(environment, "Cap-Android/test", credentials = { credentials })
         return SessionModel(api, cache, credentials, clock.scope, clock.scheduler.timeSource)
-            .library(key)
     }
 
     @Test
@@ -57,7 +61,7 @@ class LibrarySearchTest {
                 library.loadIfNeeded().join()
                 library.selectSort(LibrarySort.NAME)
 
-                val index = LibraryIndex(library, "Untitled")
+                val index = LibraryIndex(library, "Untitled", "Screenshot")
                 val matches = index.rows("  CAFE ")
                 assertEquals(listOf("a", "z"), matches.caps.map { it.second.id })
                 assertEquals(listOf("f"), matches.folders.map { it.id })
@@ -86,13 +90,19 @@ class LibrarySearchTest {
             .use { server ->
                 val library = server.library(key)
                 library.loadIfNeeded().join()
-                assertEquals(0, LibraryIndex(library, "Untitled").rows("checkout").count)
+                assertEquals(
+                    0,
+                    LibraryIndex(library, "Untitled", "Screenshot").rows("checkout").count,
+                )
                 assertTrue(library.hasMore)
                 assertEquals(1, server.requests.size)
 
                 checkNotNull(library.loadMoreForSearch()).join()
                 assertEquals(2, server.requests.size)
-                assertEquals(0, LibraryIndex(library, "Untitled").rows("checkout").count)
+                assertEquals(
+                    0,
+                    LibraryIndex(library, "Untitled", "Screenshot").rows("checkout").count,
+                )
                 assertTrue(library.hasMore)
 
                 checkNotNull(library.loadMoreForSearch()).join()
@@ -103,7 +113,12 @@ class LibrarySearchTest {
                 library.loadIfNeeded(resumingSearch = true).join()
                 assertEquals(
                     "three",
-                    LibraryIndex(library, "Untitled").rows("checkout").caps.single().second.id,
+                    LibraryIndex(library, "Untitled", "Screenshot")
+                        .rows("checkout")
+                        .caps
+                        .single()
+                        .second
+                        .id,
                 )
                 assertEquals(
                     (1..3).map {
@@ -130,11 +145,11 @@ class LibrarySearchTest {
                 library.loadIfNeeded().join()
                 checkNotNull(library.loadMoreForSearch()).join()
                 assertEquals(CapApiError.Server(500), library.loadMoreError)
-                assertEquals(1, LibraryIndex(library, "Untitled").rows("cap").count)
+                assertEquals(1, LibraryIndex(library, "Untitled", "Screenshot").rows("cap").count)
                 refused = false
                 checkNotNull(library.loadMoreForSearch()).join()
                 assertNull(library.loadMoreError)
-                assertEquals(2, LibraryIndex(library, "Untitled").rows("cap").count)
+                assertEquals(2, LibraryIndex(library, "Untitled", "Screenshot").rows("cap").count)
                 assertEquals(2, server.requests.count { "page=2" in it.path })
             }
     }
@@ -193,13 +208,62 @@ class LibrarySearchTest {
                     refreshed = true
                     library.refresh(forSearch = true).join()
                     checkNotNull(library.loadMoreForSearch()).join()
-                    assertEquals(1, LibraryIndex(library, "Untitled").rows("new").count)
+                    assertEquals(
+                        1,
+                        LibraryIndex(library, "Untitled", "Screenshot").rows("new").count,
+                    )
                 } finally {
                     stale.release.complete(Unit)
                     old.join()
                 }
-                assertEquals(0, LibraryIndex(library, "Untitled").rows("old").count)
-                assertEquals(1, LibraryIndex(library, "Untitled").rows("new").count)
+                assertEquals(0, LibraryIndex(library, "Untitled", "Screenshot").rows("old").count)
+                assertEquals(1, LibraryIndex(library, "Untitled", "Screenshot").rows("new").count)
+            }
+    }
+
+    @Test
+    fun aSearchReachesTheCapsInFoldersAndSaysWhereTheyAre() = runBlocking {
+        val art = Samples.folder("f", "Art")
+        ApiServer { request ->
+            when {
+                "folderId=f" in request.path && "page=2" in request.path ->
+                    json(
+                        Samples.page(listOf(Samples.cap("late", title = "Launch notes")), page = 2)
+                    )
+                "folderId=f" in request.path ->
+                    json(
+                        Samples.page(
+                            listOf(Samples.cap("in", title = "Launch plan")),
+                            hasMore = true,
+                        )
+                    )
+                else ->
+                    json(
+                        Samples.page(listOf(Samples.cap("out", title = "Launch day")), listOf(art))
+                    )
+            }
+        }
+            .use { server ->
+                val session = server.session()
+                val library = session.library(personal)
+                library.loadIfNeeded().join()
+                val inside = session.library(personal.copy(folderId = "f"))
+                val reach = SearchReach(library, library.folders.map { it to inside })
+                assertEquals(1, LibraryIndex(library, "", "", reach.inFolders).rows("launch").count)
+
+                reach.readFolders()
+                val found = LibraryIndex(library, "", "", reach.inFolders).rows("launch")
+                assertEquals(setOf("in", "out"), found.caps.map { it.second.id }.toSet())
+                assertEquals(
+                    mapOf("in" to "Art", "out" to null),
+                    found.caps.associate { (_, cap) -> cap.id to found.place(cap) },
+                )
+                assertEquals(1, LibraryIndex(library, "", "").rows(null).caps.size)
+
+                assertTrue(reach.hasMore)
+                assertEquals(1, reach.loadMore().onEach { it.join() }.size)
+                assertFalse(reach.hasMore)
+                assertEquals(1, LibraryIndex(library, "", "", reach.inFolders).rows("notes").count)
             }
     }
 
@@ -215,11 +279,45 @@ class LibrarySearchTest {
 
         same.loadIfNeeded().join()
         assertTrue(same.showingOfflineCache)
-        assertEquals("f", LibraryIndex(same, "Untitled").rows("art").folders.single().id)
+        assertEquals(
+            "f",
+            LibraryIndex(same, "Untitled", "Screenshot").rows("art").folders.single().id,
+        )
         for (library in listOf(otherUser, otherSpace)) {
             library.loadIfNeeded().join()
             assertEquals(LibraryModel.Status.Failed(CapApiError.Offline), library.status)
-            assertEquals(0, LibraryIndex(library, "Untitled").rows("art").count)
+            assertEquals(0, LibraryIndex(library, "Untitled", "Screenshot").rows("art").count)
         }
+    }
+
+    @Test
+    fun searchFindsWhatIsOnlyOnThisPhoneByTheNameItIsShownWith() = runBlocking {
+        ApiServer { json(Samples.page(emptyList())) }
+            .use { server ->
+                val library = server.library()
+                library.loadIfNeeded().join()
+                val taken = PhoneItem.Screenshot(File("source.png"), 0, isUploaded = false)
+                val index =
+                    LibraryIndex(
+                        library,
+                        "Untitled",
+                        "Screenshot",
+                        onPhone =
+                            listOf(
+                                PhoneItem("shot", Instant.EPOCH, screenshot = taken),
+                                PhoneItem(
+                                    "named",
+                                    Instant.EPOCH,
+                                    PhoneItem.Video("Checkout flow", 4.0),
+                                ),
+                                PhoneItem("bare", Instant.EPOCH, PhoneItem.Video("", 4.0)),
+                            ),
+                    )
+                fun found(text: String) = index.rows(text).onPhone.map { it.id }
+                assertEquals(listOf("shot"), found("screen"))
+                assertEquals(listOf("named"), found("checkout"))
+                assertEquals(listOf("bare"), found("untitled"))
+                assertEquals(emptyList<PhoneItem>(), index.rows(null).onPhone)
+            }
     }
 }

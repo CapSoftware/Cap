@@ -29,7 +29,6 @@
     <string name="cap_retry">Try again</string>
     <string name="cap_share_who_can_open">Who can open it</string>
     <string name="cap_action_save_to_phone">Save to phone</string>
-    <string name="cap_action_delete_this_cap">Delete this Cap</string>
     <string name="cap_done">Done</string>
     <string name="cap_copied">Copied</string>
     <string name="cap_downloading">Downloading</string>
