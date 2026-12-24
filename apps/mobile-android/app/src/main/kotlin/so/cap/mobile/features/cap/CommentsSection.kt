@@ -42,7 +42,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -575,15 +574,19 @@ private fun DrawScope.drawElbow(color: Color, continues: Boolean, at: Dp) {
     val radius = 12.dp.toPx()
     val ahead = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
     val reach = (MARGIN + REPLY_INSET - 4.dp).toPx() - (MARGIN + ROOT_AVATAR / 2).toPx()
-    val path =
-        Path().apply {
-            moveTo(x, 0f)
-            lineTo(x, y - radius)
-            quadraticTo(x, y, x + radius * ahead, y)
-            lineTo(x + reach * ahead, y)
-        }
-    drawPath(path, color, style = Stroke(stroke))
-    if (continues) drawLine(color, Offset(x, y - radius), Offset(x, size.height), stroke)
+    val end = x + reach * ahead
+    // A stroked path would be drawn through a mask, in a pass of its own for every frame.
+    drawLine(color, Offset(x, 0f), Offset(x, if (continues) size.height else y - radius), stroke)
+    drawArc(
+        color,
+        startAngle = if (ahead > 0) 90f else 0f,
+        sweepAngle = 90f,
+        useCenter = false,
+        topLeft = Offset(if (ahead > 0) x else x - radius * 2, y - radius * 2),
+        size = Size(radius * 2, radius * 2),
+        style = Stroke(stroke),
+    )
+    drawLine(color, Offset(x + radius * ahead, y), Offset(end, y), stroke)
 }
 
 @Composable
