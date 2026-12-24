@@ -267,6 +267,39 @@ describe.runIf(Boolean(databaseUrl))("shared notes in MySQL", () => {
 		expect([mine.created, theirs.created]).toEqual([true, true]);
 	});
 
+	it("keeps new text out of a team the owner has left, and still stops", async () => {
+		const [boss, writer] = await Promise.all([createUser(), createUser()]);
+		await database()
+			.insert(Db.organizationMembers)
+			.values({
+				id: id(),
+				userId: writer.user.id,
+				organizationId: boss.orgId as never,
+				role: "member",
+			});
+		const input = note({ orgId: boss.orgId });
+		const { id: videoId, orgId } = await saved(writer.user, input);
+		expect(orgId).toBe(boss.orgId);
+		expect(await saved(writer.user, input)).toMatchObject({ created: false });
+
+		await database()
+			.delete(Db.organizationMembers)
+			.where(eq(Db.organizationMembers.userId, writer.user.id));
+
+		expect(
+			await share.upsertSharedNote(writer.user, {
+				...input,
+				summaryMarkdown: "Written after leaving",
+			}),
+		).toBe("conflict");
+		expect(await noteRow(videoId)).toMatchObject({
+			summaryMarkdown: input.summaryMarkdown,
+		});
+		expect(await share.deleteSharedNote(writer.user, input.documentId)).toBe(
+			true,
+		);
+	});
+
 	it("stops sharing by removing the cap and its content", async () => {
 		const { user } = await createUser();
 		const input = note();

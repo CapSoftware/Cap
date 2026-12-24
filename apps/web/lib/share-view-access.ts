@@ -13,7 +13,7 @@ import {
 	VideosPolicy,
 	type ViewableVideo,
 } from "@cap/web-backend/src/Videos/VideosPolicy";
-import type { User, Video } from "@cap/web-domain";
+import type { Organisation, User, Video } from "@cap/web-domain";
 import { eq, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { cache } from "react";
@@ -36,6 +36,17 @@ export const viewableShareVideo = <T extends LoadedShareVideo>(
 			? Option.some(row)
 			: Option.none<T>();
 	});
+
+export async function isOrganizationDeleted(
+	organizationId: Organisation.OrganisationId,
+): Promise<boolean> {
+	const [organization] = await db()
+		.select({ tombstoneAt: organizations.tombstoneAt })
+		.from(organizations)
+		.where(eq(organizations.id, organizationId))
+		.limit(1);
+	return !organization || organization.tombstoneAt !== null;
+}
 
 export const getSharedSpacesForVideo = cache(
 	async function getSharedSpacesForVideo(videoId: Video.VideoId) {

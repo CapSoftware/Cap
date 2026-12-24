@@ -16,6 +16,7 @@ import { Cause, Effect, Exit, Option } from "effect";
 import { extractPosterFrameDataUri } from "@/lib/og/poster-frame";
 import { renderVideoOg, renderVideoOgStatus } from "@/lib/og/video-og";
 import { runPromise, runPromiseExit } from "@/lib/server";
+import { isOrganizationDeleted } from "@/lib/share-view-access";
 import { decodeStorageVideo } from "@/lib/video-storage";
 
 export async function generateVideoOgImage(
@@ -33,6 +34,8 @@ export async function generateVideoOgImage(
 	const access = await anonymousViewAccess(video);
 	if (access !== "allowed") return renderVideoOgStatus(access);
 
+	if (video.isNote && (await isOrganizationDeleted(video.orgId)))
+		return renderVideoOgStatus("not-found");
 	if (video.isNote)
 		return renderVideoOg({
 			kind: "note",

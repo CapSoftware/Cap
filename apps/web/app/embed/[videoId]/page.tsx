@@ -65,7 +65,7 @@ export async function generateMetadata(
 				onNone: () => notFound(),
 				onSome: ([video]) => ({
 					...(video.isNote
-						? { title: `${video.name} | Cap` }
+						? { title: "Note | Cap" }
 						: buildShareVideoMetadata({
 								videoId,
 								name: video.name,

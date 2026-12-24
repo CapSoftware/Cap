@@ -80,6 +80,7 @@ import {
 import {
 	canShowNoteTranscript,
 	getSharedSpacesForVideo,
+	isOrganizationDeleted,
 	isShareOverLinkLimit,
 	resolveShareVideoRules,
 	viewableShareVideo,
@@ -279,9 +280,15 @@ export async function generateMetadata(
 
 	return Effect.flatMap(Videos, (v) => v.getByIdForViewing(videoId)).pipe(
 		Effect.flatMap((maybeVideo) =>
-			Effect.promise(() => isScreenshotPromise).pipe(
-				Effect.map((isScreenshot) => ({ maybeVideo, isScreenshot })),
-			),
+			Effect.promise(async () => {
+				const video = Option.getOrNull(maybeVideo)?.[0];
+				const gone =
+					video?.isNote === true && (await isOrganizationDeleted(video.orgId));
+				return {
+					maybeVideo: Option.filter(maybeVideo, () => !gone),
+					isScreenshot: await isScreenshotPromise,
+				};
+			}),
 		),
 		Effect.map(({ maybeVideo, isScreenshot }) =>
 			Option.match(maybeVideo, {

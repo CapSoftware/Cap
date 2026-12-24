@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 	access: "allowed" as "allowed" | "private" | "password",
 	renderVideoOg: vi.fn(async (_variant: unknown) => new Response("card")),
 	renderVideoOgStatus: vi.fn(async (_kind: unknown) => new Response("status")),
+	teamDeleted: false,
 	storage: vi.fn(),
 	posterFrame: vi.fn(),
 	tables: [] as string[],
@@ -45,6 +46,9 @@ vi.mock("@/lib/og/poster-frame", () => ({
 vi.mock("@/lib/og/video-og", () => ({
 	renderVideoOg: mocks.renderVideoOg,
 	renderVideoOgStatus: mocks.renderVideoOgStatus,
+}));
+vi.mock("@/lib/share-view-access", () => ({
+	isOrganizationDeleted: async () => mocks.teamDeleted,
 }));
 vi.mock("@/lib/video-storage", () => ({ decodeStorageVideo: vi.fn() }));
 vi.mock("@/lib/server", () => {
@@ -93,6 +97,7 @@ const note = (overrides: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
 	mocks.access = "allowed";
+	mocks.teamDeleted = false;
 	mocks.tables = [];
 	for (const fn of [
 		mocks.renderVideoOg,
@@ -138,6 +143,16 @@ describe("link preview image for a note", () => {
 			expect(mocks.renderVideoOg).not.toHaveBeenCalled();
 		},
 	);
+
+	it("shows nothing about a note whose team was deleted", async () => {
+		mocks.row = note({ name: NOTE_TEXT });
+		mocks.teamDeleted = true;
+
+		await generateVideoOgImage("note-1" as never);
+
+		expect(mocks.renderVideoOgStatus.mock.calls).toEqual([["not-found"]]);
+		expect(mocks.renderVideoOg).not.toHaveBeenCalled();
+	});
 
 	it("never reads note content", async () => {
 		mocks.row = note();

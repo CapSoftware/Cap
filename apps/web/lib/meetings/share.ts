@@ -10,7 +10,7 @@ import {
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
 import { makeCurrentUserLayer, Videos } from "@cap/web-backend";
 import { type Organisation, type User, Video } from "@cap/web-domain";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
 import { Effect } from "effect";
 import { runPromise } from "@/lib/server";
 import type { MeetingShareRequest } from "./schemas";
@@ -108,6 +108,36 @@ async function resolveShareOrganization(
 	return ids[0] ?? null;
 }
 
+// New text must not reach a team the owner has left.
+async function belongsToOrganization(
+	tx: Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0],
+	userId: User.UserId,
+	orgId: Organisation.OrganisationId,
+): Promise<boolean> {
+	const [row] = await tx
+		.select({ id: organizations.id })
+		.from(organizations)
+		.leftJoin(
+			organizationMembers,
+			and(
+				eq(organizationMembers.organizationId, organizations.id),
+				eq(organizationMembers.userId, userId),
+			),
+		)
+		.where(
+			and(
+				eq(organizations.id, orgId),
+				isNull(organizations.tombstoneAt),
+				or(
+					eq(organizations.ownerId, userId),
+					isNotNull(organizationMembers.id),
+				),
+			),
+		)
+		.limit(1);
+	return row !== undefined;
+}
+
 async function updateSharedNote(
 	userId: User.UserId,
 	input: MeetingShareRequest,
@@ -134,6 +164,8 @@ async function updateSharedNote(
 			return null;
 		}
 		if (row.capOwnerId !== userId) return "conflict";
+		if (!(await belongsToOrganization(tx, userId, row.orgId)))
+			return "conflict";
 
 		await tx
 			.update(videos)
