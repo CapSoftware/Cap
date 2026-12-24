@@ -36,7 +36,6 @@ class PhoneStorageTest {
                     speech = root.resolve("models"),
                     images = images,
                     cache = cache,
-                    kept = setOf(cache.resolve("snapshots")),
                 ),
             projects = projects,
             screenshots = screenshots,
@@ -78,7 +77,6 @@ class PhoneStorageTest {
         write(root.resolve("models/model.bin"), 60)
         write(images.resolve("one"), 40, age = 0)
         write(cache.resolve("exports/$large/Demo.mp4"), 20)
-        write(cache.resolve("snapshots/user/bootstrap.json"), 5)
 
         val use = storage.measure()
 
@@ -95,13 +93,12 @@ class PhoneStorageTest {
     }
 
     @Test
-    fun clearingTemporaryFilesLeavesRecordingsOfflineDataAndFilesInUse() = runBlocking {
+    fun clearingTemporaryFilesLeavesRecordingsAndFilesInUse() = runBlocking {
         val kept =
             listOf(
                 write(root.resolve("recordings/cap.so/job/video.m4s"), 500),
                 write(root.resolve("uploads/clip.mp4"), 300),
                 write(root.resolve("models/model.bin"), 60),
-                write(cache.resolve("snapshots/user/bootstrap.json"), 5),
                 write(cache.resolve("exports/new/Sharing now.mp4"), 20, age = 1_000),
                 projects.screen(project(1_000, createdAt = 1)),
             )
@@ -154,9 +151,9 @@ class PhoneStorageTest {
         project(1_000, createdAt = today - 2 * hour)
         val screenshot = screenshot(10, age = hour)
 
-        assertEquals(screenshots.source(screenshot), storage.measure().lastPicture)
+        assertEquals(screenshots.source(screenshot), storage.measure().lastPicture?.file)
 
         val later = project(1_000, createdAt = today)
-        assertEquals(projects.screen(later), storage.measure().lastPicture)
+        assertEquals(projects.screen(later), storage.measure().lastPicture?.file)
     }
 }

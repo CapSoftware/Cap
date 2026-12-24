@@ -4,7 +4,12 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,12 +55,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApiError
@@ -80,6 +88,7 @@ import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.features.record.rememberOnline
 
 internal val SettingsInset = 16.dp
+private const val OPEN_ROW = 0.08f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,6 +97,7 @@ internal fun SettingsPage(
     onBack: (() -> Unit)?,
     backLabel: String = stringResource(R.string.navigate_back),
     onRefresh: (suspend () -> Unit)? = null,
+    offline: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scroll = rememberScrollState()
@@ -121,6 +131,8 @@ internal fun SettingsPage(
                 Column(
                     Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(padding)
                 ) {
+                    // Beside the list, which has no way back, the list already says it.
+                    LastLoaded(offline && onBack != null)
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin),
                         verticalArrangement = Arrangement.spacedBy(28.dp),
@@ -130,6 +142,30 @@ internal fun SettingsPage(
             }
         }
     }
+}
+
+@Composable
+private fun LastLoaded(shown: Boolean) {
+    AnimatedVisibility(
+        shown,
+        enter = expandVertically(CapMotion.smooth(IntSize(1, 1))) + fadeIn(CapMotion.fade()),
+        exit = shrinkVertically(CapMotion.smooth(IntSize(1, 1))) + fadeOut(CapMotion.fade()),
+    ) {
+        SettingsNote(
+            stringResource(R.string.settings_last_loaded),
+            Modifier.fillMaxWidth()
+                .padding(horizontal = CapTheme.compactMargin)
+                .padding(bottom = 20.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+}
+
+/** Whether the phone or Cap can't be reached, so a page can only show what was last loaded. */
+@Composable
+internal fun isOffline(vararg errors: CapApiError?): Boolean {
+    val online by rememberOnline()
+    return !online || CapApiError.Offline in errors
 }
 
 // On a wide window the title and the rows stay together in the middle, and the empty sides still
@@ -239,9 +275,10 @@ internal fun SettingsSwitch(
     checked: Boolean,
     modifier: Modifier = Modifier,
     detail: String? = null,
+    enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
 ) {
-    CapSwitchRow(title, checked, onChange, modifier, detail = detail)
+    CapSwitchRow(title, checked, onChange, modifier, detail = detail, enabled = enabled)
 }
 
 @Composable
@@ -249,6 +286,7 @@ internal fun SettingsOption(
     title: String,
     selected: Boolean,
     detail: String? = null,
+    enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
     leadingWidth: Dp = 24.dp,
     onClick: () -> Unit,
@@ -258,6 +296,7 @@ internal fun SettingsOption(
         selected,
         onClick,
         detail = detail,
+        enabled = enabled,
         leading = leading,
         leadingWidth = leadingWidth,
     )
@@ -268,7 +307,7 @@ internal fun SettingsOption(
 private fun Modifier.markedWhile(open: Boolean): Modifier {
     val mark by
         animateColorAsState(
-            CapTheme.colors.onCanvas.copy(alpha = if (open) 0.07f else 0f),
+            CapTheme.colors.link.copy(alpha = if (open) OPEN_ROW else 0f),
             CapMotion.fade(),
             label = "row-mark",
         )
@@ -355,7 +394,10 @@ internal fun SettingsActionsRow(
     }
 }
 
-/** A bordered box is something to type in. Everything that only tells is a [SettingsRow]. */
+/**
+ * A bordered box is something to type in. Everything that only tells is a [SettingsRow]. While it
+ * is [locked] it can only be read and has no border, but nobody is cut off in the middle of a word.
+ */
 @Composable
 internal fun SettingsField(
     label: String,
@@ -364,6 +406,7 @@ internal fun SettingsField(
     placeholder: String? = null,
     note: String? = null,
     problem: String? = null,
+    locked: Boolean = false,
     onCommit: () -> Unit = {},
 ) {
     val focus = LocalFocusManager.current
@@ -392,7 +435,8 @@ internal fun SettingsField(
             showsLabel = false,
             placeholder = placeholder,
             problem = problem,
-            outlined = true,
+            enabled = !locked || editing,
+            outlined = !locked || editing,
             keyboardOptions = keyboardOptions,
             onSubmit = { focus.clearFocus() },
         )
@@ -477,7 +521,7 @@ internal fun SettingsFailure(title: String, error: CapApiError, onRetry: () -> U
                 )
             else -> CapListRow(title, detail = error.description)
         }
-        SettingsAction(stringResource(R.string.settings_retry), onClick = onRetry)
+        if (online) SettingsAction(stringResource(R.string.settings_retry), onClick = onRetry)
     }
 }
 

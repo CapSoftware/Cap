@@ -56,7 +56,6 @@ class RecordingChoicesTest {
                                 RecordingChoices(
                                     selected,
                                     rates,
-                                    { it * 50_000L },
                                     { selected = selected.copy(quality = it) },
                                     { selected = selected.copy(framesPerSecond = it) },
                                 )
@@ -67,7 +66,7 @@ class RecordingChoicesTest {
             }
         }
         row("Quality").performScrollTo().performClick()
-        option("1440p").assertIsNotEnabled().assert(hasText("This phone can't record this"))
+        option("1440p").assertDoesNotExist()
         option("720p").assertIsEnabled()
         closeMenu()
         compose.onNode(hasText("Frame rate") and hasText("30 fps")).assertExists()

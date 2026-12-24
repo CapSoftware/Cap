@@ -63,6 +63,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var pageSize: Int? = null
 
+    /** Hangs up on every request, as a network that leads nowhere does. */
+    @Volatile var unreachable = false
+
     @Volatile var refusal: Hold? = null
 
     @Volatile var uploadHold: Hold? = null
@@ -123,6 +126,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
     @Volatile var sharingAudienceStatus: Int? = null
 
     @Volatile var savesNames = false
+
+    @Volatile var savesOrganizations = false
 
     @Volatile var planBody: String? = null
 
@@ -187,6 +192,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
         if (body.isNotEmpty()) bodies["$method $target"] = String(body)
         requests += "$method $target"
+        if (unreachable) return
         val reply = reply(method, target, headers, body)
         val length = if (reply.length >= 0) "Content-Length: ${reply.length}\r\n" else ""
         val head =
@@ -327,6 +333,22 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
         if (refusesLaterPages && isRootList(method, target) && pageOf(target) > 1) {
             return Reply(500, "application/json", "{}".toByteArray())
+        }
+        if (
+            savesOrganizations && method == "PATCH" && target == "/api/mobile/organization/settings"
+        ) {
+            val asked = JSONObject(String(body))
+            val saved =
+                JSONObject()
+                    .put("id", "org_cap")
+                    .put("name", asked.getString("name"))
+                    .put("role", "owner")
+                    .put("canManage", true)
+                    .put("allowedEmailDomain", asked.opt("allowedEmailDomain"))
+                    .put("domainVerified", false)
+                    .toString()
+            organizationSettingsBody = saved
+            return Reply(200, "application/json", saved.toByteArray())
         }
         organizationSettingsBody?.let { settings ->
             if (method == "GET" && target == "/api/mobile/organization/settings") {

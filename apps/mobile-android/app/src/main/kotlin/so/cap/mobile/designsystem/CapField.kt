@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -92,6 +93,7 @@ fun CapField(
         when {
             problem != null -> colors.warning
             focused -> colors.focus
+            !enabled -> Color.Transparent
             outlined -> colors.mutedControl
             else -> colors.hairline
         }
