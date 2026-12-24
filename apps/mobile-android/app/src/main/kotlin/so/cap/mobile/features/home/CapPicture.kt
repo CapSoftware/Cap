@@ -43,6 +43,7 @@ import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.kit.UploadPhase
 import so.cap.mobile.R
+import so.cap.mobile.app.OutgoingCap
 import so.cap.mobile.app.UploadJob
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
@@ -56,10 +57,13 @@ import so.cap.mobile.designsystem.monospacedDigit
 @Immutable
 internal data class CapProgress(val fraction: Float?, val failed: Boolean = false) {
     companion object {
-        fun of(cap: CapSummary, job: UploadJob?): CapProgress? {
+        fun of(cap: CapSummary, job: UploadJob?, outgoing: OutgoingCap? = null): CapProgress? {
             val sending = (job?.phase as? so.cap.mobile.app.UploadPhase.Uploading)?.fraction
             val upload = cap.upload
             return when {
+                outgoing?.failure != null -> CapProgress(fraction = null, failed = true)
+                outgoing?.isWaiting == true -> null
+                outgoing != null -> CapProgress(outgoing.fraction.toFloat())
                 sending != null -> CapProgress(sending.toFloat())
                 upload == null -> null
                 upload.phase == UploadPhase.ERROR -> CapProgress(fraction = null, failed = true)
@@ -114,7 +118,7 @@ internal fun CapPicture(
 
 // Many recordings are a white page, which has no edge of its own on the white canvas.
 @Composable
-private fun pictureEdge() =
+internal fun pictureEdge() =
     if (CapTheme.isDark) Color.White.copy(alpha = 0.1f) else Color.Black.copy(alpha = 0.08f)
 
 internal val PictureShape = RoundedCornerShape(CapTheme.thumbnailRadius)
@@ -129,13 +133,32 @@ private fun PictureLabels(cap: CapSummary, progress: CapProgress?, modifier: Mod
             else -> duration
         }
     val failed = progress?.failed == true
-    if (text == null && !cap.isProtected && !failed) return
+    if (text == null && !failed) return
     val label =
         if (progress == null && duration != null) {
             stringResource(R.string.thumbnail_duration_label, duration)
         } else {
             text
         }
+    PictureLabel(text, modifier, spoken = label) {
+        if (failed) {
+            Icon(
+                painterResource(CapIcons.Warning),
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PictureLabel(
+    text: String?,
+    modifier: Modifier = Modifier,
+    spoken: String? = text,
+    icon: @Composable () -> Unit = {},
+) {
     Row(
         modifier =
             modifier
@@ -145,26 +168,11 @@ private fun PictureLabels(cap: CapSummary, progress: CapProgress?, modifier: Mod
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (failed) {
-            Icon(
-                painterResource(CapIcons.Warning),
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = Color.White,
-            )
-        }
-        if (cap.isProtected) {
-            Icon(
-                painterResource(CapIcons.Lock),
-                contentDescription = stringResource(R.string.thumbnail_protected),
-                modifier = Modifier.size(14.dp),
-                tint = Color.White,
-            )
-        }
+        icon()
         if (text != null) {
             Text(
                 text,
-                modifier = Modifier.semantics { if (label != null) contentDescription = label },
+                modifier = Modifier.semantics { if (spoken != null) contentDescription = spoken },
                 color = Color.White,
                 style = CapType.label.monospacedDigit(),
             )

@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import so.cap.kit.CapId
+import so.cap.kit.RecordingCut
 import so.cap.mobile.features.record.recordingClock
 
 enum class LiveKind {
@@ -88,8 +89,8 @@ object RecordingCopy {
             paused && elapsedSeconds != null ->
                 "Paused at ${recordingClock(elapsedSeconds)}. Nothing is being recorded."
             paused -> "Paused. Nothing is being recorded."
-            studio -> "Tap to stop and edit"
-            else -> "Tap to stop and get your link"
+            studio -> "Ready to edit when you stop"
+            else -> "Your link is ready when you stop"
         }
 }
 
@@ -98,6 +99,9 @@ class RecordingUploadUpdate(
     val capId: String?,
     val title: String,
     val state: LiveState?,
+    val canRetry: Boolean = true,
+    val cut: RecordingCut? = null,
+    val seconds: Double = 0.0,
 )
 
 fun interface RecordingUploadFeed {
