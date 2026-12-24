@@ -141,6 +141,15 @@ class RecordingOverlay(
         return true
     }
 
+    /** Takes the countdown down, and returns once no picture of the screen can still show it. */
+    suspend fun clear() {
+        do {
+            standing?.join()
+            val asked = pieces
+            if (shown) asked.controls.clear()
+        } while (shown && asked !== pieces)
+    }
+
     /** The recording has started. */
     fun begin(withCamera: Boolean) {
         scope.launch {
