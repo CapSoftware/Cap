@@ -175,11 +175,13 @@ describe("Summary tab chapter settings", () => {
 					chapters: [{ title: "Chapter to check", start: 12 }],
 					aiGenerationStatus: "COMPLETE",
 				},
-				commentsData: [],
-				optimisticComments: [],
+				comments: [],
+				addedComments: [],
+				optimisticAddedComments: [],
+				deletedCommentIds: [],
+				onCommentsChange: vi.fn(),
 				handleCommentSuccess: vi.fn(),
 				setOptimisticComments: vi.fn(),
-				setCommentsData: vi.fn(),
 				views: 0,
 			};
 			await act(async () => {
