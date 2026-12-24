@@ -19,6 +19,12 @@ import so.cap.kit.StudioProject
 import so.cap.media.TrackFile
 import so.cap.mobile.app.StudioProjects
 
+/** A recording that was just made, for an editor that opens on it without reading anything. */
+class StudioAhead(val project: StudioProject, val picture: OpeningPicture)
+
+/** What the dial and the editor both call the picture that goes from one to the other. */
+internal fun studioPictureKey(projectId: String) = "studio-picture-$projectId"
+
 /** What an edit looks like at its start, there before anything of the recording is decoded. */
 class OpeningPicture(val screen: StillFrame, val camera: ImageBitmap?) {
     companion object {
