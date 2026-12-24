@@ -238,6 +238,24 @@ beforeAll(async () => {
 		"1",
 		join(tempDir, "chrome.webm"),
 	]);
+	for (const [name, source, codecs] of [
+		["restore-quicktime.mov", TEST_VIDEO_NO_AUDIO, ["-c", "copy"]],
+		["restore-vp9.mp4", TEST_VIDEO_NO_AUDIO, ["-c:v", "libvpx-vp9"]],
+		[
+			"restore-opus.mp4",
+			TEST_VIDEO_WITH_AUDIO,
+			["-c:v", "copy", "-c:a", "libopus"],
+		],
+	] as const) {
+		execFileSync("ffmpeg", [
+			"-v",
+			"error",
+			"-i",
+			source,
+			...codecs,
+			join(tempDir, name),
+		]);
+	}
 	for (const kind of ["video", "audio"] as const) {
 		const path = join(tempDir, `${kind}-fragmented.mp4`);
 		execFileSync(
@@ -393,8 +411,9 @@ beforeAll(async () => {
 							? TEST_VIDEO_NO_AUDIO
 							: url.pathname === "/fixtures/test-with-audio.mp4"
 								? TEST_VIDEO_WITH_AUDIO
-								: url.pathname === "/fixtures/chrome.webm"
-									? join(tempDir, "chrome.webm")
+								: url.pathname === "/fixtures/chrome.webm" ||
+										url.pathname.startsWith("/fixtures/restore-")
+									? join(tempDir, basename(url.pathname))
 									: null;
 
 				if (fixturePath) {
@@ -1961,15 +1980,34 @@ describe("media routes real-world integration tests", () => {
 		},
 	);
 
-	test("still renders a copy request that keeps less than the source", async () => {
+	test.each([
+		["keeps less than the source", "test-with-audio.mp4", [[0, 0.4]]],
+		["starts after the source does", "test-with-audio.mp4", [[0.1, 1]]],
+		[
+			"leaves out the middle",
+			"test-with-audio.mp4",
+			[
+				[0, 0.4],
+				[0.6, 1],
+			],
+		],
+		["is for a WebM file", "chrome.webm", [[0, 1]]],
+		["is for a QuickTime file", "restore-quicktime.mov", [[0, 1]]],
+		["is for an MP4 without H.264", "restore-vp9.mp4", [[0, 1]]],
+		["is for an MP4 without AAC", "restore-opus.mp4", [[0, 1]]],
+	])("still renders a copy request that %s", async (_label, name, ranges) => {
+		const sourcePath = name.startsWith("test-")
+			? join(FIXTURES_DIR, name)
+			: join(tempDir, name);
+		const hasAudio = (await probeVideoFile(sourcePath)).audioChannels !== null;
 		const response = await app.fetch(
 			mediaPostRequest("/video/edit", {
-				videoId: "short-restore-video",
-				userId: "short-restore-user",
-				sourceUrl: fixtureUrl(),
-				outputPresignedUrl: uploadUrl("short-restore.mp4"),
-				outputVerificationUrl: uploadUrl("short-restore.mp4"),
-				keepRanges: [{ start: 0, end: 0.4 }],
+				videoId: "rendered-restore-video",
+				userId: "rendered-restore-user",
+				sourceUrl: fixtureUrl(name),
+				outputPresignedUrl: uploadUrl("rendered-restore.mp4"),
+				outputVerificationUrl: uploadUrl("rendered-restore.mp4"),
+				keepRanges: ranges.map(([start, end]) => ({ start, end })),
 				copySource: true,
 			}),
 		);
@@ -1980,10 +2018,14 @@ describe("media routes real-world integration tests", () => {
 		try {
 			expect(job.error).toBeUndefined();
 			expect(job.phase).toBe("complete");
-			expect(job.metadata?.duration).toBeCloseTo(0.4, 0);
-			expect(job.metadata?.duration).toBeLessThan(
-				(await probeVideoFile(TEST_VIDEO_WITH_AUDIO)).duration - 0.3,
-			);
+			expect(
+				Buffer.compare(
+					uploadedBytes("/uploads/rendered-restore.mp4"),
+					await readFile(sourcePath),
+				),
+			).not.toBe(0);
+			expect(job.metadata?.videoCodec).toBe("h264");
+			expect(job.metadata?.audioCodec).toBe(hasAudio ? "aac" : null);
 		} finally {
 			deleteJob(data.jobId);
 		}

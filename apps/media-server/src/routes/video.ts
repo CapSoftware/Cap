@@ -98,6 +98,7 @@ import {
 	muxMediaTracksToMp4,
 	processVideo,
 	repairContainer,
+	sourceHasAudio,
 	uploadFileToS3,
 	uploadFileToStorage,
 	uploadToS3,
@@ -1566,17 +1567,32 @@ function isDurationClose(actual: number, expected: number) {
 	);
 }
 
+async function isMp4File(path: string): Promise<boolean> {
+	const header = await file(path).slice(4, 12).text();
+	return header.startsWith("ftyp") && header !== "ftypqt  ";
+}
+
 // Whoever asked for the edit rejects an output that is not as long as
-// keepRanges or that has no frame rate, so such a source is still rendered.
-function canCopyEditSource(
+// keepRanges or that has no frame rate, and a render always plays in a
+// browser, so a source that falls short of either is still rendered.
+async function canCopyEditSource(
+	path: string,
 	metadata: VideoMetadata,
 	keepRanges: z.infer<typeof editSchema>["keepRanges"],
-) {
-	const keptDuration = keepRanges.reduce(
-		(total, range) => total + range.end - range.start,
-		0,
+): Promise<boolean> {
+	const [range] = keepRanges;
+	return (
+		keepRanges.length === 1 &&
+		range?.start === 0 &&
+		metadata.duration > 0 &&
+		isDurationClose(metadata.duration, range.end) &&
+		metadata.width > 0 &&
+		metadata.height > 0 &&
+		metadata.fps > 0 &&
+		metadata.videoCodec === "h264" &&
+		(metadata.audioCodec === "aac" || !sourceHasAudio(metadata)) &&
+		(await isMp4File(path))
 	);
-	return metadata.fps > 0 && isDurationClose(metadata.duration, keptDuration);
 }
 
 async function waitForVerificationRetry(
@@ -1833,7 +1849,7 @@ async function editVideoAsync(
 
 		const output =
 			options.copySource &&
-			canCopyEditSource(sourceMetadata, options.keepRanges)
+			(await canCopyEditSource(input.path, sourceMetadata, options.keepRanges))
 				? input
 				: await withJobHeartbeat(jobId, () =>
 						renderEditedVideo({
