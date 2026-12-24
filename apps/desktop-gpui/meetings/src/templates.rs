@@ -58,23 +58,23 @@ pub fn built_in_templates() -> Vec<Template> {
             vec![
                 section(
                     "Summary",
-                    "Two or three sentences on why the meeting happened and where it landed.",
+                    "Summarize the purpose and outcome in two sentences, referring to interview subjects by role when the same speaker label covers both sides of an exchange.",
                 ),
                 section(
                     "Key points",
-                    "The substantive points raised, grouped by topic, with who raised them when it matters.",
+                    "Group concrete details, examples, names, numbers and caveats by topic, using neutral descriptions for quoted or recorded speech when the speaker is unclear.",
                 ),
                 section(
                     "Decisions",
-                    "Every decision that was made, stated plainly, including what was explicitly ruled out.",
+                    "Include only a choice someone explicitly made or ruled out, omitting this entire section for pending choices or if no decision was made.",
                 ),
                 section(
                     "Action items",
-                    "Each follow-up as owner, task and due date when one was mentioned.",
+                    "List only tasks someone agreed to do, omitting missing owners and deadlines and skipping this section entirely when nobody committed to a task.",
                 ),
                 section(
                     "Open questions",
-                    "Questions that were raised but not resolved, and who is expected to answer them.",
+                    "Include only unanswered questions the participants explicitly left for later, omitting this section for answered questions and pending choices.",
                 ),
             ],
         ),

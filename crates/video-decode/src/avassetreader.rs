@@ -14,6 +14,7 @@ use tokio::runtime::Handle as TokioHandle;
 #[derive(Clone)]
 pub struct KeyframeIndex {
     keyframes: Vec<(u32, f64)>,
+    sample_times: Vec<f64>,
     time_base: ffmpeg::Rational,
     fps: f64,
     duration_secs: f64,
@@ -26,16 +27,44 @@ fn ticks_to_secs(ticks: i64, time_base: ffmpeg::Rational) -> f64 {
     ticks as f64 * time_base.numerator() as f64 / time_base.denominator() as f64
 }
 
-// MP4/MOV demuxers load every sample's flags from the sample table when the
-// file is opened, so keyframes are known without reading any media. The table
-// stores decode timestamps, which only match presentation timestamps when the
-// stream has no reordering delay, and fragmented files only index the
-// fragments read so far; either case falls back to scanning packets.
-fn container_keyframes(
+const INDEX_COVERAGE_SLACK_SECS: f64 = 1.0;
+
+const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_INDEX_SAMPLES: usize = 50_000_000;
+
+struct ContainerIndex {
+    keyframes: Vec<(u32, f64)>,
+    sample_times: Vec<f64>,
+}
+
+// FFmpeg selects the best stream, while AVAssetReader opens the first.
+fn single_video_track(streams: impl Iterator<Item = ffmpeg::media::Type>) -> bool {
+    streams
+        .filter(|kind| *kind == ffmpeg::media::Type::Video)
+        .count()
+        == 1
+}
+
+// Edit lists can hide negative pre-roll from AVAssetReader while FFmpeg still indexes it.
+fn validated_sample_times(times: Vec<f64>) -> Vec<f64> {
+    if times.iter().any(|&time| !time.is_finite() || time < 0.0)
+        || !times.windows(2).all(|pair| pair[0] < pair[1])
+    {
+        return Vec::new();
+    }
+    times
+}
+
+enum SelectedContainerIndex {
+    Ffmpeg(ContainerIndex),
+    Parsed(Vec<(u32, f64)>),
+}
+
+fn ffmpeg_container_index(
     stream: &avformat::stream::Stream,
     fps: f64,
     duration_secs: f64,
-) -> Option<Vec<(u32, f64)>> {
+) -> Option<ContainerIndex> {
     let time_base = stream.time_base();
     let raw = unsafe { stream.as_ptr() };
     if unsafe { (*(*raw).codecpar).video_delay } > 0 {
@@ -47,26 +76,477 @@ fn container_keyframes(
     }
 
     let mut keyframes = Vec::new();
-    let mut last_secs = f64::MIN;
+    let mut sample_times = Vec::new();
     for index in 0..count {
         let entry =
             unsafe { ffmpeg::ffi::avformat_index_get_entry(raw.cast_mut(), index).as_ref() }?;
         let secs = ticks_to_secs(entry.timestamp, time_base);
-        last_secs = last_secs.max(secs);
+        sample_times.push(secs);
         let flags = entry.flags();
         if flags & ffmpeg::ffi::AVINDEX_KEYFRAME != 0 {
             keyframes.push(((secs * fps).round() as u32, secs));
         }
     }
 
+    let last_secs = *sample_times.last()?;
+    let sample_times = if stream.frames() == i64::from(count) {
+        validated_sample_times(sample_times)
+    } else {
+        Vec::new()
+    };
     let covers_stream =
         duration_secs > 0.0 && last_secs >= duration_secs - INDEX_COVERAGE_SLACK_SECS;
-    (covers_stream && !keyframes.is_empty()).then_some(keyframes)
+    (covers_stream && !keyframes.is_empty()).then_some(ContainerIndex {
+        keyframes,
+        sample_times,
+    })
 }
 
-const INDEX_COVERAGE_SLACK_SECS: f64 = 1.0;
+struct KeyframeScan {
+    keyframes: Vec<(u32, f64)>,
+    max_pts: i64,
+    samples: usize,
+    time_base: ffmpeg::Rational,
+    fps: f64,
+}
 
-const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024;
+impl KeyframeScan {
+    fn new(time_base: ffmpeg::Rational, fps: f64) -> Self {
+        Self {
+            keyframes: Vec::new(),
+            max_pts: i64::MIN,
+            samples: 0,
+            time_base,
+            fps,
+        }
+    }
+
+    fn push(&mut self, pts: i64, sync: bool) -> Option<()> {
+        if self.samples >= MAX_INDEX_SAMPLES {
+            return None;
+        }
+        self.samples += 1;
+        self.max_pts = self.max_pts.max(pts);
+        if sync {
+            let secs = ticks_to_secs(pts, self.time_base);
+            self.keyframes
+                .push(((secs * self.fps).round() as u32, secs));
+        }
+        Some(())
+    }
+
+    fn finish(self, duration_secs: f64) -> Option<Vec<(u32, f64)>> {
+        if self.samples == 0 {
+            return None;
+        }
+        let last_secs = ticks_to_secs(self.max_pts, self.time_base);
+        let covers_stream =
+            duration_secs > 0.0 && last_secs >= duration_secs - INDEX_COVERAGE_SLACK_SECS;
+        (covers_stream && !self.keyframes.is_empty()).then_some(self.keyframes)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FragmentDefaults {
+    duration: u32,
+    flags: u32,
+}
+
+fn parsed_container_keyframes(
+    path: &Path,
+    track_id: i32,
+    time_base: ffmpeg::Rational,
+    fps: f64,
+    duration_secs: f64,
+) -> Option<Vec<(u32, f64)>> {
+    if time_base.numerator() != 1 {
+        return None;
+    }
+    let timescale = u32::try_from(time_base.denominator()).ok()?;
+    if timescale == 0 {
+        return None;
+    }
+    let (moov_box, moov_end) = read_moov_with_end(path)?;
+    let (_, header, size) = box_header(&moov_box)?;
+    let moov = &moov_box[header..size];
+    let track = find_track(moov, track_id)?;
+    if track_timescale(track)? != timescale {
+        return None;
+    }
+    let edit_offset = track_edit_offset(track)?;
+    let mut scan = KeyframeScan::new(time_base, fps);
+    if let Some(mvex) = child_box(moov, b"mvex") {
+        if edit_offset != 0 || track_has_moov_samples(track)? {
+            return None;
+        }
+        let defaults = fragment_defaults(mvex, track_id)?;
+        scan_fragments(path, moov_end, track_id as u32, defaults, &mut scan)?;
+        return scan.finish(duration_secs);
+    }
+    parse_stbl(track_stbl(track)?, edit_offset, &mut scan)?;
+    scan.finish(duration_secs)
+}
+
+fn track_has_moov_samples(track: &[u8]) -> Option<bool> {
+    let stbl = track_stbl(track)?;
+    if let Some(stts) = child_box(stbl, b"stts") {
+        let entries = read_be_u32(stts, 4)? as usize;
+        for entry in 0..entries {
+            if read_be_u32(stts, 8 + entry * 8)? > 0 {
+                return Some(true);
+            }
+        }
+    }
+    if let Some(stsz) = child_box(stbl, b"stsz")
+        && read_be_u32(stsz, 8)? > 0
+    {
+        return Some(true);
+    }
+    for kind in [b"stco", b"co64", b"stsc", b"stss", b"ctts"] {
+        if let Some(table) = child_box(stbl, kind)
+            && read_be_u32(table, 4)? > 0
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn find_track(moov: &[u8], track_id: i32) -> Option<&[u8]> {
+    let track_id = track_id as u32;
+    child_boxes(moov)
+        .filter(|(kind, _)| kind == b"trak")
+        .map(|(_, trak)| trak)
+        .find(|trak| {
+            child_box(trak, b"tkhd").and_then(|tkhd| {
+                let id_at = if tkhd.first() == Some(&1) { 20 } else { 12 };
+                read_be_u32(tkhd, id_at)
+            }) == Some(track_id)
+        })
+}
+
+fn track_timescale(track: &[u8]) -> Option<u32> {
+    let mdia = child_box(track, b"mdia")?;
+    let mdhd = child_box(mdia, b"mdhd")?;
+    match *mdhd.first()? {
+        0 => read_be_u32(mdhd, 12),
+        1 => read_be_u32(mdhd, 20),
+        _ => None,
+    }
+}
+
+fn track_edit_offset(track: &[u8]) -> Option<i64> {
+    let Some(edts) = child_box(track, b"edts") else {
+        return Some(0);
+    };
+    let Some(elst) = child_box(edts, b"elst") else {
+        return Some(0);
+    };
+    if read_be_u32(elst, 4)? != 1 {
+        return None;
+    }
+    let media_time = match *elst.first()? {
+        0 => i64::from(read_be_i32(elst, 12)?),
+        1 => read_be_i64(elst, 16)?,
+        _ => return None,
+    };
+    (media_time >= 0).then_some(media_time)
+}
+
+fn track_stbl(track: &[u8]) -> Option<&[u8]> {
+    child_box(child_box(child_box(track, b"mdia")?, b"minf")?, b"stbl")
+}
+
+fn fragment_defaults(mvex: &[u8], track_id: i32) -> Option<FragmentDefaults> {
+    let track_id = track_id as u32;
+    child_boxes(mvex)
+        .filter(|(kind, _)| kind == b"trex")
+        .find_map(|(_, trex)| {
+            if read_be_u32(trex, 4)? != track_id {
+                return None;
+            }
+            Some(FragmentDefaults {
+                duration: read_be_u32(trex, 12)?,
+                flags: read_be_u32(trex, 20)?,
+            })
+        })
+}
+
+fn parse_stbl(stbl: &[u8], edit_offset: i64, scan: &mut KeyframeScan) -> Option<()> {
+    let stts = child_box(stbl, b"stts")?;
+    if *stts.first()? != 0 {
+        return None;
+    }
+    let stts_entries = read_be_u32(stts, 4)? as usize;
+    if 8usize.checked_add(stts_entries.checked_mul(8)?)? > stts.len() {
+        return None;
+    }
+    let ctts = child_box(stbl, b"ctts");
+    let (ctts_entries, ctts_version) = match ctts {
+        Some(ctts) => {
+            let version = *ctts.first()?;
+            if version > 1 {
+                return None;
+            }
+            let entries = read_be_u32(ctts, 4)? as usize;
+            if 8usize.checked_add(entries.checked_mul(8)?)? > ctts.len() {
+                return None;
+            }
+            (entries, version)
+        }
+        None => (0, 0),
+    };
+    let stss = child_box(stbl, b"stss");
+    let stss_entries = match stss {
+        Some(stss) => {
+            if *stss.first()? != 0 {
+                return None;
+            }
+            let entries = read_be_u32(stss, 4)? as usize;
+            if 8usize.checked_add(entries.checked_mul(4)?)? > stss.len() {
+                return None;
+            }
+            Some((stss, entries))
+        }
+        None => None,
+    };
+    let mut stss_index = 0usize;
+    let mut next_sync = match stss_entries {
+        Some((stss, entries)) if entries > 0 => Some(read_be_u32(stss, 8)?),
+        _ => None,
+    };
+    let mut ctts_entry = 0usize;
+    let mut ctts_remaining = 0u32;
+    let mut ctts_offset = 0i64;
+    let mut dts = 0i64;
+    let mut sample = 0u32;
+    for entry in 0..stts_entries {
+        let count = read_be_u32(stts, 8 + entry * 8)?;
+        let delta = i64::from(read_be_u32(stts, 12 + entry * 8)?);
+        if scan
+            .samples
+            .checked_add(count as usize)
+            .is_none_or(|total| total > MAX_INDEX_SAMPLES)
+        {
+            return None;
+        }
+        for _ in 0..count {
+            if let Some(ctts) = ctts {
+                if ctts_remaining == 0 {
+                    if ctts_entry >= ctts_entries {
+                        return None;
+                    }
+                    ctts_remaining = read_be_u32(ctts, 8 + ctts_entry * 8)?;
+                    if ctts_remaining == 0 {
+                        return None;
+                    }
+                    ctts_offset = match ctts_version {
+                        0 => i64::from(read_be_u32(ctts, 12 + ctts_entry * 8)?),
+                        _ => i64::from(read_be_i32(ctts, 12 + ctts_entry * 8)?),
+                    };
+                    ctts_entry += 1;
+                }
+                ctts_remaining -= 1;
+            }
+            sample = sample.checked_add(1)?;
+            let sync = match stss_entries {
+                Some((stss, entries)) => {
+                    while let Some(next) = next_sync
+                        && next < sample
+                    {
+                        stss_index += 1;
+                        next_sync = if stss_index < entries {
+                            Some(read_be_u32(stss, 8 + stss_index * 4)?)
+                        } else {
+                            None
+                        };
+                    }
+                    if next_sync == Some(sample) {
+                        stss_index += 1;
+                        next_sync = if stss_index < entries {
+                            Some(read_be_u32(stss, 8 + stss_index * 4)?)
+                        } else {
+                            None
+                        };
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => true,
+            };
+            let pts = dts.checked_add(ctts_offset)?.checked_sub(edit_offset)?;
+            scan.push(pts, sync)?;
+            dts = dts.checked_add(delta)?;
+        }
+    }
+    Some(())
+}
+
+fn scan_fragments(
+    path: &Path,
+    mut offset: u64,
+    track_id: u32,
+    defaults: FragmentDefaults,
+    scan: &mut KeyframeScan,
+) -> Option<()> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    while offset < file_len {
+        let (kind, header, size) = top_box_header(&mut file, offset, file_len)?;
+        if kind == *b"moof" {
+            if size > MAX_MOOV_BYTES {
+                return None;
+            }
+            let mut data = vec![0u8; size as usize];
+            file.seek(SeekFrom::Start(offset)).ok()?;
+            file.read_exact(&mut data).ok()?;
+            parse_moof(&data[header as usize..], track_id, defaults, scan)?;
+        }
+        offset = offset.checked_add(size)?;
+    }
+    Some(())
+}
+
+fn parse_moof(
+    moof: &[u8],
+    track_id: u32,
+    defaults: FragmentDefaults,
+    scan: &mut KeyframeScan,
+) -> Option<()> {
+    for (kind, traf) in child_boxes(moof) {
+        if kind != *b"traf" {
+            continue;
+        }
+        let tfhd = child_box(traf, b"tfhd")?;
+        let flags = read_be_u32(tfhd, 0)? & 0x00ff_ffff;
+        if read_be_u32(tfhd, 4)? != track_id {
+            continue;
+        }
+        let mut pos = 8usize;
+        if flags & 0x1 != 0 {
+            skip_bytes(tfhd, &mut pos, 8)?;
+        }
+        if flags & 0x2 != 0 {
+            skip_bytes(tfhd, &mut pos, 4)?;
+        }
+        let mut duration = defaults.duration;
+        let mut sample_flags = defaults.flags;
+        if flags & 0x8 != 0 {
+            duration = take_u32(tfhd, &mut pos)?;
+        }
+        if flags & 0x10 != 0 {
+            skip_bytes(tfhd, &mut pos, 4)?;
+        }
+        if flags & 0x20 != 0 {
+            sample_flags = take_u32(tfhd, &mut pos)?;
+        }
+        let tfdt = child_box(traf, b"tfdt")?;
+        let mut dts = match *tfdt.first()? {
+            0 => i64::from(read_be_u32(tfdt, 4)?),
+            1 => read_be_i64(tfdt, 4)?,
+            _ => return None,
+        };
+        for (kind, trun) in child_boxes(traf) {
+            if kind != *b"trun" {
+                continue;
+            }
+            let version = *trun.first()?;
+            if version > 1 {
+                return None;
+            }
+            let flags = read_be_u32(trun, 0)? & 0x00ff_ffff;
+            let count = read_be_u32(trun, 4)? as usize;
+            if scan
+                .samples
+                .checked_add(count)
+                .is_none_or(|total| total > MAX_INDEX_SAMPLES)
+            {
+                return None;
+            }
+            let mut pos = 8usize;
+            if flags & 0x1 != 0 {
+                skip_bytes(trun, &mut pos, 4)?;
+            }
+            let first_flags = if flags & 0x4 != 0 {
+                Some(take_u32(trun, &mut pos)?)
+            } else {
+                None
+            };
+            for index in 0..count {
+                let mut sample_duration = duration;
+                let mut flags_value = sample_flags;
+                let mut cts_offset = 0i64;
+                if flags & 0x100 != 0 {
+                    sample_duration = take_u32(trun, &mut pos)?;
+                }
+                if flags & 0x200 != 0 {
+                    skip_bytes(trun, &mut pos, 4)?;
+                }
+                if flags & 0x400 != 0 {
+                    flags_value = take_u32(trun, &mut pos)?;
+                }
+                if flags & 0x800 != 0 {
+                    let raw = take_u32(trun, &mut pos)?;
+                    cts_offset = if version == 0 {
+                        i64::from(raw)
+                    } else {
+                        i64::from(raw as i32)
+                    };
+                }
+                if index == 0
+                    && let Some(first) = first_flags
+                {
+                    flags_value = first;
+                }
+                let pts = dts.checked_add(cts_offset)?;
+                scan.push(pts, flags_value & 0x0001_0000 == 0)?;
+                dts = dts.checked_add(i64::from(sample_duration))?;
+            }
+        }
+    }
+    Some(())
+}
+
+fn take_u32(data: &[u8], pos: &mut usize) -> Option<u32> {
+    let value = read_be_u32(data, *pos)?;
+    *pos = pos.checked_add(4)?;
+    Some(value)
+}
+
+fn skip_bytes(data: &[u8], pos: &mut usize, len: usize) -> Option<()> {
+    *pos = pos.checked_add(len)?;
+    (*pos <= data.len()).then_some(())
+}
+
+fn top_box_header(
+    file: &mut std::fs::File,
+    offset: u64,
+    file_len: u64,
+) -> Option<([u8; 4], u64, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if offset.checked_add(8)? > file_len {
+        return None;
+    }
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut header = [0u8; 16];
+    let available = (file_len - offset).min(16) as usize;
+    file.read_exact(&mut header[..available]).ok()?;
+    let kind: [u8; 4] = header[4..8].try_into().ok()?;
+    let (size, header_len) = match u32::from_be_bytes(header[0..4].try_into().ok()?) {
+        0 => (file_len - offset, 8),
+        1 if available == 16 => (u64::from_be_bytes(header[8..16].try_into().ok()?), 16),
+        1 => return None,
+        size => (u64::from(size), 8),
+    };
+    if size < header_len || offset.checked_add(size)? > file_len {
+        return None;
+    }
+    Some((kind, header_len, size))
+}
 
 fn box_header(data: &[u8]) -> Option<([u8; 4], usize, usize)> {
     let size = u32::from_be_bytes(data.get(0..4)?.try_into().ok()?) as u64;
@@ -97,6 +577,38 @@ fn child_box<'a>(data: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
 
 fn read_be_u32(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn read_be_i32(data: &[u8], at: usize) -> Option<i32> {
+    Some(i32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn read_be_i64(data: &[u8], at: usize) -> Option<i64> {
+    Some(i64::from_be_bytes(data.get(at..at + 8)?.try_into().ok()?))
+}
+
+fn read_moov_with_end(path: &Path) -> Option<(Vec<u8>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut offset = 0u64;
+    while offset < file_len {
+        let (kind, _, size) = top_box_header(&mut file, offset, file_len)?;
+        match &kind {
+            b"moof" => return None,
+            b"moov" if size <= MAX_MOOV_BYTES => {
+                let mut data = vec![0u8; size as usize];
+                file.seek(SeekFrom::Start(offset)).ok()?;
+                file.read_exact(&mut data).ok()?;
+                return Some((data, offset.checked_add(size)?));
+            }
+            b"moov" => return None,
+            _ => {}
+        }
+        offset = offset.checked_add(size)?;
+    }
+    None
 }
 
 fn read_moov(path: &Path) -> Option<Vec<u8>> {
@@ -178,6 +690,26 @@ fn is_mp4_family(input: &avformat::context::Input) -> bool {
         .any(|name| name == "mov" || name == "mp4")
 }
 
+fn container_keyframes(
+    path: &Path,
+    input: &avformat::context::Input,
+    stream: &avformat::stream::Stream,
+    fps: f64,
+    duration_secs: f64,
+) -> Option<SelectedContainerIndex> {
+    if !is_mp4_family(input)
+        || !single_video_track(input.streams().map(|stream| stream.parameters().medium()))
+    {
+        return None;
+    }
+    if track_has_no_composition_offsets(path, stream.id()) {
+        ffmpeg_container_index(stream, fps, duration_secs).map(SelectedContainerIndex::Ffmpeg)
+    } else {
+        parsed_container_keyframes(path, stream.id(), stream.time_base(), fps, duration_secs)
+            .map(SelectedContainerIndex::Parsed)
+    }
+}
+
 fn scan_keyframes(
     input: &mut avformat::context::Input,
     stream_index: usize,
@@ -242,9 +774,15 @@ impl KeyframeIndex {
             let pixel_format = pixel_to_pixel_format(decoder.format()).ok();
             let width = decoder.width();
             let height = decoder.height();
-            let indexed = container_keyframes(&video_stream, fps, duration_secs).filter(|_| {
-                is_mp4_family(&input) && track_has_no_composition_offsets(path, video_stream.id())
-            });
+            let indexed =
+                container_keyframes(path, &input, &video_stream, fps, duration_secs).map(|index| {
+                    match index {
+                        SelectedContainerIndex::Ffmpeg(index) => {
+                            (index.keyframes, index.sample_times)
+                        }
+                        SelectedContainerIndex::Parsed(keyframes) => (keyframes, Vec::new()),
+                    }
+                });
 
             (
                 stream_index,
@@ -259,9 +797,12 @@ impl KeyframeIndex {
         };
 
         let from_container = indexed.is_some();
-        let keyframes = match indexed {
-            Some(keyframes) => keyframes,
-            None => scan_keyframes(&mut input, stream_index, time_base, fps),
+        let (keyframes, sample_times) = match indexed {
+            Some((keyframes, sample_times)) => (keyframes, sample_times),
+            None => (
+                scan_keyframes(&mut input, stream_index, time_base, fps),
+                Vec::new(),
+            ),
         };
 
         let elapsed = build_start.elapsed();
@@ -277,6 +818,7 @@ impl KeyframeIndex {
 
         Ok(Self {
             keyframes,
+            sample_times,
             time_base,
             fps,
             duration_secs,
@@ -300,6 +842,13 @@ impl KeyframeIndex {
             .collect();
         Self {
             keyframes,
+            sample_times: validated_sample_times(
+                script
+                    .frames
+                    .iter()
+                    .map(|frame| script.secs(frame.pts))
+                    .collect(),
+            ),
             time_base: ffmpeg::Rational::new(script.time_base.0, script.time_base.1),
             fps,
             duration_secs: script.duration_secs(),
@@ -307,6 +856,11 @@ impl KeyframeIndex {
             width: crate::scripted::FRAME_WIDTH,
             height: crate::scripted::FRAME_HEIGHT,
         }
+    }
+
+    /// Complete presentation order for unfragmented MP4 tracks without reordering.
+    pub fn sample_times(&self) -> &[f64] {
+        &self.sample_times
     }
 
     pub fn nearest_keyframe_before(&self, target_frame: u32) -> Option<(u32, f64)> {
@@ -664,6 +1218,17 @@ impl AVAssetReaderDecoder {
         }
     }
 
+    /// Only a completed reader can confirm the end of the indexed track.
+    pub fn completed(&self) -> bool {
+        match &self.source {
+            ReaderSource::Native { reader, .. } => {
+                reader.status() == av::AssetReaderStatus::Completed
+            }
+            #[cfg(feature = "scripted")]
+            ReaderSource::Scripted(reader) => !reader.failed() && reader.at_end(),
+        }
+    }
+
     /// Why the reader stopped vending, when it failed instead of reaching the
     /// end of its range. A failed reader never vends again.
     pub fn failure(&self) -> Option<String> {
@@ -764,10 +1329,55 @@ pub fn pixel_format_to_pixel(format: cv::PixelFormat) -> avformat::Pixel {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_single_video_track_can_certify_samples() {
+        use ffmpeg::media::Type::{Audio, Video};
+        assert!(single_video_track([Audio, Video, Audio].into_iter()));
+        assert!(!single_video_track([Video, Audio, Video].into_iter()));
+        assert!(!single_video_track([Audio].into_iter()));
+    }
+
+    #[test]
+    fn hidden_preroll_invalidates_the_entire_sample_index() {
+        assert!(validated_sample_times(vec![-0.5, 0.0, 0.5]).is_empty());
+        assert!(validated_sample_times(vec![0.0, -0.5, 0.5]).is_empty());
+        assert_eq!(validated_sample_times(vec![-0.0, 0.5]), vec![0.0, 0.5]);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ContainerIndexSource {
+        FfmpegIndex,
+        ParsedMetadata,
+    }
+
     type Keyframes = Vec<(u32, f64)>;
+
+    fn box_bytes(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = (payload.len() as u32 + 8).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn zero_count_ctts_falls_back_to_the_packet_scan() {
+        let mut stts = vec![0u8; 4];
+        stts.extend_from_slice(&1u32.to_be_bytes());
+        stts.extend_from_slice(&1u32.to_be_bytes());
+        stts.extend_from_slice(&512u32.to_be_bytes());
+        let mut stbl = box_bytes(b"stts", &stts);
+        let mut ctts = vec![0u8; 4];
+        ctts.extend_from_slice(&1u32.to_be_bytes());
+        ctts.extend_from_slice(&0u32.to_be_bytes());
+        ctts.extend_from_slice(&0u32.to_be_bytes());
+        stbl.extend(box_bytes(b"ctts", &ctts));
+        let mut scan = KeyframeScan::new(ffmpeg::Rational::new(1, 600), 2.0);
+        assert!(parse_stbl(&stbl, 0, &mut scan).is_none());
+    }
 
     fn seek_index(keyframes: Keyframes) -> Arc<KeyframeIndex> {
         Arc::new(KeyframeIndex {
+            sample_times: Vec::new(),
             keyframes,
             time_base: ffmpeg::Rational::new(1, 600),
             fps: 2.0,
@@ -813,7 +1423,7 @@ mod tests {
         assert_eq!((start.value, start.scale), (150, 100));
     }
 
-    fn both_indexes(path: &Path) -> Option<(Option<Keyframes>, Keyframes)> {
+    fn both_indexes(path: &Path) -> Option<(Option<(ContainerIndexSource, Keyframes)>, Keyframes)> {
         ffmpeg::init().unwrap();
         let mut input = avformat::input(path).ok()?;
         let (stream_index, time_base, fps, indexed) = {
@@ -821,9 +1431,17 @@ mod tests {
             let rate = stream.avg_frame_rate();
             let fps = f64::from(rate.numerator()) / f64::from(rate.denominator().max(1));
             let duration_secs = ticks_to_secs(stream.duration(), stream.time_base());
-            let indexed = container_keyframes(&stream, fps, duration_secs).filter(|_| {
-                is_mp4_family(&input) && track_has_no_composition_offsets(path, stream.id())
-            });
+            let indexed =
+                container_keyframes(path, &input, &stream, fps, duration_secs).map(|index| {
+                    match index {
+                        SelectedContainerIndex::Ffmpeg(index) => {
+                            (ContainerIndexSource::FfmpegIndex, index.keyframes)
+                        }
+                        SelectedContainerIndex::Parsed(keyframes) => {
+                            (ContainerIndexSource::ParsedMetadata, keyframes)
+                        }
+                    }
+                });
             (stream.index(), stream.time_base(), fps, indexed)
         };
         let scanned = scan_keyframes(&mut input, stream_index, time_base, fps);
@@ -831,11 +1449,13 @@ mod tests {
     }
 
     #[test]
-    fn streams_without_reordering_read_keyframes_from_the_sample_table() {
+    fn streams_without_reordering_read_keyframes_from_the_ffmpeg_index() {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-no-reordering.mp4");
         let (indexed, scanned) = both_indexes(&fixture).unwrap();
-        let indexed = indexed.expect("a stream without reordering should use the sample table");
+        let (source, indexed) =
+            indexed.expect("a stream without reordering should use the FFmpeg index");
+        assert_eq!(source, ContainerIndexSource::FfmpegIndex);
         assert_eq!(indexed, scanned);
         assert_eq!(
             indexed,
@@ -851,12 +1471,15 @@ mod tests {
     }
 
     #[test]
-    fn composition_offsets_later_in_the_track_fall_back_to_a_packet_scan() {
+    fn composition_offsets_later_in_the_track_match_the_packet_scan() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/h264-varying-composition-offset.mp4");
         let (indexed, scanned) = both_indexes(&fixture).unwrap();
-        assert!(indexed.is_none());
-        let times: Vec<f64> = scanned.iter().map(|(_, secs)| *secs).collect();
+        let (source, indexed) =
+            indexed.expect("a track with composition offsets should use parsed metadata");
+        assert_eq!(source, ContainerIndexSource::ParsedMetadata);
+        assert_eq!(indexed, scanned);
+        let times: Vec<f64> = indexed.iter().map(|(_, secs)| *secs).collect();
         let expected = [0.0, 0.5, 1.5, 2.0, 2.483_333, 2.733_333];
         assert_eq!(times.len(), expected.len());
         for (time, expected) in times.iter().zip(expected) {
@@ -865,12 +1488,84 @@ mod tests {
     }
 
     #[test]
-    fn streams_with_reordering_fall_back_to_a_packet_scan() {
+    fn streams_with_reordering_match_the_packet_scan() {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-decoder-lifecycle.mp4");
         let (indexed, scanned) = both_indexes(&fixture).unwrap();
-        assert!(!scanned.is_empty());
-        assert!(indexed.is_none());
+        let (source, indexed) = indexed.expect("a reordered stream should use parsed metadata");
+        assert_eq!(source, ContainerIndexSource::ParsedMetadata);
+        assert_eq!(indexed, scanned);
+    }
+
+    #[test]
+    fn fragmented_and_reordered_fixtures_match_the_packet_scan() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/media-server/src/__tests__/fixtures");
+        for name in ["test-bframes-64.mp4", "test-bframes-64-fragmented.mp4"] {
+            let path = fixtures.join(name);
+            let (indexed, scanned) = both_indexes(&path).unwrap();
+            let (source, indexed) =
+                indexed.expect("fragmented or reordered tracks should use parsed metadata");
+            assert_eq!(source, ContainerIndexSource::ParsedMetadata, "{name}");
+            assert_eq!(indexed, scanned, "{name}");
+        }
+    }
+
+    #[test]
+    fn fragmented_fixtures_with_moov_samples_fall_back_to_the_packet_scan() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/h264-fragmented-with-moov-samples.mp4");
+        let (indexed, scanned) = both_indexes(&fixture).unwrap();
+        assert!(
+            indexed.is_none(),
+            "fragmented tracks with initial moov samples require the packet scan"
+        );
+        assert_eq!(scanned.first().map(|(_, secs)| *secs), Some(0.0));
+        assert_eq!(KeyframeIndex::build(&fixture).unwrap().keyframes(), scanned);
+    }
+
+    #[test]
+    #[ignore = "benchmark; measures KeyframeIndex::build for CAP_KEYFRAME_BENCH_FILES"]
+    fn benchmark_keyframe_index_build() {
+        use std::hash::{Hash, Hasher};
+        use std::time::Instant;
+
+        let Ok(files) = std::env::var("CAP_KEYFRAME_BENCH_FILES") else {
+            return;
+        };
+        let repeats: usize = std::env::var("CAP_KEYFRAME_BENCH_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(9);
+        let digest = |keyframes: &[(u32, f64)]| {
+            let mut digest = std::collections::hash_map::DefaultHasher::new();
+            for (frame, secs) in keyframes {
+                frame.hash(&mut digest);
+                secs.to_bits().hash(&mut digest);
+            }
+            digest.finish()
+        };
+        ffmpeg::init().unwrap();
+        for file in files.split(':').filter(|file| !file.is_empty()) {
+            let path = Path::new(file);
+            let warm = KeyframeIndex::build(path).unwrap();
+            let expected = digest(warm.keyframes());
+            let mut times = Vec::with_capacity(repeats);
+            let mut keyframes = 0;
+            for _ in 0..repeats {
+                let start = Instant::now();
+                let index = KeyframeIndex::build(path).unwrap();
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+                keyframes = index.keyframe_count();
+                assert_eq!(digest(index.keyframes()), expected);
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "{file}: keyframes={keyframes} median_ms={:.3} min_ms={:.3} digest={expected:016x}",
+                times[times.len() / 2],
+                times[0],
+            );
+        }
     }
 
     #[test]
@@ -887,8 +1582,8 @@ mod tests {
             };
             let outcome = match &indexed {
                 None => "scan",
-                Some(indexed) if *indexed == scanned => "identical",
-                Some(indexed) if indexed.iter().all(|keyframe| scanned.contains(keyframe)) => {
+                Some((_, indexed)) if *indexed == scanned => "identical",
+                Some((_, indexed)) if indexed.iter().all(|keyframe| scanned.contains(keyframe)) => {
                     "subset"
                 }
                 Some(_) => {
@@ -897,8 +1592,9 @@ mod tests {
                 }
             };
             println!(
-                "{file}: outcome={outcome} container={:?} scan={}",
-                indexed.as_ref().map(Vec::len),
+                "{file}: outcome={outcome} source={:?} container={:?} scan={}",
+                indexed.as_ref().map(|(source, _)| source),
+                indexed.as_ref().map(|(_, keyframes)| keyframes.len()),
                 scanned.len()
             );
         }

@@ -19,6 +19,15 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 const MICROPHONE_TARGET_CHANNELS: u16 = 1;
+const STEREO_TARGET_CHANNELS: u16 = 2;
+
+fn studio_target_channels(stereo: bool, source_channels: usize) -> usize {
+    if stereo && source_channels >= usize::from(STEREO_TARGET_CHANNELS) {
+        usize::from(STEREO_TARGET_CHANNELS)
+    } else {
+        usize::from(MICROPHONE_TARGET_CHANNELS)
+    }
+}
 
 const SILENCE_TIMEOUT_WIRED: Duration = Duration::from_millis(100);
 const SILENCE_TIMEOUT_WIRELESS: Duration = Duration::from_millis(200);
@@ -935,11 +944,13 @@ impl Microphone {
                                         frame.format,
                                         frame.timestamp,
                                     )
-                                } else {
+                                } else if target_matches_source {
                                     Some(AudioFrame::new(
                                         audio_info.wrap_frame(&frame.data),
                                         frame.timestamp,
                                     ))
+                                } else {
+                                    None
                                 };
 
                                 let Some(mut audio_frame) = audio_frame else {
@@ -1351,12 +1362,61 @@ impl AudioSource for Microphone {
                 finish_recording_subscription(&scope, &feed, subscription).await
             }
             #[cfg(target_os = "linux")]
-            await_capture_stop(capture_task).await;
+            {
+                await_capture_stop(capture_task).await;
+                self._binding
+                    .lock()
+                    .unwrap()
+                    .lock
+                    .retire_system_audio_route();
+            }
             #[cfg(not(windows))]
             {
                 Ok(())
             }
         }
+    }
+}
+
+pub struct StudioMicrophone(Microphone);
+
+pub struct StudioMicrophoneConfig {
+    pub lock: Arc<MicrophoneFeedLock>,
+    pub stereo: bool,
+}
+
+impl AudioSource for StudioMicrophone {
+    type Config = StudioMicrophoneConfig;
+
+    fn setup(
+        config: Self::Config,
+        audio_tx: mpsc::Sender<AudioFrame>,
+        ctx: &mut crate::SetupCtx,
+    ) -> impl Future<Output = anyhow::Result<Self>> + 'static {
+        let target_channels =
+            studio_target_channels(config.stereo, config.lock.audio_info().channels);
+        let setup = Microphone::setup_with_channels(
+            config.lock,
+            audio_tx,
+            ctx,
+            target_channels,
+            None,
+            #[cfg(target_os = "linux")]
+            LinuxSourceLoss::FailRecording,
+        );
+        async move { setup.await.map(Self) }
+    }
+
+    fn audio_info(&self) -> AudioInfo {
+        self.0.audio_info()
+    }
+
+    fn finish_capture(&mut self) -> impl Future<Output = ()> + Send {
+        self.0.finish_capture()
+    }
+
+    fn stop(&mut self) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.0.stop()
     }
 }
 
@@ -1624,6 +1684,16 @@ mod tests {
         // Keepalive must engage before the first reconnect attempt so a frozen device
         // never leaves the audio track without forward progress.
         assert!(STALL_SILENCE_KEEPALIVE_AFTER < MIC_RECONNECT_AFTER);
+    }
+
+    #[test]
+    fn studio_records_stereo_only_when_asked_and_the_input_has_two_channels() {
+        assert_eq!(studio_target_channels(false, 1), 1);
+        assert_eq!(studio_target_channels(false, 2), 1);
+        assert_eq!(studio_target_channels(false, 6), 1);
+        assert_eq!(studio_target_channels(true, 1), 1);
+        assert_eq!(studio_target_channels(true, 2), 2);
+        assert_eq!(studio_target_channels(true, 6), 2);
     }
 
     #[test]

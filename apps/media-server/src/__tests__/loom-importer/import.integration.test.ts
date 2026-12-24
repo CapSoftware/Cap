@@ -5,6 +5,7 @@ import {
 	mkdtemp,
 	readdir,
 	readFile,
+	rename,
 	rm,
 	writeFile,
 } from "node:fs/promises";
@@ -18,8 +19,11 @@ import {
 	type ImportRequest,
 	runLoomImport,
 } from "../../loom-importer/job";
+import { selectHlsTracks } from "../../loom-importer/streaming";
 
 const SIGNATURE = "Policy=signed&Signature=s&Key-Pair-Id=k";
+const LOOM_ID = "006c0b2f77f9465fb8b020d1031652d1";
+const LOOM_RESOURCE = `id/${LOOM_ID}/rev/${LOOM_ID}/resource/hls`;
 
 function ffmpeg(args: string[], cwd: string) {
 	const result = spawnSync({
@@ -186,6 +190,48 @@ describe("runLoomImport", () => {
 				'<S d="0" /></SegmentTimeline>',
 			),
 		);
+		const highLevel = join(root, "hls-high-level");
+		await mkdir(highLevel);
+		ffmpeg(
+			[
+				"-f",
+				"lavfi",
+				"-i",
+				"testsrc2=size=320x240:rate=30",
+				"-f",
+				"lavfi",
+				"-i",
+				"sine=frequency=440:sample_rate=48000",
+				"-t",
+				"4",
+				"-c:v",
+				"libx264",
+				"-preset",
+				"ultrafast",
+				"-profile:v",
+				"baseline",
+				"-level:v",
+				"6.1",
+				"-g",
+				"30",
+				"-c:a",
+				"aac",
+				"-f",
+				"hls",
+				"-hls_time",
+				"2",
+				"-hls_playlist_type",
+				"vod",
+				"-master_pl_name",
+				"master.m3u8",
+				"-var_stream_map",
+				"v:0,a:0",
+				"-hls_segment_filename",
+				"stream%v-%03d.ts",
+				"stream%v.m3u8",
+			],
+			highLevel,
+		);
 		const emptyPlaylist = [
 			"#EXTM3U",
 			"#EXT-X-VERSION:3",
@@ -252,6 +298,59 @@ describe("runLoomImport", () => {
 		await cp(hls, join(root, "hls-holes"), { recursive: true });
 		await rm(join(root, "hls-holes", "stream2-001.ts"));
 		await rm(join(root, "hls-holes", "stream2-003.ts"));
+		await cp(hls, join(root, "hls-tail"), { recursive: true });
+		for (const variant of [0, 1, 2]) {
+			const playlist = join(root, "hls-tail", `stream${variant}.m3u8`);
+			await writeFile(
+				playlist,
+				(await readFile(playlist, "utf8")).replace(
+					"#EXT-X-ENDLIST",
+					[
+						"#EXTINF:2.000000,",
+						`stream${variant}-never-written-0.ts`,
+						"#EXTINF:2.000000,",
+						`stream${variant}-never-written-1.ts`,
+						"#EXT-X-ENDLIST",
+					].join("\n"),
+				),
+			);
+		}
+		await cp(join(root, "hls-tail"), join(root, "hls-tail-past-504"), {
+			recursive: true,
+		});
+		await cp(join(root, "hls-tail"), join(root, "hls-tail-resumes"), {
+			recursive: true,
+		});
+		for (const variant of [0, 1, 2]) {
+			for (const index of [0, 1])
+				await writeFile(
+					join(
+						root,
+						"hls-tail-past-504",
+						`stream${variant}-never-written-${index}.ts.504`,
+					),
+					"",
+				);
+			const playlist = join(root, "hls-tail-resumes", `stream${variant}.m3u8`);
+			await writeFile(
+				playlist,
+				(await readFile(playlist, "utf8")).replace(
+					"#EXT-X-ENDLIST",
+					`#EXTINF:2.000000,\nstream${variant}-000.ts\n#EXT-X-ENDLIST`,
+				),
+			);
+		}
+		await cp(hls, join(root, "hls-tail-504"), { recursive: true });
+		await rename(
+			join(root, "hls-tail-504", "stream2-004.ts"),
+			join(root, "hls-tail-504", "stream2-004.ts.504"),
+		);
+		await cp(hls, join(root, "hls-504-holes"), { recursive: true });
+		for (const segment of ["stream2-001.ts", "stream2-003.ts"])
+			await rename(
+				join(root, "hls-504-holes", segment),
+				join(root, "hls-504-holes", `${segment}.504`),
+			);
 		const audioOnly = join(root, "hls-audio");
 		await mkdir(audioOnly);
 		ffmpeg(
@@ -296,6 +395,141 @@ describe("runLoomImport", () => {
 		);
 		await cp(audioOnly, join(root, "hls-audio-gap"), { recursive: true });
 		await rm(join(root, "hls-audio-gap", "audio-001.ts"));
+		await cp(audioOnly, join(root, "hls-empty-video"), { recursive: true });
+		await writeFile(join(root, "hls-empty-video", "video.m3u8"), emptyPlaylist);
+		await cp(hls, join(root, "hls-empty-top"), { recursive: true });
+		const variants = selectHlsTracks(
+			await readFile(join(hls, "master.m3u8"), "utf8"),
+		);
+		if (!variants) throw new Error("The HLS fixture has no variants");
+		await writeFile(join(root, "hls-empty-top", variants.video), emptyPlaylist);
+		const lateVideo = join(root, "hls-late-video");
+		await mkdir(lateVideo);
+		for (const [name, args] of [
+			[
+				"audio",
+				[
+					"-f",
+					"lavfi",
+					"-i",
+					"sine=frequency=440:sample_rate=48000",
+					"-t",
+					"10",
+					"-c:a",
+					"aac",
+				],
+			],
+			[
+				"video",
+				[
+					"-f",
+					"lavfi",
+					"-i",
+					"testsrc2=size=320x240:rate=30",
+					"-t",
+					"4",
+					"-c:v",
+					"libx264",
+					"-preset",
+					"ultrafast",
+					"-g",
+					"30",
+					"-output_ts_offset",
+					"6",
+				],
+			],
+		] as const) {
+			ffmpeg(
+				[
+					...args,
+					"-f",
+					"hls",
+					"-hls_time",
+					"2",
+					"-hls_playlist_type",
+					"vod",
+					"-hls_segment_filename",
+					`${name}-%03d.ts`,
+					`${name}.m3u8`,
+				],
+				lateVideo,
+			);
+		}
+		await writeFile(
+			join(lateVideo, "master.m3u8"),
+			[
+				"#EXTM3U",
+				"#EXT-X-VERSION:3",
+				'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="audio",DEFAULT="YES",URI="audio.m3u8"',
+				'#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=320x240,AUDIO="audio"',
+				"video.m3u8",
+			].join("\n"),
+		);
+		const lostSource = join(root, "loom-lost-source");
+		await mkdir(lostSource);
+		for (const [name, args] of [
+			[
+				"video-bitrate4000",
+				["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30", "-an"],
+			],
+			[
+				"video-bitrate2000",
+				["-f", "lavfi", "-i", "testsrc2=size=160x120:rate=30", "-an"],
+			],
+			[
+				"audio",
+				["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-vn"],
+			],
+		] as const) {
+			ffmpeg(
+				[
+					...args,
+					"-t",
+					"10",
+					...(name === "audio"
+						? ["-c:a", "aac"]
+						: ["-c:v", "libx264", "-preset", "ultrafast", "-g", "30"]),
+					"-f",
+					"hls",
+					"-hls_time",
+					"4",
+					"-hls_playlist_type",
+					"vod",
+					"-hls_segment_filename",
+					`${LOOM_ID}-${name}-%d.ts`,
+					`${name}.m3u8`,
+				],
+				lostSource,
+			);
+		}
+		const lostHls = join(root, "loom-lost", LOOM_RESOURCE);
+		await mkdir(lostHls, { recursive: true });
+		for (const entry of await readdir(lostSource))
+			if (entry.endsWith(".ts"))
+				await cp(join(lostSource, entry), join(lostHls, entry));
+		await writeFile(
+			join(lostHls, "playlist.m3u8"),
+			[
+				"#EXTM3U",
+				"#EXT-X-VERSION:3",
+				"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=160x120",
+				"mediaplaylist-video-bitrate2000.m3u8",
+				"#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=320x240",
+				"mediaplaylist-video-bitrate4000.m3u8",
+			].join("\n"),
+		);
+		for (const [copy, removed] of [
+			["loom-lost-hole", `${LOOM_ID}-video-bitrate4000-1.ts`],
+			["loom-lost-audio", `${LOOM_ID}-audio-1.ts`],
+			["loom-lost-audio-hole", `${LOOM_ID}-audio-1.ts`],
+		] as const) {
+			const target = join(root, copy, LOOM_RESOURCE);
+			await cp(lostHls, target, { recursive: true });
+			await rm(join(target, removed));
+		}
+		await rm(
+			join(root, "loom-lost-audio", LOOM_RESOURCE, `${LOOM_ID}-audio-2.ts`),
+		);
 		ffmpeg(
 			[
 				"-f",
@@ -325,10 +559,12 @@ describe("runLoomImport", () => {
 					sourceRequests.push(url.pathname);
 					if (url.searchParams.get("Signature") !== "s")
 						return new Response("missing signature", { status: 403 });
-					const file = Bun.file(join(root, url.pathname.slice(7)));
-					return (await file.exists())
-						? new Response(file)
-						: new Response("missing", { status: 404 });
+					const path = join(root, url.pathname.slice(7));
+					const file = Bun.file(path);
+					if (await file.exists()) return new Response(file);
+					if (await Bun.file(`${path}.504`).exists())
+						return new Response("gateway timeout", { status: 504 });
+					return new Response("missing", { status: 404 });
 				}
 				if (url.pathname.startsWith("/put/") && request.method === "PUT") {
 					uploads.set(
@@ -461,6 +697,69 @@ describe("runLoomImport", () => {
 		expect(complete?.metadata).toMatchObject({ width: 320, fps: 30 });
 	}, 60_000);
 
+	test("lowers an H.264 level phones refuse without changing the frames", async () => {
+		const job = await run(
+			request(
+				"hls-high-level",
+				`${base}/media/hls-high-level/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("complete");
+		const imported = join(root, "high-level.mp4");
+		await writeFile(
+			imported,
+			uploads.get("hls-high-level/result.mp4") ?? new Uint8Array(),
+		);
+		// Read from disk: spawnSync blocks the event loop the test server runs on.
+		const source = join(root, "hls-high-level", "stream0.m3u8");
+		const level = (input: string) =>
+			spawnSync({
+				cmd: [
+					"ffprobe",
+					"-v",
+					"error",
+					"-protocol_whitelist",
+					"file",
+					"-select_streams",
+					"v:0",
+					"-show_entries",
+					"stream=level",
+					"-of",
+					"default=nw=1:nk=1",
+					input,
+				],
+			})
+				.stdout.toString()
+				.trim()
+				// HLS inputs list the stream again under their program.
+				.split("\n")[0];
+		const frames = (input: string) =>
+			spawnSync({
+				cmd: [
+					"ffmpeg",
+					"-v",
+					"error",
+					"-protocol_whitelist",
+					"file",
+					"-i",
+					input,
+					"-map",
+					"0:v:0",
+					"-fps_mode",
+					"passthrough",
+					"-f",
+					"md5",
+					"-",
+				],
+			})
+				.stdout.toString()
+				.trim();
+		expect(level(source)).toBe("61");
+		expect(level(imported)).toBe("42");
+		expect(frames(imported)).toMatch(/^MD5=/);
+		expect(frames(imported)).toBe(frames(source));
+	});
+
 	test("stores VP9 DASH as the original WebM and reports it for deferred processing", async () => {
 		const job = await run(
 			request("dash-video", `${base}/media/dash/manifest.mpd?${SIGNATURE}`, {
@@ -513,7 +812,7 @@ describe("runLoomImport", () => {
 		expect(job?.metadata?.duration).toBeCloseTo(9, 0);
 	}, 60_000);
 
-	test("skips one segment Loom no longer has and keeps later audio in place", async () => {
+	test("skips one segment Loom no longer has or cannot serve", async () => {
 		const job = await run(
 			request("hls-gap", `${base}/media/hls-gap/master.m3u8?${SIGNATURE}`),
 		);
@@ -548,15 +847,121 @@ describe("runLoomImport", () => {
 			.filter((delta) => delta > 0.5);
 		expect(gaps).toHaveLength(1);
 		expect(gaps[0]).toBeCloseTo(2, 0);
+
+		const timedOut = await run(
+			request(
+				"hls-tail-504",
+				`${base}/media/hls-tail-504/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(timedOut?.phase).toBe("complete");
+		expect(
+			sourceRequests.filter((path) =>
+				path.endsWith("/hls-tail-504/stream2-004.ts"),
+			),
+		).toHaveLength(2);
+		const tail = join(root, "tail-504.mp4");
+		await writeFile(
+			tail,
+			uploads.get("hls-tail-504/result.mp4") ?? new Uint8Array(),
+		);
+		const output = probe(tail);
+		expect(output.streams.map((stream) => stream.codec_type).sort()).toEqual([
+			"audio",
+			"video",
+		]);
+		expect(Number(output.format.duration)).toBeCloseTo(9, 0);
 	}, 60_000);
 
 	test("fails when Loom is missing more segments than can be skipped", async () => {
+		for (const fixture of ["hls-holes", "hls-504-holes"]) {
+			const job = await run(
+				request(fixture, `${base}/media/${fixture}/master.m3u8?${SIGNATURE}`),
+			);
+			expect(job?.phase).toBe("error");
+			expect(job?.error).toContain("Loom is missing 2 of 5 audio segments");
+		}
+	}, 60_000);
+
+	test("drops segments Loom lists past the end of the recording", async () => {
 		const job = await run(
-			request("hls-holes", `${base}/media/hls-holes/master.m3u8?${SIGNATURE}`),
+			request("hls-tail", `${base}/media/hls-tail/master.m3u8?${SIGNATURE}`, {
+				expectedDurationSeconds: 9,
+			}),
+		);
+		expect(job?.phase).toBe("complete");
+		const imported = join(root, "tail.mp4");
+		await writeFile(
+			imported,
+			uploads.get("hls-tail/result.mp4") ?? new Uint8Array(),
+		);
+		const output = probe(imported);
+		expect(Number(output.format.duration)).toBeCloseTo(9, 0);
+		expect(output.streams.map((stream) => stream.codec_type).sort()).toEqual([
+			"audio",
+			"video",
+		]);
+		expect(job?.metadata?.duration).toBeCloseTo(9, 0);
+	});
+
+	test("fails on segments past the end when the recording length is unknown", async () => {
+		const job = await run(
+			request(
+				"hls-tail-unknown",
+				`${base}/media/hls-tail/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("error");
+		expect(job?.error).toMatch(/Loom is missing 2 of 7 (audio|video) segments/);
+	});
+
+	test("fails when the missing segments fall inside the recording length", async () => {
+		const job = await run(
+			request(
+				"hls-tail-short",
+				`${base}/media/hls-tail/master.m3u8?${SIGNATURE}`,
+				{ expectedDurationSeconds: 13 },
+			),
+		);
+		expect(job?.phase).toBe("error");
+		expect(job?.error).toMatch(/Loom is missing 2 of 7 (audio|video) segments/);
+	});
+
+	test("still fails on holes inside the recording when its length is known", async () => {
+		const job = await run(
+			request(
+				"hls-holes-known",
+				`${base}/media/hls-holes/master.m3u8?${SIGNATURE}`,
+				{ expectedDurationSeconds: 9 },
+			),
 		);
 		expect(job?.phase).toBe("error");
 		expect(job?.error).toContain("Loom is missing 2 of 5 audio segments");
-	}, 60_000);
+	});
+
+	test("fails when segments past the end time out instead of being gone", async () => {
+		const job = await run(
+			request(
+				"hls-tail-past-504",
+				`${base}/media/hls-tail-past-504/master.m3u8?${SIGNATURE}`,
+				{ expectedDurationSeconds: 9 },
+			),
+		);
+		expect(job?.phase).toBe("error");
+		expect(job?.error).toMatch(/Loom is missing 2 of 7 (audio|video) segments/);
+	});
+
+	test("fails when media resumes after missing segments past the end", async () => {
+		const job = await run(
+			request(
+				"hls-tail-resumes",
+				`${base}/media/hls-tail-resumes/master.m3u8?${SIGNATURE}`,
+				{ expectedDurationSeconds: 9 },
+			),
+		);
+		expect(job?.phase).toBe("error");
+		expect(job?.error).toMatch(/Loom is missing 2 of 8 (audio|video) segments/);
+	});
 
 	test("imports an audio-only HLS recording with a still video track", async () => {
 		const job = await run(
@@ -656,13 +1061,107 @@ describe("runLoomImport", () => {
 		).toBe(false);
 	}, 60_000);
 
-	test("still fails when the video rendition has no segments", async () => {
+	test("imports the audio when the video rendition has no segments", async () => {
+		const job = await run(
+			request(
+				"hls-empty-video",
+				`${base}/media/hls-empty-video/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata).toMatchObject({
+			width: 1280,
+			height: 720,
+			videoCodec: "h264",
+			audioCodec: "aac",
+		});
+		expect(job?.metadata?.duration).toBeCloseTo(7, 0);
+		expect(
+			sourceRequests.some(
+				(path) =>
+					path.startsWith("/media/hls-empty-video/") && path.includes("video-"),
+			),
+		).toBe(false);
+	});
+
+	test("imports video that starts several seconds after the audio", async () => {
+		const job = await run(
+			request(
+				"hls-late-video",
+				`${base}/media/hls-late-video/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata).toMatchObject({
+			width: 320,
+			height: 240,
+			videoCodec: "h264",
+			audioCodec: "aac",
+		});
+		expect(job?.metadata?.duration).toBeCloseTo(10, 0);
+		const imported = join(root, "late-video.mp4");
+		await writeFile(
+			imported,
+			uploads.get("hls-late-video/result.mp4") ?? new Uint8Array(),
+		);
+		const output = probe(imported);
+		expect(
+			streamStart(output, "video") - streamStart(output, "audio"),
+		).toBeCloseTo(6, 1);
+	});
+
+	test("fails instead of dropping the picture when a lower variant has video", async () => {
+		const job = await run(
+			request(
+				"hls-empty-top",
+				`${base}/media/hls-empty-top/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("error");
+		expect(job?.error).toContain("HLS playlist has no media segments");
+	});
+
+	test("still fails when no rendition has segments", async () => {
 		const job = await run(
 			request("hls-empty", `${base}/media/hls-empty/master.m3u8?${SIGNATURE}`),
 		);
 		expect(job?.phase).toBe("error");
 		expect(job?.error).toBe("HLS playlist has no media segments");
 	}, 60_000);
+
+	test("rebuilds Loom playlists that are gone from the segments still stored", async () => {
+		const job = await run(
+			request(
+				"loom-lost",
+				`${base}/media/loom-lost/${LOOM_RESOURCE}/playlist.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata).toMatchObject({
+			width: 320,
+			height: 240,
+			videoCodec: "h264",
+			audioCodec: "aac",
+		});
+		expect(job?.metadata?.duration).toBeCloseTo(10, 0);
+	});
+
+	test("keeps the playlist error when rebuilt Loom segments have a hole", async () => {
+		for (const copy of [
+			"loom-lost-hole",
+			"loom-lost-audio",
+			"loom-lost-audio-hole",
+		]) {
+			const job = await run(
+				request(
+					copy,
+					`${base}/media/${copy}/${LOOM_RESOURCE}/playlist.m3u8?${SIGNATURE}`,
+				),
+			);
+			expect(job?.phase).toBe("error");
+			expect(job?.error).toContain("Failed to fetch HLS playlist: 404");
+		}
+	});
 
 	test("re-encodes AAC audio that cannot be stream copied", async () => {
 		const job = await run(

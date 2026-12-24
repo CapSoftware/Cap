@@ -1,0 +1,48 @@
+Third-party libraries and data in Cap for Windows
+
+This notice covers native libraries and models used by Cap for Windows.
+Paths are inside the licenses folder unless they name a file next to Cap.exe.
+
+FFmpeg 7.1
+  Files next to Cap.exe: avcodec-61.dll (61.19.100), avdevice-61.dll
+  (61.3.100), avfilter-10.dll (10.4.100), avformat-61.dll (61.7.100),
+  avutil-59.dll (59.39.100), postproc-58.dll (58.3.100), swresample-5.dll
+  (5.3.100) and swscale-8.dll (8.3.100).
+  Build: the 7.1 full_build-shared release from gyan.dev, built from FFmpeg
+  commit b08d7969c5 with --enable-gpl and --enable-version3. ffmpeg/README.txt
+  lists enabled features and versions for many external libraries.
+  Licence: GNU General Public License, version 3, in ffmpeg/LICENSE.txt.
+  The following archive contains FFmpeg itself. External libraries have
+  separate sources.
+  https://github.com/FFmpeg/FFmpeg/archive/b08d7969c550a804a59511c7b83f2dd8cc0499b8.tar.gz
+  Build: https://www.gyan.dev/ffmpeg/builds/ and
+  https://github.com/GyanD/codexffmpeg/releases/tag/7.1
+
+DirectX Shader Compiler 1.9.2607.13
+  Files next to Cap.exe: dxcompiler.dll and dxil.dll, from the
+  Microsoft.Direct3D.DXC NuGet package.
+  The package includes the LLVM Release License and Microsoft licence
+  terms. See dxc/LICENSE-LLVM.txt and dxc/LICENSE-MS.txt.
+  Source: https://github.com/microsoft/DirectXShaderCompiler
+
+ONNX Runtime 1.30.0
+  Files next to Cap.exe: onnxruntime.dll and onnxruntime_providers_shared.dll,
+  from the Microsoft.ML.OnnxRuntime NuGet package.
+  Licence: MIT, in onnxruntime/LICENSE.txt. See also
+  onnxruntime/ThirdPartyNotices.txt.
+  Source: https://github.com/microsoft/onnxruntime/tree/f2c39fe2f838cf35ce7da92824f5a5e3ee6e88a7
+
+whisper.cpp 1.5.4
+  Compiled into Cap through the whisper-rs-sys 0.9.0 crate.
+  Licence: MIT, in whisper.cpp/LICENSE.txt.
+  Source: https://static.crates.io/crates/whisper-rs-sys/whisper-rs-sys-0.9.0.crate
+
+Microsoft Visual C++ runtime
+  Files next to Cap.exe: msvcp140.dll, msvcp140_1.dll, vcruntime140.dll and
+  vcruntime140_1.dll, from the Visual Studio that built Cap. Each file's
+  version is in its file properties. Redistributed with Cap under the Visual
+  Studio redistribution terms.
+
+Speaker models
+  Cap downloads these models on demand. See the notices in
+  nemotron-3-diarization and wespeaker-campplus.

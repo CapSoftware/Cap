@@ -27,16 +27,27 @@ pub enum FinishError {
 
 impl MOVFile {
     pub fn init(
-        mut output: PathBuf,
+        output: PathBuf,
         video: impl FnOnce(&mut format::context::Output) -> Result<ProResEncoder, ProResEncoderError>,
     ) -> Result<Self, InitError> {
-        output.set_extension("mov");
+        Self::init_with_reserved_path(output, None, video)
+    }
 
-        if let Some(parent) = output.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    pub fn init_with_reserved_path(
+        mut output: PathBuf,
+        reserved_path: Option<&std::path::Path>,
+        video: impl FnOnce(&mut format::context::Output) -> Result<ProResEncoder, ProResEncoderError>,
+    ) -> Result<Self, InitError> {
+        let mut output = if let Some(path) = reserved_path {
+            format::output_as(path, "mov")
+        } else {
+            output.set_extension("mov");
+            if let Some(parent) = output.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            format::output_as(&output, "mov")
         }
-
-        let mut output = format::output_as(&output, "mov").map_err(InitError::Ffmpeg)?;
+        .map_err(InitError::Ffmpeg)?;
         let video = video(&mut output).map_err(InitError::VideoInit)?;
 
         output.write_header().map_err(InitError::Ffmpeg)?;

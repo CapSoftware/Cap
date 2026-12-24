@@ -455,8 +455,8 @@ mod avx2 {
         cr_r: __m256i,
         cr_g: __m256i,
         cr_b: __m256i,
-        round: __m256i,
-        chroma_round: __m256i,
+        y_round_bias: __m256i,
+        chroma_round_bias: __m256i,
         y_bias: __m256i,
         c_bias: __m256i,
         y_lo: __m256i,
@@ -483,8 +483,8 @@ mod avx2 {
                 cr_r: _mm256_set1_epi32(super::CR_R),
                 cr_g: _mm256_set1_epi32(super::CR_G),
                 cr_b: _mm256_set1_epi32(super::CR_B),
-                round: _mm256_set1_epi32(ROUND),
-                chroma_round: _mm256_set1_epi32(4 * ROUND),
+                y_round_bias: _mm256_set1_epi32(ROUND + (16 << 16)),
+                chroma_round_bias: _mm256_set1_epi32(4 * ROUND + (128 << 18)),
                 y_bias: _mm256_set1_epi32(16),
                 c_bias: _mm256_set1_epi32(128),
                 y_lo: _mm256_set1_epi32(16),
@@ -684,12 +684,7 @@ mod avx2 {
             let mut y = 0;
             while y + 1 < job.height {
                 let mut x = 0;
-                while x + 16 <= job.width {
-                    kernel8::<BGR, NV12>(job, &coeffs, x, y);
-                    kernel8::<BGR, NV12>(job, &coeffs, x + 8, y);
-                    x += 16;
-                }
-                if x + 8 <= job.width {
+                while x + 8 <= job.width {
                     kernel8::<BGR, NV12>(job, &coeffs, x, y);
                     x += 8;
                 }
@@ -715,43 +710,30 @@ mod avx2 {
         unsafe {
             let row0 = job.src.add(y * job.src_stride + x * 4);
             let row1 = job.src.add((y + 1) * job.src_stride + x * 4);
-            let (r0, g0, b0) =
-                unpack8::<BGR>(_mm256_loadu_si256(row0 as *const __m256i), coeffs.mask);
-            let (r1, g1, b1) =
-                unpack8::<BGR>(_mm256_loadu_si256(row1 as *const __m256i), coeffs.mask);
-            store_y8(job.y.add(y * job.y_stride + x), luma8(r0, g0, b0, coeffs));
+            let (rb0, g0) = unpack_rb_g(_mm256_loadu_si256(row0.cast()));
+            let (rb1, g1) = unpack_rb_g(_mm256_loadu_si256(row1.cast()));
+            store_y8(
+                job.y.add(y * job.y_stride + x),
+                luma8::<BGR>(rb0, g0, coeffs),
+            );
             store_y8(
                 job.y.add((y + 1) * job.y_stride + x),
-                luma8(r1, g1, b1, coeffs),
+                luma8::<BGR>(rb1, g1, coeffs),
             );
-            let r_sum = _mm256_add_epi32(
-                pair_sum(r0, coeffs.pair_mask),
-                pair_sum(r1, coeffs.pair_mask),
-            );
-            let g_sum = _mm256_add_epi32(
-                pair_sum(g0, coeffs.pair_mask),
-                pair_sum(g1, coeffs.pair_mask),
-            );
-            let b_sum = _mm256_add_epi32(
-                pair_sum(b0, coeffs.pair_mask),
-                pair_sum(b1, coeffs.pair_mask),
-            );
+            let rb_sum = pair_sum(_mm256_add_epi32(rb0, rb1), coeffs.pair_mask);
+            let g_sum = pair_sum(_mm256_add_epi32(g0, g1), coeffs.pair_mask);
             let cb = chroma8(
-                r_sum,
+                rb_sum,
                 g_sum,
-                b_sum,
-                coeffs.cb_r,
+                rb_coeffs::<BGR>(super::CB_R, super::CB_B),
                 coeffs.cb_g,
-                coeffs.cb_b,
                 coeffs,
             );
             let cr = chroma8(
-                r_sum,
+                rb_sum,
                 g_sum,
-                b_sum,
-                coeffs.cr_r,
+                rb_coeffs::<BGR>(super::CR_R, super::CR_B),
                 coeffs.cr_g,
-                coeffs.cr_b,
                 coeffs,
             );
             store_chroma8::<NV12>(job, x, y / 2, cb, cr, coeffs.gather);
@@ -769,12 +751,29 @@ mod avx2 {
 
     #[target_feature(enable = "avx2")]
     #[inline]
-    unsafe fn luma8(r: __m256i, g: __m256i, b: __m256i, coeffs: &Coeffs) -> __m256i {
-        let mut acc = _mm256_mullo_epi32(r, coeffs.y_r);
-        acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(g, coeffs.y_g));
-        acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(b, coeffs.y_b));
-        acc = _mm256_srai_epi32(_mm256_add_epi32(acc, coeffs.round), 16);
-        acc = _mm256_add_epi32(acc, coeffs.y_bias);
+    fn unpack_rb_g(pixel: __m256i) -> (__m256i, __m256i) {
+        // Red and blue occupy separate 16-bit words. Even a full chroma
+        // block sums to at most 4 * 255 per word, so these sums cannot carry
+        // into each other and fit the signed multiply-add below.
+        let rb = _mm256_and_si256(pixel, _mm256_set1_epi32(0x00ff_00ff));
+        let g = _mm256_and_si256(_mm256_srli_epi32(pixel, 8), _mm256_set1_epi32(0xff));
+        (rb, g)
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn rb_coeffs<const BGR: bool>(red: i32, blue: i32) -> __m256i {
+        let (lo, hi) = if BGR { (blue, red) } else { (red, blue) };
+        debug_assert!(i16::try_from(lo).is_ok() && i16::try_from(hi).is_ok());
+        _mm256_set1_epi32((hi << 16) | (lo & 0xffff))
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn luma8<const BGR: bool>(rb: __m256i, g: __m256i, coeffs: &Coeffs) -> __m256i {
+        let rb = _mm256_madd_epi16(rb, rb_coeffs::<BGR>(super::Y_R, super::Y_B));
+        let mut acc = _mm256_add_epi32(rb, _mm256_mullo_epi32(g, coeffs.y_g));
+        acc = _mm256_srai_epi32(_mm256_add_epi32(acc, coeffs.y_round_bias), 16);
         _mm256_min_epi32(_mm256_max_epi32(acc, coeffs.y_lo), coeffs.y_hi)
     }
 
@@ -789,19 +788,15 @@ mod avx2 {
     #[target_feature(enable = "avx2")]
     #[inline]
     unsafe fn chroma8(
-        r_sum: __m256i,
+        rb_sum: __m256i,
         g_sum: __m256i,
-        b_sum: __m256i,
-        c_r: __m256i,
+        c_rb: __m256i,
         c_g: __m256i,
-        c_b: __m256i,
         coeffs: &Coeffs,
     ) -> __m256i {
-        let mut acc = _mm256_mullo_epi32(r_sum, c_r);
-        acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(g_sum, c_g));
-        acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(b_sum, c_b));
-        acc = _mm256_srai_epi32(_mm256_add_epi32(acc, coeffs.chroma_round), 18);
-        acc = _mm256_add_epi32(acc, coeffs.c_bias);
+        let rb = _mm256_madd_epi16(rb_sum, c_rb);
+        let mut acc = _mm256_add_epi32(rb, _mm256_mullo_epi32(g_sum, c_g));
+        acc = _mm256_srai_epi32(_mm256_add_epi32(acc, coeffs.chroma_round_bias), 18);
         _mm256_min_epi32(_mm256_max_epi32(acc, coeffs.c_lo), coeffs.c_hi)
     }
 
@@ -994,6 +989,30 @@ mod tests {
                         assert_plane_eq(&vector.3, &scalar.3);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_matches_scalar_for_all_saturated_chroma_blocks() {
+        if !avx2_ready() {
+            return;
+        }
+        let rgb = |x: usize, y: usize| {
+            let block = (y / 2) * 64 + x / 2;
+            let pixel = (y % 2) * 2 + x % 2;
+            let bits = block >> (pixel * 3);
+            let channel = |bit| if bits & bit == 0 { 0 } else { 255 };
+            (channel(1), channel(2), channel(4))
+        };
+        for order in [ChannelOrder::Bgr, ChannelOrder::Rgb] {
+            for nv12 in [false, true] {
+                let scalar = run_kernel(Kernel::Scalar, order, nv12, 128, 128, 7, rgb);
+                let vector = run_kernel(Kernel::Avx2, order, nv12, 128, 128, 7, rgb);
+                assert_plane_eq(&vector.0, &scalar.0);
+                assert_plane_eq(&vector.1, &scalar.1);
+                assert_plane_eq(&vector.2, &scalar.2);
+                assert_plane_eq(&vector.3, &scalar.3);
             }
         }
     }
