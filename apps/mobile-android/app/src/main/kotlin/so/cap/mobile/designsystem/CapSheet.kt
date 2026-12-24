@@ -26,7 +26,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -94,8 +94,13 @@ fun CapSheet(
             confirmValueChange = { it != SheetValue.Hidden || canDismiss },
         )
     val scope = rememberCoroutineScope()
-    val behind = LocalStatusBarGround.current
-    val behindIsLight = behind?.isLight ?: windowSetsLightStatusBar()
+    val ground = LocalStatusBarGround.current
+    val place = remember { StatusBarGround.Sheet() }
+    DisposableEffect(ground, place) {
+        ground?.open(place)
+        onDispose { ground?.close(place) }
+    }
+    val lightBehind = ground?.isLightUnder(place) ?: windowSetsLightStatusBar()
     val statusBar = WindowInsets.statusBars.getTop(LocalDensity.current)
     val underStatusBar by
         remember(state, statusBar) {
@@ -103,9 +108,8 @@ fun CapSheet(
         }
     CapRaisedTheme {
         val colors = CapTheme.colors
-        val lightStatusBar = if (underStatusBar) !colors.isDark else behindIsLight
-        val ground = remember { StatusBarGround() }
-        SideEffect { ground.isLight = lightStatusBar }
+        val lightAtTop = if (underStatusBar) !colors.isDark else null
+        SideEffect { place.isLight = lightAtTop }
         ModalBottomSheet(
             onDismissRequest = { if (canDismiss) onDismiss() },
             modifier = modifier,
@@ -122,7 +126,7 @@ fun CapSheet(
             contentWindowInsets = { BottomSheetDefaults.modalWindowInsets },
             properties =
                 ModalBottomSheetProperties(
-                    isAppearanceLightStatusBars = lightStatusBar,
+                    isAppearanceLightStatusBars = lightAtTop ?: lightBehind,
                     isAppearanceLightNavigationBars = !colors.isDark,
                     shouldDismissOnBackPress = dismissible,
                 ),
@@ -141,7 +145,7 @@ fun CapSheet(
                         text = title.orEmpty(),
                         modifier = Modifier.weight(1f).semantics { heading() },
                         style = CapType.heading,
-                        maxLines = 2,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (action != null) {
@@ -170,7 +174,7 @@ fun CapSheet(
                         .padding(top = 8.dp, bottom = 20.dp)
             ) {
                 val body = remember(this, state) { CapSheetScope(this, state, scope, onDismiss) }
-                CompositionLocalProvider(LocalStatusBarGround provides ground) { body.content() }
+                body.content()
             }
         }
     }
