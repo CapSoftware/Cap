@@ -57,6 +57,7 @@ class ScreenshotEditorModel(
         SNAP,
         PLACE,
         TIDY,
+        LEAVE,
         DELETE,
     }
 
@@ -158,10 +159,13 @@ class ScreenshotEditorModel(
         get() = gesture != null
 
     /** A mark as it stood when it was deleted, for the screen to fade out. */
-    class Departed(val project: ScreenshotProject, val id: String)
+    class Departed(val project: ScreenshotProject, val id: String, val left: Boolean)
 
     var departed: Departed? by mutableStateOf(null)
         private set
+
+    val moving: Boolean
+        get() = gesture is Gesture.Moving
 
     // These are derived so that a moving finger wakes only what it changes.
     val leaving: Boolean by derivedStateOf {
@@ -393,6 +397,7 @@ class ScreenshotEditorModel(
 
     fun drag(point: AnnotationPoint, reach: Double, free: Boolean = false) {
         val before = guides
+        val left = leaving
         val next =
             when (val held = gesture) {
                 is Gesture.Creating -> create(held, point, reach, free)
@@ -413,7 +418,7 @@ class ScreenshotEditorModel(
         if (next != null) draft = project.replacing(next)
         val caught =
             (guides.x != null && guides.x != before.x) || (guides.y != null && guides.y != before.y)
-        if (caught) onFeel(Feel.SNAP)
+        if (!left && leaving) onFeel(Feel.LEAVE) else if (caught) onFeel(Feel.SNAP)
     }
 
     private fun Annotation.scaledInk(): Annotation =
@@ -613,7 +618,7 @@ class ScreenshotEditorModel(
             is Gesture.Creating -> finish(mark ?: return)
             is Gesture.Cropping -> commit(Edit.CROP)
             is Gesture.Moving ->
-                if (mark != null && !next.visible.contains(mark.centre)) delete(mark.id)
+                if (mark != null && !next.visible.contains(mark.centre)) remove(mark, left = true)
                 else commit(Edit.MOVE, held.mark.kind)
             is Gesture.Bending,
             is Gesture.Resizing,
@@ -824,13 +829,17 @@ class ScreenshotEditorModel(
     }
 
     fun delete(id: String) {
-        val mark = project.annotations.firstOrNull { it.id == id } ?: return
-        departed = Departed(project, id)
+        remove(project.annotations.firstOrNull { it.id == id } ?: return, left = false)
+        onFeel(Feel.DELETE)
+    }
+
+    private fun remove(mark: Annotation, left: Boolean) {
+        val id = mark.id
+        departed = Departed(project, id, left)
         if (selected == id) selected = null
         editingText = editingText?.takeUnless { it == id }
         draft = null
         change(history.current.removing(id), Edit.DELETE, mark.kind)
-        onFeel(Feel.DELETE)
     }
 
     fun deleteSelected() {

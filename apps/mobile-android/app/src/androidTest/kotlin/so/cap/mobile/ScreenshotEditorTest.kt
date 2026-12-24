@@ -7,16 +7,15 @@ import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -75,8 +74,6 @@ import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.ScreenshotOutput
 import so.cap.mobile.features.screenshot.ScreenshotScene
 import so.cap.mobile.features.screenshot.Tool
-import so.cap.mobile.features.screenshot.around
-import so.cap.mobile.features.screenshot.drawScreenshot
 import so.cap.mobile.features.screenshot.renderScreenshot
 import so.cap.mobile.features.screenshot.wordsSize
 import so.cap.mobile.features.studio.exportTextMeasurer
@@ -97,6 +94,7 @@ class ScreenshotEditorTest {
         widthDp: Int? = null,
         heightDp: Int? = null,
         fontScale: Float = 1f,
+        sideways: Boolean = false,
         test: (ScreenshotEditorModel) -> Unit,
     ) {
         val text = exportTextMeasurer(app)
@@ -112,12 +110,17 @@ class ScreenshotEditorTest {
             scenario ->
             scenario.onActivity {
                 it.setContent {
-                    val density = LocalDensity.current
+                    val window = LocalWindowInfo.current.containerSize
+                    val density =
+                        if (sideways) Density(window.width / 1280f) else LocalDensity.current
                     CompositionLocalProvider(
                         LocalDensity provides Density(density.density, fontScale)
                     ) {
                         Box(
-                            Modifier.then(widthDp?.let { Modifier.width(it.dp) } ?: Modifier)
+                            Modifier.then(
+                                    if (sideways) Modifier.size(1280.dp, 800.dp) else Modifier
+                                )
+                                .then(widthDp?.let { Modifier.width(it.dp) } ?: Modifier)
                                 .then(heightDp?.let { Modifier.height(it.dp) } ?: Modifier)
                         ) {
                             ScreenshotEditorScreen(model, images, onClose = {}, output = output)
@@ -452,58 +455,102 @@ class ScreenshotEditorTest {
 
     @Test
     fun whatIsOnTheScreenIsWhatIsInTheFile() {
-        val density = density
         val side = (260 * density).roundToInt()
+        val images = busy(side)
+        showing(images, everyMark().map { it.scaled(side / 400.0) }, widthDp = room(side)) { model
+            ->
+            assertShown(model, images)
+        }
+    }
+
+    // The screen paints again only what a changed mark covered and covers.
+    @Test
+    fun theScreenStaysTheFileWhileMarksComeMoveAndGo() {
+        val side = (260 * density).roundToInt()
+        val images = busy(side)
+        val marks = everyMark().map { it.scaled(side / 400.0) }
+        showing(images, marks, widthDp = room(side)) { model ->
+            for (mark in marks) {
+                compose.runOnIdle { model.nudge(mark.id, side * 0.06, side * 0.04) }
+                assertShown(model, images)
+            }
+            compose.runOnIdle { model.delete("ring") }
+            compose.runOnIdle { model.delete("spot") }
+            compose.waitForIdle()
+            assertShown(model, images)
+            compose.runOnIdle { model.undo() }
+            compose.runOnIdle { model.undo() }
+            compose.runOnIdle { model.duplicate("mask") }
+            compose.runOnIdle { model.select(null) }
+            assertShown(model, images)
+        }
+    }
+
+    private fun room(side: Int) = ((side + 24 * density) / density).roundToInt()
+
+    private fun busy(side: Int): ScreenshotImages {
         val bitmap = createBitmap(side, side)
         for (y in 0 until side) for (x in 0 until side) {
             bitmap[x, y] = Color.rgb(x * 255 / side, y * 255 / side, (x / 60 + y / 60) % 2 * 200)
         }
-        val unit = side / 400.0
-        val marks = everyMark().map { it.scaled(unit) }
-        val margin = (side + 24 * density) / density
+        return ScreenshotImages.of(bitmap)
+    }
 
-        val images = ScreenshotImages.of(bitmap)
-        showing(images, marks, widthDp = margin.roundToInt()) { model ->
-            val shown = canvas.captureToImage().asAndroidBitmap()
-            val file = renderScreenshot(app, model.project, images)
-            assertEquals(side.toFloat(), shown.width.toFloat(), 1f)
+    private fun assertShown(model: ScreenshotEditorModel, images: ScreenshotImages) {
+        val shown = canvas.captureToImage().asAndroidBitmap()
+        val file = renderScreenshot(app, compose.runOnIdle { model.project }, images)
+        assertEquals(images.width.toFloat(), shown.width.toFloat(), 1f)
 
-            var far = 0
-            val width = minOf(shown.width, file.width)
-            val height = minOf(shown.height, file.height)
-            for (y in 0 until height) for (x in 0 until width) {
-                val a = shown[x, y]
-                val b = file[x, y]
-                if (listOf(16, 8, 0).any { abs((a shr it and 0xFF) - (b shr it and 0xFF)) > 40 })
-                    far++
+        var far = 0
+        val width = minOf(shown.width, file.width)
+        val height = minOf(shown.height, file.height)
+        for (y in 0 until height) for (x in 0 until width) {
+            val a = shown[x, y]
+            val b = file[x, y]
+            if (listOf(16, 8, 0).any { abs((a shr it and 0xFF) - (b shr it and 0xFF)) > 40 }) far++
+        }
+        assertTrue("$far of ${width * height} pixels differ", far < width * height / 200)
+    }
+
+    @Test
+    fun aMarkThatMovesLeavesEveryOtherAsItWasDrawn() {
+        val images = busy(400)
+        val marks = everyMark() + everyMark().map { it.moved(24.0, 16.0).copy(id = it.id + " 2") }
+        val scene =
+            ScreenshotScene(
+                ScreenshotProject("shot", 400, 400),
+                images,
+                null,
+                exportTextMeasurer(app),
+            )
+        val before = scene.pieces(marks).associate { it.id to it.made }
+
+        for (held in marks) {
+            val after = scene.pieces(marks.map { if (it === held) it.moved(9.0, 9.0) else it })
+            val drawn = after.filter { it.made != before[it.id] }
+            // A magnifier shows the covers below it.
+            val expected = after.filter {
+                it.holds(held.id) ||
+                    held.type == AnnotationType.MASK &&
+                        it.marks.first().type == AnnotationType.MAGNIFIER
             }
-            assertTrue("$far of ${width * height} pixels differ", far < width * height / 200)
+            assertEquals(expected.map { it.id }, drawn.map { it.id })
         }
     }
 
     @Test
-    fun aMarkInHandIsDrawnWhereItBelongsBetweenTheOthers() {
-        val bitmap = createBitmap(400, 400)
-        for (y in 0 until 400) for (x in 0 until 400) bitmap[x, y] =
-            Color.rgb(x / 2, y / 2, (x / 40 + y / 40) % 2 * 200)
-        val images = ScreenshotImages.of(bitmap)
-        val marks = everyMark() + everyMark().map { it.moved(24.0, 16.0).copy(id = it.id + " 2") }
-        val project = ScreenshotProject("shot", 400, 400, annotations = marks)
-        val whole = renderScreenshot(app, project, images)
-
-        for (held in marks) {
-            val around = project.around(held.id)
-            assertEquals(around, project.replacing(held.moved(9.0, 9.0)).around(held.id))
-            val text = exportTextMeasurer(app)
-            val still = ScreenshotScene(around, images, null, text)
-            val live = ScreenshotScene(project, images, null, text)
-            val layered = createBitmap(400, 400)
-            Canvas(layered.asImageBitmap()).drawScreenshot(still.size) {
-                with(still) { drawBelow(Rect(Offset.Zero, still.size), held.id) }
-                with(live) { drawLive(held.id, null) }
-                with(still) { drawAbove(held.id) }
+    fun onATabletOnItsSideThePictureHasTheWholeHeight() {
+        val images = ScreenshotImages.of(createBitmap(1080, 2400).apply { eraseColor(Color.WHITE) })
+        showing(images, sideways = true) {
+            fun box(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+            val picture = box("screenshot-canvas")
+            assertTrue("$picture", picture.top < box("screenshot-share").bottom)
+            assertTrue("$picture", picture.bottom > box("screenshot-tool-crop").bottom)
+            choose(Tool.FRAME)
+            for (tag in listOf("screenshot-share", "screenshot-tool-crop", "screenshot-look-sky")) {
+                val control = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode()
+                assertTrue(tag, control.boundsInRoot.left >= picture.right)
             }
-            assertTrue("${held.id} changes places when held", layered.sameAs(whole))
         }
     }
 
