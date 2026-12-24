@@ -92,15 +92,15 @@ jobs:
           - runner: macos-latest
             parts: encoders
           - runner: windows-2022
-            parts: timestamp,recording-recovery
+            parts: timestamp,matrix
+          - runner: windows-2022
+            parts: recording-recovery,scenarios
           - runner: windows-2022
             parts: recording-rest,harnesses
           - runner: windows-2022
             parts: units
           - runner: windows-2022
-            parts: matrix
-          - runner: windows-2022
-            parts: scenarios,rendering-transitions
+            parts: rendering-transitions
           - runner: windows-2022
             parts: rendering-rest
           - runner: ubuntu-24.04
