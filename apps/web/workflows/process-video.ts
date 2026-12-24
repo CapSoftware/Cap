@@ -52,7 +52,7 @@ interface VideoProcessingResult {
 	};
 }
 
-// A heartbeat counts as stale after 20s, so a cancelled prefetch settles within about 25s.
+// 60s: a cancelled prefetch's heartbeat goes stale after 20s, so it settles well inside this.
 const PREFETCH_STOP_CHECKS = 12;
 
 function getValidDuration(duration: number) {
@@ -113,8 +113,7 @@ export async function processVideoWorkflow(
 
 		await queueProcessedVideoTranscription(videoId);
 
-		if (prefetchToken)
-			await stopAndDeletePrefetchFiles(videoId, rawFileKey, prefetchToken);
+		if (prefetchToken) await stopAndDeletePrefetchFiles(videoId, prefetchToken);
 
 		return {
 			success: true,
@@ -123,9 +122,10 @@ export async function processVideoWorkflow(
 		};
 	} catch (error) {
 		const errorMessage = error instanceof Error ? error.message : String(error);
-		await setProcessingError(videoId, errorMessage);
-		if (prefetchToken)
-			await stopAndDeletePrefetchFiles(videoId, rawFileKey, prefetchToken);
+		await setProcessingError(videoId, errorMessage).catch((statusError) =>
+			console.error("[process-video] Failed to save error status", statusError),
+		);
+		if (prefetchToken) await stopAndDeletePrefetchFiles(videoId, prefetchToken);
 		throw new FatalError(errorMessage);
 	}
 }
@@ -493,11 +493,7 @@ async function cleanupRawUpload(
 	}
 }
 
-async function prefetchStorage(
-	videoId: string,
-	rawFileKey: string,
-	prefetchToken: string,
-) {
+async function prefetchStorage(videoId: string, prefetchToken: string) {
 	const [video] = await db()
 		.select()
 		.from(videos)
@@ -506,11 +502,7 @@ async function prefetchStorage(
 	const videoDomain = decodeStorageVideo(video);
 	const [bucket] =
 		await Storage.getAccessForVideo(videoDomain).pipe(runWorkflowPromise);
-	if (
-		progressiveArmForSource(videoDomain, bucket.provider, rawFileKey) !==
-		"prefetch"
-	)
-		return null;
+	// No rollout check here: a rollout change must not stop cleanup of files already written.
 	return {
 		bucket,
 		keys: progressivePrefetchKeys(video.ownerId, videoId, prefetchToken),
@@ -519,13 +511,12 @@ async function prefetchStorage(
 
 async function prefetchSettled(
 	videoId: string,
-	rawFileKey: string,
 	prefetchToken: string,
 ): Promise<boolean> {
 	"use step";
 
 	try {
-		const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
+		const storage = await prefetchStorage(videoId, prefetchToken);
 		if (!storage) return true;
 		const manifest = await storage.bucket
 			.getObject(storage.keys.manifest)
@@ -537,54 +528,59 @@ async function prefetchSettled(
 	}
 }
 
-// Writes the cancel object. The media server checks it on each heartbeat, and
-// before it starts, so a prefetch that has not started yet never begins.
+// Writes the cancel object. The media server reads it before starting and on
+// each check, so a prefetch that has not started yet never begins.
 async function cancelPrefetch(
 	videoId: string,
-	rawFileKey: string,
 	prefetchToken: string,
 ): Promise<void> {
 	"use step";
 
-	try {
-		const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
-		if (!storage) return;
-		await storage.bucket
-			.putObject(storage.keys.cancel, "cancelled", {
-				contentType: "text/plain",
-			})
-			.pipe(runWorkflowPromise);
-	} catch (error) {
-		console.error("[process-video] Failed to write prefetch cancel", error);
-	}
+	const storage = await prefetchStorage(videoId, prefetchToken);
+	if (!storage) return;
+	await storage.bucket
+		.putObject(storage.keys.cancel, "cancelled", {
+			contentType: "text/plain",
+		})
+		.pipe(runWorkflowPromise);
 }
 
 // Cancels the prefetch, waits up to 60s for it to stop, then deletes its files.
-// The cancel object is kept on purpose: a prefetch that starts later must still see it.
+// The cancel object stays, so a prefetch that starts later still sees it.
 async function stopAndDeletePrefetchFiles(
 	videoId: string,
-	rawFileKey: string,
 	prefetchToken: string,
 ): Promise<void> {
-	await cancelPrefetch(videoId, rawFileKey, prefetchToken);
+	for (let attempt = 0; attempt < 3; attempt++) {
+		try {
+			await cancelPrefetch(videoId, prefetchToken);
+			break;
+		} catch (error) {
+			console.error("[process-video] Failed to write prefetch cancel", error);
+			await sleep("2s");
+		}
+	}
 	for (let check = 0; check < PREFETCH_STOP_CHECKS; check++) {
-		if (await prefetchSettled(videoId, rawFileKey, prefetchToken)) {
-			await deletePrefetchFiles(videoId, rawFileKey, prefetchToken);
+		if (await prefetchSettled(videoId, prefetchToken)) {
+			await deletePrefetchFiles(videoId, prefetchToken);
 			return;
 		}
 		await sleep("5s");
 	}
+	// Deleting a prefetch that is still writing would leave new files behind.
+	console.warn("[process-video] Prefetch still running; its files were kept", {
+		videoId,
+	});
 }
 
 async function deletePrefetchFiles(
 	videoId: string,
-	rawFileKey: string,
 	prefetchToken: string,
 ): Promise<void> {
 	"use step";
 
 	try {
-		const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
+		const storage = await prefetchStorage(videoId, prefetchToken);
 		if (!storage) return;
 		await Promise.all(
 			[storage.keys.manifest, storage.keys.output].map((key) =>
