@@ -133,6 +133,10 @@ export const getRequiredConfig = async (domain: string) => {
 		},
 	).then((res) => res.json());
 
+	// While the domain points elsewhere, aValues holds its current records, not
+	// the one it needs.
+	if (response.misconfigured) response.aValues = [];
+
 	// If we still don't have the A record, try the project domains endpoint
 	if (!response.aValues || response.aValues.length === 0) {
 		const projectResponse = await fetch(
