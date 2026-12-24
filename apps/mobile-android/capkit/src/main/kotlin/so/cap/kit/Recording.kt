@@ -210,6 +210,8 @@ sealed interface RecordingError {
 
     data object NoAccess : RecordingError
 
+    data object NotTaken : RecordingError
+
     val description: String
         get() =
             when (this) {
@@ -221,6 +223,7 @@ sealed interface RecordingError {
                 NoSpace -> "There's no space left where this Cap is stored."
                 CapGone -> "The Cap this belonged to was deleted. The recording is still here."
                 NoAccess -> "You no longer have access to where this was going."
+                NotTaken -> "Cap couldn't take the upload. The recording is still here."
             }
 }
 

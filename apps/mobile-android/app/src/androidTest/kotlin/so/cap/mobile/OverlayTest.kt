@@ -213,16 +213,17 @@ class OverlayTest {
                 it is ScreenRecordingState.Recording && it.paused
             }
         }
-        val pausedAt = SystemClock.elapsedRealtime()
         assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
         app.overlayFoldMillis = null
         resume()
-        waitFor {
-            ScreenRecordingService.current.first {
-                it is ScreenRecordingState.Recording && !it.paused
-            }
+        val resumed = waitFor {
+            ScreenRecordingService.current
+                .filterIsInstance<ScreenRecordingState.Recording>()
+                .first {
+                    !it.paused
+                }
         }
-        val paused = SystemClock.elapsedRealtime() - pausedAt
+        val paused = resumed.startedAt - started
         tap(STOP)
         waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
         val total = System.currentTimeMillis() - started
@@ -284,16 +285,17 @@ class OverlayTest {
                 it is StudioRecordingState.Recording && it.paused
             }
         }
-        val pausedAt = SystemClock.elapsedRealtime()
         assertNotNull(device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS))
         app.overlayFoldMillis = null
         resume()
-        waitFor {
-            StudioRecordingService.current.first {
-                it is StudioRecordingState.Recording && !it.paused
-            }
+        val resumed = waitFor {
+            StudioRecordingService.current
+                .filterIsInstance<StudioRecordingState.Recording>()
+                .first {
+                    !it.paused
+                }
         }
-        val paused = SystemClock.elapsedRealtime() - pausedAt
+        val paused = resumed.startedAt - started
         val stop = tap(STOP)
         val saved = waitFor {
             StudioRecordingService.current.first { it is StudioRecordingState.Saved }
@@ -1114,14 +1116,14 @@ class OverlayTest {
     private fun takeCamera(handler: Handler): CameraDevice {
         val manager = app.getSystemService(CameraManager::class.java)
         val facing =
-            if (BubbleCamera.available(app) == CameraCapture.Facing.FRONT)
+            if (BubbleCamera.facing.value == CameraCapture.Facing.FRONT)
                 CameraCharacteristics.LENS_FACING_FRONT
             else CameraCharacteristics.LENS_FACING_BACK
         val id =
-            manager.cameraIdList.first {
+            manager.cameraIdList.firstOrNull {
                 manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
                     facing
-            }
+            } ?: manager.cameraIdList.first()
         val opened = CompletableDeferred<CameraDevice>()
         manager.openCamera(
             id,

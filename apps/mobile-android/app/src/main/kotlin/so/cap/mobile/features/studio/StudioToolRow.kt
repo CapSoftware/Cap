@@ -69,7 +69,7 @@ class StudioAction(
     val onClick: () -> Unit,
 )
 
-private val ActionWidth = 64.dp
+internal val ActionWidth = 64.dp
 private val ControlWidth = 148.dp
 
 @Composable

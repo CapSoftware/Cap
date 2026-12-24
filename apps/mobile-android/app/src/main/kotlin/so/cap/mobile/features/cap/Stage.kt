@@ -149,7 +149,7 @@ internal fun Stage(
                 }
         )
         if (player == null) {
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = overlay() }) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = overlay() }, Alignment.Center) {
                 StageStatus(model, detail, poster.failed)
             }
             if (picture != null) PictureBar(picture, viewer, title)

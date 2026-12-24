@@ -29,6 +29,7 @@ import so.cap.kit.ResumePoint
 import so.cap.kit.SafeUrl
 import so.cap.kit.ShareTarget
 import so.cap.mobile.Route
+import so.cap.mobile.app.OutgoingCaps
 import so.cap.mobile.app.PlaybackPreferences
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.features.edit.EditorModel
@@ -40,6 +41,7 @@ class CapDetailModels(
     private val media: OkHttpClient,
     private val preferences: PlaybackPreferences,
     private val nowPlaying: NowPlaying,
+    private val outgoing: OutgoingCaps,
 ) : ViewModel() {
     private class Entry(val model: CapDetailModel, val scope: CoroutineScope) {
         var player: CapPlayer? by mutableStateOf(null)
@@ -80,7 +82,7 @@ class CapDetailModels(
         val target =
             ShareTarget(checkNotNull(CapId.parse(route.id)), route.startTime, route.commentId)
         val edits = commentEdits.getOrPut(route.id) { CommentEdits() }
-        val model = CapDetailModel(target, api, media, session, scope, edits)
+        val model = CapDetailModel(target, api, media, session, scope, edits, outgoing)
         val entry = Entry(model, scope)
         entries[route] = entry
         attachPlayer(entry, target.startTime)
@@ -144,7 +146,7 @@ class CapDetailModels(
                                     version = model.mediaVersion,
                                     title = cap?.title ?: "Cap",
                                     artist = cap?.ownerName?.ifEmpty { null },
-                                    duration = cap?.durationSeconds,
+                                    duration = model.length,
                                     artwork = SafeUrl.media(cap?.thumbnailUrl, api.environment),
                                 ),
                                 speed,
@@ -208,7 +210,10 @@ class CapDetailModels(
                 state,
                 api,
                 scope,
-                source = page?.mediaUrl?.takeIf { page.mediaKind == PlaybackKind.MP4 },
+                source =
+                    page?.mediaUrl?.takeIf {
+                        page.mediaKind == PlaybackKind.MP4 && !page.playsOwnFilm
+                    },
                 start = viewer?.player?.currentTime ?: 0.0,
                 draft = session.editSaves.takeUnsaved(id, state.duration),
                 length = viewer?.player?.mediaDuration,
