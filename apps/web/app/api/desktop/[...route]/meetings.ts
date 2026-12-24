@@ -224,11 +224,13 @@ function admit(
 
 const noteSharingOn = (user: { email: string }) => {
 	const env = serverEnv();
+	if (env.CAP_NOTE_SHARING) return true;
+	const email = user.email.trim().toLowerCase();
 	return (
-		env.CAP_NOTE_SHARING ||
+		email.length > 0 &&
 		(env.CAP_NOTE_SHARING_TESTERS ?? "")
 			.split(",")
-			.some((email) => email.trim().toLowerCase() === user.email.toLowerCase())
+			.some((tester) => tester.trim().toLowerCase() === email)
 	);
 };
 
