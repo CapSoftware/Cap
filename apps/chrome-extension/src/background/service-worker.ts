@@ -1577,6 +1577,37 @@ const startRecording = (mode: RecordingMode, sourceTab?: chrome.tabs.Tab) => {
 	return tracked;
 };
 
+const startRecordingWithStatusUpdates = async (
+	mode: RecordingMode,
+	sourceTab?: chrome.tabs.Tab,
+): Promise<ServiceWorkerResponse> => {
+	const response = await startRecording(mode, sourceTab);
+	if (response.ok && response.status) {
+		setRecordingStatusAndBroadcast(response.status);
+		if (isRecordingPreviewStatus(response.status)) {
+			const settings = await loadSettings();
+			if (isWebcamPreviewEnabled(settings)) {
+				await saveWebcamPreviewDismissed(false);
+				await showOverlayInActiveTab(settings, true);
+			}
+		}
+	} else if (!response.ok && !response.canceled) {
+		// Surface real failures: the panel already closed on "creating", so
+		// this broadcast is what reopens it with the error message.
+		setRecordingStatusAndBroadcast({
+			phase: "error",
+			message: response.error,
+		});
+	} else {
+		setRecordingStatusAndBroadcast({ phase: "idle" });
+		await saveWebcamPreviewDismissed(true);
+		await broadcastOverlayHide();
+	}
+	return response.ok
+		? { ok: true, status: response.status }
+		: { ok: false, error: response.error, canceled: response.canceled };
+};
+
 const forwardToOffscreen = (type: OffscreenRequest["type"]) =>
 	sendOffscreen({ target: "offscreen", type } as OffscreenRequest);
 
@@ -1641,6 +1672,86 @@ const stopRecordingAndOpenDestination = async () => {
 		void openRecordingDestination(response.status).catch(() => undefined);
 	}
 	return response;
+};
+
+const cancelRecordingStart = async () => {
+	if (abandonPendingRecordingStart) {
+		abandonPendingRecordingStart("canceled");
+		return recordingStatus;
+	}
+	// A restarted worker has lost the pending start's handle and timeout,
+	// but the recorder still reports the start, so cancel it directly.
+	const currentStatus = await syncRecordingStatus().catch(
+		() => recordingStatus,
+	);
+	if (currentStatus.phase === "creating") {
+		await abandonOffscreenStart(null);
+		setRecordingStatusAndBroadcast({ phase: "idle" });
+	}
+	return recordingStatus;
+};
+
+const toggleRecordingFromCommand = async (tab?: chrome.tabs.Tab) => {
+	const currentStatus = await syncRecordingStatus().catch(
+		() => recordingStatus,
+	);
+	if (isCapturingRecordingStatus(currentStatus)) {
+		await stopRecordingAndOpenDestination();
+		return;
+	}
+	if (currentStatus.phase === "creating") {
+		await cancelRecordingStart();
+		return;
+	}
+	if (isActiveRecordingStatus(currentStatus)) {
+		return;
+	}
+	try {
+		const settings = await loadSettings();
+		await startRecordingWithStatusUpdates(settings.capture.recordingMode, tab);
+	} catch {
+		const sharedUi = await loadSharedUiState().catch(() => null);
+		if (recordingStatus.phase !== "error" && !sharedUi?.panelOpen) {
+			await openRecorderPanel(tab);
+		}
+	}
+};
+
+const togglePauseFromCommand = async () => {
+	const currentStatus = await syncRecordingStatus().catch(
+		() => recordingStatus,
+	);
+	if (currentStatus.phase !== "recording" && currentStatus.phase !== "paused") {
+		return;
+	}
+	const response = await forwardToOffscreen(
+		currentStatus.phase === "recording"
+			? "pause-recording"
+			: "resume-recording",
+	);
+	if (response.ok && response.status) {
+		setRecordingStatusAndBroadcast(response.status);
+	}
+};
+
+const toggleMicrophoneMuteFromCommand = async () => {
+	const currentStatus = await syncRecordingStatus().catch(
+		() => recordingStatus,
+	);
+	if (
+		!isCapturingRecordingStatus(currentStatus) ||
+		!("microphone" in currentStatus) ||
+		!currentStatus.microphone
+	) {
+		return;
+	}
+	const response = await sendOffscreen({
+		target: "offscreen",
+		type: "toggle-microphone-mute",
+	});
+	if (response.ok && response.status) {
+		setRecordingStatusAndBroadcast(response.status);
+	}
 };
 
 const syncActivePreview = async (tabId?: number) => {
@@ -1887,48 +1998,11 @@ const handleRequest = async (
 	}
 
 	if (message.type === "start-recording") {
-		const response = await startRecording(message.mode, sender.tab);
-		if (response.ok && response.status) {
-			setRecordingStatusAndBroadcast(response.status);
-			if (isRecordingPreviewStatus(response.status)) {
-				const settings = await loadSettings();
-				if (isWebcamPreviewEnabled(settings)) {
-					await saveWebcamPreviewDismissed(false);
-					await showOverlayInActiveTab(settings, true);
-				}
-			}
-		} else if (!response.ok && !response.canceled) {
-			// Surface real failures: the panel already closed on "creating", so
-			// this broadcast is what reopens it with the error message.
-			setRecordingStatusAndBroadcast({
-				phase: "error",
-				message: response.error,
-			});
-		} else {
-			setRecordingStatusAndBroadcast({ phase: "idle" });
-			await saveWebcamPreviewDismissed(true);
-			await broadcastOverlayHide();
-		}
-		return response.ok
-			? { ok: true, status: response.status }
-			: { ok: false, error: response.error, canceled: response.canceled };
+		return startRecordingWithStatusUpdates(message.mode, sender.tab);
 	}
 
 	if (message.type === "cancel-recording-start") {
-		if (abandonPendingRecordingStart) {
-			abandonPendingRecordingStart("canceled");
-			return { ok: true, status: recordingStatus };
-		}
-		// A restarted worker has lost the pending start's handle and timeout,
-		// but the recorder still reports the start, so cancel it directly.
-		const currentStatus = await syncRecordingStatus().catch(
-			() => recordingStatus,
-		);
-		if (currentStatus.phase === "creating") {
-			await abandonOffscreenStart(null);
-			setRecordingStatusAndBroadcast({ phase: "idle" });
-		}
-		return { ok: true, status: recordingStatus };
+		return { ok: true, status: await cancelRecordingStart() };
 	}
 
 	if (message.type === "stop-recording") {
@@ -2205,6 +2279,16 @@ chrome.action.onClicked.addListener((tab) => {
 			return openRecorderPanel(tab);
 		})
 		.catch(() => undefined);
+});
+
+chrome.commands.onCommand.addListener((command, tab) => {
+	if (command === "toggle-recording") {
+		void toggleRecordingFromCommand(tab).catch(() => undefined);
+	} else if (command === "toggle-pause") {
+		void togglePauseFromCommand().catch(() => undefined);
+	} else if (command === "toggle-microphone-mute") {
+		void toggleMicrophoneMuteFromCommand().catch(() => undefined);
+	}
 });
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {
