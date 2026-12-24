@@ -1,7 +1,7 @@
 use super::{
     LinuxCaptureSource, WaylandPortalCapture, portal_cursor_mode,
     portal_grants::{self, open_wayland_portal_with, wayland_stream_output},
-    wait_for_share_transition,
+    stop_when_share_ends, wait_for_share_transition,
 };
 use crate::output_pipeline::PipelineBuildScope;
 use ashpd::desktop::screencast::CursorMode;
@@ -21,6 +21,7 @@ use std::{
     },
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
 
 const CHILD_CASE: &str = "CAP_TEST_PRIVATE_SCREENCAST_PORTAL";
 const CURSOR_CASE: &str = "CAP_TEST_PRIVATE_SCREENCAST_CURSOR_RESTORE";
@@ -64,6 +65,8 @@ enum Behavior {
     /// A start with a restore token is cancelled, as when the dialog the
     /// refused token brings up is dismissed.
     CancelToken,
+    /// The desktop closes the session, as GNOME's "Stop sharing" does.
+    EndShare,
     /// Offers the cursor as metadata (cursor modes hidden, embedded, metadata).
     CursorMetadata,
 }
@@ -299,13 +302,32 @@ impl Portal {
     }
     fn open_pipe_wire_remote(
         &self,
-        _session: OwnedObjectPath,
+        session: OwnedObjectPath,
         _options: HashMap<String, OwnedValue>,
+        #[zbus(connection)] connection: &Connection,
     ) -> zbus::fdo::Result<zbus::zvariant::OwnedFd> {
         if self.behavior == Behavior::RemoteUnavailable {
             return Err(zbus::fdo::Error::Failed(
                 "fixture remote unavailable".into(),
             ));
+        }
+        if self.behavior == Behavior::EndShare {
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let details = HashMap::<&str, Value<'_>>::new();
+                    let _ = connection
+                        .emit_signal(
+                            None::<&str>,
+                            &session,
+                            "org.freedesktop.portal.Session",
+                            "Closed",
+                            &details,
+                        )
+                        .await;
+                }
+            });
         }
         let (fd, peer) = UnixStream::pair().unwrap();
         self.peers.lock().unwrap().push(peer);
@@ -336,6 +358,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         "cancel-selection" => Behavior::CancelSelection,
         "cancel-start" => Behavior::PendingStart,
         "fd-error" => Behavior::RemoteUnavailable,
+        "ended-by-desktop" => Behavior::EndShare,
         "close-error" => Behavior::CloseRejected,
         "already-closed-object" => Behavior::MissingObject,
         "already-closed-method" => Behavior::MissingMethod,
@@ -492,6 +515,16 @@ async fn probe(case: &str) -> anyhow::Result<()> {
             );
         }
         assert_eq!(capture.stream.pipe_wire_node_id(), 42);
+        if case == "ended-by-desktop" {
+            let stop_token = CancellationToken::new();
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                stop_when_share_ends(capture.portal_session.session.clone(), stop_token.clone()),
+            )
+            .await
+            .expect("the desktop ending the share must be noticed")?;
+            assert!(stop_token.is_cancelled());
+        }
         let WaylandPortalCapture {
             stream,
             fd,
@@ -566,6 +599,7 @@ fn portal_sessions_end_with_capture() {
     for case in [
         "repeat-stop",
         "committed-stop",
+        "ended-by-desktop",
         "cancel-selection",
         "cancel-start",
         "fd-error",

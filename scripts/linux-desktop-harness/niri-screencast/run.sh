@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Records from a producer that shares frames the way niri 26.04 does, through
-# Cap's PipeWire capture loop (GitHub #2941). Starts a private PipeWire and
+# Cap's PipeWire capture loop (GitHub #2941), and ends the share while another
+# video source is there. Starts a private PipeWire and
 # WirePlumber, so it runs on any Linux host with them installed.
 # Usage: run.sh   (from the repository root; needs gcc, pkg-config,
 #                  libpipewire-0.3-dev, pipewire, wireplumber, dbus)
@@ -21,6 +22,5 @@ WORK="$work" dbus-run-session -- bash -euc '
   wireplumber >"$WORK/wireplumber.log" 2>&1 &
   daemons="$daemons $!"
   sleep 2
-  cargo test -p cap-recording --lib \
-    frames_from_a_producer_that_shares_only_dmabufs_are_captured -- --ignored --nocapture
+  cargo test -p cap-recording --lib from_a_producer -- --ignored --nocapture --test-threads=1
 '

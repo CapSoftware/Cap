@@ -638,10 +638,26 @@ impl OutputVideoSource for VideoSource {
                 });
             }
             LinuxInputConfig::Wayland(input) => {
+                ctx.tasks().spawn(
+                    "wayland-share-ended",
+                    stop_when_share_ends(input.portal_session.session.clone(), stop_token.clone()),
+                );
                 ctx.tasks()
                     .spawn_thread("wayland-pipewire-capture-thread", {
                         let stop_token = stop_token.clone();
-                        move || capture_wayland(info, input, video_tx, stop_token, health_tx)
+                        move || {
+                            let captured = capture_wayland(
+                                info,
+                                input,
+                                video_tx,
+                                stop_token.clone(),
+                                health_tx,
+                            );
+                            // The pipeline runs until it is told to stop, so a
+                            // share that ended on its own has to say so.
+                            stop_token.cancel();
+                            captured
+                        }
                     });
             }
         }
@@ -657,6 +673,46 @@ impl OutputVideoSource for VideoSource {
         self.stop_token.cancel();
         futures::FutureExt::boxed(async { Ok(()) })
     }
+}
+
+/// ashpd's `Session::receive_closed` decodes the signal as empty and so drops
+/// the real one, which carries a map.
+async fn portal_session_closed(
+    session: &Session<'static, Screencast<'static>>,
+) -> anyhow::Result<ashpd::zbus::proxy::SignalStream<'static>> {
+    let path: String = serde_json::from_value(serde_json::to_value(session)?)?;
+    let screencast = Screencast::new().await?;
+    let session = ashpd::zbus::Proxy::new(
+        screencast.connection(),
+        "org.freedesktop.portal.Desktop",
+        path,
+        "org.freedesktop.portal.Session",
+    )
+    .await?;
+    Ok(session.receive_signal("Closed").await?)
+}
+
+/// The desktop's own "Stop sharing" closes the portal session. PipeWire need
+/// not report that: the stream can stay up with no frames.
+async fn stop_when_share_ends(
+    session: Arc<Session<'static, Screencast<'static>>>,
+    stop_token: CancellationToken,
+) -> anyhow::Result<()> {
+    let mut closed = match portal_session_closed(&session).await {
+        Ok(closed) => closed,
+        Err(error) => {
+            tracing::warn!(%error, "Could not watch for the end of the screen share");
+            return Ok(());
+        }
+    };
+    tokio::select! {
+        _ = stop_token.cancelled() => {}
+        Some(_) = closed.next() => {
+            tracing::warn!("the desktop ended the screen share; ending its capture");
+            stop_token.cancel();
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct WaylandPortalCapture {
@@ -1410,6 +1466,10 @@ fn capture_pipewire_node(
             *pw::keys::MEDIA_TYPE => "Video",
             *pw::keys::MEDIA_CATEGORY => "Capture",
             *pw::keys::MEDIA_ROLE => "Screen",
+            // Otherwise a share that ends leaves the stream paused with no
+            // error, or linked to another video source (a webcam, another
+            // app's share) that is then recorded as the screen.
+            *pw::keys::NODE_DONT_RECONNECT => "true",
         },
     )
     .context("create PipeWire screen capture stream")?;
@@ -1418,7 +1478,13 @@ fn capture_pipewire_node(
         .add_local_listener_with_user_data(state)
         .state_changed(|_, state, _, new| {
             if let pw::stream::StreamState::Error(error) = new {
-                state.set_fatal_error(format!("PipeWire screen capture stream failed: {error}"));
+                if state.sent.load(Ordering::Relaxed) > 0 {
+                    tracing::warn!(%error, "the shared screen went away; ending its capture");
+                    state.stop_requested.store(true, Ordering::Relaxed);
+                } else {
+                    state
+                        .set_fatal_error(format!("PipeWire screen capture stream failed: {error}"));
+                }
             }
         })
         .param_changed(|stream, state, id, param| {
@@ -6420,6 +6486,115 @@ mod pipewire_frame_tests {
     };
     use std::os::fd::AsRawFd;
 
+    struct Producer {
+        child: std::process::Child,
+        node_id: u32,
+    }
+
+    impl Producer {
+        fn start(green: u8) -> Self {
+            use std::io::BufRead;
+
+            let path = std::env::var("CAP_FAKE_NIRI_PRODUCER")
+                .expect("set CAP_FAKE_NIRI_PRODUCER to the built producer");
+            let mut producer = Self {
+                child: std::process::Command::new(path)
+                    .arg(green.to_string())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+                node_id: 0,
+            };
+            let stdout = producer.child.stdout.take().unwrap();
+            let (node_tx, node_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(stdout)
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    if let Some(node) = line.strip_prefix("node ") {
+                        let _ = node_tx.send(node.trim().parse::<u32>().unwrap());
+                    }
+                }
+            });
+            producer.node_id = node_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the producer announced no node");
+            producer
+        }
+
+        fn signal(&self, signal: i32) {
+            assert_eq!(unsafe { libc::kill(self.child.id() as i32, signal) }, 0);
+        }
+    }
+
+    impl Drop for Producer {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    struct Capture {
+        video_rx: futures::channel::mpsc::Receiver<super::FFmpegVideoFrame>,
+        stop: tokio_util::sync::CancellationToken,
+        thread: std::thread::JoinHandle<anyhow::Result<()>>,
+    }
+
+    impl Capture {
+        fn start(node_id: u32) -> Self {
+            let runtime = std::env::var("PIPEWIRE_RUNTIME_DIR")
+                .or_else(|_| std::env::var("XDG_RUNTIME_DIR"))
+                .unwrap();
+            let socket =
+                std::os::unix::net::UnixStream::connect(format!("{runtime}/pipewire-0")).unwrap();
+            let (video_tx, video_rx) = futures::channel::mpsc::channel(4);
+            let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
+            let stop = tokio_util::sync::CancellationToken::new();
+            let thread = std::thread::spawn({
+                let stop = stop.clone();
+                move || {
+                    capture_pipewire_node(
+                        VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 640, 360, 30),
+                        PipewireNodeInput {
+                            memfd_only: false,
+                            fd: socket.into(),
+                            node_id,
+                            fps: 30,
+                            crop_bounds: None,
+                            video_crop_meta: false,
+                            keep_shape: false,
+                            cursor: None,
+                        },
+                        video_tx,
+                        stop,
+                        health_tx,
+                    )
+                }
+            });
+            Self {
+                video_rx,
+                stop,
+                thread,
+            }
+        }
+
+        /// Frames until there are `count`, the capture ends or `wait` is over.
+        fn frames(&mut self, count: usize, wait: std::time::Duration) -> Vec<ffmpeg::frame::Video> {
+            let deadline = std::time::Instant::now() + wait;
+            let mut frames = Vec::new();
+            while frames.len() < count && std::time::Instant::now() < deadline {
+                match self.video_rx.try_next() {
+                    Ok(Some(frame)) => frames.push(frame.inner),
+                    Ok(None) => break,
+                    Err(_) if self.thread.is_finished() => break,
+                    Err(_) => std::thread::park_timeout(std::time::Duration::from_millis(10)),
+                }
+            }
+            frames
+        }
+    }
+
     /// GitHub #2941: niri 26.04 shares screencasts only as DMA-BUFs with a
     /// mandatory modifier, which 0.6.1 never offered, so nothing was ever
     /// captured. This records from a producer that negotiates and shares
@@ -6428,84 +6603,12 @@ mod pipewire_frame_tests {
     #[test]
     #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
     fn frames_from_a_producer_that_shares_only_dmabufs_are_captured() {
-        use std::io::BufRead;
-
-        let producer = std::env::var("CAP_FAKE_NIRI_PRODUCER")
-            .expect("set CAP_FAKE_NIRI_PRODUCER to the built producer");
-        let mut child = std::process::Command::new(producer)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        struct Kill(std::process::Child);
-        impl Drop for Kill {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let stdout = child.stdout.take().unwrap();
-        let child = Kill(child);
-        let (node_tx, node_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-            {
-                if let Some(node) = line.strip_prefix("node ") {
-                    let _ = node_tx.send(node.trim().parse::<u32>().unwrap());
-                }
-            }
-        });
-        let node_id = node_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the producer announced no node");
-
-        let runtime = std::env::var("PIPEWIRE_RUNTIME_DIR")
-            .or_else(|_| std::env::var("XDG_RUNTIME_DIR"))
-            .unwrap();
-        let socket =
-            std::os::unix::net::UnixStream::connect(format!("{runtime}/pipewire-0")).unwrap();
-        let (video_tx, mut video_rx) = futures::channel::mpsc::channel(4);
-        let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
-        let stop = tokio_util::sync::CancellationToken::new();
-        let capture = std::thread::spawn({
-            let stop = stop.clone();
-            move || {
-                capture_pipewire_node(
-                    VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 640, 360, 30),
-                    PipewireNodeInput {
-                        memfd_only: false,
-                        fd: socket.into(),
-                        node_id,
-                        fps: 30,
-                        crop_bounds: None,
-                        video_crop_meta: false,
-                        keep_shape: false,
-                        cursor: None,
-                    },
-                    video_tx,
-                    stop,
-                    health_tx,
-                )
-            }
-        });
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        let mut frames = Vec::new();
-        loop {
-            if frames.len() >= 10 || std::time::Instant::now() >= deadline || capture.is_finished()
-            {
-                break;
-            }
-            match video_rx.try_next() {
-                Ok(Some(frame)) => frames.push(frame.inner),
-                Ok(None) => break,
-                Err(_) => std::thread::park_timeout(std::time::Duration::from_millis(10)),
-            }
-        }
-        stop.cancel();
-        let result = capture.join().unwrap();
-        drop(child);
+        let producer = Producer::start(0x40);
+        let mut capture = Capture::start(producer.node_id);
+        let frames = capture.frames(10, std::time::Duration::from_secs(15));
+        capture.stop.cancel();
+        let result = capture.thread.join().unwrap();
+        drop(producer);
         assert!(
             frames.len() >= 10,
             "captured {} frames; capture ended with {result:?}",
@@ -6523,6 +6626,45 @@ mod pipewire_frame_tests {
             levels.len() > 1,
             "every captured frame was the same picture"
         );
+    }
+
+    /// A share the desktop ends must end the capture. PipeWire otherwise
+    /// leaves the stream paused, which looks like a still screen, or links it
+    /// to another video source and records that as the screen.
+    #[test]
+    #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
+    fn a_share_that_ends_from_a_producer_finishes_the_capture() {
+        let other = Producer::start(0xc0);
+        let screen = Producer::start(0x40);
+        let mut capture = Capture::start(screen.node_id);
+        let live = capture.frames(10, std::time::Duration::from_secs(15));
+        assert!(live.len() >= 10, "captured {} frames", live.len());
+
+        screen.signal(libc::SIGSTOP);
+        capture.frames(usize::MAX, std::time::Duration::from_secs(2));
+        assert!(
+            !capture.thread.is_finished(),
+            "a screen that shares no new frames ended the capture"
+        );
+        screen.signal(libc::SIGCONT);
+        assert!(
+            !capture
+                .frames(5, std::time::Duration::from_secs(5))
+                .is_empty()
+        );
+
+        drop(screen);
+        let after = capture.frames(usize::MAX, std::time::Duration::from_secs(5));
+        let ended = capture.thread.is_finished();
+        capture.stop.cancel();
+        let result = capture.thread.join().unwrap();
+        drop(other);
+        assert!(
+            after.iter().all(|frame| frame.data(0)[1] == 0x40),
+            "another video source was recorded as the screen"
+        );
+        assert!(ended, "the capture outlived its share");
+        result.unwrap();
     }
 
     /// niri 26.04 shares only DMA-BUFs: the buffer is not mapped for the

@@ -158,6 +158,17 @@ impl InstantLifecycle {
         .shared()
     }
 
+    /// The caller still has to stop the recording: only that Stop certifies its output.
+    fn publish_capture_ended(&self) {
+        self.0.completion.send_if_modified(|current| {
+            let ended = current.is_none();
+            if ended {
+                *current = Some(Ok(()));
+            }
+            ended
+        });
+    }
+
     fn complete(
         &self,
         report: output_pipeline::PipelineJoinReport,
@@ -1794,11 +1805,16 @@ fn watch_instant_tracks(
                     .0
                     .scope
                     .fail_required(format!("{track} pipeline failed: {error}")),
-                Ok(()) if !cancel.is_cancelled() => lifecycle
+                Ok(()) if cancel.is_cancelled() => {}
+                Ok(()) if track == "Video" => {
+                    warn!("Instant capture ended before Stop");
+                    lifecycle.publish_capture_ended();
+                    return;
+                }
+                Ok(()) => lifecycle
                     .0
                     .scope
                     .fail_required(format!("Required {track} pipeline ended before Stop")),
-                Ok(()) => {}
             }
         }
         let _ = actor_ref.ask(Cancel).await;
@@ -2283,6 +2299,7 @@ mod quiescence_tests {
 
     struct Fixture {
         handle: ActorHandle,
+        video_cancel: tokio_util::sync::CancellationToken,
         audio_cancel: Option<tokio_util::sync::CancellationToken>,
         _video_sender: flume::Sender<Frame>,
         _audio_sender: Option<futures::channel::mpsc::Sender<AudioFrame>>,
@@ -2349,6 +2366,7 @@ mod quiescence_tests {
             None
         };
         let audio_cancel = audio.as_ref().map(OutputPipeline::cancel_token);
+        let video_cancel = video.cancel_token();
         let video_done = video.done_fut();
         let audio_done = audio.as_ref().map(OutputPipeline::done_fut);
         let actor_ref = Actor::spawn(Actor {
@@ -2385,6 +2403,7 @@ mod quiescence_tests {
                 _recording_lock: Default::default(),
                 lifecycle,
             },
+            video_cancel,
             audio_cancel,
             _video_sender: video_sender,
             _audio_sender: audio_sender,
@@ -2642,6 +2661,32 @@ mod quiescence_tests {
             assert!(error.to_string().contains(message), "{error:#}");
             assert!(fixture.handle.cancel().await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn a_screen_share_that_ends_before_stop_is_reported_and_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let video = Finalizer::new(false);
+        let audio = Finalizer::new(false);
+        let fixture = actor_fixture(directory.path(), video.clone(), Some(audio.clone())).await;
+
+        fixture.video_cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(3), fixture.handle.done_fut())
+            .await
+            .expect("the recording never reported that capture ended")
+            .unwrap();
+        assert!(!fixture.audio_cancel.as_ref().unwrap().is_cancelled());
+
+        tokio::time::timeout(Duration::from_secs(3), fixture.handle.stop())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fixture.handle.lifecycle().quiescence(),
+            InstantQuiescence::Joined
+        );
+        assert!(video.finished.load(Ordering::Acquire));
+        assert!(audio.finished.load(Ordering::Acquire));
     }
 
     #[tokio::test]
