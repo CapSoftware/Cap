@@ -24,7 +24,10 @@ internal val StudioChange.label: Int
             StudioChange.CHANGE_ZOOM -> R.string.timeline_change_zoom
             StudioChange.DELETE_ZOOM -> R.string.timeline_change_delete_zoom
             StudioChange.HIDE -> R.string.timeline_change_hide
-            StudioChange.CHANGE_HIDDEN -> R.string.timeline_change_hidden
+            StudioChange.MOVE_HIDDEN -> R.string.timeline_change_move_hidden
+            StudioChange.RESIZE_HIDDEN -> R.string.timeline_change_resize_hidden
+            StudioChange.RESTYLE_HIDDEN -> R.string.timeline_change_restyle_hidden
+            StudioChange.RETIME_HIDDEN -> R.string.timeline_change_retime_hidden
             StudioChange.UNHIDE -> R.string.timeline_change_unhide
             StudioChange.CAMERA -> R.string.timeline_change_camera
             StudioChange.CAPTIONS -> R.string.timeline_change_captions

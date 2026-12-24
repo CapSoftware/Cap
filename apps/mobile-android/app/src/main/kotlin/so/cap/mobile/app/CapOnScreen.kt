@@ -12,12 +12,13 @@ import so.cap.mobile.MainActivity
 
 // Cap's own window tells how an upload or a recording went. The share sheet and the see-through
 // screens that start a recording are Cap too, but they close without telling.
-fun Context.capOnScreen(): Boolean = (applicationContext as CapApplication).window.inFront
+fun Context.capOnScreen(): Boolean = (applicationContext as CapApplication).window.inFront.value
 
 class CapWindow : Application.ActivityLifecycleCallbacks {
-    @Volatile
-    var inFront = false
-        private set
+    private val resumed = MutableStateFlow(false)
+
+    /** Whether Cap's own window is the one being used. */
+    val inFront: StateFlow<Boolean> = resumed.asStateFlow()
 
     private val started = mutableSetOf<Activity>()
     private val visible = MutableStateFlow(false)
@@ -26,11 +27,11 @@ class CapWindow : Application.ActivityLifecycleCallbacks {
     val shows: StateFlow<Boolean> = visible.asStateFlow()
 
     override fun onActivityResumed(activity: Activity) {
-        if (activity is MainActivity) inFront = true
+        if (activity is MainActivity) resumed.value = true
     }
 
     override fun onActivityPaused(activity: Activity) {
-        if (activity is MainActivity) inFront = false
+        if (activity is MainActivity) resumed.value = false
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit

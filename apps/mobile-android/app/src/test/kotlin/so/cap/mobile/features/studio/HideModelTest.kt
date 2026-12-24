@@ -63,7 +63,7 @@ class HideModelTest {
         assertEquals(area, hide.current)
         assertFalse(area.needsFollowing)
         assertEquals(box.y - 1.0 * (FRAMES - 1) / HEIGHT, area.boxAt(DURATION).y, 0.02)
-        assertNull(hide.progress)
+        assertNull(editor.hideHints.following)
         editor.undo()
         assertTrue(hide.areas.isEmpty())
         assertNull(hide.current)
@@ -71,11 +71,32 @@ class HideModelTest {
     }
 
     @Test
+    fun whatShowedForAMomentBeforeTheBoxIsHiddenTooInTheSameStep() = hiding { hide ->
+        editor.seek(0.4)
+        hide.hide(box)
+        hide.followed()
+        assertEquals(0.0, hide.areas.single().start, 0.05)
+        assertTrue(editor.hideHints.earlier.isEmpty())
+        editor.undo()
+        assertFalse(editor.canUndo)
+    }
+
+    @Test
+    fun whatShowedForLongerIsOfferedOnTheTimeline() = hiding { hide ->
+        editor.seek(1.5)
+        hide.hide(box)
+        hide.followed()
+        val area = hide.areas.single()
+        assertEquals(1.5, area.start, 0.001)
+        assertEquals(0.0, checkNotNull(editor.hideHints.earlier[area.id]).from, 0.05)
+    }
+
+    @Test
     fun movingABoxWhileItIsFollowedStartsAgainFromTheNewPlace() = hiding { hide ->
         hide.hide(box)
         val id = hide.areas.single().id
         hide.move(id, box.copy(y = 0.3))
-        assertNull(hide.progress)
+        assertNull(editor.hideHints.following)
         hide.finish()
         hide.followed()
         assertEquals(0.3, hide.areas.single().boxAt(0.0).y, 0.001)

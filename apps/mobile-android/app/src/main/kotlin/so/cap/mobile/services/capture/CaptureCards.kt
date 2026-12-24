@@ -47,6 +47,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import so.cap.kit.CapFormat
 import so.cap.kit.CapId
+import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.app.Appearance
@@ -369,7 +370,14 @@ class CaptureCards(
             haptics = CapHaptics(card.root)
             haptics.confirm()
             if (stage?.open() != true) landed()
+            scope.launch { goWhenCapOpens() }
             return true
+        }
+
+        /** Cap says the same as the card, which would only cover it. */
+        private suspend fun goWhenCapOpens() {
+            (context.applicationContext as CapApplication).window.inFront.first { it }
+            if (!left) leave()
         }
 
         /** The link was copied, and [now] is what there is to say about it. */
