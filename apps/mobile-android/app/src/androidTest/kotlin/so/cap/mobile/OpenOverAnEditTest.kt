@@ -203,8 +203,8 @@ class OpenOverAnEditTest {
         launch(MainActivity.OPEN_STUDIO, studio)
         edit()
 
-        tapLink("cap_demo")
-        awaitCap("cap_demo")
+        tapLink("cap_stress")
+        awaitCap("cap_stress")
         Espresso.pressBack()
 
         theEditIsAsItWas()
@@ -251,13 +251,13 @@ class OpenOverAnEditTest {
         launch(MainActivity.OPEN_STUDIO, studio)
         edit()
 
-        tapLink("cap_demo")
-        awaitCap("cap_demo")
+        tapLink("cap_stress")
+        awaitCap("cap_stress")
         tapNotice(MainActivity.OPEN_SCREENSHOT, shot)
         await(hasTestTag("screenshot-editor"))
 
         Espresso.pressBack()
-        awaitCap("cap_demo")
+        awaitCap("cap_stress")
         Espresso.pressBack()
         theEditIsAsItWas()
     }
@@ -273,8 +273,8 @@ class OpenOverAnEditTest {
         val undoArrow = hasContentDescription("Undo add arrow")
         compose.onNode(undoArrow).assertIsEnabled()
 
-        tapLink("cap_demo")
-        awaitCap("cap_demo")
+        tapLink("cap_stress")
+        awaitCap("cap_stress")
         Espresso.pressBack()
 
         await(hasTestTag("screenshot-canvas"))
