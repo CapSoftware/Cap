@@ -231,7 +231,10 @@ class SpeechModelsTest {
         assertEquals(1, server.ranges.size)
         assertEquals(file, store.verified(model))
 
+        val installed = file.lastModified()
         file.writeBytes(content.copyOf().also { it[0] = (it[0] + 1).toByte() })
+        // Two writes this close together can carry the same time.
+        file.setLastModified(installed + 1_000)
         assertNull(store.verified(model))
         assertFalse(file.exists())
 
