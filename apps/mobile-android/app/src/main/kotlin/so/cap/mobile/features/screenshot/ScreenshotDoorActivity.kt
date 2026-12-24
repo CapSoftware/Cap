@@ -46,7 +46,10 @@ class ScreenshotDoorActivity : ComponentActivity() {
         val read = app.services.screenshotAhead.start(id)
         lifecycleScope.launch {
             print.picture = read.plain()
-            print.viewTreeObserver.registerFrameCommitCallback(::goThrough)
+            print.viewTreeObserver.registerFrameCommitCallback {
+                if (print.picture != null) reportFullyDrawn()
+                goThrough()
+            }
             print.invalidate()
         }
     }

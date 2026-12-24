@@ -158,7 +158,10 @@ fun ScreenshotStage(
         Box(
             Modifier.fillMaxSize()
                 .clipToBounds()
-                .onSizeChanged { size = it.toSize() }
+                .onSizeChanged {
+                    size = it.toSize()
+                    viewport.begin(content, size, margin)
+                }
                 .pointerInput(model, viewport) { followHand(model, viewport, hand, scope) }
         ) {
             Canvas(Modifier.fillMaxSize()) {

@@ -371,7 +371,7 @@ private fun Dock(
 
 /** What is above and below the picture in a phone's hand, at the usual size of text. */
 val HEADER_HEIGHT = 60.dp
-val DOCK_HEIGHT = 112.dp
+val DOCK_HEIGHT = 118.5.dp
 
 private val WIDE = 640.dp
 private val WIDER = 840.dp

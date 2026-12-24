@@ -517,10 +517,8 @@ class ScreenshotEditorTest {
             return sheets.holds(solid = true) || sheets.holds(solid = false)
         }
 
-        assertEquals(
-            marks.filter { it.type != AnnotationType.MASK }.map { it.id },
-            marks.filter { alone(it.id, marks) }.map { it.id },
-        )
+        // A highlight lies over the spotlight, and the spotlight over everything covered.
+        assertEquals(listOf("spot", "mask"), marks.map { it.id }.filterNot { alone(it, marks) })
         assertTrue(alone("mask", marks.filter { it.type != AnnotationType.SPOTLIGHT }))
         assertFalse(alone("gone", marks))
         sheets.release()

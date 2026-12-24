@@ -26,7 +26,7 @@ data class ShotView(val x: Float, val y: Float, val scale: Float)
 // Where the picture is on the stage. It is measured from the picture's own corner, so a frame or a
 // crop can change around it without the picture jumping.
 class ScreenshotViewport {
-    private val view = Animatable(ShotView(0f, 0f, 1f), CONVERTER, THRESHOLD)
+    private var view by mutableStateOf(Animatable(ShotView(0f, 0f, 1f), CONVERTER, THRESHOLD))
     private var content = Rect.Zero
     private var margin = 0f
     private var zoomed = false
@@ -75,6 +75,15 @@ class ScreenshotViewport {
 
     val portion: Float
         get() = stage.height / (content.height * scale + 2 * margin)
+
+    /** Has the picture in its place on the very first frame, before anything can be animated. */
+    fun begin(content: Rect, stage: Size, margin: Float) {
+        if (this.stage != Size.Zero || content.isEmpty || stage.minDimension <= 0f) return
+        this.content = content
+        this.margin = margin
+        this.stage = stage
+        view = Animatable(rest(), CONVERTER, THRESHOLD)
+    }
 
     // Typing keeps the picture at the size it has, and so does a person's own zoom. Only a picture
     // that was resting follows the space it is given.
