@@ -20,6 +20,7 @@ class NotificationSettingsModel(
     var preferences: NotificationPreferences? by mutableStateOf(null)
         private set
 
+    /** Why the last load failed, also while [preferences] still shows an earlier one. */
     var loadError: CapApiError? by mutableStateOf(null)
         private set
 
@@ -51,7 +52,7 @@ class NotificationSettingsModel(
             loadError = null
             keep(loaded)
         } catch (failure: CapApiException) {
-            if (preferences == null) loadError = failure.error
+            loadError = failure.error
         }
     }
 

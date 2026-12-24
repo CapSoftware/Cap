@@ -39,7 +39,7 @@
 
     <string name="recording_group_picture">Picture</string>
     <string name="recording_group_camera">Camera and sound</string>
-    <string name="recording_group_during">While you record</string>
+    <string name="recording_group_during">When you record</string>
     <string name="recording_group_saved">Where recordings go</string>
     <string name="recording_quality">Quality</string>
     <string name="recording_frame_rate">Frame rate</string>
@@ -51,13 +51,11 @@
         <item quantity="other">%1$d seconds</item>
     </plurals>
     <string name="recording_resolution">%1$dp</string>
-    <string name="recording_size">Up to %1$s a minute</string>
     <string name="recording_size_a_minute">a minute at most</string>
-    <string name="recording_not_on_phone">This phone can\'t record this</string>
     <string name="recording_not_at_quality">Not at %1$dp on this phone</string>
     <string name="recording_camera">Camera</string>
     <string name="recording_camera_detail">Screen and Studio recordings start with it on</string>
-    <string name="recording_camera_corner">Camera corner</string>
+    <string name="recording_camera_position">Camera position</string>
     <string name="recording_camera_left">Left side</string>
     <string name="recording_camera_right">Right side</string>
     <string name="recording_camera_top_left">Top left</string>
@@ -239,6 +237,7 @@
     <string name="anywhere_tile_by_hand">Swipe down twice, tap the pencil and drag Cap in</string>
     <string name="anywhere_widget">Home screen widget</string>
     <string name="anywhere_widget_detail">One tap to record, and your latest Caps</string>
+    <string name="settings_last_loaded">Offline. Showing what was last loaded.</string>
     <string name="settings_offline">You\'re offline</string>
     <string name="settings_offline_detail">This loads by itself when you\'re back online.</string>
     <string name="settings_offline_check">Check your connection and try again.</string>

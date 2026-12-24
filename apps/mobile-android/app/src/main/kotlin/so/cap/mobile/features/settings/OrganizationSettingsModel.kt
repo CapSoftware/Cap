@@ -19,6 +19,7 @@ class OrganizationSettingsModel(private val session: SessionModel) {
     var settings: OrganizationSettings? by mutableStateOf(null)
         private set
 
+    /** Why the last load failed, also while [settings] still shows an earlier one. */
     var loadError: CapApiError? by mutableStateOf(null)
         private set
 
@@ -129,7 +130,7 @@ class OrganizationSettingsModel(private val session: SessionModel) {
             loadError = null
             session.keep(OrganizationSettings.serializer(), loaded, key(organization))
         } catch (failure: CapApiException) {
-            if (settings == null) loadError = failure.error
+            if (organization == session.organizationId) loadError = failure.error
         }
     }
 

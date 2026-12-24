@@ -38,9 +38,6 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -56,9 +53,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BubbleSpot
 import so.cap.media.VideoEncoderCapabilities
+import so.cap.mobile.app.MadeKind
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.madeTitle
 
 @RunWith(AndroidJUnit4::class)
 class SettingsTest {
@@ -184,6 +183,13 @@ class SettingsTest {
         await {
             session?.profile?.isSaving == false &&
                 relay.requests.count { it.startsWith("PATCH /api/mobile/user/profile") } >= count
+        }
+    }
+
+    private fun awaitOrganizationSaves(count: Int) {
+        await {
+            relay.requests.count { it == "PATCH /api/mobile/organization/settings" } >= count &&
+                session?.organizationWrites?.isLocked == false
         }
     }
 
@@ -365,6 +371,61 @@ class SettingsTest {
     }
 
     @Test
+    fun anOrganisationsNameIsUndoneInOneTap() {
+        relay.savesOrganizations = true
+        launch()
+        openSettings()
+        compose.onNode(hasText("Organisation") and hasText("Cap")).scrollToAndClick()
+        val name = compose.onNode(hasContentDescription("Name"))
+        compose.waitUntil(10_000) { name.isDisplayed() }
+
+        name.performTextReplacement("Cap Studio")
+        name.performImeAction()
+        awaitOrganizationSaves(1)
+        compose.onNode(hasText("Organisation updated")).assertExists()
+
+        row("Undo").performClick()
+        awaitOrganizationSaves(2)
+        compose.onNode(hasContentDescription("Name") and hasText("Cap")).assertExists()
+        await { session?.toasts?.current?.value == null }
+    }
+
+    @Test
+    fun whatWasLoadedCanBeReadButNotChangedUntilCapIsBack() {
+        val line = hasText("Offline. Showing what was last loaded.")
+        launch()
+        openSettings()
+        compose.onNode(line).assertDoesNotExist()
+        compose.onNode(hasText("Organisation") and hasText("Cap")).scrollToAndClick()
+        val organisation = compose.onNode(hasContentDescription("Name"))
+        compose.waitUntil(10_000) { organisation.isDisplayed() }
+        organisation.assertIsEnabled()
+
+        relay.unreachable = true
+        relaunch()
+        openSettings()
+        compose.onNode(line).assertIsDisplayed()
+        compose.onNode(hasText("Plan") and hasText("Cap Pro")).assertExists()
+        compose.onNode(hasText("Organisation") and hasText("Cap")).scrollToAndClick()
+        compose.waitUntil(10_000) { organisation.isDisplayed() }
+        compose.onNode(line).assertIsDisplayed()
+        organisation.assertIsNotEnabled()
+        row("Change icon").assertIsNotEnabled()
+        row("Retry").assertDoesNotExist()
+        Espresso.pressBack()
+        row("richie@cap.so").scrollToAndClick()
+        compose.onNode(hasContentDescription("First name")).assertIsNotEnabled()
+        row("Change photo").assertIsNotEnabled()
+
+        relay.unreachable = false
+        Espresso.pressBack()
+        await { session?.bootstrapError == null && session?.planError == null }
+        compose.onNode(line).assertDoesNotExist()
+        row("richie@cap.so").scrollToAndClick()
+        compose.onNode(hasContentDescription("First name")).assertIsEnabled()
+    }
+
+    @Test
     fun aNameTheServerRefusesGoesBackToTheOneItKeeps() {
         launch()
         openSettings()
@@ -437,7 +498,7 @@ class SettingsTest {
             .assertIsDisplayed()
         switch("Camera").assertIsOff()
         switch("Microphone").assertIsOff()
-        row("Camera corner").assertIsNotEnabled()
+        row("Camera position").assertIsNotEnabled()
     }
 
     @Test
@@ -445,7 +506,7 @@ class SettingsTest {
         launch()
         openSettings()
         row("Recording").scrollToAndClick()
-        choose("Camera corner", "Bottom right")
+        choose("Camera position", "Bottom right")
         await { runBlocking { app.services.capture.keptBubble() == BubbleSpot.DEFAULT } }
 
         relaunch()
@@ -455,7 +516,7 @@ class SettingsTest {
         openSettings()
         row("Recording").scrollToAndClick()
         compose
-            .onNode(hasText("Camera corner") and hasText("Bottom right"))
+            .onNode(hasText("Camera position") and hasText("Bottom right"))
             .performScrollTo()
             .assertIsDisplayed()
     }
@@ -598,10 +659,7 @@ class SettingsTest {
         val projects = app.services.screenshotProjects
         val id =
             projects.create(200, 400) { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }.id
-        val taken =
-            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-                .withZone(ZoneId.systemDefault())
-                .format(projects.takenAt(id))
+        val taken = app.madeTitle(MadeKind.Screenshot, projects.takenAt(id))
         launch()
         openSettings()
         row("Storage").scrollToAndClick()
