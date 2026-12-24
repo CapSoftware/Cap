@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -24,6 +25,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.EditRange
+import so.cap.kit.RecordingCut
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
@@ -31,6 +33,8 @@ import so.cap.mobile.CapApplication
 import so.cap.mobile.FreshAppState
 import so.cap.mobile.LaunchArguments
 import so.cap.mobile.MainActivity
+import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.message
 import so.cap.mobile.solidVideo
 
 @RunWith(AndroidJUnit4::class)
@@ -116,6 +120,25 @@ class LeavingAnEditTest {
         await("studio-export-state")
         compose.onNodeWithTag("studio-export-state").performClick()
         await("studio-panel")
+    }
+
+    @Test
+    fun aRecordingThatComesBackSaysWhyItEndsWhereItDoesOnce() = editing {
+        compose.onNodeWithContentDescription("Close").performClick()
+        awaitNoEditor()
+        val why = RecordingCut.CAP_CLOSED.message(app.resources, project.recording.duration)
+        compose.runOnUiThread { StudioRecordingService.finished(project.id, why) }
+        await("studio-editor")
+        val said = hasText(why)
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(said).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(said).fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithContentDescription("Close").performClick()
+        awaitNoEditor()
+        compose.onNode(said).assertDoesNotExist()
     }
 
     @Test

@@ -122,6 +122,7 @@ import so.cap.mobile.features.settings.SettingsDetail
 import so.cap.mobile.features.settings.SettingsHome
 import so.cap.mobile.features.settings.SettingsLinks
 import so.cap.mobile.features.settings.SettingsSources
+import so.cap.mobile.features.studio.OpeningPicture
 import so.cap.mobile.features.studio.StudioRoute
 import so.cap.mobile.services.LiveRecordings
 import so.cap.mobile.services.ScreenRecordingService
@@ -245,7 +246,11 @@ fun MainShell(
     }
     LifecycleStartEffect(studioProjects) {
         scope.launch {
-            withContext(Dispatchers.IO) { StudioAssembly.finishUnfinished(studioProjects) }
+            withContext(Dispatchers.IO) {
+                    StudioAssembly.finishUnfinished(studioProjects)?.also {
+                        OpeningPicture.keep(studioProjects, it)
+                    }
+                }
                 ?.let {
                     val recording = it.recording
                     val ending = recording.cut?.message(resources, recording.duration)
