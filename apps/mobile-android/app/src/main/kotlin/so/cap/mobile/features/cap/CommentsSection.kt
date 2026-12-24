@@ -7,7 +7,6 @@ import android.os.Build
 import android.util.Patterns
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,7 +43,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -67,16 +65,13 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
-import kotlin.math.abs
 import so.cap.kit.CapComment
 import so.cap.kit.CapFormat
 import so.cap.kit.CapId
@@ -85,8 +80,6 @@ import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.Avatar
-import so.cap.mobile.designsystem.CapButton
-import so.cap.mobile.designsystem.CapButtonSize
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMenu
@@ -95,7 +88,6 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
-import so.cap.mobile.designsystem.drawCapHand
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 
@@ -109,7 +101,7 @@ internal fun LazyListScope.commentsSection(
     val rows = model.discussion
     if (rows.isEmpty()) {
         item(key = COMMENTS_EMPTY_KEY, contentType = COMMENTS_EMPTY_KEY) {
-            EmptyDiscussion(model, player, session, appear)
+            EmptyDiscussion(appear)
         }
         return
     }
@@ -230,7 +222,7 @@ private fun CommentRow(
                     )
                     .semantics(mergeDescendants = true) {
                         customActions = actions.map { action ->
-                            CustomAccessibilityAction(action.label) {
+                            CustomAccessibilityAction(action.spoken) {
                                 action.run()
                                 true
                             }
@@ -406,13 +398,20 @@ private fun AnswerRow(root: CapComment, model: CapDetailModel, modifier: Modifie
     val label = stringResource(R.string.comment_reply_to, personName(model, root))
     val waiting = model.deliveries[root.id] != null
     Box(modifier.fillMaxWidth().padding(start = MARGIN + ROOT_AVATAR + GAP - 8.dp)) {
-        if (waiting || !model.commentsEnabled) return@Box
+        // Keeps its place while it can't be used, so nothing moves once the comment has been sent.
+        val usable = !waiting && model.commentsEnabled
         Text(
             stringResource(R.string.comment_reply),
             modifier =
                 Modifier.clip(RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button) { model.startReply(root) }
-                    .semantics { contentDescription = label }
+                    .then(
+                        if (usable) {
+                            Modifier.clickable(role = Role.Button) { model.startReply(root) }
+                                .semantics { contentDescription = label }
+                        } else {
+                            Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics {}
+                        }
+                    )
                     .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
             color = CapTheme.colors.onCanvasSecondary,
             style = CapType.secondary.copy(fontWeight = FontWeight.Medium),
@@ -423,8 +422,12 @@ private fun AnswerRow(root: CapComment, model: CapDetailModel, modifier: Modifie
 private class CommentAction(
     val label: String,
     val icon: Int,
+    val detail: String? = null,
     val run: () -> Unit,
-)
+) {
+    val spoken: String
+        get() = if (detail == null) label else "$label. $detail"
+}
 
 @Composable
 private fun commentActions(
@@ -450,7 +453,11 @@ private fun commentActions(
         }
         if (model.canEdit(comment)) {
             add(
-                CommentAction(stringResource(R.string.comment_edit), CapIcons.Edit) {
+                CommentAction(
+                    stringResource(R.string.comment_edit),
+                    CapIcons.Edit,
+                    detail = stringResource(R.string.comment_edit_detail).takeIf { sent },
+                ) {
                     model.startEditing(comment)
                 }
             )
@@ -515,90 +522,22 @@ private fun CommentMenu(open: Boolean, actions: List<CommentAction>, onDismiss: 
                     action.run()
                 },
                 icon = action.icon,
+                detail = action.detail,
             )
         }
     }
 }
 
 @Composable
-private fun EmptyDiscussion(
-    model: CapDetailModel,
-    player: CapPlayer?,
-    session: SessionModel,
-    modifier: Modifier,
-) {
-    val colors = CapTheme.colors
-    val second by
-        remember(player) {
-            derivedStateOf { (player?.scrubTime ?: player?.currentTime ?: 0.0).toInt().toDouble() }
-        }
-    val moment = if (player != null) model.feedbackTimestamp(second) else null
-    Column(
-        modifier.fillMaxWidth().padding(start = 32.dp, top = 16.dp, end = 32.dp, bottom = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            stringResource(R.string.comments_empty_title),
-            color = colors.onCanvas,
-            style = CapType.panelHeading.copy(fontSize = 22.sp, lineHeight = 28.sp),
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            stringResource(
-                if (player == null) R.string.viewer_untimed_comment
-                else R.string.comments_empty_message
-            ),
-            modifier = Modifier.padding(top = 6.dp).width(300.dp),
-            color = colors.onCanvasSecondary,
-            style = CapType.bodyText,
-            textAlign = TextAlign.Center,
-        )
-        val user = session.bootstrap?.user
-        Column(Modifier.padding(top = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Avatar(
-                user?.displayName.orEmpty().ifBlank { stringResource(R.string.viewer_you) },
-                user?.imageUrl,
-                size = 44.dp,
-            )
-            if (player != null) RulerSketch()
-        }
-        CapButton(
-            if (moment == null) stringResource(R.string.comments_empty_action)
-            else stringResource(R.string.comments_empty_action_at, CapFormat.timestamp(moment)),
-            onClick = model::requestComposer,
-            modifier = Modifier.padding(top = 18.dp),
-            size = CapButtonSize.Medium,
-        )
-    }
-}
-
-@Composable
-private fun RulerSketch() {
-    val colors = CapTheme.colors
-    val tick = colors.onCanvas.copy(alpha = 0.22f)
-    val hand = colors.playhead
-    Canvas(Modifier.padding(top = 4.dp).size(width = 184.dp, height = 26.dp)) {
-        val step = size.width / 24
-        val stroke = 1.5.dp.toPx()
-        for (index in 0..24) {
-            val x = index * step
-            val tall = index % 6 == 0
-            val fade = 1f - abs(index - 12) / 14f
-            drawLine(
-                tick.copy(alpha = tick.alpha * fade),
-                Offset(x, 6.dp.toPx()),
-                Offset(x, if (tall) 20.dp.toPx() else 14.dp.toPx()),
-                stroke,
-                StrokeCap.Round,
-            )
-        }
-        drawCapHand(
-            Offset(size.width / 2, size.height - 1.dp.toPx()),
-            size.height - 1.dp.toPx(),
-            hand,
-            headWidth = 11.dp,
-        )
-    }
+private fun EmptyDiscussion(modifier: Modifier) {
+    Text(
+        stringResource(R.string.comments_empty),
+        modifier = modifier.fillMaxWidth().padding(start = MARGIN, end = MARGIN, top = 16.dp),
+        color = CapTheme.colors.onCanvasSecondary,
+        style = CapType.bodyText,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 private fun DrawScope.drawLift(color: Color, amount: Float, inset: Dp, foot: Dp) {

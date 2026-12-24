@@ -10,7 +10,7 @@ class WebVttTest {
     fun parsesCuesAndStripsMarkup() {
         val source =
             "WEBVTT\r\n\r\n1\r\n00:00:01.000 --> 00:00:04.500 align:start\r\n" +
-                "<v Richie>Hello there</v>\r\n\r\n00:01:02,250 --> 00:01:05.000\n" +
+                "<v Maya>Hello there</v>\r\n\r\n00:01:02,250 --> 00:01:05.000\n" +
                 "Second line\ncontinues\n\nbroken --> cue\nIgnored\n"
         val cues = WebVtt.parse(source)
         assertEquals(2, cues.size)

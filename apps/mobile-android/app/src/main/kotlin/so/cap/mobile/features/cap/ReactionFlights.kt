@@ -1,6 +1,7 @@
 package so.cap.mobile.features.cap
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
@@ -10,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -28,20 +30,27 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import so.cap.kit.CapComment
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.rememberCapHaptics
 
 @Stable
 internal class ReactionFlightState {
-    class Flight(val id: Long, val emoji: String, val time: Double, val from: Offset)
+    class Flight(
+        val id: Long,
+        val emoji: String,
+        val time: Double,
+        val from: Offset,
+        comment: String,
+    ) {
+        var comment by mutableStateOf(comment)
+        var hasLanded by mutableStateOf(false)
+    }
 
     var timeline: Rect? by mutableStateOf(null)
 
     var strip: Rect? by mutableStateOf(null)
-
-    val track: Rect?
-        get() = strip ?: timeline
 
     var origin: Offset? = null
 
@@ -50,14 +59,30 @@ internal class ReactionFlightState {
 
     private var count = 0L
 
-    fun launch(emoji: String, time: Double?): Boolean {
+    val flying: Set<String> by derivedStateOf {
+        flights.filterNot { it.hasLanded }.mapTo(HashSet()) { it.comment }
+    }
+
+    fun launch(emoji: String, comment: CapComment): Boolean {
         val from = origin ?: return false
-        if (track?.isEmpty != false) return false
-        flights = (flights + Flight(count++, emoji, time ?: 0.0, from)).takeLast(MAX_FLIGHTS)
+        if ((strip ?: timeline)?.isEmpty != false) return false
+        val flight = Flight(count++, emoji, comment.timestamp ?: 0.0, from, comment.id)
+        flights = (flights + flight).takeLast(MAX_FLIGHTS)
         return true
     }
 
-    fun land(id: Long) {
+    fun rename(from: String, to: String) {
+        flights.firstOrNull { it.comment == from }?.comment = to
+    }
+
+    /** Where a reaction at [along] of the video goes: into its bar, or the strip's progress. */
+    fun landing(along: Float, bar: Float): Offset? =
+        strip?.let { Offset(it.left + it.width * along, it.bottom) }
+            ?: timeline?.let {
+                Offset(it.left + it.width * along, it.top + it.height * TRACK_LINE - bar / 2)
+            }
+
+    fun finish(id: Long) {
         flights = flights.filter { it.id != id }
     }
 
@@ -77,8 +102,7 @@ internal fun Modifier.reactionLanding(model: CapDetailModel): Modifier = onGloba
 internal fun Modifier.reactionLandingOnStrip(model: CapDetailModel): Modifier {
     DisposableEffect(model) { onDispose { model.flights.strip = null } }
     return onGloballyPositioned {
-        val at = it.boundsInRoot()
-        model.flights.strip = at.takeUnless(Rect::isEmpty)?.copy(top = at.bottom - 1f)
+        model.flights.strip = it.boundsInRoot().takeUnless(Rect::isEmpty)
     }
 }
 
@@ -86,6 +110,7 @@ internal fun Modifier.reactionLandingOnStrip(model: CapDetailModel): Modifier {
 internal fun ReactionFlights(model: CapDetailModel, player: CapPlayer?) {
     val state = model.flights
     val duration = player?.duration ?: return
+    val bar = with(LocalDensity.current) { REACTION_BAR.toPx() }
     var corner by remember { mutableStateOf(Offset.Zero) }
     Box(
         Modifier.fillMaxSize()
@@ -98,12 +123,11 @@ internal fun ReactionFlights(model: CapDetailModel, player: CapPlayer?) {
                 FlyingReaction(
                     flight,
                     landing = {
-                        val track = state.track ?: return@FlyingReaction null
                         val along = (flight.time / duration).coerceIn(0.0, 1.0).toFloat()
-                        Offset(track.left + track.width * along, track.top) - corner
+                        state.landing(along, bar)?.minus(corner)
                     },
                     from = flight.from - corner,
-                    onLanded = { state.land(flight.id) },
+                    onFinished = { state.finish(flight.id) },
                 )
             }
         }
@@ -115,7 +139,7 @@ private fun FlyingReaction(
     flight: ReactionFlightState.Flight,
     landing: () -> Offset?,
     from: Offset,
-    onLanded: () -> Unit,
+    onFinished: () -> Unit,
 ) {
     val density = LocalDensity.current
     val haptics = rememberCapHaptics()
@@ -124,26 +148,22 @@ private fun FlyingReaction(
     val leave = remember { Animatable(0f) }
     val still = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
     LaunchedEffect(flight.id) {
-        if (still) {
-            travel.snapTo(1f)
-            delay(REST_MILLIS)
-        } else {
+        if (!still) {
             travel.animateTo(1f, tween(FLIGHT_MILLIS, easing = FastOutSlowInEasing))
+            flight.hasLanded = true
             haptics.detent()
-            squash.animateTo(0f, CapMotion.bouncy(), initialVelocity = LANDING_SPEED)
-            delay(REST_MILLIS)
-            leave.animateTo(1f, CapMotion.snappy())
+            launch { squash.animateTo(0f, CapMotion.bouncy(), initialVelocity = LANDING_SPEED) }
+            leave.animateTo(1f, tween(SINK_MILLIS, easing = FastOutLinearInEasing))
         }
-        onLanded()
+        onFinished()
     }
-    val size = with(density) { FLIGHT_SIZE.toPx() }
     Text(
         flight.emoji,
         fontSize = with(density) { FLIGHT_SIZE.toSp() },
         modifier =
             Modifier.graphicsLayer {
                 val to = landing()
-                alpha = if (to == null) 0f else 1f - leave.value
+                alpha = if (to == null) 0f else 1f - leave.value * leave.value
                 if (to == null) return@graphicsLayer
                 val at = travel.value
                 val lift = ARC.toPx() * 4 * at * (1 - at)
@@ -151,12 +171,12 @@ private fun FlyingReaction(
                 val y = from.y + (to.y - from.y) * at - lift
                 val rest = 1f - 0.35f * at
                 val swell = 0.9f * 4 * at * (1 - at)
-                val scale = (rest + swell) * (1f - 0.6f * leave.value)
+                val scale = (rest + swell) * (1f - 0.8f * leave.value)
                 scaleX = scale * (1f + squash.value)
                 scaleY = scale * (1f - squash.value)
                 rotationZ = (1 - at) * at * if (to.x < from.x) -40f else 40f
                 translationX = x - this.size.width / 2
-                translationY = y - this.size.height / 2 - size * 0.4f * at
+                translationY = y - this.size.height / 2
             },
     )
 }
@@ -164,5 +184,5 @@ private fun FlyingReaction(
 private val FLIGHT_SIZE = 26.dp
 private val ARC = 56.dp
 private const val FLIGHT_MILLIS = 460
-private const val REST_MILLIS = 520L
+private const val SINK_MILLIS = 200
 private const val LANDING_SPEED = 7f

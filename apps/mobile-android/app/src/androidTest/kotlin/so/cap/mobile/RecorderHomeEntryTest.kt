@@ -296,7 +296,7 @@ class RecorderHomeEntryTest {
                 createdAt = Instant.parse("2026-12-05T10:00:00.000Z"),
                 updatedAt = Instant.parse("2026-12-05T10:00:00.000Z"),
                 ownerId = "user_richie",
-                ownerName = "Richie",
+                ownerName = "Maya",
                 durationSeconds = 42.0,
                 thumbnailUrl = "https://cap.so/api/thumbnail/cap_latest.jpg",
                 thumbnailCacheKey = null,

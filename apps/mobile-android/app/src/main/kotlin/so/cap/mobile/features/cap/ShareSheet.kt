@@ -219,17 +219,17 @@ private fun LinkBlock(
 @Composable
 private fun Audience(cap: CapSummary, management: CapManagement) {
     val audience = management.sharingAudience
-    when {
-        audience != null -> LinkAudience(cap, management, audience)
-        management.sharingAudienceError != null ->
-            CapListRow(
-                stringResource(R.string.cap_audience_load_failed),
-                value = stringResource(R.string.cap_retry),
-                chevron = false,
-                onClick = { management.loadSharingAudience() },
-            )
-        else -> CapListRow(stringResource(R.string.viewer_audience_loading), enabled = false)
+    if (audience == null && management.sharingAudienceError != null) {
+        CapListRow(
+            stringResource(R.string.cap_audience_load_failed),
+            value = stringResource(R.string.cap_retry),
+            chevron = false,
+            onClick = { management.loadSharingAudience() },
+        )
+        return
     }
+    if (audience != null) LinkAudience(cap, management, audience)
+    else CapListRow(stringResource(R.string.viewer_audience_loading), enabled = false)
     CapChoiceRow(
         stringResource(R.string.cap_audience_private),
         selected = !cap.isPublic,

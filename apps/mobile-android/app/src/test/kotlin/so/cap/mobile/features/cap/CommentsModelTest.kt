@@ -1,5 +1,7 @@
 package so.cap.mobile.features.cap
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -396,6 +398,69 @@ class CommentsModelTest {
         checkNotNull(model.retryComment(model.threads.single().root)).join()
         assertTrue(model.failed.isEmpty())
         assertEquals(2, checkNotNull(server).count("DELETE", "/api/mobile/comments/c1"))
+    }
+
+    @Test
+    fun aReplyThatCameInWhileEditingIsKept() = runBlocking {
+        val answered = AtomicBoolean(false)
+        val mine = comment("c1", content = "Old", at = 5.0, author = "user_richie")
+        val reply = comment("answer", parent = "c1", minute = 1)
+        val model =
+            model(
+                handler = { request ->
+                    serving(if (answered.get()) listOf(mine, reply) else listOf(mine))(request)
+                }
+            )
+        model.load().join()
+        model.startEditing(model.threads.single().root)
+        model.draft = "New"
+        answered.set(true)
+
+        checkNotNull(model.sendComment()).join()
+
+        val thread = model.threads.single()
+        assertEquals("Old", thread.root.content)
+        assertEquals(listOf("answer"), thread.replies.map { it.id })
+        assertTrue(model.deliveries.isEmpty())
+        assertTrue(posts().isEmpty())
+        assertEquals(0, checkNotNull(server).count("DELETE", "/api/mobile/comments/c1"))
+    }
+
+    @Test
+    fun aCommentThatCannotBeSentOfflineSaysSoOnlyInItsPlace() = runBlocking {
+        val model = model(handler = serving())
+        model.load().join()
+        checkNotNull(server).close()
+        model.draft = "Hello"
+
+        checkNotNull(model.sendComment()).join()
+
+        assertEquals(listOf("Hello"), model.failed)
+        assertNull(session.toasts.current.value)
+    }
+
+    @Test
+    fun aReactionReachesTheTimelineWhenItLands() = runBlocking {
+        val model =
+            model(
+                handler =
+                    serving {
+                        json(comment("r_new", type = "emoji", content = "😂", at = 20.0))
+                    }
+            )
+        model.load().join()
+        model.flights.origin = Offset.Zero
+        model.flights.timeline = Rect(0f, 0f, 100f, 50f)
+
+        checkNotNull(model.react("😂", 20.0)).join()
+        assertEquals(listOf("r_new"), checkNotNull(model.detail).comments.map { it.id })
+        assertTrue(model.timelineComments.isEmpty())
+
+        val flight = model.flights.flights.single()
+        flight.hasLanded = true
+        assertEquals(listOf("r_new"), model.timelineComments.map { it.id })
+        model.flights.finish(flight.id)
+        assertEquals(listOf("r_new"), model.timelineComments.map { it.id })
     }
 
     @Test
