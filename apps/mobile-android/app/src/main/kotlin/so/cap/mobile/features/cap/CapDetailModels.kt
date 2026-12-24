@@ -33,6 +33,7 @@ import so.cap.mobile.app.OutgoingCaps
 import so.cap.mobile.app.PlaybackPreferences
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.features.edit.EditorModel
+import so.cap.mobile.features.edit.EditorOutcome
 import so.cap.mobile.features.edit.RemotePreview
 
 class CapDetailModels(
@@ -129,8 +130,18 @@ class CapDetailModels(
                         val speed = preferences.speed()
                         val captions = preferences.captionsEnabled()
                         val cap = model.knownCap
+                        val held =
+                            model.held?.run {
+                                if (session?.editSaves?.isUnsaved(model.id) == true) before
+                                else after
+                            }
                         val watched =
-                            if (resumed != null || start != null || model.target.commentId != null)
+                            if (
+                                held != null ||
+                                    resumed != null ||
+                                    start != null ||
+                                    model.target.commentId != null
+                            )
                                 null
                             else
                                 preferences.position(model.id.rawValue)?.let {
@@ -152,7 +163,7 @@ class CapDetailModels(
                                 speed,
                                 captions,
                                 preferences,
-                                start = resumed ?: start ?: watched,
+                                start = held ?: resumed ?: start ?: watched,
                                 resumedAt = watched,
                                 autoplay = wasPlaying ?: shouldAutoplay(entry),
                                 aspect = failed?.videoAspect,
@@ -173,6 +184,29 @@ class CapDetailModels(
             !application
                 .getSystemService(AccessibilityManager::class.java)
                 .isTouchExplorationEnabled
+
+    /** The page takes over from the editor with the picture that was on screen there. */
+    fun edited(route: Route.Cap, outcome: EditorOutcome) {
+        val editor = editors[route.id]
+        val picture = editor?.preview?.still
+        entries[route]?.model?.held = picture?.let {
+            val timeline = editor.model.timeline
+            val at = editor.model.outputTime
+            HeldFrame(
+                it,
+                after =
+                    at.coerceAtMost(timeline.outputDuration - LAST_PICTURE)
+                        .coerceAtLeast(0.0)
+                        .takeIf { outcome == EditorOutcome.Saved },
+                before =
+                    timeline
+                        .sourceTime(at)
+                        .coerceAtMost(timeline.sourceDuration - LAST_PICTURE)
+                        .coerceAtLeast(0.0),
+            )
+        }
+        newVersion(route)
+    }
 
     fun newVersion(route: Route.Cap) {
         for ((key, entry) in entries) {
@@ -292,5 +326,8 @@ class CapDetailModels(
 
     private companion object {
         val UNOPENED_FOR = 4.seconds
+
+        /** No picture may follow a time this close to the end. */
+        const val LAST_PICTURE = 0.1
     }
 }

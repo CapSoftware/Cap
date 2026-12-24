@@ -223,7 +223,10 @@ private fun Viewer(
             },
             timeline = {
                 val known = model.known
-                if (playable != null && known != null && !playable.isPictureInPicture) {
+                val isWaiting = model.held != null && playable?.hasFrame != true
+                if (
+                    playable != null && known != null && !playable.isPictureInPicture && !isWaiting
+                ) {
                     CapMediaTheme {
                         PlayerTimeline(
                             playable,

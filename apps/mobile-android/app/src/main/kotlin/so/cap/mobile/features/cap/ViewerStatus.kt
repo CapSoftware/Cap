@@ -31,17 +31,22 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.node.Ref
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,6 +75,8 @@ import so.cap.mobile.designsystem.openInBrowser
 @Composable
 internal fun StageStatus(model: CapDetailModel, detail: CapDetail?, posterFailed: Boolean) {
     val upload = detail?.cap?.upload
+    val last = remember(model) { Ref<UploadProgress>() }
+    if (upload != null && detail.cap.isProcessing) last.value = upload
     when {
         model.isOutOfReach ->
             StageNotice(
@@ -115,9 +122,22 @@ internal fun StageStatus(model: CapDetailModel, detail: CapDetail?, posterFailed
                 )
             }
         }
-        else -> Waiting(Modifier.size(48.dp))
+        else -> {
+            val applied = last.value.takeIf { model.held != null }
+            // Done on the server, and still to come on this screen.
+            if (applied != null) UploadStatus(applied) else Waiting(Modifier.size(48.dp))
+        }
     }
 }
+
+/** Darkest in the middle, where words can lie on the video's own. */
+private val StageShade =
+    Brush.verticalGradient(
+        0f to Color.Black.copy(alpha = 0.76f),
+        0.3f to Color.Black.copy(alpha = 0.9f),
+        0.7f to Color.Black.copy(alpha = 0.9f),
+        1f to Color.Black.copy(alpha = 0.76f),
+    )
 
 @Composable
 internal fun StageMessage(
@@ -127,7 +147,7 @@ internal fun StageMessage(
 ) {
     Column(
         Modifier.fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.76f))
+            .background(StageShade)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 28.dp, vertical = 16.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
@@ -146,7 +166,7 @@ internal fun StageMessage(
                 message,
                 modifier = Modifier.widthIn(max = 420.dp),
                 color = Color.White.copy(alpha = 0.8f),
-                style = CapType.secondary,
+                style = CapType.secondary.copy(lineBreak = LineBreak.Heading),
                 textAlign = TextAlign.Center,
             )
         }
@@ -157,7 +177,7 @@ internal fun StageMessage(
 @Composable
 private fun StageNotice(@DrawableRes icon: Int, text: String) {
     Column(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.76f)).padding(24.dp).semantics(
+        Modifier.fillMaxSize().background(StageShade).padding(24.dp).semantics(
             mergeDescendants = true
         ) {},
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -176,19 +196,22 @@ private fun UploadStatus(upload: UploadProgress) {
             CapMotion.gentle(),
             label = "upload",
         )
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.76f))) {
+    val counts = upload.fractionCompleted > 0
+    val counted by animateFloatAsState(if (counts) 1f else 0f, CapMotion.fade(), label = "counted")
+    Box(Modifier.fillMaxSize().background(StageShade)) {
         Column(
-            Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
+            Modifier.align(Alignment.Center).padding(horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (upload.fractionCompleted > 0) {
-                Text(
-                    "${(upload.fractionCompleted * 100).roundToInt()}%",
-                    color = Color.White,
-                    style = CapType.metric.monospacedDigit(),
-                )
-            }
+            // It has its room from the start, so the words stay where they are when it comes.
+            Text(
+                "${(upload.fractionCompleted * 100).roundToInt()}%",
+                Modifier.graphicsLayer { alpha = counted }
+                    .then(if (counts) Modifier else Modifier.clearAndSetSemantics {}),
+                color = Color.White,
+                style = CapType.metric.monospacedDigit(),
+            )
             Text(
                 upload.statusText,
                 color = Color.White,
@@ -198,7 +221,7 @@ private fun UploadStatus(upload: UploadProgress) {
             Text(
                 stringResource(R.string.viewer_processing_message),
                 color = Color.White.copy(alpha = 0.8f),
-                style = CapType.secondary,
+                style = CapType.secondary.copy(lineBreak = LineBreak.Heading),
                 textAlign = TextAlign.Center,
             )
         }

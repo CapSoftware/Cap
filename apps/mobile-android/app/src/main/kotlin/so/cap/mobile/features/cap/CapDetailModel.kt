@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.ImageBitmap
 import java.io.IOException
 import java.time.Instant
 import java.util.UUID
@@ -341,6 +342,9 @@ class CapDetailModel(
     }
 
     /** An edit being saved from this phone, which the page doesn't have to ask the server about. */
+    /** What an edit was saved on, which stands for the video until the new one is there. */
+    internal var held: HeldFrame? by mutableStateOf(null)
+
     internal fun showProgress(upload: UploadProgress) {
         val current = detail ?: return
         content = Content.Loaded(current.copy(cap = current.cap.copy(upload = upload)))
@@ -1309,3 +1313,9 @@ private fun CapSummary.keepingEdits(edited: CapSummary): CapSummary =
         linkAccess = edited.linkAccess,
         linkRestricted = edited.linkRestricted,
     )
+
+/**
+ * The editor's last [picture]. In the new video it is at [after], if that is known, and in the
+ * video as it was, which comes back when the edit fails, at [before].
+ */
+internal class HeldFrame(val picture: ImageBitmap, val after: Double?, val before: Double)

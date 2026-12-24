@@ -6,9 +6,11 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -41,9 +44,11 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.verticalScrollAxisRange
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import so.cap.kit.CapDetail
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
@@ -76,15 +81,28 @@ internal fun Stage(
     val cover =
         animateFloatAsState(if (moving) 0f else 1f, if (moving) CapMotion.fade() else snap())
     val covered by remember { derivedStateOf { cover.value > 0f } }
+    val held = model.held
+    val isHeld by
+        remember(model, player) {
+            derivedStateOf { model.held != null && player?.hasFrame != true }
+        }
+    LaunchedEffect(held, moving) {
+        if (held == null || !moving) return@LaunchedEffect
+        snapshotFlow { cover.value }.first { it == 0f }
+        model.held = null
+    }
     var stageWidth by remember { mutableIntStateOf(0) }
     // Pictures that fly between pages are drawn over everything, the captions too.
     val shared = LocalCapSharedScope.current
     val leaving = pageLeaving()
-    val overlay = rememberComesBack {
+    val isAway = {
         shared?.isTransitionActive == true ||
             player?.isPictureInPicture == true ||
             !viewer.isSettled
     }
+    val overlay = rememberComesBack(CapMotion.fade()) { isHeld || isAway() }
+    val status =
+        rememberComesBack(if (held == null) CapMotion.fade() else CapMotion.gentle(), isAway)
     Box(
         Modifier.fillMaxSize()
             .onSizeChanged { stageWidth = it.width }
@@ -95,7 +113,13 @@ internal fun Stage(
         Box(
             Modifier.then(
                     if (!canPull || viewer.showsStrip || viewer.isFull) Modifier
-                    else Modifier.stageShared("cap-thumb-${model.id.rawValue}")
+                    else
+                        Modifier.stageShared(
+                            "cap-thumb-${model.id.rawValue}",
+                            // The editor's picture has the corners of the video, not of a
+                            // thumbnail.
+                            if (held == null || viewer.openBeside) STAGE_CORNER else 0.dp,
+                        )
                 )
                 .then(
                     when {
@@ -109,10 +133,23 @@ internal fun Stage(
             if (picture != null) {
                 PictureCanvas(picture, poster, viewer, { stageWidth })
             } else if (covered || leaving.value > 0f) {
-                PosterImage(
-                    poster,
-                    Modifier.graphicsLayer { alpha = max(cover.value, melted(leaving.value)) },
-                )
+                if (held != null) {
+                    Image(
+                        held.picture,
+                        null,
+                        Modifier.fillMaxSize().graphicsLayer { alpha = cover.value },
+                        contentScale = ContentScale.FillBounds,
+                    )
+                }
+                if (held == null || leaving.value > 0f) {
+                    PosterImage(
+                        poster,
+                        Modifier.graphicsLayer {
+                            val melting = melted(leaving.value)
+                            alpha = if (held == null) max(cover.value, melting) else melting
+                        },
+                    )
+                }
             }
         }
         val captions = model.captions
@@ -136,7 +173,7 @@ internal fun Stage(
                     if (picture != null) reads(picture, viewer, title, enlarge)
                 }
                 .stageGestures(
-                    player,
+                    player.takeUnless { isHeld },
                     viewer,
                     touch,
                     pull,
@@ -148,15 +185,17 @@ internal fun Stage(
                     if (viewer.isFull) picture?.run { showsBar = !showsBar } else picture?.open()
                 }
         )
-        if (player == null) {
+        if (player == null || (held != null && covered)) {
             Box(
                 Modifier.aspectRatio(ratio).stagePicture(viewer).graphicsLayer {
-                    alpha = overlay()
+                    alpha = status() * cover.value
                 },
                 Alignment.Center,
             ) {
                 StageStatus(model, detail, poster.failed)
             }
+        }
+        if (player == null) {
             if (picture != null) PictureBar(picture, viewer, title)
         } else if (!player.isPictureInPicture) {
             SkipRipple(touch)
@@ -199,10 +238,10 @@ private fun Modifier.stagePicture(viewer: ViewerState): Modifier = graphicsLayer
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun Modifier.stageShared(key: Any): Modifier {
+private fun Modifier.stageShared(key: Any, corner: Dp): Modifier {
     val shared = LocalCapSharedScope.current ?: return this
     val visibility = LocalCapSharedVisibility.current ?: return this
-    val shape = RoundedCornerShape(STAGE_CORNER)
+    val shape = RoundedCornerShape(corner)
     return with(shared) {
         this@stageShared.sharedBounds(
             sharedContentState = rememberSharedContentState(key),
@@ -234,13 +273,14 @@ private fun pageLeaving(): State<Float> {
 
 /** 0 from the very frame [isGone] turns true, and back up to 1 once it is over. */
 @Composable
-private fun rememberComesBack(isGone: () -> Boolean): () -> Float {
+private fun rememberComesBack(spec: SpringSpec<Float>, isGone: () -> Boolean): () -> Float {
     val gone by rememberUpdatedState(isGone)
+    val back by rememberUpdatedState(spec)
     val presence = remember { Animatable(if (isGone()) 0f else 1f) }
     LaunchedEffect(presence) {
         snapshotFlow { gone() }
             .collectLatest {
-                if (it) presence.snapTo(0f) else presence.animateTo(1f, CapMotion.fade())
+                if (it) presence.snapTo(0f) else presence.animateTo(1f, back)
             }
     }
     return remember(presence) { { if (gone()) 0f else presence.value } }

@@ -86,6 +86,7 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.analytics.AnalyticsScreen
+import so.cap.mobile.features.cap.CapDetailModel
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapDetailScreen
 import so.cap.mobile.features.cap.ViewerGeometry
@@ -348,6 +349,16 @@ fun MainShell(
     val leaveHome = {
         if (recordings.recent.any { it.status !is RecentStatus.Failed }) askForNotifications()
     }
+    val splits by rememberUpdatedState(twoPane)
+    LaunchedEffect(session) {
+        for (id in session.editSaves.again) {
+            val open = backStack.lastOrNull { it is Route.Cap && it.id == id.rawValue }
+            val page = open as Route.Cap? ?: Route.Cap(id.rawValue)
+            if (open == null) backStack.openCap(page, splits)
+            val model = capModels.model(page, session)
+            model.openEditor { state -> backStack.openEdit(page.editing(model, state)) }
+        }
+    }
     if (loomSheetOpen) {
         LoomImportSheet(
             uploads = uploads,
@@ -554,14 +565,7 @@ fun MainShell(
                             onBack = { backStack.popCurrent(route) },
                             onEdit = { state ->
                                 if (backStack.lastOrNull() == route) {
-                                    backStack.openEdit(
-                                        Route.Edit(
-                                            route.id,
-                                            model.detail?.cap?.title.orEmpty(),
-                                            state.duration,
-                                            state.hasEdits,
-                                        )
-                                    )
+                                    backStack.openEdit(route.editing(model, state))
                                 }
                             },
                             onAnalytics = { cap ->
@@ -625,8 +629,8 @@ fun MainShell(
                                     backStack.filterIsInstance<Route.Cap>().lastOrNull {
                                         it.id == route.id
                                     }
-                                if (outcome != EditorOutcome.Cancelled) {
-                                    cap?.let(capModels::newVersion)
+                                if (outcome != EditorOutcome.Cancelled && cap != null) {
+                                    capModels.edited(cap, outcome)
                                 }
                             },
                         )
@@ -790,6 +794,9 @@ internal fun MutableList<NavKey>.openEditor(route: Route) {
     remove(route)
     add(route)
 }
+
+private fun Route.Cap.editing(model: CapDetailModel, state: CapEditState) =
+    Route.Edit(id, model.knownCap?.title.orEmpty(), state.duration, state.hasEdits)
 
 internal fun MutableList<NavKey>.openEdit(route: Route.Edit) {
     val open = indexOfLast { it is Route.Edit && it.id == route.id }
