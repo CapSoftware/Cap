@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +29,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
@@ -57,9 +57,9 @@ val LocalCapSelection = staticCompositionLocalOf<CapSelection?> { null }
 
 @Composable
 fun isLargeWindow(): Boolean {
-    val size = currentWindowAdaptiveInfoV2().windowSizeClass
-    return size.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) &&
-        size.isHeightAtLeastBreakpoint(WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND)
+    val size = LocalWindowInfo.current.containerDpSize
+    return size.width >= WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND.dp &&
+        size.height >= WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND.dp
 }
 
 class CapsPath(path: List<NavKey>) {
