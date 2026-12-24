@@ -84,6 +84,7 @@ import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.features.launch.LaunchMark
 import so.cap.mobile.features.launch.LocalLaunchMark
 import so.cap.mobile.features.screenshot.ScreenshotAhead
+import so.cap.mobile.services.CapDeletionWork
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioRecordingService
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
                         services.cache,
                         credentials,
                         sessionScope,
+                        deletionWork = CapDeletionWork(services::workManager, credentials.userId),
                         onDeleted = { id ->
                             sessionScope.launch(Dispatchers.IO) { services.editFiles.forget(id) }
                         },

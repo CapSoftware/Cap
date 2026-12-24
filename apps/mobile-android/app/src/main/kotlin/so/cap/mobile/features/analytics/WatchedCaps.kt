@@ -39,6 +39,8 @@ import so.cap.kit.CapId
 import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
@@ -98,10 +100,11 @@ internal fun WatchedCaps(
     format: TrendFormat,
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
+    note: String? = null,
 ) {
     var isOpen by rememberSaveable { mutableStateOf(false) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SectionTitle(title, Modifier.padding(bottom = 6.dp))
+        SectionTitle(title, Modifier.padding(bottom = 6.dp), note)
         BoxWithConstraints {
             val atFirst = if (maxWidth >= TwoColumns) CAPS_AT_FIRST + 1 else CAPS_AT_FIRST
             Column {
@@ -118,6 +121,7 @@ internal fun CapRows(
     total: Int?,
     format: TrendFormat,
     onOpen: (String) -> Unit,
+    onShare: ((CapSummary) -> Unit)? = null,
 ) {
     BoxWithConstraints {
         val columns = if (maxWidth >= TwoColumns) 2 else 1
@@ -125,7 +129,20 @@ internal fun CapRows(
             caps.chunked(columns).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) {
                     row.forEach { cap ->
-                        WatchedRow(cap, total, format, Modifier.weight(1f)) { onOpen(cap.id) }
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            WatchedRow(cap, total, format, Modifier.weight(1f)) { onOpen(cap.id) }
+                            if (onShare != null && cap.summary != null) {
+                                CapIconButton(
+                                    CapIcons.Share,
+                                    stringResource(
+                                        R.string.analytics_share,
+                                        cap.title.ifBlank { stringResource(R.string.cap_untitled) },
+                                    ),
+                                    onClick = { onShare(cap.summary) },
+                                    tint = CapTheme.colors.link,
+                                )
+                            }
+                        }
                     }
                     repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }

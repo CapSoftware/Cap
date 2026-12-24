@@ -162,6 +162,7 @@ internal fun CapPeek(
     onOpen: (CapSummary) -> Unit,
     onAction: (CapAction, CapSummary) -> Unit,
     onSelect: (CapSummary) -> Unit,
+    onMove: (() -> Unit)?,
     video: @Composable (CapSummary, Modifier) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -230,6 +231,7 @@ internal fun CapPeek(
                 owned(cap),
                 onAction,
                 onSelect,
+                onMove.takeIf { owned(cap) },
             )
         }
     }
@@ -274,6 +276,7 @@ private fun PeekPanel(
     owned: Boolean,
     onAction: (CapAction, CapSummary) -> Unit,
     onSelect: (CapSummary) -> Unit,
+    onMove: (() -> Unit)?,
 ) {
     val colors = CapTheme.colors
     Column(
@@ -299,12 +302,12 @@ private fun PeekPanel(
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                capDetail(entry.cap, entry.stamp, owned),
+            CaptionDetail(
+                entry.cap,
+                entry.stamp,
+                owned,
                 Modifier.padding(top = 2.dp),
-                color = colors.onCanvasSecondary,
-                style = CapType.secondary,
-                maxLines = 2,
+                CapType.secondary,
             )
         }
         val row: @Composable (CapAction) -> Unit = { action ->
@@ -326,6 +329,14 @@ private fun PeekPanel(
             isHovered = false,
         ) {
             onSelect(entry.cap)
+        }
+        if (onMove != null) {
+            PeekRow(
+                text = stringResource(R.string.library_move),
+                icon = CapIcons.External,
+                isHovered = false,
+                onClick = onMove,
+            )
         }
         last.forEach { row(it) }
     }

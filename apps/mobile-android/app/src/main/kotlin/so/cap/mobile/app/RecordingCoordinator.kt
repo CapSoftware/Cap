@@ -195,9 +195,7 @@ class RecordingCoordinator(
     fun openAfter(jobId: String) {
         if (recent.none { it.jobId == jobId }) {
             insert(
-                failedRecordings.firstOrNull { it.jobId == jobId }
-                    ?: waitingRecordings().firstOrNull { it.jobId == jobId }
-                    ?: return
+                failedRecordings.firstOrNull { it.jobId == jobId } ?: unsentItem(jobId) ?: return
             )
         }
         afterJobId = jobId
@@ -207,27 +205,26 @@ class RecordingCoordinator(
     fun waitingRecordings(): List<RecentRecording> {
         val userId = session?.credentials?.userId
         return recordings.jobs
-            .filter {
-                it.userId == userId &&
-                    !it.isFinished &&
-                    it.phase != RecordingJob.Phase.RECORDING &&
-                    !RecordingUploads.isActive(it.id)
-            }
-            .map { job ->
-                recent.firstOrNull { it.jobId == job.id }
-                    ?: RecentRecording(
-                        job.id,
-                        RecentStatus.Uploading(
-                            job.uploadedBytes.toDouble() / job.totalBytes.coerceAtLeast(1)
-                        ),
-                        job.capId,
-                        job.shareUrl,
-                        durationSeconds = job.durationSeconds,
-                        createdAt = job.createdAt,
-                        title = job.title,
-                    )
-            }
+            .filter { it.userId == userId && !RecordingUploads.isActive(it.id) }
+            .mapNotNull { job -> recent.firstOrNull { it.jobId == job.id } ?: unsentItem(job.id) }
             .asReversed()
+    }
+
+    private fun unsentItem(jobId: String): RecentRecording? {
+        val job =
+            recordings.job(jobId)?.takeUnless {
+                it.isFinished || it.phase == RecordingJob.Phase.RECORDING
+            } ?: return null
+        val sent = if (job.totalBytes > 0) job.uploadedBytes.toDouble() / job.totalBytes else 0.0
+        return RecentRecording(
+            job.id,
+            RecentStatus.Uploading(sent),
+            job.capId,
+            job.shareUrl,
+            durationSeconds = job.durationSeconds,
+            createdAt = job.createdAt,
+            title = job.title,
+        )
     }
 
     fun recoveryExplained(jobId: String) = update(jobId) { it.copy(recovered = false) }

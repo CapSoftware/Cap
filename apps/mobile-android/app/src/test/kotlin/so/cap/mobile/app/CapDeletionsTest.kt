@@ -97,8 +97,8 @@ class CapDeletionsTest {
         checkNotNull(session.deletions.finish()).join()
 
         assertEquals(listOf("b"), forgotten)
-        val last = session.library(root).caps.first { it.id == "a" }
-        assertTrue(checkNotNull(session.delete(last)).await())
+        session.delete("a")
+        checkNotNull(session.deletions.finish()).join()
         assertEquals(listOf("b", "a"), forgotten)
     }
 

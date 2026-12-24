@@ -13,6 +13,10 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import androidx.compose.runtime.snapshotFlow
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -195,6 +199,51 @@ class RecordingEngineTest {
         assertTrue(ended.kept)
         assertNull(LiveRecordings.current.value)
         within { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
+    }
+
+    @Test
+    fun aRecordingMadeWithNoNetworkWaitsAndPlaysFromThisPhone() {
+        relay.close()
+        startInstant()
+        val live = within { LiveRecordings.current.filterNotNull().first() }
+        within { snapshotFlow { live.transfer.recordedBytes }.first { it > A_FRAGMENT } }
+        ScreenRecordingService.stop(app)
+
+        val outgoing = app.services.outgoing
+        val waiting = within {
+            snapshotFlow { outgoing.items.lastOrNull() }.first { it?.isWaiting == true }
+        }
+        checkNotNull(waiting)
+        assertNull(waiting.capId)
+        val film = within { outgoing.film(waiting.id) }
+        checkNotNull(film)
+        val played = CompletableFuture<Long>()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        lateinit var player: ExoPlayer
+        instrumentation.runOnMainSync {
+            player = ExoPlayer.Builder(app).build()
+            player.addListener(
+                object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_ENDED) played.complete(player.duration)
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        played.completeExceptionally(error)
+                    }
+                }
+            )
+            player.setMediaItem(MediaItem.fromUri(film.uri))
+            player.prepare()
+            player.play()
+        }
+        try {
+            val length = played.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            assertEquals(checkNotNull(waiting.durationSeconds) * 1_000, length.toDouble(), 500.0)
+        } finally {
+            instrumentation.runOnMainSync { player.release() }
+            runBlocking { app.services.discardUnfinishedRecordings() }
+        }
     }
 
     @Test

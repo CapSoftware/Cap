@@ -145,6 +145,18 @@ class AppServices(
             engine = uploads,
             currentUserId = { vault.credentials?.userId },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            hasRoom = { StatFs(context.noBackupFilesDir.path).availableBytes > ROOM_TO_KEEP },
+        )
+    }
+
+    val outgoing: OutgoingCaps by lazy {
+        OutgoingCaps(
+            recordings = recordingUploads,
+            imports = pendingUploads,
+            jobs = { uploadCenter.jobs },
+            art = notifications.art,
+            online = context.online(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
         )
     }
 
@@ -331,5 +343,6 @@ class AppServices(
 
     private companion object {
         val DISCARD_TIMEOUT = 5.seconds
+        const val ROOM_TO_KEEP = 2L * 1024 * 1024 * 1024
     }
 }

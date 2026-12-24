@@ -75,6 +75,7 @@ object CapIcons {
     @DrawableRes val Import: Int = R.drawable.ic_import
     @DrawableRes val Info: Int = R.drawable.ic_info
     @DrawableRes val Instant: Int = R.drawable.ic_instant
+    @DrawableRes val Key: Int = R.drawable.ic_key
     @DrawableRes val Library: Int = R.drawable.ic_library
     @DrawableRes val Line: Int = R.drawable.ic_line
     @DrawableRes val Link: Int = R.drawable.ic_link

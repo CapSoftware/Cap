@@ -569,6 +569,115 @@ class RecordingUploadTest {
     }
 
     @Test
+    fun whileThePhoneHasRoomTheWholeRecordingStaysPlayableUntilItIsSent() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope, hasRoom = { true })
+            val recording = recording(hasAudio = true)
+            uploads.begin(recording)
+            for (segment in listOf(video(0), audio(0), video(1), audio(1), video(2), audio(2))) {
+                write(uploads, recording.id, segment)
+            }
+            assertNull(
+                "a recording that still runs has no end to play to",
+                uploads.film(recording.id),
+            )
+            uploads.awaitUploaded(recording.id, 144)
+            delay(5.seconds)
+
+            val completed = CompletableDeferred<Unit>()
+            val answered = CompletableDeferred<Unit>()
+            world.apiReply = { request ->
+                if (request.path.endsWith("/complete")) {
+                    completed.complete(Unit)
+                    runBlocking { answered.await() }
+                }
+                null
+            }
+            uploads.finish(recording.id, durationSeconds = 4.0)
+            completed.await()
+
+            assertEquals(listOf(recording.id), uploads.unsent.first().map { it.job.id })
+            val film = checkNotNull(uploads.film(recording.id))
+            assertEquals(
+                """
+                #EXTM3U
+                #EXT-X-VERSION:7
+                #EXT-X-INDEPENDENT-SEGMENTS
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="Sound",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"
+                #EXT-X-STREAM-INF:BANDWIDTH=288,RESOLUTION=1080x1920,FRAME-RATE=30,AUDIO="sound"
+                video.m3u8
+
+                """
+                    .trimIndent(),
+                film.readText(),
+            )
+            assertEquals(
+                """
+                #EXTM3U
+                #EXT-X-VERSION:7
+                #EXT-X-TARGETDURATION:2
+                #EXT-X-MEDIA-SEQUENCE:1
+                #EXT-X-PLAYLIST-TYPE:VOD
+                #EXT-X-MAP:URI="video_init.mp4"
+                #EXTINF:2.000000,
+                video_000001.m4s
+                #EXTINF:2.000000,
+                video_000002.m4s
+                #EXT-X-ENDLIST
+
+                """
+                    .trimIndent(),
+                File(film.parentFile, "video.m3u8").readText(),
+            )
+
+            assertTrue(File(film.parentFile, "video_000001.m4s").delete())
+            assertNull("a recording with a part missing is not played", uploads.film(recording.id))
+            answered.complete(Unit)
+            uploads.unsent.first { it.isEmpty() }
+            assertFalse(film.exists())
+        }
+    }
+
+    @Test
+    fun aRecordingThatCannotReachCapWaitsForANetwork() = runTest {
+        world().use { world ->
+            world.api.close()
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            write(uploads, recording.id, video(0))
+            write(uploads, recording.id, video(1))
+            uploads.finish(recording.id, durationSeconds = 2.0)
+
+            val unsent = uploads.unsent.first { all -> all.any { it.waitingForNetwork } }.single()
+            assertEquals(recording.id, unsent.job.id)
+            assertNull(unsent.job.capId)
+            assertNotNull(uploads.film(recording.id))
+        }
+    }
+
+    @Test
+    fun whenRoomRunsOutTheSentPartsGo() = runTest {
+        world().use { world ->
+            var room = true
+            val uploads = world.uploads(backgroundScope, hasRoom = { room })
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            write(uploads, recording.id, video(0))
+            write(uploads, recording.id, video(1))
+            uploads.awaitUploaded(recording.id, 64)
+            delay(5.seconds)
+            val first = File(uploads.directory(recording.id), video(1).fileName)
+            assertTrue(first.exists())
+
+            room = false
+            write(uploads, recording.id, video(2))
+            assertFalse(first.exists())
+            assertTrue(world.savedJob(recording.id) != null)
+        }
+    }
+
+    @Test
     fun anUploadedSegmentStaysWhileItsStateCannotBeSaved() = runTest {
         world().use { world ->
             val uploads = world.uploads(backgroundScope)
@@ -1517,9 +1626,17 @@ private class World(private val test: TestScope, val root: File) : AutoCloseable
     fun uploads(
         scope: CoroutineScope,
         userId: String? = testCredentials.userId,
+        hasRoom: () -> Boolean = { false },
         currentUserId: () -> String? = { userId },
     ) =
-        RecordingUploads(root, api.api(), UploadEngine(api.environment), currentUserId, scope) {
+        RecordingUploads(
+            root,
+            api.api(),
+            UploadEngine(api.environment),
+            currentUserId,
+            scope,
+            hasRoom,
+        ) {
             start.plusMillis(test.testScheduler.currentTime)
         }
 
