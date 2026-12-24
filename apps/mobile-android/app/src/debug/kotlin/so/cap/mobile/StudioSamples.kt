@@ -56,6 +56,7 @@ import so.cap.kit.DeviceFinish
 import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
+import so.cap.kit.ExportSize
 import so.cap.kit.InsetRect
 import so.cap.kit.InsetSpan
 import so.cap.kit.Rgb
@@ -76,6 +77,7 @@ import so.cap.mobile.features.studio.CaptionsRow
 import so.cap.mobile.features.studio.CaptionsState
 import so.cap.mobile.features.studio.Connection
 import so.cap.mobile.features.studio.ExportActions
+import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StageCaptions
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioEditorScreen
@@ -146,7 +148,7 @@ fun StudioEditorSample(
                     prepare(it)
                 }
         }
-    val exports = remember(model) { StudioExportModel(model, SAMPLE_BYTES).also(prepareExport) }
+    val exports = remember(model) { StudioExportModel(model, ::sampleSize).also(prepareExport) }
     var stills by remember { mutableStateOf(StudioStills.NONE) }
     val screen = rememberGraphicsLayer()
     val camera = rememberGraphicsLayer()
@@ -258,7 +260,9 @@ private fun CapturedStatusBar() {
     }
 }
 
-private const val SAMPLE_BYTES = 21_000_000L
+private suspend fun sampleSize(aspect: SocialAspect?, quality: ExportQuality): ExportSize =
+    ExportSize(if (quality == ExportQuality.HD) 11_000_000 else 24_000_000, exact = false)
+
 private val SAMPLE_WIDTH = 360.dp
 
 @Composable
