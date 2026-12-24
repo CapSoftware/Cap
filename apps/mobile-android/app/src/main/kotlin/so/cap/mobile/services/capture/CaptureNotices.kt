@@ -16,11 +16,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import so.cap.kit.PngReader
 import so.cap.mobile.CapApplication
-import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.app.Notifications
 import so.cap.mobile.app.ScreenshotProjects
+import so.cap.mobile.app.top
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.features.screenshot.ScreenshotDoorActivity
 import so.cap.mobile.features.screenshot.copyImage
 import so.cap.mobile.features.screenshot.saveImage
 import so.cap.mobile.features.screenshot.shareSheet
@@ -101,7 +102,7 @@ class CaptureNotices(
             builder(CapIcons.CheckCircle)
                 .setContentTitle(context.getString(R.string.screen_recording_saved))
                 .setContentText("$length · $status")
-                .setLargeIcon(picture)
+                .setLargeIcon(picture?.top(1f))
                 .setTimeoutAfter(RECORDING_MILLIS)
                 .setContentIntent(activity(OPEN_REQUEST, open))
                 .addAction(action(R.string.capture_card_open, activity(OPEN_REQUEST, open)))
@@ -191,9 +192,7 @@ class CaptureNotices(
         PendingIntent.getActivity(
             context,
             0,
-            Intent(context, MainActivity::class.java)
-                .setAction(MainActivity.OPEN_SCREENSHOT)
-                .putExtra(MainActivity.OPEN_SCREENSHOT, id),
+            ScreenshotDoorActivity.intent(context, id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 

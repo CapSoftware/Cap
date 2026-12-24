@@ -48,13 +48,18 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import kotlin.math.max
 import kotlinx.coroutines.delay
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
@@ -69,6 +74,7 @@ import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.toastsStandHere
 
 /** What leaves the editor. Each starts at once and reports back through a toast. */
 class ScreenshotOutput(
@@ -104,23 +110,58 @@ fun ScreenshotEditorScreen(
     LaunchedEffect(typing) { if (!typing) keys.requestFocus() }
     CapMediaTheme {
         CompositionLocalProvider(LocalContentColor provides Color.White) {
-            Column(
+            BoxWithConstraints(
                 Modifier.fillMaxSize()
                     .testTag("screenshot-editor")
                     .background(CapTheme.colors.viewer)
                     .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .imePadding()
                     .onKeyEvent { model.shortcut(it, undo, redo, output) }
                     .focusRequester(keys)
                     .focusTarget()
             ) {
-                Header(model, onClose, undo, redo, output)
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    ScreenshotStage(model, images)
-                    StageNote(model, undone) { undone = null }
+                val aside = maxWidth > maxHeight && maxWidth >= WIDE
+                val side = if (maxWidth >= WIDER) 392.dp else 328.dp
+                EditorLayout(side.takeIf { aside }, Modifier.imePadding()) {
+                    Header(model, onClose, undo, redo, output)
+                    Box(
+                        (if (aside) Modifier.toastsStandHere(inside = true) else Modifier).zIndex(
+                            1f
+                        )
+                    ) {
+                        ScreenshotStage(model, images)
+                        StageNote(undone) { undone = null }
+                    }
+                    Dock(model, images, aside, roomy = aside && maxHeight >= ROOMY)
                 }
-                Dock(model, images)
             }
+        }
+    }
+}
+
+/**
+ * On a screen that lies on its side the controls stand beside the picture, which then has the whole
+ * height. The picture keeps its place in the composition, so turning the phone keeps the zoom.
+ */
+@Composable
+private fun EditorLayout(side: Dp?, modifier: Modifier, content: @Composable () -> Unit) {
+    Layout(content, modifier) { (header, stage, dock), constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val beside = side?.roundToPx() ?: 0
+        val column = if (side == null) width else beside
+        fun strip(room: Int) = Constraints(column, column, 0, max(0, room))
+        val above = header.measure(strip(height))
+        val below = dock.measure(strip(height - above.height))
+        val left = height - above.height - below.height
+        val picture =
+            stage.measure(
+                if (side == null) Constraints.fixed(width, max(0, left))
+                else Constraints.fixed(width - beside, height)
+            )
+        layout(width, height) {
+            above.place(width - column, 0)
+            picture.place(0, if (side == null) above.height else 0)
+            below.place(width - column, if (side == null) height - below.height else above.height)
         }
     }
 }
@@ -153,7 +194,7 @@ private fun Header(
     BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp)) {
         val worded = maxWidth / LocalDensity.current.fontScale >= 372.dp
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 60.dp),
+            Modifier.fillMaxWidth().heightIn(min = HEADER_HEIGHT),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CapIconButton(CapIcons.Close, stringResource(R.string.screenshot_close), onClose)
@@ -269,7 +310,6 @@ private fun More(model: ScreenshotEditorModel, output: ScreenshotOutput) {
 
 @Composable
 private fun BoxScope.StageNote(
-    model: ScreenshotEditorModel,
     undone: Pair<Int, EditName?>?,
     onRead: () -> Unit,
 ) {
@@ -279,9 +319,7 @@ private fun BoxScope.StageNote(
             onRead()
         }
     }
-    val text =
-        if (model.leaving) stringResource(R.string.screenshot_let_go)
-        else undone?.let { named(it.first, it.second) }
+    val text = undone?.let { named(it.first, it.second) }
     var last by remember { mutableStateOf("") }
     if (text != null) last = text
     AnimatedVisibility(
@@ -302,12 +340,20 @@ private fun BoxScope.StageNote(
 }
 
 @Composable
-private fun Dock(model: ScreenshotEditorModel, images: ScreenshotImages) {
+private fun Dock(
+    model: ScreenshotEditorModel,
+    images: ScreenshotImages,
+    aside: Boolean,
+    roomy: Boolean,
+) {
     Column(
-        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
-        Arrangement.spacedBy(2.dp),
+        (if (aside) Modifier else Modifier.toastsStandHere())
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 4.dp),
+        Arrangement.spacedBy(if (aside) 8.dp else 2.dp),
         Alignment.CenterHorizontally,
     ) {
+        if (aside) ToolRow(model)
         AnimatedContent(
             model.tool?.takeIf { it.kinds.isEmpty() },
             Modifier.widthIn(max = 640.dp),
@@ -316,17 +362,25 @@ private fun Dock(model: ScreenshotEditorModel, images: ScreenshotImages) {
                     fadeOut(CapMotion.fade()) using
                     SizeTransform(clip = true) { _, _ -> CapMotion.smooth() }
             },
-            contentAlignment = Alignment.BottomCenter,
+            contentAlignment = if (aside) Alignment.TopCenter else Alignment.BottomCenter,
             label = "panel",
         ) { tool ->
             when (tool) {
                 Tool.CROP -> CropPanel(model)
-                Tool.FRAME -> FramePanel(model, images)
+                Tool.FRAME ->
+                    if (roomy) FrameInspector(model, images) else FramePanel(model, images)
                 else -> OptionLine(model)
             }
         }
-        if (model.editingText == null) ToolRow(model)
+        if (!aside && model.editingText == null) ToolRow(model)
     }
 }
 
+/** What is above and below the picture in a phone's hand, at the usual size of text. */
+val HEADER_HEIGHT = 60.dp
+val DOCK_HEIGHT = 118.5.dp
+
+private val WIDE = 640.dp
+private val WIDER = 840.dp
+private val ROOMY = 640.dp
 private const val NOTE_MILLIS = 1400L

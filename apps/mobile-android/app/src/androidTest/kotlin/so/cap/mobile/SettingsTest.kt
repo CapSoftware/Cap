@@ -559,10 +559,12 @@ class SettingsTest {
         openSettings()
 
         row("Storage").scrollToAndClick()
-        row("Clear").scrollToAndClick()
+        row("Clear temporary files").scrollToAndClick()
 
         await { !old.exists() }
         compose.onNode(hasText("cleared", substring = true)).assertExists()
+        await { checkNotNull(app.services.storage.latest.value).temporaryBytes < 1_000_000 }
+        row("Clear temporary files").assertDoesNotExist()
     }
 
     @Test

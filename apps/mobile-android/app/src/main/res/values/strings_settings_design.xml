@@ -164,7 +164,7 @@
     <string name="storage_screenshots">Screenshots</string>
     <string name="storage_temporary">Temporary files</string>
     <string name="storage_temporary_note">Thumbnails and finished exports. Cap makes them again when it needs them.</string>
-    <string name="storage_clear">Clear</string>
+    <string name="storage_clear">Clear temporary files</string>
     <string name="storage_cleared">%1$s cleared</string>
     <string name="storage_unfinished">Being saved</string>
     <string name="storage_project_detail">%1$s, %2$s</string>
@@ -239,4 +239,9 @@
     <string name="anywhere_tile_by_hand">Swipe down twice, tap the pencil and drag Cap in</string>
     <string name="anywhere_widget">Home screen widget</string>
     <string name="anywhere_widget_detail">One tap to record, and your latest Caps</string>
+    <string name="settings_offline">You\'re offline</string>
+    <string name="settings_offline_detail">This loads by itself when you\'re back online.</string>
+    <string name="settings_offline_check">Check your connection and try again.</string>
+    <string name="settings_captions_waiting">Waiting</string>
+    <string name="settings_captions_offline">You\'re offline. The download starts by itself when you\'re back online.</string>
 </resources>

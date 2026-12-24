@@ -88,6 +88,7 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.clearOfCursor
 import so.cap.mobile.features.auth.SignInModel.Activity
 import so.cap.mobile.features.auth.SignInModel.Step
 
@@ -379,6 +380,7 @@ private fun EmailField(
                 if (model.email.text.isEmpty()) {
                     Text(
                         stringResource(R.string.sign_in_email_placeholder),
+                        Modifier.clearOfCursor(),
                         color = colors.onCanvasSecondary,
                         style = CapType.heading,
                         maxLines = 1,

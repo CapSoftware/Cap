@@ -207,12 +207,9 @@ private fun DetailDialogs(
     val management = model.management
     when (dialog) {
         DetailDialog.Rename ->
-            RenameDialog(
+            RenameSheet(
                 title = cap.title,
-                onSave = {
-                    onDone()
-                    management.rename(it)
-                },
+                onSave = { management.rename(it) },
                 onDismiss = onDone,
             )
         DetailDialog.Password -> {
