@@ -8,11 +8,16 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,6 +84,8 @@ fun CapSheet(
     detents: CapSheetDetents = CapSheetDetents.Fit,
     dismissible: Boolean = true,
     scrollable: Boolean = true,
+    // Off for a sheet with nothing to type in, so a keyboard opened over it leaves it in place.
+    typing: Boolean = true,
     closeLabel: String? = stringResource(R.string.action_done),
     contentPadding: PaddingValues = PaddingValues(horizontal = CapTheme.compactMargin),
     action: (@Composable CapSheetScope.() -> Unit)? = null,
@@ -123,7 +130,13 @@ fun CapSheet(
             contentColor = colors.onCanvas,
             scrimColor = colors.scrim,
             dragHandle = null,
-            contentWindowInsets = { BottomSheetDefaults.modalWindowInsets },
+            contentWindowInsets = {
+                if (typing) BottomSheetDefaults.modalWindowInsets
+                else
+                    WindowInsets.systemBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Vertical)
+            },
             properties =
                 ModalBottomSheetProperties(
                     isAppearanceLightStatusBars = lightAtTop ?: lightBehind,

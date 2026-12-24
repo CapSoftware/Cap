@@ -64,8 +64,7 @@
         <item quantity="one">Show %1$d more reply</item>
         <item quantity="other">Show %1$d more replies</item>
     </plurals>
-    <string name="comments_empty_message">Comments are pinned to the moment you\'re watching, so everyone can jump straight to it.</string>
-    <string name="comments_empty_title">Be the first to comment</string>
+    <string name="comments_empty">No comments yet</string>
     <string name="comments_order_newest">Newest first</string>
     <string name="comments_order_oldest">Oldest first</string>
     <string name="comments_order_video">Video order</string>
