@@ -9,7 +9,6 @@ import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
@@ -56,11 +55,11 @@ class MediaProbeTest {
 
         assertEquals("Whiteboard.jpg", prepared.fileName)
         assertEquals("image/jpeg", prepared.contentType)
-        assertTrue(prepared.isImage)
-        assertEquals(staging, prepared.file.parentFile)
-        assertEquals(prepared.file.length(), prepared.size)
+        val file = File(prepared.path)
+        assertEquals(staging, file.parentFile)
+        assertEquals(file.length(), prepared.size)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(prepared.file.path, bounds)
+        BitmapFactory.decodeFile(prepared.path, bounds)
         assertEquals("image/jpeg", bounds.outMimeType)
         assertEquals(4096, bounds.outWidth)
         assertEquals(2048, bounds.outHeight)

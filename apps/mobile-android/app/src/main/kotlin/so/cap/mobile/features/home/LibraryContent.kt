@@ -373,29 +373,31 @@ internal fun LibraryContent(
         }
         LoadsAhead(library, grid, enabled = !searching)
 
-        val job = uploads.visibleJob
         val jobs = uploads.jobs
         val ownFrames = remember { mutableStateMapOf<String, ImageBitmap>() }
         val outgoing = uploads.outgoing
         val unsent = outgoing.items.filter { it.userId == userId }
-        val sent = jobs.mapNotNull { it.capId } + unsent.map { it.capId ?: it.id }
+        val sent = jobs.map { it.capId ?: it.id } + unsent.map { it.capId ?: it.id }
         LaunchedEffect(sent) {
             sent
                 .filter { it !in ownFrames }
                 .forEach { id -> outgoing.picture(id)?.let { ownFrames[id] = it.asImageBitmap() } }
         }
         val shownIds = remember(entries) { entries.mapTo(mutableSetOf()) { it.cap.id } }
-        val waiting = job?.takeIf {
+        val isPersonal = library.key.scope == LibraryScope.Personal
+        val leavingHere = jobs.filter {
+            val isHere =
+                it.folderId == library.key.folderId ||
+                    (library.key.folderId == null && it.phase is UploadPhase.Failed)
             !searching &&
+                isPersonal &&
+                isHere &&
                 it.phase !is UploadPhase.Done &&
                 (it.capId == null || it.capId !in shownIds)
         }
 
         val nameless = unsent.filter {
-            it.capId == null &&
-                it.folderId == library.key.folderId &&
-                library.key.scope == LibraryScope.Personal &&
-                !searching
+            it.capId == null && it.folderId == library.key.folderId && isPersonal && !searching
         }
         val waitingForNetwork = stringResource(R.string.library_waiting_for_network)
         val resources = LocalResources.current
@@ -601,17 +603,16 @@ internal fun LibraryContent(
                             RefreshNotice(library, if (isRefreshing) null else refresh)
                         }
                     }
-                    if (waiting != null) {
-                        wide("upload:${waiting.id}") {
-                            val picture = waiting.picture
-                            val early = remember(picture) { picture?.asImageBitmap() }
+                    leavingHere.asReversed().forEach { job ->
+                        wide("upload:${job.id}") {
                             UploadTile(
-                                waiting,
-                                ownFrame = waiting.capId?.let(ownFrames::get) ?: early,
+                                job,
+                                ownFrame = ownFrames[job.capId ?: job.id],
                                 isOffline = outgoing.isOffline,
+                                onRetry = { uploads.retry(job.id) },
                                 onChooseFile =
                                     if (showsAdd) ({ onAdd(AddAction.UploadFiles) }) else null,
-                                onDismiss = { uploads.dismiss(waiting) },
+                                onGiveUp = { uploads.giveUp(job) },
                                 modifier =
                                     Modifier.animateItem().padding(top = 8.dp, bottom = 12.dp),
                             )
@@ -628,7 +629,10 @@ internal fun LibraryContent(
                         }
                     }
                     if (
-                        library.isEmpty && !library.hasMore && waiting == null && nameless.isEmpty()
+                        library.isEmpty &&
+                            !library.hasMore &&
+                            leavingHere.isEmpty() &&
+                            nameless.isEmpty()
                     ) {
                         wide("empty") {
                             LibraryEmptyState(

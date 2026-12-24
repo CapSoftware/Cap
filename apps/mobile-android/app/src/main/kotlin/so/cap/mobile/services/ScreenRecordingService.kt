@@ -21,9 +21,6 @@ import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.ZERO
@@ -59,8 +56,10 @@ import so.cap.media.VideoEncoderCapabilities
 import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
+import so.cap.mobile.app.MadeKind
 import so.cap.mobile.app.Notifications
 import so.cap.mobile.app.capOnScreen
+import so.cap.mobile.app.madeTitle
 import so.cap.mobile.features.record.RecordingVideoFormats
 
 /** What Android asks the person to share. Before Android 14 it is always the whole screen. */
@@ -339,15 +338,7 @@ class ScreenRecordingService : Service() {
         val job =
             RecordingJob(
                 userId = userId,
-                title =
-                    "Screen Recording " +
-                        LocalDateTime.now()
-                            .format(
-                                DateTimeFormatter.ofLocalizedDateTime(
-                                    FormatStyle.MEDIUM,
-                                    FormatStyle.SHORT,
-                                )
-                            ),
+                title = madeTitle(MadeKind.Screen),
                 format = format,
                 organizationId = null,
                 folderId = intent.getStringExtra(EXTRA_FOLDER),

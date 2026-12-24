@@ -13,12 +13,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.MediaItem
@@ -30,6 +30,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiException
@@ -112,9 +113,10 @@ internal fun PeekVideo(
     }
     LaunchedEffect(player, showsVideo) {
         while (showsVideo) {
-            withFrameNanos {}
             val length = player.duration
             if (length > 0) position = player.currentPosition.toFloat() / length
+            // Moving the hand on every frame would keep the whole screen drawing for nothing.
+            delay((length / HAND_STEPS).coerceIn(33, 250))
         }
     }
     val shown by animateFloatAsState(if (showsVideo) 1f else 0f, CapMotion.fade())
@@ -129,7 +131,8 @@ internal fun PeekVideo(
                 },
             surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
         )
-        Canvas(Modifier.fillMaxSize()) {
+        if (!showsVideo) return@Box
+        Canvas(Modifier.fillMaxSize().testTag("peek-video")) {
             val inset = 14.dp.toPx()
             val y = size.height - 10.dp.toPx()
             val x = inset + (size.width - inset * 2) * position
@@ -145,3 +148,4 @@ internal fun PeekVideo(
 }
 
 private const val PICTURE_ASPECT = 16f / 9f
+private const val HAND_STEPS = 600

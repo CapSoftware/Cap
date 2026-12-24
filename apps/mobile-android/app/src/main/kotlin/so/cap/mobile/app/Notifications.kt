@@ -354,7 +354,8 @@ class Notifications(
         stale: Boolean,
         failed: FailedRecording? = null,
         ending: String? = null,
-    ): Notification = uploadBuilder(title, kind, state, stale, failed, ending).build()
+        retry: String? = null,
+    ): Notification = uploadBuilder(title, kind, state, stale, failed, ending, retry).build()
 
     internal fun temporaryPreparation(title: String, kind: LiveKind): Notification =
         uploadBuilder(title, kind, LiveState(LivePhase.Preparing), stale = false)
@@ -368,6 +369,7 @@ class Notifications(
         stale: Boolean,
         failed: FailedRecording? = null,
         ending: String? = null,
+        retry: String? = null,
     ): Notification.Builder {
         val line = LiveCopy.line(kind, state, stale)
         val done = state.phase == LivePhase.Done
@@ -461,6 +463,11 @@ class Notifications(
                             R.string.notice_try_again,
                             UploadActions.retryRecording(context, failed.jobId, capId),
                         )
+                    )
+                }
+                if (retry != null) {
+                    builder.addAction(
+                        action(R.string.notice_try_again, UploadActions.retryUpload(context, retry))
                     )
                 }
                 builder
