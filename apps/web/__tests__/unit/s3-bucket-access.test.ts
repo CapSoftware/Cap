@@ -91,6 +91,65 @@ describe("getRequestAccessibleS3Endpoint", () => {
 		}
 	});
 
+	it("signs upload parts for the browser and the media server on their own endpoints", async () => {
+		const createClient = (endpoint: string) =>
+			new S3.S3Client({
+				credentials: {
+					accessKeyId: "test-access-key",
+					secretAccessKey: "test-secret-key",
+				},
+				endpoint,
+				forcePathStyle: true,
+				region: "us-east-1",
+			});
+		const internal = createClient("http://minio:9000");
+		const external = createClient("http://localhost:9000");
+
+		try {
+			const { multipart } = await Effect.runPromise(
+				createS3BucketAccess.pipe(
+					Effect.provideService(S3BucketClientProvider, {
+						bucket: "capso",
+						getInternal: Effect.succeed(internal),
+						getPublic: Effect.succeed(external),
+						isPathStyle: true,
+					}),
+				),
+			);
+			const sign = async (
+				method:
+					| typeof multipart.getPresignedUploadPartUrl
+					| typeof multipart.getInternalPresignedUploadPartUrl,
+			) =>
+				new URL(
+					await Effect.runPromise(
+						method("owner/video/result.mp4", "upload", 2, {
+							ContentLength: 1024,
+						}),
+					),
+				);
+			const forBrowser = await sign(multipart.getPresignedUploadPartUrl);
+			const forMediaServer = await sign(
+				multipart.getInternalPresignedUploadPartUrl,
+			);
+
+			expect(forBrowser.host).toBe("localhost:9000");
+			expect(forMediaServer.host).toBe("minio:9000");
+			for (const url of [forBrowser, forMediaServer]) {
+				expect(url.pathname).toBe("/capso/owner/video/result.mp4");
+				expect(url.searchParams.get("partNumber")).toBe("2");
+				expect(url.searchParams.get("uploadId")).toBe("upload");
+				expect(url.searchParams.get("X-Amz-Expires")).toBe("3600");
+				expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe(
+					"content-length;host",
+				);
+			}
+		} finally {
+			internal.destroy();
+			external.destroy();
+		}
+	});
+
 	it("signs download URLs that save the file as an attachment", async () => {
 		const client = new S3.S3Client({
 			credentials: {
