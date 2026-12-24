@@ -252,8 +252,8 @@ class MainActivity : ComponentActivity() {
     // Android remembers this for the splash, which is drawn before any of Cap's code runs.
     private fun followAppearance() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val modes = getSystemService(UiModeManager::class.java)
-        lifecycleScope.launch {
+        lifecycleScope.launch(Dispatchers.Default) {
+            val modes = getSystemService(UiModeManager::class.java)
             services.settings.appearance.collect {
                 modes.setApplicationNightMode(
                     when (it) {
