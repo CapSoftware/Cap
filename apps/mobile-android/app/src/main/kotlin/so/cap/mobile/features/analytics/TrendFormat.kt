@@ -94,11 +94,18 @@ internal class TrendFormat(
     val allTime: String
         get() = text(R.string.analytics_all_time)
 
-    fun period(range: AnalyticsRange, trend: Trend): String =
+    fun period(range: AnalyticsRange, trend: Trend, isWholeDays: Boolean): String =
         when (range) {
             AnalyticsRange.DAY -> text(R.string.analytics_in_day)
-            AnalyticsRange.WEEK -> text(R.string.analytics_in_week)
-            AnalyticsRange.MONTH -> text(R.string.analytics_in_month)
+            AnalyticsRange.WEEK ->
+                text(
+                    if (isWholeDays) R.string.analytics_in_full_week else R.string.analytics_in_week
+                )
+            AnalyticsRange.MONTH ->
+                text(
+                    if (isWholeDays) R.string.analytics_in_full_month
+                    else R.string.analytics_in_month
+                )
             AnalyticsRange.LIFETIME ->
                 trend.points.firstOrNull()?.let {
                     text(R.string.analytics_since, dayAndYear.format(it.start))
@@ -151,24 +158,44 @@ internal class TrendFormat(
         return text(R.string.analytics_busiest, moment, number(point.value))
     }
 
+    // Days are the server's, so "today" is only right while the phone is on the same date.
+    private fun isToday(point: TrendPoint, now: Instant): Boolean {
+        val day = point.start.atZone(ZoneOffset.UTC).toLocalDate()
+        return day == now.atZone(ZoneOffset.UTC).toLocalDate() &&
+            day == now.atZone(zone).toLocalDate()
+    }
+
+    fun sinceThen(point: TrendPoint, now: Instant): String =
+        if (isToday(point, now)) text(R.string.analytics_more_today, number(point.value))
+        else text(R.string.analytics_more_on, number(point.value), weekday.format(point.at))
+
+    fun alsoCounts(point: TrendPoint, now: Instant): String =
+        if (isToday(point, now)) text(R.string.analytics_with_today)
+        else text(R.string.analytics_with_day, weekday.format(point.at))
+
     // Says something about the point you hold that the number and its date don't.
-    fun detail(range: AnalyticsRange, trend: Trend, index: Int): String {
+    fun detail(range: AnalyticsRange, trend: Trend, total: Int, index: Int): String {
         val point = trend.points[index]
         return when {
             point.isUnfinished -> text(R.string.analytics_so_far)
-            // An all time point already names the days it covers.
-            point.isCut && range != AnalyticsRange.LIFETIME ->
+            point.isCut && range == AnalyticsRange.LIFETIME -> {
+                val days = point.days
+                val others = trend.points.getOrNull(index + 1)?.days ?: days
+                context.resources.getQuantityString(
+                    R.plurals.analytics_part_of_days,
+                    days,
+                    number(days),
+                    number(others),
+                )
+            }
+            point.isCut ->
                 text(
                     if (range == AnalyticsRange.DAY) R.string.analytics_part_of_hour
                     else R.string.analytics_part_of_day
                 )
             index == trend.busiest -> text(R.string.analytics_the_busiest)
             point.value == 0 -> ""
-            else ->
-                text(
-                    R.string.analytics_of_total,
-                    share(point.value, trend.points.sumOf { it.value }),
-                )
+            else -> text(R.string.analytics_of_total, share(point.value, total))
         }
     }
 
@@ -184,6 +211,9 @@ internal class TrendFormat(
         return formatter(if (is24Hour) "Hm" else "hm", zone).format(midnight)
     }
 }
+
+private val TrendPoint.days: Int
+    get() = Duration.between(start, end).toDays().toInt()
 
 private val Trend.isWithinAYear: Boolean
     get() {

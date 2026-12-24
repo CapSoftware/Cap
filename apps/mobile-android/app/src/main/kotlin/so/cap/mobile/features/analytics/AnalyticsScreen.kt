@@ -1,9 +1,11 @@
 package so.cap.mobile.features.analytics
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,6 +34,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -40,6 +44,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -93,22 +98,48 @@ fun AnalyticsScreen(
                 maxWidth >= 600.dp -> PaneLayout.Wide
                 else -> PaneLayout.Single
             }
-        val showsMetrics = model.state is State.Loaded || model.state == State.Loading
+        val windowHeight = maxHeight
         CapScreen(
             title = stringResource(R.string.tab_analytics),
             onBack = onBack,
             scrollState = scroll,
             actions = {
-                if (layout == PaneLayout.Short && showsMetrics) {
-                    MetricTabs(model, Modifier.padding(end = 24.dp))
-                }
                 if (model.scope == AnalyticsScope.Organization) SpaceChooser(model, session)
             },
         ) { padding ->
             Refreshable(model, padding) {
-                AnalyticsBody(model, session, layout, padding, scroll, onOpenCap)
+                AnalyticsBody(model, session, layout, windowHeight, padding, scroll, onOpenCap)
             }
         }
+    }
+}
+
+// Text that rests at the foot of the screen fades out before the gesture bar instead of running
+// through it. The page's own padding keeps its last line clear.
+@Composable
+private fun FadingFoot(
+    bottom: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val canvas = CapTheme.colors.canvas
+    Box(modifier) {
+        content()
+        Box(
+            Modifier.align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(bottom + 16.dp)
+                .drawBehind {
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to canvas.copy(alpha = 0f),
+                            0.55f to canvas.copy(alpha = 0.72f),
+                            1f to canvas,
+                            endY = 40.dp.toPx(),
+                        )
+                    )
+                }
+        )
     }
 }
 
@@ -144,6 +175,7 @@ private fun AnalyticsBody(
     model: AnalyticsModel,
     session: SessionModel,
     layout: PaneLayout,
+    windowHeight: Dp,
     padding: PaddingValues,
     scroll: ScrollState,
     onOpenCap: (String) -> Unit,
@@ -158,48 +190,69 @@ private fun AnalyticsBody(
     val bottom = padding.calculateBottomPadding()
     val failure = model.state as? State.Failed
     if (failure != null || model.state == State.ProRequired) {
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).then(edges).padding(bottom = bottom)) {
-            CapSubject(model, session)
-            KnownCount(model, session, format)
-            if (failure == null) NeedsPro(model)
-            else {
-                Failure(failure.error) { model.load(force = true) }
-                if (AnalyticsRange.entries.any { model.loaded(it) != null }) {
-                    Spacer(Modifier.height(24.dp))
-                    RangePicker(model)
+        FadingFoot(bottom) {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(scroll).then(edges).padding(bottom = bottom)
+            ) {
+                CapSubject(model, session)
+                KnownCount(model, session, format)
+                if (failure == null) NeedsPro(model)
+                else {
+                    Failure(failure.error) { model.load(force = true) }
+                    if (AnalyticsRange.entries.any { model.loaded(it) != null }) {
+                        Spacer(Modifier.height(24.dp))
+                        RangePicker(model)
+                    }
                 }
+                KnownCaps(model, session, format, onOpenCap)
             }
-            KnownCaps(model, session, format, onOpenCap)
         }
         return
     }
     if (layout == PaneLayout.Single || layout == PaneLayout.Wide) {
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).then(edges).padding(bottom = bottom)) {
-            CapSubject(model, session)
-            MetricTabs(model)
-            val fontScale = LocalDensity.current.fontScale
-            val tall = if (layout == PaneLayout.Wide) 340.dp else 256.dp
-            Lead(model, format, Modifier.height(tall + 24.dp * (fontScale - 1f)))
-            Spacer(Modifier.height(40.dp))
-            Details(model, session, format, onOpenCap)
+        FadingFoot(bottom) {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(scroll).then(edges).padding(bottom = bottom)
+            ) {
+                CapSubject(model, session)
+                MetricTabs(model)
+                val fontScale = LocalDensity.current.fontScale
+                val tall =
+                    when {
+                        model.shown?.isUnwatched == true -> 124.dp
+                        layout == PaneLayout.Wide -> 340.dp
+                        // A short phone keeps the range control clear of the fade at its foot.
+                        else -> (windowHeight - 418.dp).coerceIn(200.dp, 256.dp)
+                    }
+                val height by
+                    animateDpAsState(
+                        tall + 24.dp * (fontScale - 1f),
+                        CapMotion.smooth(),
+                        label = "chart height",
+                    )
+                Lead(model, format, Modifier.height(height))
+                Spacer(Modifier.height(40.dp))
+                Details(model, session, format, onOpenCap)
+            }
         }
         return
     }
     Row(Modifier.fillMaxSize().then(edges), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
         Column(Modifier.weight(1.15f).fillMaxHeight().padding(bottom = bottom)) {
             CapSubject(model, session)
-            if (layout == PaneLayout.Double) MetricTabs(model)
+            MetricTabs(model)
             Lead(
                 model,
                 format,
                 Modifier.weight(1f, fill = false).heightIn(max = 460.dp).fillMaxHeight(),
                 size = if (layout == PaneLayout.Short) 44.sp else HeadlineSize,
+                isBeside = layout == PaneLayout.Short,
             )
         }
-        Column(
-            Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll).padding(bottom = bottom)
-        ) {
-            Details(model, session, format, onOpenCap)
+        FadingFoot(bottom, Modifier.weight(1f)) {
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = bottom)) {
+                Details(model, session, format, onOpenCap)
+            }
         }
     }
 }
@@ -247,6 +300,7 @@ private fun Lead(
     format: TrendFormat,
     modifier: Modifier,
     size: TextUnit = HeadlineSize,
+    isBeside: Boolean = false,
 ) {
     val shown = model.shown
     TrendPanel(
@@ -262,8 +316,9 @@ private fun Lead(
         },
         modifier,
         size,
+        isBeside,
     )
-    Spacer(Modifier.height(16.dp))
+    Spacer(Modifier.height(if (isBeside) 8.dp else 16.dp))
     RangePicker(model)
     val problem = model.problem
     if (problem != null && shown != null) {
@@ -377,6 +432,12 @@ private fun Details(
         NothingWatched(model, session, format, onOpenCap)
         return
     }
+    // The lists add up the server's whole answer, with the day the big number counts apart.
+    val note =
+        remember(shown, format) {
+            val scene = TrendScene(shown.range, AnalyticsMetric.VIEWS, shown.snapshot, shown.wider)
+            scene.window.sinceThen?.let { format.alsoCounts(it, Instant.now()) }
+        }
     Column(
         Modifier.graphicsLayer { alpha = presence.value },
         verticalArrangement = Arrangement.spacedBy(40.dp),
@@ -394,10 +455,11 @@ private fun Details(
                     data.counts.views,
                     format,
                     onOpenCap,
+                    note = note,
                 )
             }
         }
-        AudienceSections(data, format)
+        AudienceSections(data, format, note.takeIf { model.scope != AnalyticsScope.Organization })
         val dayStart = format.dayStart(Instant.now())
         if (dayStart != null && shown.range != AnalyticsRange.DAY) {
             Text(
@@ -410,7 +472,7 @@ private fun Details(
 }
 
 @Composable
-private fun AudienceSections(data: AnalyticsData, format: TrendFormat) {
+private fun AudienceSections(data: AnalyticsData, format: TrendFormat, note: String?) {
     val rows = data.breakdowns
     val views = data.counts.views
     val places: @Composable (Modifier) -> Unit = {
@@ -423,6 +485,7 @@ private fun AudienceSections(data: AnalyticsData, format: TrendFormat) {
             views,
             format,
             it,
+            note,
         )
     }
     val devices: @Composable (Modifier) -> Unit = {

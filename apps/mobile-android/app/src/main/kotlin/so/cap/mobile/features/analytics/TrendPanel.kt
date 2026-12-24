@@ -38,6 +38,7 @@ internal fun TrendPanel(
     onZoom: (Int) -> Boolean,
     modifier: Modifier,
     size: TextUnit = HeadlineSize,
+    isBeside: Boolean = false,
 ) {
     if (shown != null) ContentMark("analytics")
     val haptics = rememberCapHaptics()
@@ -49,24 +50,31 @@ internal fun TrendPanel(
             val now = Instant.now()
             metrics.associateWith {
                 if (shown == null) awaitedScene(range, it, now)
-                else TrendScene(shown.range, it, shown.snapshot)
+                else TrendScene(shown.range, it, shown.snapshot, shown.wider)
             }
         }
     val scales = remember(scenes) { scenes.values.map { it.axis } }
     val scene = scenes.getValue(metric)
     val text =
         remember(scene, format) {
-            val comparison = shown?.let {
-                TrendComparison.of(it.range, metric, it.snapshot, it.wider)
-            }
+            val comparison = TrendComparison.of(scene.range, scene.trend, scene.window, scene.wider)
             HeadlineText(
                 format.caption(metric, scene.total ?: 0, format.period(scene)),
                 if (comparison != null) format.comparison(comparison)
                 else format.busiest(scene.range, scene.trend).orEmpty(),
+                scene.window.sinceThen?.let { format.sinceThen(it, Instant.now()) }.orEmpty(),
             )
         }
     val loading = stringResource(R.string.analytics_loading)
-    Headline(text, scene, state, format, modifier = Modifier.padding(top = 12.dp), size = size)
+    Headline(
+        text,
+        scene,
+        state,
+        format,
+        modifier = Modifier.padding(top = if (isBeside) 0.dp else 12.dp),
+        size = size,
+        isBeside = isBeside,
+    )
     TrendChart(
         scene,
         state,
@@ -88,4 +96,4 @@ internal fun TrendPanel(
 
 private fun TrendFormat.period(scene: TrendScene): String =
     if (scene.isAwaited && scene.range == AnalyticsRange.LIFETIME) allTime
-    else period(scene.range, scene.trend)
+    else period(scene.range, scene.trend, scene.isAwaited || scene.window.wholeDays != null)
