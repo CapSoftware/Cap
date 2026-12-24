@@ -690,7 +690,6 @@ type LinuxReopenActions = Vec<crate::deeplink::UrlAction>;
 #[derive(Debug, Default, PartialEq)]
 struct LinuxReopenBatch {
     actions: LinuxReopenActions,
-    sign_in: Vec<String>,
     token: Option<String>,
 }
 
@@ -1059,6 +1058,7 @@ fn receive_linux_reopen(
     stream: &mut std::os::unix::net::UnixStream,
     owner: LinuxInstanceIdentity,
     requests: &flume::Sender<LinuxReopenBatch>,
+    sign_in: impl Fn(&str),
 ) -> std::io::Result<()> {
     use std::io::Write;
     stream.set_read_timeout(Some(std::time::Duration::from_millis(250)))?;
@@ -1066,7 +1066,7 @@ fn receive_linux_reopen(
     linux_peer(stream)?;
     let LinuxReopenRequest {
         actions,
-        sign_in,
+        sign_in: links,
         token,
     } = read_linux_reopen_request(stream, owner)?;
     if linux_reopen_peer_closed(stream) {
@@ -1075,19 +1075,24 @@ fn receive_linux_reopen(
             "The activation client closed before the request was handled",
         ));
     }
-    match requests.try_send(LinuxReopenBatch {
-        actions,
-        sign_in,
-        token,
-    }) {
+    if !links.is_empty() {
+        tracing::info!(
+            count = links.len(),
+            "passing forwarded sign-in links to the sign-in in progress"
+        );
+        for link in &links {
+            sign_in(link);
+        }
+    }
+    match requests.try_send(LinuxReopenBatch { actions, token }) {
         Ok(()) => {}
         Err(flume::TrySendError::Full(batch))
-            if batch.actions.is_empty() && batch.sign_in.is_empty() && batch.token.is_none() =>
+            if batch.actions.is_empty() && batch.token.is_none() =>
         {
             tracing::info!("coalescing a duplicate reopen request");
         }
         Err(flume::TrySendError::Full(batch)) => {
-            match requests.send_timeout(batch, std::time::Duration::from_millis(250)) {
+            match requests.send_timeout(batch, std::time::Duration::from_millis(100)) {
                 Ok(()) => {}
                 Err(flume::SendTimeoutError::Timeout(_)) => {
                     let _ = stream.write_all(&[LINUX_REOPEN_BUSY]);
@@ -1122,7 +1127,12 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
             .name(format!("cap-gpui-activation-{index}"))
             .spawn(move || {
                 while let Ok(mut stream) = incoming.recv() {
-                    if let Err(error) = receive_linux_reopen(&mut stream, owner, &requests) {
+                    if let Err(error) = receive_linux_reopen(
+                        &mut stream,
+                        owner,
+                        &requests,
+                        crate::auth::submit_deep_link,
+                    ) {
                         tracing::warn!(%error, "Rejected a Cap GPUI activation request");
                     }
                 }
@@ -1132,9 +1142,8 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("cap-gpui-activation".into())
         .spawn(move || {
-            use std::io::{Read, Write};
             for connection in listener.incoming() {
-                let mut stream = match connection {
+                let stream = match connection {
                     Ok(stream) => stream,
                     Err(error) => {
                         tracing::warn!(%error, "Could not accept a Cap GPUI activation request");
@@ -1145,29 +1154,8 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
                     tracing::warn!(%error, "Rejected a Cap GPUI activation peer");
                     continue;
                 }
-                match connections.try_send(stream) {
-                    Ok(()) => {}
-                    Err(flume::TrySendError::Full(mut stream)) => {
-                        let _ =
-                            stream.set_write_timeout(Some(std::time::Duration::from_millis(250)));
-                        let _ = stream.write_all(&[LINUX_REOPEN_BUSY]);
-                        let _ = stream.set_nonblocking(true);
-                        let deadline =
-                            std::time::Instant::now() + std::time::Duration::from_millis(25);
-                        let mut drain = [0_u8; 4096];
-                        while std::time::Instant::now() < deadline {
-                            match stream.read(&mut drain) {
-                                Ok(0) => break,
-                                Ok(_) => {}
-                                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                                    std::thread::sleep(std::time::Duration::from_millis(2));
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        tracing::warn!("Rejected a Cap GPUI activation request: handlers are busy");
-                    }
-                    Err(flume::TrySendError::Disconnected(_)) => return,
+                if connections.send(stream).is_err() {
+                    return;
                 }
             }
         })?;
@@ -1180,7 +1168,7 @@ fn send_linux_reopen(
     owner: LinuxInstanceIdentity,
     actions: &[u8],
 ) -> std::io::Result<()> {
-    send_linux_reopen_with_token(address, owner, actions, None)
+    send_linux_reopen_with_token(address, owner, actions, actions, None)
 }
 
 #[cfg(target_os = "linux")]
@@ -1188,10 +1176,12 @@ fn send_linux_reopen_with_token(
     address: std::os::unix::net::SocketAddr,
     owner: LinuxInstanceIdentity,
     payload: &[u8],
+    retry_payload: &[u8],
     token: Option<&str>,
 ) -> std::io::Result<()> {
     use std::io::Read;
     let started = std::time::Instant::now();
+    let mut sending = payload;
     let mut busy = false;
     loop {
         let mut stream = loop {
@@ -1219,7 +1209,7 @@ fn send_linux_reopen_with_token(
                 "The activation socket belongs to another process",
             ));
         }
-        write_linux_reopen_request(&mut stream, owner, payload, token)?;
+        write_linux_reopen_request(&mut stream, owner, sending, token)?;
         let mut reply = [0];
         if let Err(error) = stream.read_exact(&mut reply) {
             let unanswered = matches!(
@@ -1243,6 +1233,7 @@ fn send_linux_reopen_with_token(
         if reply == [LINUX_REOPEN_BUSY] {
             busy = true;
             if started.elapsed() < std::time::Duration::from_millis(900) {
+                sending = retry_payload;
                 std::thread::sleep(std::time::Duration::from_millis(25));
                 continue;
             }
@@ -1290,6 +1281,7 @@ fn send_linux_relaunch(
         address.clone(),
         owner,
         payload,
+        actions,
         token,
     ) {
         Err(error) if token.is_some() && closed_without_queueing(&error) => {
@@ -1377,20 +1369,7 @@ pub fn init_linux_reopen(cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
         while let Ok(batch) = requests.recv_async().await {
             cx.update(|cx| {
-                let LinuxReopenBatch {
-                    actions,
-                    sign_in,
-                    token,
-                } = batch;
-                if !sign_in.is_empty() {
-                    tracing::info!(
-                        count = sign_in.len(),
-                        "passing forwarded sign-in links to the sign-in in progress"
-                    );
-                    for link in &sign_in {
-                        crate::auth::submit_deep_link(link);
-                    }
-                }
+                let LinuxReopenBatch { actions, token } = batch;
                 if !actions.is_empty() {
                     for action in actions {
                         crate::deeplink::submit_url_action_with_token(action, token.clone());
@@ -3168,7 +3147,7 @@ mod linux_reopen_tests {
         let mut frame = Vec::new();
         write_linux_reopen_request(&mut frame, owner, &payload, Some("launcher-token")).unwrap();
         client.write_all(&frame).unwrap();
-        receive_linux_reopen(&mut server, owner, &requests).unwrap();
+        receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap();
         let mut reply = [0];
         client.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [1]);
@@ -3176,7 +3155,6 @@ mod linux_reopen_tests {
             received.recv().unwrap(),
             LinuxReopenBatch {
                 actions: vec![DeepLinkAction::OpenSettings { page: None }.into()],
-                sign_in: Vec::new(),
                 token: Some("launcher-token".into()),
             }
         );
@@ -3189,7 +3167,6 @@ mod linux_reopen_tests {
         requests
             .send(LinuxReopenBatch {
                 actions: Vec::new(),
-                sign_in: Vec::new(),
                 token: Some("first".into()),
             })
             .unwrap();
@@ -3198,7 +3175,7 @@ mod linux_reopen_tests {
             let mut frame = Vec::new();
             write_linux_reopen_request(&mut frame, owner, &[], Some("second")).unwrap();
             client.write_all(&frame).unwrap();
-            let result = receive_linux_reopen(&mut server, owner, &requests);
+            let result = receive_linux_reopen(&mut server, owner, &requests, |_| {});
             let mut reply = [0];
             let reply_result = client.read_exact(&mut reply);
             (result, reply_result, reply)
@@ -3207,7 +3184,6 @@ mod linux_reopen_tests {
             received.recv().unwrap(),
             LinuxReopenBatch {
                 actions: Vec::new(),
-                sign_in: Vec::new(),
                 token: Some("first".into()),
             }
         );
@@ -3219,7 +3195,6 @@ mod linux_reopen_tests {
             received.recv().unwrap(),
             LinuxReopenBatch {
                 actions: Vec::new(),
-                sign_in: Vec::new(),
                 token: Some("second".into()),
             }
         );
@@ -3242,8 +3217,8 @@ mod linux_reopen_tests {
             stream.read_exact(&mut frame).unwrap();
             let _ = released.recv();
         });
-        let error =
-            send_linux_reopen_with_token(address, owner, &[], Some("launcher-token")).unwrap_err();
+        let error = send_linux_reopen_with_token(address, owner, &[], &[], Some("launcher-token"))
+            .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         release.send(()).unwrap();
         worker.join().unwrap();
@@ -3259,7 +3234,7 @@ mod linux_reopen_tests {
         let (mut server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&packet(owner, &payload)).unwrap();
         drop(client);
-        let error = receive_linux_reopen(&mut server, owner, &requests).unwrap_err();
+        let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
         assert!(received.is_empty());
     }
@@ -3277,66 +3252,24 @@ mod linux_reopen_tests {
         requests
             .send(LinuxReopenBatch {
                 actions: Vec::new(),
-                sign_in: Vec::new(),
                 token: None,
             })
             .unwrap();
         let worker_received = received.clone();
         let worker = std::thread::spawn(move || {
             let (mut first, _) = listener.accept().unwrap();
-            let busy = receive_linux_reopen(&mut first, owner, &requests);
+            let busy = receive_linux_reopen(&mut first, owner, &requests, |_| {});
             assert_eq!(busy.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
             assert_eq!(worker_received.recv().unwrap().token, None);
             let (mut second, _) = listener.accept().unwrap();
-            receive_linux_reopen(&mut second, owner, &requests)
+            receive_linux_reopen(&mut second, owner, &requests, |_| {})
         });
-        send_linux_reopen_with_token(address, owner, &[], Some("launcher-token")).unwrap();
+        send_linux_reopen_with_token(address, owner, &[], &[], Some("launcher-token")).unwrap();
         worker.join().unwrap().unwrap();
         assert_eq!(
             received.recv().unwrap(),
             LinuxReopenBatch {
                 actions: Vec::new(),
-                sign_in: Vec::new(),
-                token: Some("launcher-token".into()),
-            }
-        );
-    }
-
-    #[test]
-    fn a_backlog_busy_reply_keeps_the_sign_in_link_for_retry() {
-        let owner = linux_instance_identity(std::process::id()).unwrap();
-        let address = std::os::unix::net::SocketAddr::from_abstract_name(format!(
-            "cap-gpui-backlog-busy-{}",
-            crate::store::new_uuid_v4()
-        ))
-        .unwrap();
-        let listener = UnixListener::bind_addr(&address).unwrap();
-        let link = "cap-desktop://signin?type=api_key&api_key=key-1&user_id=user-1&state=abc";
-        let forwarded = linux_reopen_action_payload([link.to_string()]).unwrap();
-        let actions = linux_reopen_action_payload(std::iter::empty::<String>()).unwrap();
-        let (requests, received) = flume::bounded(1);
-        let worker = std::thread::spawn(move || {
-            let (mut first, _) = listener.accept().unwrap();
-            first.write_all(&[LINUX_REOPEN_BUSY]).unwrap();
-            first
-                .set_read_timeout(Some(std::time::Duration::from_millis(250)))
-                .unwrap();
-            let mut drain = [0_u8; 4096];
-            while let Ok(read) = first.read(&mut drain) {
-                if read == 0 {
-                    break;
-                }
-            }
-            let (mut second, _) = listener.accept().unwrap();
-            receive_linux_reopen(&mut second, owner, &requests)
-        });
-        send_linux_relaunch(address, owner, &forwarded, &actions, Some("launcher-token")).unwrap();
-        worker.join().unwrap().unwrap();
-        assert_eq!(
-            received.recv().unwrap(),
-            LinuxReopenBatch {
-                actions: Vec::new(),
-                sign_in: vec![link.to_string()],
                 token: Some("launcher-token".into()),
             }
         );
@@ -3446,7 +3379,7 @@ mod linux_reopen_tests {
         for _ in 0..3 {
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client.write_all(&packet(owner, &[])).unwrap();
-            receive_linux_reopen(&mut server, owner, &requests).unwrap();
+            receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap();
             let mut reply = [0];
             client.read_exact(&mut reply).unwrap();
             assert_eq!(reply, [1]);
@@ -3490,7 +3423,7 @@ mod linux_reopen_tests {
         let (requests, received) = flume::bounded(1);
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            receive_linux_reopen(&mut stream, owner, &requests)
+            receive_linux_reopen(&mut stream, owner, &requests, |_| {})
         });
         send_linux_reopen(address, owner, &[]).unwrap();
         worker.join().unwrap().unwrap();
@@ -3512,7 +3445,7 @@ mod linux_reopen_tests {
         let (requests, received) = flume::bounded(1);
         let (mut server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&packet(owner, &payload)).unwrap();
-        receive_linux_reopen(&mut server, owner, &requests).unwrap();
+        receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap();
         let mut reply = [0];
         client.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [1]);
@@ -3559,7 +3492,7 @@ mod linux_reopen_tests {
         requests.send(LinuxReopenBatch::default()).unwrap();
         let (mut server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&packet(owner, &payload)).unwrap();
-        let error = receive_linux_reopen(&mut server, owner, &requests).unwrap_err();
+        let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
         let mut reply = [0];
         client.read_exact(&mut reply).unwrap();
@@ -3637,7 +3570,7 @@ mod linux_reopen_tests {
             client
                 .write_all(&packet(owner, &raw_action_payload(raw)))
                 .unwrap();
-            let error = receive_linux_reopen(&mut server, owner, &requests).unwrap_err();
+            let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
             assert!(!error.to_string().contains("private-secret"));
             assert!(received.is_empty());
@@ -3681,13 +3614,16 @@ mod linux_reopen_tests {
             let (requests, received) = flume::bounded(1);
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client.write_all(&packet(owner, &payload)).unwrap();
-            receive_linux_reopen(&mut server, owner, &requests).unwrap();
+            let links = std::sync::Mutex::new(Vec::new());
+            receive_linux_reopen(&mut server, owner, &requests, |link| {
+                links.lock().unwrap().push(link.to_string())
+            })
+            .unwrap();
             let mut reply = [0];
             client.read_exact(&mut reply).unwrap();
             assert_eq!(reply, [1]);
-            let batch = received.recv().unwrap();
-            assert_eq!(batch.sign_in, vec![link.to_string()]);
-            assert!(batch.actions.is_empty());
+            assert_eq!(links.into_inner().unwrap(), vec![link.to_string()]);
+            assert!(received.recv().unwrap().actions.is_empty());
         }
     }
 
@@ -3742,15 +3678,15 @@ mod linux_reopen_tests {
             assert_eq!(request.sign_in.len(), 1);
             drop(older);
             let (mut stream, _) = listener.accept().unwrap();
-            receive_linux_reopen(&mut stream, owner, &requests)
+            receive_linux_reopen(&mut stream, owner, &requests, |_| {
+                panic!("the resent relaunch must not carry the sign-in link")
+            })
         });
         let link = "cap-desktop://signin?type=api_key&api_key=key-1&user_id=user-1&state=abc";
         let forwarded = linux_reopen_action_payload([link.to_string()]).unwrap();
         send_linux_relaunch(address, owner, &forwarded, &[], None).unwrap();
         worker.join().unwrap().unwrap();
-        let batch = received.recv().unwrap();
-        assert!(batch.actions.is_empty());
-        assert!(batch.sign_in.is_empty());
+        assert!(received.recv().unwrap().actions.is_empty());
     }
 
     #[test]
@@ -3810,7 +3746,7 @@ mod linux_reopen_tests {
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client.write_all(&complete[..size]).unwrap();
             client.shutdown(std::net::Shutdown::Write).unwrap();
-            assert!(receive_linux_reopen(&mut server, owner, &requests).is_err());
+            assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
             assert!(received.is_empty());
         }
         for malformed in [vec![0; 3], 10_u32.to_be_bytes().to_vec()] {
@@ -3836,7 +3772,7 @@ mod linux_reopen_tests {
         for stale in [stale_pid, stale_start, stale_boot] {
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client.write_all(&packet(stale, &payload)).unwrap();
-            let error = receive_linux_reopen(&mut server, owner, &requests).unwrap_err();
+            let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
             assert!(received.is_empty());
         }
@@ -3851,7 +3787,7 @@ mod linux_reopen_tests {
             .write_all(&linux_reopen_payload(owner)[..55])
             .unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
-        assert!(receive_linux_reopen(&mut server, owner, &requests).is_err());
+        assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
         assert!(received.is_empty());
     }
 
