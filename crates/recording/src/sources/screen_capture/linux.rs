@@ -6583,7 +6583,6 @@ mod pipewire_frame_tests {
             }
         }
 
-        /// Frames until there are `count`, the capture ends or `wait` is over.
         fn frames(&mut self, count: usize, wait: std::time::Duration) -> Vec<ffmpeg::frame::Video> {
             let deadline = std::time::Instant::now() + wait;
             let mut frames = Vec::new();
