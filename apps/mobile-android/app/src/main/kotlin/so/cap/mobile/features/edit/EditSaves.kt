@@ -1,9 +1,11 @@
 package so.cap.mobile.features.edit
 
 import androidx.compose.runtime.mutableStateMapOf
+import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
@@ -36,11 +38,14 @@ class EditSaves(
         data object Restore : Request
     }
 
-    private class Unsaved(val timeline: EditTimeline, val before: Double)
+    private class Unsaved(val timeline: EditTimeline, val before: Double, val toast: UUID)
 
     private val uploads = mutableStateMapOf<String, UploadProgress>()
     private val jobs = mutableMapOf<String, Job>()
     private val unsaved = mutableMapOf<String, Unsaved>()
+
+    /** Caps somebody wants to go on editing after a render failed. */
+    val again = Channel<CapId>(Channel.CONFLATED)
 
     /** What the server last said about an edit it is still working on. */
     fun progress(id: CapId): UploadProgress? = uploads[id.rawValue]
@@ -52,10 +57,15 @@ class EditSaves(
 
     /** Cuts whose render failed, if they still fit the video. */
     fun takeUnsaved(id: CapId, duration: Double): EditTimeline? =
-        unsaved.remove(id.rawValue)?.takeIf { it.before == duration }?.timeline
+        forgetUnsaved(id)?.takeIf { it.before == duration }?.timeline
+
+    fun isUnsaved(id: CapId): Boolean = id.rawValue in unsaved
+
+    private fun forgetUnsaved(id: CapId): Unsaved? =
+        unsaved.remove(id.rawValue)?.also { toasts.dismiss(it.toast) }
 
     fun accepted(id: CapId, request: Request, before: Double) {
-        unsaved.remove(id.rawValue)
+        forgetUnsaved(id)
         show(id, STARTED)
         jobs.remove(id.rawValue)?.cancel()
         jobs[id.rawValue] = scope.launch {
@@ -96,12 +106,15 @@ class EditSaves(
             toasts.show(if (request == Request.Restore) RESTORED else SAVED)
             return
         }
-        if (request is Request.Cut) unsaved[id.rawValue] = Unsaved(request.timeline, before)
-        toasts.show(
-            if (request == Request.Restore) RESTORE_FAILED else SAVE_FAILED,
-            CapIcons.Warning,
-            Toast.Style.Error,
-        )
+        val toast =
+            toasts.show(
+                if (request == Request.Restore) RESTORE_FAILED else SAVE_FAILED,
+                CapIcons.Warning,
+                Toast.Style.Error,
+                Toast.Action(EDIT) { again.trySend(id) },
+                stays = true,
+            )
+        if (request is Request.Cut) unsaved[id.rawValue] = Unsaved(request.timeline, before, toast)
     }
 
     private fun show(id: CapId, upload: UploadProgress) {
@@ -112,9 +125,9 @@ class EditSaves(
     companion object {
         const val SAVED = "Your edit is saved."
         const val RESTORED = "The original video is back."
-        const val SAVE_FAILED =
-            "Your edit didn't save and the video is as it was. Open Edit to try again."
-        const val RESTORE_FAILED = "The original didn't come back. Open Edit to try again."
+        const val SAVE_FAILED = "Your edit didn't save, so the video is as it was."
+        const val RESTORE_FAILED = "The original didn't come back."
+        const val EDIT = "Edit"
         private val STARTED =
             UploadProgress(processingMessage = "Applying your edit", processingError = null)
         private val GONE =

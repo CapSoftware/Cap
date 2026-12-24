@@ -31,6 +31,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -44,6 +45,7 @@ import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.features.cap.CapDetailModel
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.WatchedCache
+import so.cap.mobile.features.edit.EditSaves
 import so.cap.mobile.features.edit.EditorModel
 
 @RunWith(AndroidJUnit4::class)
@@ -312,6 +314,30 @@ class EditorTest {
         assertNotNull(checkNotNull(sessions.session).editSaves.progress(id))
         assertNull(checkNotNull(sessions.session).toasts.current.value)
         compose.onNode(split).assertDoesNotExist()
+    }
+
+    @Test
+    fun anEditThatDidNotSaveIsPickedUpFromItsMessage() {
+        val editor = openEditor()
+        split(editor)
+        removeTheFirstPart(editor)
+        val kept = editor.timeline.keepRanges
+
+        compose.onNode(hasText("Save") and hasClickAction()).performClick()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasText(EditSaves.SAVE_FAILED)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Edit") and hasClickAction()).performClick()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(split).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        lateinit var again: EditorModel
+        checkNotNull(scenario).onActivity { again = models.editor(id, "", editor.state) }
+        await { again.phase == EditorModel.Phase.Ready }
+        assertNotSame(editor, again)
+        assertEquals(kept, again.timeline.keepRanges)
+        assertNull(checkNotNull(sessions.session).toasts.current.value)
     }
 
     @Test

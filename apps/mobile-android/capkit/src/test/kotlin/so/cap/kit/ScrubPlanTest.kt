@@ -74,4 +74,22 @@ class ScrubPlanTest {
         assertEquals(27 * second, read.min())
         assertEquals(40 * second - ScrubPlan.STEP, read.max())
     }
+
+    @Test
+    fun lessIsReadForSomebodyWhoOnlyLooks() {
+        val read = mutableSetOf<Int>()
+        while (true) {
+            read +=
+                (ScrubPlan.next(
+                        60.0,
+                        30.0,
+                        { it in read || it in keys },
+                        ::groupOf,
+                        ScrubPlan.FIRST_REACH,
+                    ) ?: break)
+                    .slots
+        }
+        assertEquals(26 * second + ScrubPlan.STEP, read.min())
+        assertEquals(34 * second - ScrubPlan.STEP, read.max())
+    }
 }

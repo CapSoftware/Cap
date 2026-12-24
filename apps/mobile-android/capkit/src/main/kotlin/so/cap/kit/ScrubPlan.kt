@@ -33,13 +33,15 @@ object ScrubPlan {
      * The next slots to read, in order. First the key frames for a long way around the hand [at],
      * which are quick to get and enough for a finger that moves fast. Then all that is missing from
      * the group of frames nearest the hand, because reaching one of them costs as much as reading
-     * them all. [group] is the time in microseconds of the key frame a slot depends on.
+     * them all. [group] is the time in microseconds of the key frame a slot depends on, and [reach]
+     * how many seconds either side of the hand to have all of.
      */
     fun next(
         duration: Double,
         at: Double,
         has: (Int) -> Boolean,
         group: (Int) -> Long,
+        reach: Int = REACH,
     ): Read? {
         val last = floor(duration * FilmstripPlan.SLOTS_PER_SECOND / STEP).toInt() * STEP
         val middle = FilmstripPlan.slot(min(at, duration), STEP)
@@ -56,7 +58,7 @@ object ScrubPlan {
                 .sortedBy { abs(it - middle) }
                 .take(KEYS_AT_ONCE)
         if (keys.isNotEmpty()) return Read(keys.sorted(), areKeys = true)
-        return groupAt(middle, around(REACH), has, group)?.let { Read(it, areKeys = false) }
+        return groupAt(middle, around(reach), has, group)?.let { Read(it, areKeys = false) }
     }
 
     /** The first slot that shows the key frame at [micros]. */
@@ -80,8 +82,11 @@ object ScrubPlan {
         return run(-STEP).asReversed() + nearest + run(STEP)
     }
 
-    /** Seconds either side of the hand. A swipe across a phone moves about this much. */
-    private const val REACH = 12
+    /** Seconds either side of the hand, for somebody who is moving about in the video. */
+    const val REACH = 12
+
+    /** Enough for a first drag across a phone, for somebody who has only looked so far. */
+    const val FIRST_REACH = 4
 
     private const val KEY_REACH = 40
 

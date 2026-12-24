@@ -16,6 +16,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.FilmstripPlan
@@ -39,6 +40,7 @@ internal class ScrubPictures(
     scope: CoroutineScope,
 ) {
     private val hand = MutableStateFlow<Double?>(null)
+    @Volatile private var hasMoved = false
     private val there = ConcurrentSkipListSet<Int>()
     @Volatile private var store: FrameStore? = null
 
@@ -56,6 +58,7 @@ internal class ScrubPictures(
 
     /** Nothing is read under a moving finger: what is on screen needs the phone more. */
     fun move() {
+        hasMoved = true
         hand.value = null
     }
 
@@ -92,19 +95,26 @@ internal class ScrubPictures(
                     val at = hand.filterNotNull().first()
                     if (disk.size > MOST_BYTES) return@withContext
                     val next =
-                        ScrubPlan.next(duration, at, { it in tried }) {
-                            groups.getOrPut(it) { reader.group(micros(FilmstripPlan.time(it))) }
-                        }
+                        ScrubPlan.next(
+                            duration,
+                            at,
+                            { it in tried },
+                            {
+                                groups.getOrPut(it) { reader.group(micros(FilmstripPlan.time(it))) }
+                            },
+                            if (hasMoved) ScrubPlan.REACH else ScrubPlan.FIRST_REACH,
+                        )
                     if (next == null) {
-                        hand.first { it != null && it != at }
+                        hand.first { it != at }
                         continue
                     }
                     val slots = next.slots
                     val times = LongArray(slots.size) { micros(FilmstripPlan.time(slots[it])) }
                     var given = 0
                     val tolerance = if (next.areKeys) KEY_SLACK else 0
-                    reader.read(times, tolerance, sampler, { hand.value != null }) { index, picture
-                        ->
+                    reader.read(times, tolerance, sampler, { isActive && hand.value != null }) {
+                        index,
+                        picture ->
                         disk.write(slots[index], picture)
                         there += slots[index]
                         given = index + 1

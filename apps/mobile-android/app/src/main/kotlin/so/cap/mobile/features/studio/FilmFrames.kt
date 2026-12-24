@@ -27,6 +27,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.EditRange
@@ -194,11 +195,16 @@ class FilmFrames(
         val times = LongArray(slots.size) { micros(FilmstripPlan.time(slots[it])) }
         val fetched = arrayOfNulls<Bitmap>(slots.size)
         val tolerance = micros(FilmstripPlan.time(FilmstripPlan.level(slots, now.step))) / 2
-        reader.read(times, tolerance, sampler, { view.value?.moved(now) != true }) { index, frame ->
+        reader.read(
+            times,
+            tolerance,
+            sampler,
+            { scope.isActive && view.value?.moved(now) != true },
+        ) { index, frame ->
             fetched[index] = frame
             show(slots[index], frame, started)
         }
-        val current = view.value?.moved(now) != true
+        val current = scope.isActive && view.value?.moved(now) != true
         slots.forEachIndexed { index, slot ->
             val image = fetched[index]
             if (image != null) {
