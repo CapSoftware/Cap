@@ -330,6 +330,8 @@ class Notifications(
 
     fun screenshotReady(id: String): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_ready), null)
+            // Folded in with finished uploads, a tap would only unfold them.
+            .setGroup(SCREENSHOTS)
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(context.getString(R.string.screenshot_ready_detail))
             .setPublicVersion(discreet(RECORDING, context.getString(R.string.screenshot_ready)))
@@ -621,6 +623,7 @@ class Notifications(
 
         // Android bundles ungrouped notices, and Pause and Stop would fold away under old uploads.
         internal const val LIVE = "live"
+        const val SCREENSHOTS = "screenshots"
         internal const val FINISHED = "finished"
         internal const val SUMMARY = 10
 

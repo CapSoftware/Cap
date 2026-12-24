@@ -72,6 +72,7 @@ class CaptureNotices(
             SCREENSHOT,
             builder(CapIcons.CheckCircle)
                 .setContentTitle(context.getString(R.string.screenshot_ready))
+                .setGroup(Notifications.SCREENSHOTS)
                 .setContentText(context.getString(R.string.screenshot_ready_detail))
                 .setPublicVersion(
                     notifications.discreet(
