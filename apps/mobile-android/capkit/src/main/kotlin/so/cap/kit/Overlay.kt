@@ -64,7 +64,8 @@ data class DockSpot(val side: OverlaySide, val along: Double) {
     fun held(): DockSpot = copy(along = along.coerceIn(0.0, 1.0))
 
     companion object {
-        val DEFAULT = DockSpot(OverlaySide.RIGHT, 0.36)
+        // Below the middle, clear of a widget at the top of the home screen.
+        val DEFAULT = DockSpot(OverlaySide.RIGHT, 0.58)
     }
 }
 
