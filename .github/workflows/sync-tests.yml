@@ -124,7 +124,9 @@ jobs:
         with:
           target: ${{ runner.os == 'Windows' && 'x86_64-pc-windows-msvc' || runner.os == 'macOS' && 'aarch64-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
           prefix-key: v1-rust-sync
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          # Every part of a runner shares one cache, and the first to finish
+          # saves it. The rendering-only parts build too few crates for that.
+          save-cache: ${{ github.ref == 'refs/heads/main' && !startsWith(matrix.parts, 'rendering-') }}
 
       - name: Install desktop dependencies
         uses: ./.github/actions/install-desktop-deps
@@ -340,7 +342,13 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' && contains(format(',{0},', matrix.parts), ',playback,') }}
         shell: bash
         run: |
-          cargo run --locked -p cap -- --log-level info selftest playback --duration 30 --json
+          # The harness also exports the recording. Unoptimised, these three
+          # crates spent about five minutes on that alone.
+          cargo run --locked -p cap \
+            --config profile.dev.package.cap-rendering.opt-level=2 \
+            --config profile.dev.package.cap-export.opt-level=2 \
+            --config profile.dev.package.cap-editor.opt-level=2 \
+            -- --log-level info selftest playback --duration 30 --json
 
       - name: Rendering regressions
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.parts, 'rendering') }}
