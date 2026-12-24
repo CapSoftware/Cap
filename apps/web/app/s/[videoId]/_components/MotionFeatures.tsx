@@ -1,19 +1,25 @@
 "use client";
 
 import { LazyMotion } from "motion/react";
+import * as motion from "motion/react-m";
 import {
+	type ComponentProps,
 	type PropsWithChildren,
 	type RefObject,
 	useLayoutEffect,
-	useMemo,
+	useRef,
+	useState,
 } from "react";
+import { untilLoaded } from "@/lib/until-loaded";
 import { whenPlayable } from "./when-playable";
 
 let loaded = false;
 
 const loadFeatures = async () => {
 	await whenPlayable();
-	const { default: features } = await import("./motion-features");
+	const { default: features } = await untilLoaded(
+		() => import("./motion-features"),
+	);
 	loaded = true;
 	return features;
 };
@@ -34,31 +40,36 @@ export function entering<T>(initial: T): T | false {
 	return loaded ? initial : false;
 }
 
-export const PLAY_BUTTON_ENTRANCE = { opacity: 0, y: 10 };
-export const PLAY_BUTTON_TIMING = { duration: 200, easing: "ease-in-out" };
+type EnteringDivProps = Omit<ComponentProps<typeof motion.div>, "initial"> & {
+	ref?: RefObject<HTMLDivElement | null>;
+	from: { opacity: number; y: number; scale?: number };
+	timing: KeyframeAnimationOptions;
+};
 
-type Entrance = { opacity: number; y: number; scale?: number };
+/** For what shows before the engine is here: the browser runs the entrance. */
+export function EnteringDiv({ ref, from, timing, ...props }: EnteringDivProps) {
+	const ownRef = useRef<HTMLDivElement>(null);
+	const elementRef = ref ?? ownRef;
+	const [initial] = useState(() => entering(from));
 
-/** `entering` for elements that show before the engine: the browser runs the same entrance. */
-export function useEntrance(
-	ref: RefObject<HTMLElement | null>,
-	shown: boolean,
-	from: Entrance,
-	timing: KeyframeAnimationOptions,
-): Entrance | false {
-	// biome-ignore lint/correctness/useExhaustiveDependencies: decided once per appearance
-	const initial = useMemo(() => entering(from), [shown]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: runs once per appearance
 	useLayoutEffect(() => {
-		if (!shown || initial !== false) return;
-		const { opacity, y, scale = 1 } = from;
-		ref.current?.animate?.(
+		if (initial !== false) return;
+		elementRef.current?.animate?.(
 			[
-				{ opacity, transform: `translateY(${y}px) scale(${scale})` },
+				{
+					opacity: from.opacity,
+					transform: `translateY(${from.y}px) scale(${from.scale ?? 1})`,
+				},
 				{ opacity: 1, transform: "none" },
 			],
 			timing,
 		);
-	}, [shown, initial]);
-	return initial;
+	}, [initial, elementRef, from, timing]);
+
+	return <motion.div ref={elementRef} initial={initial} {...props} />;
 }
+
+export const PLAY_BUTTON_ENTRANCE = {
+	from: { opacity: 0, y: 10 },
+	timing: { duration: 200, easing: "ease-in-out" },
+};

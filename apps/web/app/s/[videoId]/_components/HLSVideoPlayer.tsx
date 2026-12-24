@@ -22,12 +22,7 @@ import { bindCaptionTrackCueText } from "./caption-tracks";
 import { scheduleReadyRefresh } from "./deferred-ready-refresh";
 import { EarlyUploadOverlay } from "./EarlyUploadOverlay";
 import { useEarlyPlayback } from "./early-playback";
-import {
-	entering,
-	PLAY_BUTTON_ENTRANCE,
-	PLAY_BUTTON_TIMING,
-	useEntrance,
-} from "./MotionFeatures";
+import { EnteringDiv, entering, PLAY_BUTTON_ENTRANCE } from "./MotionFeatures";
 import {
 	capturePlayback,
 	createSourceRefreshBudget,
@@ -76,11 +71,12 @@ import {
 const UploadProgressTracker = dynamic(() => import("./UploadProgressTracker"), {
 	ssr: false,
 });
-// Only for videos that have a call to action.
+// Only for videos that have a call to action; the player works without it.
 const CallToActionOverlay = dynamic(
 	() =>
 		import("./call-to-action/CallToActionOverlay").then(
 			(m) => m.CallToActionOverlay,
+			() => () => null,
 		),
 	{ ssr: false },
 );
@@ -697,19 +693,6 @@ export function HLSVideoPlayer({
 		(early.held !== null || early.atEdge);
 	const hasActiveProgress =
 		isUploading || isProcessing || isGeneratingThumbnail;
-	const playButtonShown =
-		showPlayButton &&
-		videoLoaded &&
-		!hasPlayedOnce &&
-		!hasActiveProgress &&
-		!isBackgroundPreview;
-	const playButtonRef = useRef<HTMLDivElement>(null);
-	const playButtonInitial = useEntrance(
-		playButtonRef,
-		playButtonShown,
-		PLAY_BUTTON_ENTRANCE,
-		PLAY_BUTTON_TIMING,
-	);
 	const canRetryUploadProcessing =
 		!sourceIsIncomplete &&
 		sourceFailure === null &&
@@ -923,24 +906,27 @@ export function HLSVideoPlayer({
 						</motion.div>
 					</>
 				)}
-				{playButtonShown && (
-					<motion.div
-						ref={playButtonRef}
-						whileHover={{ scale: 1.1 }}
-						whileTap={{ scale: 0.9 }}
-						initial={playButtonInitial}
-						animate={{ opacity: 1, y: 0 }}
-						exit={{ opacity: 0, y: 10 }}
-						transition={{ duration: 0.2 }}
-						onClick={() => videoRef.current?.play()}
-						className="player-brand-play flex absolute inset-0 z-10 justify-center items-center m-auto bg-blue-500 rounded-full transition-colors transform cursor-pointer hover:bg-blue-600 size-12 xs:size-20 md:size-32"
-					>
-						<FontAwesomeIcon
-							icon={faPlay}
-							className="text-white size-4 xs:size-8 md:size-12"
-						/>
-					</motion.div>
-				)}
+				{showPlayButton &&
+					videoLoaded &&
+					!hasPlayedOnce &&
+					!hasActiveProgress &&
+					!isBackgroundPreview && (
+						<EnteringDiv
+							whileHover={{ scale: 1.1 }}
+							whileTap={{ scale: 0.9 }}
+							{...PLAY_BUTTON_ENTRANCE}
+							animate={{ opacity: 1, y: 0 }}
+							exit={{ opacity: 0, y: 10 }}
+							transition={{ duration: 0.2 }}
+							onClick={() => videoRef.current?.play()}
+							className="player-brand-play flex absolute inset-0 z-10 justify-center items-center m-auto bg-blue-500 rounded-full transition-colors transform cursor-pointer hover:bg-blue-600 size-12 xs:size-20 md:size-32"
+						>
+							<FontAwesomeIcon
+								icon={faPlay}
+								className="text-white size-4 xs:size-8 md:size-12"
+							/>
+						</EnteringDiv>
+					)}
 			</AnimatePresence>
 			{posterUrl && !isLiveSegments && !isBackgroundPreview ? (
 				<VideoPoster

@@ -63,7 +63,7 @@ import {
 	PLAYBACK_SPEEDS,
 } from "@/lib/playback-speed";
 import { seekLength } from "../early-length";
-import { entering, useEntrance } from "../MotionFeatures";
+import { EnteringDiv, entering } from "../MotionFeatures";
 import { displayedMediaTime } from "../media-source-refresh";
 import { Badge } from "./badge";
 import { Button as PlayerButton } from "./button";
@@ -2878,8 +2878,6 @@ function MediaPlayerPlaybackSpeedDial(
 		return 0;
 	}, [mediaDuration, seekableEnd, fallbackDuration]);
 
-	const initial = useEntrance(dialRef, show, DIAL_ENTRANCE, DIAL_TIMING);
-
 	const appliedDefaultRef = React.useRef(false);
 	React.useEffect(() => {
 		if (appliedDefaultRef.current) return;
@@ -2913,10 +2911,11 @@ function MediaPlayerPlaybackSpeedDial(
 			<div className="translate-y-[3.5rem] xs:translate-y-20 md:translate-y-28">
 				<AnimatePresence>
 					{show && (
-						<motion.div
+						<EnteringDiv
 							ref={dialRef}
 							data-slot="media-player-speed-dial"
-							initial={initial}
+							from={DIAL_ENTRANCE}
+							timing={DIAL_TIMING}
 							animate={{ opacity: 1, y: 0, scale: 1 }}
 							exit={{ opacity: 0, y: 6, scale: 0.94 }}
 							transition={{
@@ -3044,7 +3043,7 @@ function MediaPlayerPlaybackSpeedDial(
 									</motion.div>
 								)}
 							</motion.div>
-						</motion.div>
+						</EnteringDiv>
 					)}
 				</AnimatePresence>
 			</div>
