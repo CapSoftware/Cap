@@ -359,7 +359,7 @@ class SignInTest {
                     CompositionLocalProvider(LocalDensity provides large) {
                         CapTheme {
                             Box(
-                                Modifier.size(320.dp, 290.dp)
+                                Modifier.size(320.dp, 320.dp)
                                     .clipToBounds()
                                     .consumeWindowInsets(WindowInsets.safeDrawing)
                             ) {
