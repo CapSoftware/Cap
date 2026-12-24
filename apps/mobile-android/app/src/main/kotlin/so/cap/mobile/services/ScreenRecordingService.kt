@@ -646,7 +646,7 @@ class ScreenRecordingService : Service() {
         if (kept) {
             if (!refused) {
                 services.captureCards.recording(job.id, duration, cutShort = end.cut != null) {
-                    services.recordingCoordinator.copied(job.id)
+                    services.recordingCoordinator.recent(job.id)
                 }
             }
         } else if (

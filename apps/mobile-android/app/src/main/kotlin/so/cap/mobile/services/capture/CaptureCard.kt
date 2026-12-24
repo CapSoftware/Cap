@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -56,8 +57,9 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
@@ -70,11 +72,14 @@ import so.cap.mobile.designsystem.monospacedDigit
 
 @Stable
 internal class CardState(val picture: ImageBitmap?, val length: String? = null) {
-    /** The picture has arrived in the card, so the card can be seen. */
+    /** The picture is in the card rather than on its way there. */
     var landed by mutableStateOf(false)
 
     /** How far the card has opened around its picture. */
     val opened = Animatable(0f)
+
+    /** How much of what is beside the picture can still be seen once the card has been tapped. */
+    val rest = Animatable(1f)
 
     /** What is left of the card's time, from 1 to 0. */
     val time = Animatable(1f)
@@ -93,15 +98,19 @@ internal class CardAction(
     val label: String,
     val done: String? = null,
     val failed: String? = null,
+    val ready: Boolean = true,
     val run: () -> Unit,
 )
+
+/** What is said above the actions: [now], in the room that the longest of [all] needs. */
+internal class CardStatus(val now: Int, val all: List<Int>)
 
 @Composable
 internal fun CaptureCard(
     state: CardState,
     title: String,
     openLabel: String,
-    status: String?,
+    status: CardStatus?,
     actions: List<CardAction>,
     reached: CardAction?,
     onOpen: () -> Unit,
@@ -111,18 +120,19 @@ internal fun CaptureCard(
     val colors = CapTheme.colors
     val keepLabel = stringResource(R.string.capture_card_keep)
     val dismissLabel = stringResource(R.string.capture_card_dismiss)
-    val pictureWidth = pictureWidth(state.picture)
+    val picture = pictureSize(state.picture)
+    val ground = if (CapTheme.isDark) colors.panel else colors.canvas
     Row(
         Modifier.padding(CARD_MARGIN)
             .graphicsLayer {
                 val open = state.opened.value
-                alpha = if (state.landed) 1f - state.leaving.value else 0f
+                alpha = if (state.landed || open > 0f) 1f - state.leaving.value else 0f
                 translationX = state.leaving.value * 24.dp.toPx()
-                shadowElevation = 10.dp.toPx() * open.coerceIn(0f, 1f)
-                shape = OpeningShape(open, pictureWidth)
+                shadowElevation = 10.dp.toPx() * open.coerceIn(0f, 1f) * state.rest.value
+                shape = OpeningShape(open, picture)
                 clip = true
             }
-            .background(if (CapTheme.isDark) colors.panel else colors.canvas)
+            .drawBehind { drawRect(ground, alpha = state.rest.value) }
             .then(
                 if (CapTheme.isDark)
                     Modifier.border(
@@ -152,7 +162,9 @@ internal fun CaptureCard(
     ) {
         CardPicture(state, openLabel, onOpen)
         Column(
-            Modifier.graphicsLayer { alpha = ((state.opened.value - 0.35f) / 0.65f) }
+            Modifier.graphicsLayer {
+                    alpha = ((state.opened.value - 0.35f) / 0.65f) * state.rest.value
+                }
                 .width(IntrinsicSize.Max)
                 .padding(start = 4.dp)
         ) {
@@ -163,7 +175,12 @@ internal fun CaptureCard(
                         .padding(start = 12.dp, end = 16.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(status, color = colors.onCanvasSecondary, style = CapType.secondary)
+                    status.all.forEach { Reserved(stringResource(it), CapType.secondary) }
+                    Text(
+                        stringResource(status.now),
+                        color = colors.onCanvas,
+                        style = CapType.secondary,
+                    )
                 }
             }
             actions.forEach { action ->
@@ -177,7 +194,9 @@ internal fun CaptureCard(
                         },
                     failed = state.failed,
                     dimmed =
-                        state.done?.let { it !== action } ?: (state.reaching && reached !== action),
+                        !action.ready ||
+                            state.done?.let { it !== action }
+                                ?: (state.reaching && reached !== action),
                     reached = state.reaching && reached === action,
                 )
             }
@@ -191,13 +210,11 @@ private fun CardPicture(state: CardState, label: String, onOpen: () -> Unit) {
     val picture = state.picture
     val shape = RoundedCornerShape(PICTURE_RADIUS)
     Box(
-        Modifier.size(
-                pictureWidth(picture),
-                PICTURE_HEIGHT,
-            )
+        Modifier.size(pictureSize(picture))
             .onGloballyPositioned {
                 state.spot = Rect(it.positionOnScreen(), it.size.toSize())
             }
+            .graphicsLayer { alpha = if (state.landed) 1f else 0f }
             .clip(shape)
             .background(colors.viewer)
             .border(1.dp, colors.onCanvas.copy(alpha = 0.10f), shape)
@@ -208,7 +225,7 @@ private fun CardPicture(state: CardState, label: String, onOpen: () -> Unit) {
                 val left = state.time.value
                 if (!state.kept && state.done == null && left < 1f) {
                     val inset = 12.dp.toPx()
-                    val y = size.height - 7.dp.toPx()
+                    val y = size.height - TIME_LINE.toPx()
                     drawLine(
                         colors.playhead,
                         Offset(inset, y),
@@ -224,7 +241,7 @@ private fun CardPicture(state: CardState, label: String, onOpen: () -> Unit) {
                 picture,
                 null,
                 Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.FillBounds,
                 filterQuality = FilterQuality.Medium,
             )
         }
@@ -232,7 +249,7 @@ private fun CardPicture(state: CardState, label: String, onOpen: () -> Unit) {
             Text(
                 state.length,
                 Modifier.align(Alignment.BottomStart)
-                    .padding(6.dp)
+                    .padding(start = 6.dp, bottom = TIME_LINE * 2)
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color.Black.copy(alpha = 0.72f))
                     .padding(horizontal = 6.dp, vertical = 1.dp),
@@ -256,7 +273,7 @@ private fun CardRow(
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(PICTURE_RADIUS))
-            .clickable(role = Role.Button, onClick = action.run)
+            .clickable(enabled = action.ready, role = Role.Button, onClick = action.run)
             .heightIn(min = CapTheme.touchTarget)
             .padding(start = 12.dp, end = 16.dp)
             .alpha(if (dimmed) 0.35f else 1f),
@@ -276,22 +293,19 @@ private fun CardRow(
             tint = color,
         )
         Box {
-            // Holds the room the outcome needs, so the card keeps its width when it is said.
-            listOfNotNull(action.done, action.failed).forEach {
-                Text(
-                    it,
-                    Modifier.alpha(0f).clearAndSetSemantics {},
-                    style = CapType.control,
-                    maxLines = 1,
-                )
-            }
+            listOfNotNull(action.done, action.failed).forEach { Reserved(it, CapType.control) }
             Text(outcome ?: action.label, color = color, style = CapType.control, maxLines = 1)
         }
     }
 }
 
+/** Holds the room [words] need, so the card keeps its width when it comes to say them. */
+@Composable
+private fun Reserved(words: String, style: TextStyle) =
+    Text(words, Modifier.alpha(0f).clearAndSetSemantics {}, style = style, maxLines = 1)
+
 /** From the picture alone, at 0, to the whole card, at 1. */
-private class OpeningShape(private val open: Float, private val picture: Dp) : Shape {
+private class OpeningShape(private val open: Float, private val picture: DpSize) : Shape {
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
@@ -299,9 +313,9 @@ private class OpeningShape(private val open: Float, private val picture: Dp) : S
     ): Outline =
         with(density) {
             val inset = INSET.toPx()
-            val pictureHeight = PICTURE_HEIGHT.toPx()
+            val pictureHeight = picture.height.toPx()
             val at = open.coerceAtLeast(0f)
-            val width = lerp(inset + picture.toPx(), size.width, at).coerceAtMost(size.width)
+            val width = lerp(inset + picture.width.toPx(), size.width, at).coerceAtMost(size.width)
             val top = lerp((size.height - pictureHeight) / 2, 0f, at.coerceAtMost(1f))
             val start = lerp(inset, 0f, at.coerceAtMost(1f))
             val left = if (layoutDirection == LayoutDirection.Ltr) start else size.width - width
@@ -318,13 +332,17 @@ private class OpeningShape(private val open: Float, private val picture: Dp) : S
         }
 }
 
-private fun pictureWidth(picture: ImageBitmap?): Dp {
+/** The whole picture in its own shape, as large as [PICTURE_ROOM] lets it be. */
+private fun pictureSize(picture: ImageBitmap?): DpSize {
     val shape = if (picture == null) 9f / 16 else picture.width.toFloat() / picture.height
-    return (PICTURE_HEIGHT * shape).coerceIn(64.dp, 116.dp)
+    val room = PICTURE_ROOM
+    return if (shape > room.width / room.height) DpSize(room.width, room.width / shape)
+    else DpSize(room.height * shape, room.height)
 }
 
 internal val CARD_MARGIN = 16.dp
-internal val PICTURE_HEIGHT = 144.dp
+private val PICTURE_ROOM = DpSize(168.dp, 144.dp)
 internal val PICTURE_RADIUS = 14.dp
 private val CARD_RADIUS = 22.dp
 private val INSET = 8.dp
+private val TIME_LINE = 7.dp
