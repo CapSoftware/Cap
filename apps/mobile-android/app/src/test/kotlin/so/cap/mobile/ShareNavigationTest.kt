@@ -13,6 +13,7 @@ import so.cap.kit.RecorderLaunchMode
 import so.cap.kit.ShareLinkParser
 import so.cap.kit.ShareTarget
 import so.cap.mobile.features.home.CapsPath
+import so.cap.mobile.features.home.closeLibrary
 import so.cap.mobile.features.permissions.PermissionOutcome
 import so.cap.mobile.features.record.RecordPhase
 import so.cap.mobile.features.record.RecorderLaunchRequests
@@ -96,24 +97,60 @@ class ShareNavigationTest {
         assertEquals(origin, stack)
     }
 
+    private val editors =
+        listOf(
+            Route.Edit("demo", "Demo", 20.0, false),
+            Route.Studio("local"),
+            Route.Screenshot("shot"),
+        )
+
     @Test
-    fun anIncomingLinkDoesNotPopAnEditor() {
-        for (editor in
-            listOf(
-                Route.Edit("demo", "Demo", 20.0, false),
-                Route.Studio("local"),
-                Route.Screenshot("shot"),
-            )) {
-            val stack = mutableListOf<NavKey>(Route.Main, Route.Caps, Route.Cap("demo"), editor)
-            val before = stack.toList()
-            assertFalse(stack.openShareLink(target))
-            assertFalse(stack.openRecorder())
-            assertEquals(before, stack)
-            assertFalse(stack.canSplitLibrary())
-            stack.removeAt(stack.lastIndex)
-            assertTrue(stack.openShareLink(target))
-            assertEquals(target.toCapRoute(), stack.last())
+    fun whatIsTappedOpensOverAnEditorAndBackReturnsToIt() {
+        for (editor in editors) {
+            val editing = listOf(Route.Main, Route.Caps, Route.Cap("demo"), editor)
+            fun opening(route: NavKey, open: MutableList<NavKey>.() -> Unit) {
+                val stack = editing.toMutableList<NavKey>()
+                stack.open()
+                stack.open()
+                assertEquals(editing + route, stack)
+                assertFalse(stack.canSplitLibrary())
+                stack.removeAt(stack.lastIndex)
+                assertEquals(editor, stack.last())
+            }
+            opening(target.toCapRoute()) { openShareLink(target) }
+            opening(Route.Record(null)) { openRecorder() }
+            opening(Route.Caps) { openLibrary() }
+            opening(Route.Studio("new")) { openEditor(Route.Studio("new")) }
         }
+    }
+
+    @Test
+    fun anEditorThatIsAlreadyOpenComesToTheFrontInsteadOfOpeningTwice() {
+        val open = Route.Studio("local")
+        val stack = mutableListOf<NavKey>(Route.Main, open, Route.Cap("demo"), Route.Record(null))
+        stack.openEditor(open)
+        assertEquals(listOf(Route.Main, Route.Cap("demo"), Route.Record(null), open), stack)
+    }
+
+    @Test
+    fun editingACapWhoseEditIsOpenReturnsToThatEdit() {
+        val open = Route.Edit("demo", "Demo", 20.0, false)
+        val stack = mutableListOf<NavKey>(Route.Main, Route.Cap("demo"), open, Route.Cap("demo"))
+        stack.openEdit(open.copy(title = "Renamed", hasEdits = true))
+        assertEquals(listOf(Route.Main, Route.Cap("demo"), open), stack)
+
+        stack.openEdit(Route.Edit("other", "Other", 8.0, false))
+        assertEquals(Route.Edit("other", "Other", 8.0, false), stack.last())
+    }
+
+    @Test
+    fun closingALibraryOpenedOverAnEditorLeavesTheEditor() {
+        val editing = listOf(Route.Main, Route.Caps, folder, Route.Studio("local"))
+        val stack = editing.toMutableList<NavKey>()
+        stack.openLibrary()
+        stack.add(folder)
+        stack.closeLibrary()
+        assertEquals(editing, stack)
     }
 
     @Test
@@ -147,8 +184,8 @@ class ShareNavigationTest {
         val stack = (origin + Route.Cap("demo", 4.0)).toMutableList<NavKey>()
         val before = stack.toList()
         assertTrue(stack.canSplitLibrary())
-        assertTrue(stack.openRecorder(folder.id))
-        assertTrue(stack.openRecorder())
+        stack.openRecorder(folder.id)
+        stack.openRecorder()
         assertFalse(stack.canSplitLibrary())
         assertEquals(Route.Record(folder.id), stack.removeAt(stack.lastIndex))
         assertEquals(before, stack)
@@ -162,7 +199,7 @@ class ShareNavigationTest {
         stack.openLibrary()
         assertEquals(listOf(Route.Main, Route.Caps), stack)
         stack.removeAt(stack.lastIndex)
-        assertTrue(stack.openRecorder())
+        stack.openRecorder()
         assertEquals(listOf(Route.Main), stack)
     }
 
