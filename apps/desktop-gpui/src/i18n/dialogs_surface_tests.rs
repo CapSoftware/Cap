@@ -354,10 +354,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::auth::sign_in_failed(), "Sign in failed"),
         (tr::import::error_title(), "Import error"),
         (tr::import::blank_name(), "Untitled"),
-        (
-            tr::import::blank_recording_active(),
-            "Failed to create a project: a recording is still running. Stop recording, then try again.",
-        ),
         (tr::import::unsupported(), "Unsupported media file."),
         (tr::import::filter::image(), "Image files"),
         (tr::import::filter::media(), "Media files"),

@@ -129,16 +129,6 @@ fn acquire_linux_instance(
                 tracing::info!(pid, "Requested the existing Cap GPUI controls");
                 return Ok(LinuxLaunch::HandedOff);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                return Err(format!(
-                    "Could not open Cap with these launch arguments: {error}"
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                return Err(format!(
-                    "Cap is already running (process {pid}) and its activation queue is busy: {error}. Wait a moment, then open Cap again."
-                ));
-            }
             Err(error) => {
                 tracing::warn!(pid, %error, "The running Cap GPUI did not answer the reopen request")
             }
@@ -675,23 +665,10 @@ fn activate_macos_instance(pid: u32) {
 const LINUX_REOPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[cfg(target_os = "linux")]
-const LINUX_REOPEN_ACK: u8 = 1;
-
-#[cfg(target_os = "linux")]
-const LINUX_REOPEN_BUSY: u8 = 2;
-
-#[cfg(target_os = "linux")]
 const MAX_LINUX_REOPEN_ACTIONS: usize = 32;
 
 #[cfg(target_os = "linux")]
 type LinuxReopenActions = Vec<crate::deeplink::UrlAction>;
-
-#[cfg(target_os = "linux")]
-#[derive(Debug, Default, PartialEq)]
-struct LinuxReopenBatch {
-    actions: LinuxReopenActions,
-    token: Option<String>,
-}
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Default, PartialEq)]
@@ -997,6 +974,14 @@ fn write_linux_reopen_request(
     writer.write_all(actions)
 }
 
+/// The newest activation token a relaunch brought, until the window it
+/// raises is shown.
+#[cfg(target_os = "linux")]
+fn pending_activation_token() -> &'static std::sync::Mutex<Option<String>> {
+    static TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    &TOKEN
+}
+
 #[cfg(target_os = "linux")]
 fn linux_peer(stream: &std::os::unix::net::UnixStream) -> std::io::Result<libc::ucred> {
     use std::os::fd::AsRawFd;
@@ -1028,36 +1013,21 @@ fn linux_peer(stream: &std::os::unix::net::UnixStream) -> std::io::Result<libc::
 
 #[cfg(target_os = "linux")]
 fn linux_reopen_channel() -> &'static (
-    flume::Sender<LinuxReopenBatch>,
-    flume::Receiver<LinuxReopenBatch>,
+    flume::Sender<LinuxReopenActions>,
+    flume::Receiver<LinuxReopenActions>,
 ) {
     static CHANNEL: std::sync::OnceLock<(
-        flume::Sender<LinuxReopenBatch>,
-        flume::Receiver<LinuxReopenBatch>,
+        flume::Sender<LinuxReopenActions>,
+        flume::Receiver<LinuxReopenActions>,
     )> = std::sync::OnceLock::new();
     CHANNEL.get_or_init(|| flume::bounded(1))
-}
-
-#[cfg(target_os = "linux")]
-fn linux_reopen_peer_closed(stream: &std::os::unix::net::UnixStream) -> bool {
-    use std::os::fd::AsRawFd;
-    let mut byte = 0_u8;
-    let received = unsafe {
-        libc::recv(
-            stream.as_raw_fd(),
-            (&mut byte as *mut u8).cast(),
-            1,
-            libc::MSG_PEEK | libc::MSG_DONTWAIT,
-        )
-    };
-    received == 0
 }
 
 #[cfg(target_os = "linux")]
 fn receive_linux_reopen(
     stream: &mut std::os::unix::net::UnixStream,
     owner: LinuxInstanceIdentity,
-    requests: &flume::Sender<LinuxReopenBatch>,
+    requests: &flume::Sender<LinuxReopenActions>,
     sign_in: impl Fn(&str),
 ) -> std::io::Result<()> {
     use std::io::Write;
@@ -1069,12 +1039,8 @@ fn receive_linux_reopen(
         sign_in: links,
         token,
     } = read_linux_reopen_request(stream, owner)?;
-    if linux_reopen_peer_closed(stream) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::BrokenPipe,
-            "The activation client closed before the request was handled",
-        ));
-    }
+    // Before the actions are queued: a relaunch that is not acknowledged is
+    // resent without its sign-in links, so they are never handed over twice.
     if !links.is_empty() {
         tracing::info!(
             count = links.len(),
@@ -1084,33 +1050,24 @@ fn receive_linux_reopen(
             sign_in(link);
         }
     }
-    match requests.try_send(LinuxReopenBatch { actions, token }) {
+    if let Some(token) = token {
+        *pending_activation_token()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token);
+    }
+    match requests.try_send(actions) {
         Ok(()) => {}
-        Err(flume::TrySendError::Full(batch))
-            if batch.actions.is_empty() && batch.token.is_none() =>
-        {
-            tracing::info!("coalescing a duplicate reopen request");
-        }
-        Err(flume::TrySendError::Full(batch)) => {
-            match requests.send_timeout(batch, std::time::Duration::from_millis(100)) {
-                Ok(()) => {}
-                Err(flume::SendTimeoutError::Timeout(_)) => {
-                    let _ = stream.write_all(&[LINUX_REOPEN_BUSY]);
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::WouldBlock,
-                        "The activation queue is busy",
-                    ));
-                }
-                Err(flume::SendTimeoutError::Disconnected(_)) => {
-                    return Err(std::io::Error::other("The activation handler has closed"));
-                }
-            }
+        Err(flume::TrySendError::Full(actions)) if actions.is_empty() => {}
+        Err(flume::TrySendError::Full(actions)) => {
+            requests
+                .send_timeout(actions, std::time::Duration::from_millis(250))
+                .map_err(|_| std::io::Error::other("The activation queue is busy"))?;
         }
         Err(flume::TrySendError::Disconnected(_)) => {
             return Err(std::io::Error::other("The activation handler has closed"));
         }
     }
-    stream.write_all(&[LINUX_REOPEN_ACK])
+    stream.write_all(&[1])
 }
 
 #[cfg(target_os = "linux")]
@@ -1119,43 +1076,20 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
     let address = linux_reopen_address(path, owner)?;
     let listener = std::os::unix::net::UnixListener::bind_addr(&address)?;
     let requests = linux_reopen_channel().0.clone();
-    let (connections, incoming) = flume::bounded::<std::os::unix::net::UnixStream>(0);
-    for index in 0..4 {
-        let incoming = incoming.clone();
-        let requests = requests.clone();
-        std::thread::Builder::new()
-            .name(format!("cap-gpui-activation-{index}"))
-            .spawn(move || {
-                while let Ok(mut stream) = incoming.recv() {
-                    if let Err(error) = receive_linux_reopen(
-                        &mut stream,
-                        owner,
-                        &requests,
-                        crate::auth::submit_deep_link,
-                    ) {
-                        tracing::warn!(%error, "Rejected a Cap GPUI activation request");
-                    }
-                }
-            })?;
-    }
-    drop(incoming);
     std::thread::Builder::new()
         .name("cap-gpui-activation".into())
         .spawn(move || {
             for connection in listener.incoming() {
-                let stream = match connection {
-                    Ok(stream) => stream,
-                    Err(error) => {
-                        tracing::warn!(%error, "Could not accept a Cap GPUI activation request");
-                        continue;
-                    }
-                };
-                if let Err(error) = linux_peer(&stream) {
-                    tracing::warn!(%error, "Rejected a Cap GPUI activation peer");
-                    continue;
-                }
-                if connections.send(stream).is_err() {
-                    return;
+                let result = connection.and_then(|mut stream| {
+                    receive_linux_reopen(
+                        &mut stream,
+                        owner,
+                        &requests,
+                        crate::auth::submit_deep_link,
+                    )
+                });
+                if let Err(error) = result {
+                    tracing::warn!(%error, "Rejected a Cap GPUI activation request");
                 }
             }
         })?;
@@ -1168,87 +1102,52 @@ fn send_linux_reopen(
     owner: LinuxInstanceIdentity,
     actions: &[u8],
 ) -> std::io::Result<()> {
-    send_linux_reopen_with_token(address, owner, actions, actions, None)
+    send_linux_reopen_with_token(address, owner, actions, None)
 }
 
 #[cfg(target_os = "linux")]
 fn send_linux_reopen_with_token(
     address: std::os::unix::net::SocketAddr,
     owner: LinuxInstanceIdentity,
-    payload: &[u8],
-    retry_payload: &[u8],
+    actions: &[u8],
     token: Option<&str>,
 ) -> std::io::Result<()> {
     use std::io::Read;
     let started = std::time::Instant::now();
-    let mut sending = payload;
-    let mut busy = false;
-    loop {
-        let mut stream = loop {
-            if linux_instance_identity(owner.pid)? != owner {
-                return Err(std::io::Error::other("The activation owner changed"));
-            }
-            match std::os::unix::net::UnixStream::connect_addr(&address) {
-                Ok(stream) => break stream,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                    ) && started.elapsed() < std::time::Duration::from_secs(1) =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        stream.set_read_timeout(Some(std::time::Duration::from_millis(800)))?;
-        stream.set_write_timeout(Some(std::time::Duration::from_millis(500)))?;
-        if linux_peer(&stream)?.pid as u32 != owner.pid {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "The activation socket belongs to another process",
-            ));
+    let mut stream = loop {
+        if linux_instance_identity(owner.pid)? != owner {
+            return Err(std::io::Error::other("The activation owner changed"));
         }
-        write_linux_reopen_request(&mut stream, owner, sending, token)?;
-        let mut reply = [0];
-        if let Err(error) = stream.read_exact(&mut reply) {
-            let unanswered = matches!(
-                error.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            );
-            if unanswered && busy {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    "The activation queue is busy",
-                ));
-            }
-            if unanswered {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "The activation owner did not answer",
-                ));
-            }
-            return Err(error);
-        }
-        if reply == [LINUX_REOPEN_BUSY] {
-            busy = true;
-            if started.elapsed() < std::time::Duration::from_millis(900) {
-                sending = retry_payload;
+        match std::os::unix::net::UnixStream::connect_addr(&address) {
+            Ok(stream) => break stream,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                ) && started.elapsed() < std::time::Duration::from_secs(1) =>
+            {
                 std::thread::sleep(std::time::Duration::from_millis(25));
-                continue;
             }
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                "The activation queue is busy",
-            ));
+            Err(error) => return Err(error),
         }
-        if reply != [LINUX_REOPEN_ACK] || linux_instance_identity(owner.pid)? != owner {
-            return Err(std::io::Error::other(
-                "The activation owner did not acknowledge the request",
-            ));
-        }
-        return Ok(());
+    };
+    stream.set_read_timeout(Some(std::time::Duration::from_millis(500)))?;
+    stream.set_write_timeout(Some(std::time::Duration::from_millis(500)))?;
+    if linux_peer(&stream)?.pid as u32 != owner.pid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "The activation socket belongs to another process",
+        ));
     }
+    write_linux_reopen_request(&mut stream, owner, actions, token)?;
+    let mut reply = [0];
+    stream.read_exact(&mut reply)?;
+    if reply != [1] || linux_instance_identity(owner.pid)? != owner {
+        return Err(std::io::Error::other(
+            "The activation owner did not acknowledge the request",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the running Cap hung up without acknowledging: how an instance from
@@ -1281,7 +1180,6 @@ fn send_linux_relaunch(
         address.clone(),
         owner,
         payload,
-        actions,
         token,
     ) {
         Err(error) if token.is_some() && closed_without_queueing(&error) => {
@@ -1360,24 +1258,41 @@ fn raise_shown_window_with_token(token: String, cx: &mut gpui::App) {
         Some(onboarding) => onboarding.into(),
         None => windows.main.into(),
     };
-    crate::app_windows::raise_window_with_token(target, token, cx);
+    cx.spawn(async move |cx| {
+        for delay in [0, 150, 400, 1000] {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(delay))
+                .await;
+            let token = token.clone();
+            if let Err(error) =
+                target.update(cx, |_, window, _| window.activate_window_with_token(token))
+            {
+                tracing::warn!(%error, "the reopened window was gone before it could be raised");
+                return;
+            }
+        }
+    })
+    .detach();
 }
 
 #[cfg(target_os = "linux")]
 pub fn init_linux_reopen(cx: &mut gpui::App) {
     let requests = linux_reopen_channel().1.clone();
     cx.spawn(async move |cx| {
-        while let Ok(batch) = requests.recv_async().await {
+        while let Ok(actions) = requests.recv_async().await {
             cx.update(|cx| {
-                let LinuxReopenBatch { actions, token } = batch;
                 if !actions.is_empty() {
                     for action in actions {
-                        crate::deeplink::submit_url_action_with_token(action, token.clone());
+                        crate::deeplink::submit_url_action(action);
                     }
                     return;
                 }
                 let session = crate::session::RecordingSession::global(cx);
                 let current = session.read(cx);
+                let token = pending_activation_token()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
                 if linux_reopen_allowed(current.phase, current.mode(), current.instant_cleanup_safe()) {
                     crate::app_windows::show_main_window(cx);
                     if let Some(token) = token {
@@ -3136,145 +3051,7 @@ mod linux_reopen_tests {
         payload
     }
 
-    #[test]
-    fn a_forwarded_action_batch_keeps_its_activation_token() {
-        let owner = linux_instance_identity(std::process::id()).unwrap();
-        let payload =
-            linux_reopen_action_payload([action_url(&DeepLinkAction::OpenSettings { page: None })])
-                .unwrap();
-        let (requests, received) = flume::bounded(1);
-        let (mut server, mut client) = UnixStream::pair().unwrap();
-        let mut frame = Vec::new();
-        write_linux_reopen_request(&mut frame, owner, &payload, Some("launcher-token")).unwrap();
-        client.write_all(&frame).unwrap();
-        receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap();
-        let mut reply = [0];
-        client.read_exact(&mut reply).unwrap();
-        assert_eq!(reply, [1]);
-        assert_eq!(
-            received.recv().unwrap(),
-            LinuxReopenBatch {
-                actions: vec![DeepLinkAction::OpenSettings { page: None }.into()],
-                token: Some("launcher-token".into()),
-            }
-        );
-    }
-
-    #[test]
-    fn a_full_queue_plain_reopen_keeps_both_activation_tokens() {
-        let owner = linux_instance_identity(std::process::id()).unwrap();
-        let (requests, received) = flume::bounded(1);
-        requests
-            .send(LinuxReopenBatch {
-                actions: Vec::new(),
-                token: Some("first".into()),
-            })
-            .unwrap();
-        let worker = std::thread::spawn(move || {
-            let (mut server, mut client) = UnixStream::pair().unwrap();
-            let mut frame = Vec::new();
-            write_linux_reopen_request(&mut frame, owner, &[], Some("second")).unwrap();
-            client.write_all(&frame).unwrap();
-            let result = receive_linux_reopen(&mut server, owner, &requests, |_| {});
-            let mut reply = [0];
-            let reply_result = client.read_exact(&mut reply);
-            (result, reply_result, reply)
-        });
-        assert_eq!(
-            received.recv().unwrap(),
-            LinuxReopenBatch {
-                actions: Vec::new(),
-                token: Some("first".into()),
-            }
-        );
-        let (result, reply_result, reply) = worker.join().unwrap();
-        result.unwrap();
-        reply_result.unwrap();
-        assert_eq!(reply, [1]);
-        assert_eq!(
-            received.recv().unwrap(),
-            LinuxReopenBatch {
-                actions: Vec::new(),
-                token: Some("second".into()),
-            }
-        );
-        assert!(received.is_empty());
-    }
-
-    #[test]
-    fn a_silent_owner_read_timeout_is_reported_as_unresponsive() {
-        let owner = linux_instance_identity(std::process::id()).unwrap();
-        let address = std::os::unix::net::SocketAddr::from_abstract_name(format!(
-            "cap-gpui-silent-owner-{}",
-            crate::store::new_uuid_v4()
-        ))
-        .unwrap();
-        let listener = UnixListener::bind_addr(&address).unwrap();
-        let (release, released) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut frame = [0_u8; 56];
-            stream.read_exact(&mut frame).unwrap();
-            let _ = released.recv();
-        });
-        let error = send_linux_reopen_with_token(address, owner, &[], &[], Some("launcher-token"))
-            .unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-        release.send(()).unwrap();
-        worker.join().unwrap();
-    }
-
-    #[test]
-    fn a_closed_client_does_not_queue_its_stale_request() {
-        let owner = linux_instance_identity(std::process::id()).unwrap();
-        let payload =
-            linux_reopen_action_payload([action_url(&DeepLinkAction::OpenSettings { page: None })])
-                .unwrap();
-        let (requests, received) = flume::bounded(1);
-        let (mut server, mut client) = UnixStream::pair().unwrap();
-        client.write_all(&packet(owner, &payload)).unwrap();
-        drop(client);
-        let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
-        assert!(received.is_empty());
-    }
-
-    #[test]
-    fn a_busy_queue_keeps_the_activation_token_on_retry() {
-        let owner = linux_instance_identity(std::process::id()).unwrap();
-        let address = std::os::unix::net::SocketAddr::from_abstract_name(format!(
-            "cap-gpui-busy-retry-{}",
-            crate::store::new_uuid_v4()
-        ))
-        .unwrap();
-        let listener = UnixListener::bind_addr(&address).unwrap();
-        let (requests, received) = flume::bounded(1);
-        requests
-            .send(LinuxReopenBatch {
-                actions: Vec::new(),
-                token: None,
-            })
-            .unwrap();
-        let worker_received = received.clone();
-        let worker = std::thread::spawn(move || {
-            let (mut first, _) = listener.accept().unwrap();
-            let busy = receive_linux_reopen(&mut first, owner, &requests, |_| {});
-            assert_eq!(busy.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-            assert_eq!(worker_received.recv().unwrap().token, None);
-            let (mut second, _) = listener.accept().unwrap();
-            receive_linux_reopen(&mut second, owner, &requests, |_| {})
-        });
-        send_linux_reopen_with_token(address, owner, &[], &[], Some("launcher-token")).unwrap();
-        worker.join().unwrap().unwrap();
-        assert_eq!(
-            received.recv().unwrap(),
-            LinuxReopenBatch {
-                actions: Vec::new(),
-                token: Some("launcher-token".into()),
-            }
-        );
-    }
-
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_a_hang_up_resends_the_request_without_its_token() {
         use std::io::{Read, Write};
@@ -3322,13 +3099,7 @@ mod linux_reopen_tests {
         assert_eq!(plain, linux_reopen_payload(owner));
 
         let mut bare = Vec::new();
-        write_linux_reopen_request(
-            &mut bare,
-            owner,
-            &[],
-            Some("gnome-shell/Cap/1234-5-host_TIME7"),
-        )
-        .unwrap();
+        write_linux_reopen_request(&mut bare, owner, &[], Some("gnome-shell/Cap/1234-5-host_TIME7")).unwrap();
         assert_eq!(&bare[..8], b"CAPACTV1");
         assert_eq!(
             read_linux_reopen_request(&mut bare.as_slice(), owner).unwrap(),
@@ -3385,7 +3156,7 @@ mod linux_reopen_tests {
             assert_eq!(reply, [1]);
         }
         assert_eq!(received.len(), 1);
-        assert!(received.recv().unwrap().actions.is_empty());
+        assert!(received.recv().unwrap().is_empty());
     }
 
     #[test]
@@ -3427,7 +3198,7 @@ mod linux_reopen_tests {
         });
         send_linux_reopen(address, owner, &[]).unwrap();
         worker.join().unwrap().unwrap();
-        assert!(received.recv().unwrap().actions.is_empty());
+        assert!(received.recv().unwrap().is_empty());
     }
 
     #[test]
@@ -3451,7 +3222,7 @@ mod linux_reopen_tests {
         assert_eq!(reply, [1]);
         assert_eq!(received.len(), 1);
         assert_eq!(
-            received.recv().unwrap().actions,
+            received.recv().unwrap(),
             expected
                 .into_iter()
                 .map(UrlAction::from)
@@ -3489,18 +3260,14 @@ mod linux_reopen_tests {
         let payload =
             linux_reopen_action_payload([action_url(&DeepLinkAction::StopRecording)]).unwrap();
         let (requests, received) = flume::bounded(1);
-        requests.send(LinuxReopenBatch::default()).unwrap();
+        requests.send(Vec::new()).unwrap();
         let (mut server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&packet(owner, &payload)).unwrap();
-        let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-        let mut reply = [0];
-        client.read_exact(&mut reply).unwrap();
-        assert_eq!(reply, [LINUX_REOPEN_BUSY]);
+        assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
         drop(server);
-        let mut trailing = [0];
-        assert!(client.read_exact(&mut trailing).is_err());
-        assert!(received.recv().unwrap().actions.is_empty());
+        let mut reply = [0];
+        assert!(client.read_exact(&mut reply).is_err());
+        assert!(received.recv().unwrap().is_empty());
         assert!(received.is_empty());
     }
 
@@ -3623,7 +3390,7 @@ mod linux_reopen_tests {
             client.read_exact(&mut reply).unwrap();
             assert_eq!(reply, [1]);
             assert_eq!(links.into_inner().unwrap(), vec![link.to_string()]);
-            assert!(received.recv().unwrap().actions.is_empty());
+            assert!(received.recv().unwrap().is_empty());
         }
     }
 
@@ -3686,7 +3453,7 @@ mod linux_reopen_tests {
         let forwarded = linux_reopen_action_payload([link.to_string()]).unwrap();
         send_linux_relaunch(address, owner, &forwarded, &[], None).unwrap();
         worker.join().unwrap().unwrap();
-        assert!(received.recv().unwrap().actions.is_empty());
+        assert!(received.recv().unwrap().is_empty());
     }
 
     #[test]
@@ -3703,18 +3470,6 @@ mod linux_reopen_tests {
                 DeepLinkAction::StopRecording.into()
             );
             assert!(!linux_reopen_action_payload([raw]).unwrap().is_empty());
-            assert_eq!(
-                parse_linux_reopen_action(&format!("{scheme}://editor/new")).unwrap(),
-                UrlAction::Command(crate::url_commands::Command::NewEditor)
-            );
-            for raw in [
-                format!("{scheme}://editor/new/"),
-                format!("{scheme}://editor/other/../new"),
-                format!("{scheme}://editor/%2e%2e/editor/new"),
-            ] {
-                assert!(parse_linux_reopen_action(&raw).is_err(), "{raw}");
-                assert!(linux_reopen_action_payload([raw]).unwrap().is_empty());
-            }
         }
         for raw in [
             "cap://auth?private-secret",
@@ -4271,46 +4026,6 @@ mod linux_takeover_tests {
         let launch = acquire_linux_instance(&path, unanswered, || false).unwrap();
         assert!(matches!(launch, LinuxLaunch::Cancelled));
         assert!(hung.running());
-    }
-
-    #[test]
-    fn invalid_launch_arguments_are_reported_without_quitting() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cap-gpui.pid");
-        let mut running = FakeCap::start(directory.path(), "running");
-        std::fs::write(&path, running.pid().to_string()).unwrap();
-        let launch = acquire_linux_instance(
-            &path,
-            |_| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "Too many forwarded Cap actions",
-                ))
-            },
-            || panic!("asked"),
-        );
-        assert!(launch.is_err());
-        assert!(running.running());
-    }
-
-    #[test]
-    fn a_busy_instance_is_not_offered_for_quitting() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cap-gpui.pid");
-        let mut busy = FakeCap::start(directory.path(), "busy");
-        std::fs::write(&path, busy.pid().to_string()).unwrap();
-        let launch = acquire_linux_instance(
-            &path,
-            |_| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    "The activation queue is busy",
-                ))
-            },
-            || panic!("asked"),
-        );
-        assert!(launch.is_err());
-        assert!(busy.running());
     }
 
     #[test]

@@ -90,69 +90,6 @@ pub fn open_prepared_audio_in_editor<Keep: Send + 'static>(
 }
 
 pub fn open_blank_in_editor(cx: &mut App) {
-    open_blank_in_editor_with_token(cx, None);
-}
-
-pub(crate) fn open_blank_in_editor_with_token(cx: &mut App, activation_token: Option<String>) {
-    create_blank_in_editor(cx, 0, activation_token);
-}
-
-#[cfg(target_os = "linux")]
-const BLANK_EDITOR_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
-#[cfg(target_os = "linux")]
-const BLANK_EDITOR_RETRIES: u32 = 600;
-
-#[cfg(target_os = "linux")]
-fn show_blank_editor_timeout(cx: &mut App) {
-    cx.spawn(async move |cx| {
-        while cx.update(|cx| app_windows::window_capture_wait(cx)) {
-            cx.background_executor().timer(BLANK_EDITOR_RETRY).await;
-        }
-        cx.update(|cx| {
-            cx.spawn(async move |_| {
-                platform::alert_dialog_async(
-                    tr::import::error_title(),
-                    tr::import::blank_recording_active(),
-                )
-                .await;
-            })
-            .detach();
-        });
-    })
-    .detach();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blank_editor_timeout_explains_that_recording_is_still_running() {
-        let message = tr::import::blank_recording_active();
-        assert!(message.contains("Failed to create a project"), "{message}");
-        assert!(message.contains("recording"), "{message}");
-        assert!(message.contains("try again"), "{message}");
-    }
-}
-
-fn create_blank_in_editor(cx: &mut App, attempt: u32, activation_token: Option<String>) {
-    #[cfg(target_os = "linux")]
-    if app_windows::editor_must_wait_for_capture(cx) {
-        if attempt < BLANK_EDITOR_RETRIES {
-            let token = activation_token.clone();
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(BLANK_EDITOR_RETRY).await;
-                cx.update(|cx| create_blank_in_editor(cx, attempt + 1, token));
-            })
-            .detach();
-        } else {
-            tracing::warn!("could not open a blank editor: capture did not settle");
-            show_blank_editor_timeout(cx);
-        }
-        return;
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = attempt;
     let pretty_name = tr::import::blank_name().to_string();
     let created = cx.background_executor().spawn(async move {
         let recordings_dir = crate::recording::recordings_dir();
@@ -177,7 +114,7 @@ fn create_blank_in_editor(cx: &mut App, attempt: u32, activation_token: Option<S
         Ok(project_path) => {
             tracing::info!(path = %project_path.display(), "created a blank project");
             cx.update(|cx| {
-                app_windows::open_editor_with_token(project_path, activation_token, cx);
+                app_windows::open_editor(project_path, cx);
             });
         }
         Err(error) => {

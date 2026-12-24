@@ -1,7 +1,5 @@
 use std::path::Path;
 
-const URL_SCHEMES: [&str; 2] = ["cap-desktop", "cap"];
-
 pub(super) fn install() {
     let Ok(executable) = std::env::current_exe() else {
         return;
@@ -12,10 +10,8 @@ pub(super) fn install() {
     std::thread::Builder::new()
         .name("cap-url-scheme".into())
         .spawn(move || {
-            for scheme in URL_SCHEMES {
-                if let Err(error) = claim_url_scheme(scheme, &executable) {
-                    tracing::warn!(scheme, %error, "could not register the {scheme} link handler");
-                }
+            if let Err(error) = claim_url_scheme("cap-desktop", &executable) {
+                tracing::warn!(%error, "could not register the cap-desktop link handler");
             }
             if let Err(error) = offer_open_with_for_images(&executable) {
                 tracing::warn!(%error, "could not list Cap under Open with for images");
@@ -170,11 +166,6 @@ fn read_user_registry_value_exists(key: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-
-    #[test]
-    fn both_deep_link_schemes_are_registered() {
-        assert_eq!(super::URL_SCHEMES, ["cap-desktop", "cap"]);
-    }
 
     #[test]
     fn only_installed_builds_claim_the_link_scheme() {

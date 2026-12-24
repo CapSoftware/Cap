@@ -68,19 +68,8 @@ test("the GPUI app keeps the identity every existing install updates into", () =
 		),
 	);
 	assert.deepEqual(gpuiConfig.plugins["deep-link"], {
-		desktop: { schemes: ["cap-desktop", "cap"] },
+		desktop: { schemes: ["cap-desktop"] },
 	});
-	const urlScheme = readFileSync(
-		new URL(
-			"../apps/desktop-gpui/src/platform/windows/url_scheme.rs",
-			import.meta.url,
-		),
-		"utf8",
-	);
-	assert.match(
-		urlScheme,
-		/const URL_SCHEMES: \[&str; 2\] = \["cap-desktop", "cap"\];/,
-	);
 	assert.equal(gpuiConfig.bundle.createUpdaterArtifacts, true);
 });
 
