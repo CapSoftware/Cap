@@ -117,6 +117,7 @@ import so.cap.mobile.designsystem.capTime
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 import so.cap.mobile.designsystem.thumbnailBucket
+import so.cap.mobile.designsystem.toastsStandHere
 import so.cap.mobile.features.cap.StageMessage
 
 enum class EditorOutcome {
@@ -299,7 +300,7 @@ private fun Editor(
         if (maxWidth >= 1000.dp && !isShort && maxWidth > maxHeight) {
             Column(Modifier.fillMaxSize()) {
                 picture(Modifier.weight(1f).fillMaxWidth())
-                Column(usable.editorWords(page).padding(bottom = 8.dp)) {
+                Column(usable.toastsStandHere().editorWords(page).padding(bottom = 8.dp)) {
                     Row(
                         Modifier.fillMaxWidth().padding(top = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -332,14 +333,14 @@ private fun Editor(
         }
         if (maxWidth > maxHeight && isShort) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                picture(Modifier.weight(1f).fillMaxHeight())
+                picture(Modifier.toastsStandHere(inside = true).weight(1f).fillMaxHeight())
                 controls(Modifier.weight(1f))
             }
         } else {
             val tallest = maxHeight * (1 - LEAST_PICTURE)
             Column(Modifier.fillMaxSize()) {
                 picture(Modifier.weight(1f).fillMaxWidth())
-                controls(Modifier.fillMaxWidth().heightIn(max = tallest))
+                controls(Modifier.toastsStandHere().fillMaxWidth().heightIn(max = tallest))
             }
         }
     }

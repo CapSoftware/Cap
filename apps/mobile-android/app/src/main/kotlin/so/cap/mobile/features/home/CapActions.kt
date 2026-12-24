@@ -72,11 +72,12 @@ private fun deletionMessage(resources: Resources, deleted: Int, kept: Int): Stri
 fun copyCapLink(context: Context, cap: CapSummary, toasts: ToastCenter) =
     copyLink(context, cap.shareUrl, toasts)
 
-fun copyLink(context: Context, shareUrl: String, toasts: ToastCenter) {
+/** Without [toasts] the button that copied says so itself. */
+fun copyLink(context: Context, shareUrl: String, toasts: ToastCenter?) {
     val url = SafeUrl.web(shareUrl) ?: return
     copyText(context, url)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        toasts.show(context.getString(R.string.cap_link_copied), CapIcons.Link)
+        toasts?.show(context.getString(R.string.cap_link_copied), CapIcons.Link)
     }
 }
 
@@ -84,10 +85,13 @@ internal fun copyCapLinks(context: Context, caps: List<CapSummary>, toasts: Toas
     val urls = caps.mapNotNull { SafeUrl.web(it.shareUrl) }
     if (urls.isEmpty()) return
     copyText(context, urls.joinToString("\n"))
-    toasts.show(
-        context.resources.getQuantityString(R.plurals.library_links_copied, urls.size, urls.size),
-        CapIcons.Link,
-    )
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        val copied = R.plurals.library_links_copied
+        toasts.show(
+            context.resources.getQuantityString(copied, urls.size, urls.size),
+            CapIcons.Link,
+        )
+    }
 }
 
 private fun copyText(context: Context, text: String) {

@@ -3,6 +3,7 @@ package so.cap.mobile.features.cap
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,8 +28,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -40,6 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -49,6 +55,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextPainter
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
@@ -156,6 +165,10 @@ internal fun personName(model: CapDetailModel, comment: CapComment): String =
 private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: () -> Unit) {
     val reactions = model.reactions
     val at = remember { player?.currentTime ?: 0.0 }
+    DisposableEffect(model) {
+        model.reactionsOpened()
+        onDispose { model.reactionsClosed() }
+    }
     CapSheet(
         onDismiss = onDismiss,
         title = pluralStringResource(R.plurals.marker_reactions, reactions.size, reactions.size),
@@ -190,6 +203,10 @@ private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: 
                     }
                 }
             }
+            SheetProblem(
+                model.reactionProblem?.description,
+                Modifier.padding(horizontal = 4.dp).padding(bottom = 8.dp),
+            )
             val list = rememberLazyListState()
             LazyColumn(Modifier.fillMaxWidth().fadingTop(list), list) {
                 items(reactions, key = { model.rowKey(it.id) }, contentType = { "reaction" }) {
@@ -268,23 +285,35 @@ internal fun BurstLayer(model: CapDetailModel, aspect: Float) {
         contentAlignment = Alignment.Center,
     ) {
         BoxWithConstraints(Modifier.aspectRatio(aspect)) {
+            val size = with(LocalDensity.current) { min(maxHeight * 0.22f, 44.dp).toSp() }
+            val style = LocalTextStyle.current.copy(fontSize = size)
+            val measurer = rememberTextMeasurer()
+            val pictures = remember(style, measurer) { mutableMapOf<String, ImageBitmap>() }
             for (burst in model.bursts) {
                 key(burst.id) {
-                    BurstView(burst, maxWidth, maxHeight) { model.finishBurst(burst.id) }
+                    val picture =
+                        pictures.getOrPut(burst.emoji) {
+                            measurer.measure(burst.emoji, style).toPicture()
+                        }
+                    BurstView(burst, picture, maxWidth, maxHeight) { model.finishBurst(burst.id) }
                 }
             }
         }
     }
 }
 
+/** One picture per emoji goes to the GPU once. As text, every burst uploaded it again. */
+private fun TextLayoutResult.toPicture() =
+    ImageBitmap(size.width, size.height).also { TextPainter.paint(Canvas(it), this) }
+
 @Composable
 private fun BurstView(
     burst: CapDetailModel.ReactionBurst,
+    picture: ImageBitmap,
     width: Dp,
     height: Dp,
     onFinish: () -> Unit,
 ) {
-    val density = LocalDensity.current
     val progress = remember { Animatable(0f) }
     val reduceMotion =
         rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
@@ -298,9 +327,9 @@ private fun BurstView(
         onFinish()
     }
     val size = min(height * 0.22f, 44.dp)
-    Text(
-        burst.emoji,
-        fontSize = with(density) { size.toSp() },
+    Image(
+        picture,
+        contentDescription = null,
         modifier =
             Modifier.graphicsLayer {
                 val shown = progress.value
@@ -308,6 +337,7 @@ private fun BurstView(
                 scaleX = scale
                 scaleY = scale
                 alpha = 1f - shown
+                compositingStrategy = CompositingStrategy.ModulateAlpha
                 translationX = (width * burst.lane.toFloat()).toPx() - size.toPx() / 2
                 translationY = (height * (0.78f - 0.66f * shown)).toPx() - size.toPx() / 2
             },

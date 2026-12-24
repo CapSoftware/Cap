@@ -119,6 +119,20 @@ class DeviceFrameTest {
     }
 
     @Test
+    fun aScreenWithItsSidesCutOffKeepsWhatIsLeftOfItsCutouts() {
+        val turned =
+            ScreenInsets(
+                2424,
+                1080,
+                60,
+                listOf(InsetRect(20, 500, 90, 580), InsetRect(100, 0, 400, 70)),
+            )
+        val kept = turned.between(142, 2424)
+        assertEquals(ScreenInsets(2282, 1080, 60, listOf(InsetRect(0, 0, 258, 70))), kept)
+        assertEquals(turned, turned.between(0, 2424))
+    }
+
+    @Test
     fun theStatusBarScalesWithSmallerAndLargerScreens() {
         for ((insets, track) in
             listOf(

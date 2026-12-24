@@ -26,7 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 // follow, so that is busy too: measured on API 37, a sheet's window is there for 0.26 to 0.53 s
 // before it has focus. Before API 30 the keyboard's insets are worked out from a window's own
 // frame, so a dialog that floats above the keyboard and pans never reports it: measured on API 29,
-// the rename dialog's field has focus with the keyboard up and only the activity's window shows it.
+// a dialog's field had focus with the keyboard up and only the activity's window showed it.
 // There a keyboard shown by any window of the app counts for the field.
 internal class KeyboardSettled(activity: Activity) : IdlingResource {
     private val ime = WindowInsetsCompat.Type.ime()

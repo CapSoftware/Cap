@@ -49,7 +49,7 @@ import so.cap.mobile.R
 /**
  * A place to type. [label] names it for a screen reader and is shown above it unless [showsLabel]
  * is off; [problem] replaces [hint] under the field. [takesFocus] opens the keyboard as soon as the
- * window can hold it.
+ * window can hold it. [outlined] is for a field among rows, which would share its fill.
  */
 @Composable
 fun CapField(
@@ -68,6 +68,7 @@ fun CapField(
     inputTransformation: InputTransformation? = null,
     lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
     takesFocus: Boolean = false,
+    outlined: Boolean = false,
     onSubmit: (() -> Unit)? = null,
 ) {
     val colors = CapTheme.colors
@@ -91,6 +92,7 @@ fun CapField(
         when {
             problem != null -> colors.warning
             focused -> colors.focus
+            outlined -> colors.mutedControl
             else -> colors.hairline
         }
     val shape = RoundedCornerShape(CapTheme.controlRadius)
@@ -127,7 +129,7 @@ fun CapField(
                     modifier =
                         Modifier.fillMaxWidth()
                             .defaultMinSize(minHeight = 52.dp)
-                            .background(colors.panel, shape)
+                            .background(if (outlined) colors.canvas else colors.panel, shape)
                             .border(outline, edge, shape)
                             .padding(start = 16.dp, end = if (clearable) 2.dp else 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -148,7 +150,7 @@ fun CapField(
                         if (state.text.isEmpty() && placeholder != null) {
                             Text(
                                 text = placeholder,
-                                modifier = Modifier.clearAndSetSemantics {},
+                                modifier = Modifier.clearOfCursor().clearAndSetSemantics {},
                                 color = colors.onCanvasSecondary,
                                 style = CapType.reading,
                             )
@@ -180,3 +182,8 @@ fun CapField(
         }
     }
 }
+
+private val CURSOR_WIDTH = 2.dp
+
+/** Keeps the words an empty field shows beside its cursor, not under it. */
+fun Modifier.clearOfCursor() = padding(start = CURSOR_WIDTH + 1.dp)

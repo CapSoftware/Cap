@@ -152,6 +152,21 @@ class CapActionsTest {
     }
 
     @Test
+    fun aRefusedTitleIsUndoneAndHandedBackToTheSheet() = runBlocking {
+        val session = session {
+            if (it.path.endsWith("/title")) json("{}", status = 500) else null
+        }
+        val library = session.loaded()
+        val before = library.caps
+
+        val problem = checkNotNull(session.rename(library.cap("b"), "Roadmap")).await()
+
+        assertEquals(refused, problem?.description)
+        assertEquals(before, library.caps)
+        assertNull(session.toast)
+    }
+
+    @Test
     fun aChangeShowsInEveryLibraryThatHoldsTheCap() = runBlocking {
         val held = HeldReply(json("{}", status = 500))
         val session = session { if (isSharing(it)) held.answer() else null }

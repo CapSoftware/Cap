@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -32,10 +33,14 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.mobile.app.capOnScreen
+import so.cap.mobile.services.LiveRecordings
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
+import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.StudioRecordingState
 
 @RunWith(AndroidJUnit4::class)
 class CaptureCardTest {
@@ -81,6 +86,7 @@ class CaptureCardTest {
         relay.close()
         app.services.vault.clear()
         app.services.screenshotProjects.removeAll()
+        app.services.studioProjects.removeAll()
     }
 
     @Test
@@ -183,7 +189,7 @@ class CaptureCardTest {
         overlay(allowed = true)
         val link = FixtureRelay.Hold().also { relay.recordingHold = it }
         record()
-        card("Saved on this phone")
+        card("Uploading")
 
         link.release()
 
@@ -196,12 +202,40 @@ class CaptureCardTest {
         recordWithoutTheOverlay(app)
         val link = FixtureRelay.Hold().also { relay.recordingHold = it }
         record()
-        assertEquals(1, posted("Saved on this phone").actions.size)
+        assertEquals(1, posted("Uploading").actions.size)
 
         link.release()
 
         assertEquals(2, posted("Link copied").actions.size)
     }
+
+    @Test
+    fun aStudioRecordingHasOneNoticeThatTurnsIntoItsPicture() {
+        recordWithoutTheOverlay(app)
+        app.services.capture.setMode("STUDIO")
+        launchCap()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaiting { StudioRecordingService.current.first { it is StudioRecordingState.Recording } }
+        device.pressHome()
+        compose.waitUntil(WAIT_MILLIS) { !app.capOnScreen() && shownNotices().size == 1 }
+        val running = shownNotices().single().id
+
+        val live = checkNotNull(LiveRecordings.current.value)
+        awaiting { snapshotFlow { live.transfer.recordedBytes }.first { it > A_FRAGMENT } }
+        StudioRecordingService.stop(app)
+
+        assertTrue(posted("Ready to edit").extras.containsKey(Notification.EXTRA_PICTURE))
+        assertEquals(running, shownNotices().single().id)
+        val saved = StudioRecordingService.current.value as StudioRecordingState.Saved
+        StudioRecordingService.opened(app, saved.projectId)
+        compose.waitUntil(WAIT_MILLIS) { shownNotices().isEmpty() }
+    }
+
+    private fun shownNotices() =
+        notifications.activeNotifications.filter {
+            it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
+        }
 
     private fun card(text: String) = shown(By.pkg(app.packageName).text(text))
 
@@ -307,6 +341,7 @@ class CaptureCardTest {
 
     private companion object {
         const val WAIT_MILLIS = 20_000L
+        const val A_FRAGMENT = 4_000L
         const val TIME_TO_ACT = "accessibility_interactive_ui_timeout_ms"
         const val CHOICE_MILLIS = 3_000L
         const val EDIT = "Edit the screenshot"

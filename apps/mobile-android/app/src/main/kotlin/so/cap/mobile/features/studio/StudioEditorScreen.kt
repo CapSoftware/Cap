@@ -3,8 +3,10 @@ package so.cap.mobile.features.studio
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -32,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +81,7 @@ import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.toastsStandHere
 
 /** What the picture is made of: the live players, or a still in a test. */
 class StudioPicture(
@@ -137,18 +141,10 @@ fun StudioEditorScreen(
             else -> onClose()
         }
     }
+    // The cross leaves whatever is open. A tool has its own way back.
+    val leave = if (export.isOpen && !exporting) export::dismiss else onClose
     BackHandler(onBack = back)
     val statusBarPreview = remember { mutableStateOf(false) }
-    val tray =
-        when {
-            export.isOpen ->
-                when {
-                    export.stage != StudioExportModel.Stage.CHOOSING -> StudioTraySize.COVER
-                    sizesFitHeader() -> StudioTraySize.TALL
-                    else -> StudioTraySize.TEXT
-                }
-            else -> model.tool?.tray ?: StudioTraySize.ROW
-        }
     CapMediaTheme {
         CompositionLocalProvider(LocalStatusBarPreview provides statusBarPreview) {
             BoxWithConstraints(
@@ -160,6 +156,18 @@ fun StudioEditorScreen(
                 val window =
                     with(LocalDensity.current) {
                         LocalWindowInfo.current.containerSize.height.toDp()
+                    }
+                val sizesFit = headerSizes(StudioPlan.tools(maxWidth, maxHeight, full)) != null
+                val tray =
+                    when {
+                        export.isOpen ->
+                            when {
+                                export.stage != StudioExportModel.Stage.CHOOSING ->
+                                    StudioTraySize.COVER
+                                sizesFit -> StudioTraySize.TALL
+                                else -> StudioTraySize.TEXT
+                            }
+                        else -> model.tool?.tray ?: StudioTraySize.ROW
                     }
                 val plan =
                     StudioPlan(
@@ -173,10 +181,10 @@ fun StudioEditorScreen(
                             (it.width / it.height).toFloat()
                         },
                     )
-                val bottom by
-                    animateDpAsState(plan.bottom, CapMotion.smooth(), label = "studio bench")
-                val header by
-                    animateDpAsState(plan.header, CapMotion.smooth(), label = "studio header")
+                val ratio = StudioLayout.baseSize(model.project).let { it.width / it.height }
+                val room = Triple(tray, full, ratio)
+                val bottom = settling(plan.bottom, room)
+                val header = settling(plan.header, room)
                 val bench: @Composable (Modifier) -> Unit = { modifier ->
                     Bench(
                         model,
@@ -191,7 +199,7 @@ fun StudioEditorScreen(
                 Row(Modifier.fillMaxSize()) {
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         if (!plan.beside)
-                            Header(model, export, back, onExport, Modifier.height(header))
+                            Header(model, export, leave, onExport, Modifier.height(header))
                         Box(Modifier.weight(1f).fillMaxWidth().testTag("studio-preview")) {
                             Stage(
                                 model,
@@ -215,7 +223,7 @@ fun StudioEditorScreen(
                             model,
                             full,
                             { full = !full },
-                            Modifier.fillMaxWidth().height(plan.transport),
+                            Modifier.toastsStandHere().fillMaxWidth().height(plan.transport),
                             enabled = !exporting,
                         )
                         when {
@@ -226,7 +234,7 @@ fun StudioEditorScreen(
                     }
                     if (plan.beside) {
                         Column(Modifier.width(plan.pane).fillMaxHeight()) {
-                            Header(model, export, back, onExport, Modifier.height(plan.header))
+                            Header(model, export, leave, onExport, Modifier.height(plan.header))
                             if (plan.filmBesidePicture) SideFilm(plan.timeline, slots.timeline)
                             val settled = if (plan.filmBesidePicture) plan.underFilm else 0.dp
                             bench(Modifier.fillMaxWidth().weight(1f).atLeast(settled))
@@ -237,6 +245,32 @@ fun StudioEditorScreen(
         }
     }
 }
+
+/**
+ * Goes to [target] on a spring when [room] is given out anew. The keyboard moves by itself, so its
+ * changes are followed at once: a spring behind it would squeeze the picture and let it go again.
+ */
+@Composable
+private fun settling(target: Dp, room: Any): Dp {
+    val behind = remember { Animatable(0f) }
+    val last = remember { Settled(room, target) }
+    val start = (last.shown - target).takeIf { last.room != room }
+    LaunchedEffect(room) {
+        if (start == null) return@LaunchedEffect
+        behind.snapTo(start.value)
+        behind.animateTo(0f, CapMotion.smooth(0.5f))
+    }
+    // Read in the first frame too, or nothing would be drawn again when the spring sets off.
+    val left = behind.value.dp
+    val shown = target + (start ?: left)
+    SideEffect {
+        last.room = room
+        last.shown = shown
+    }
+    return shown
+}
+
+private class Settled(var room: Any, var shown: Dp)
 
 /** Takes [height] before there is room for it, so what is inside moves up without being resized. */
 private fun Modifier.atLeast(height: Dp) = layout { measurable, constraints ->
@@ -265,28 +299,39 @@ private fun Header(
     onExport: () -> Unit,
     modifier: Modifier,
 ) {
-    Row(
-        modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val sheet = export.isOpen && export.stage != StudioExportModel.Stage.EXPORTING
-        CapIconButton(
-            if (sheet) CapIcons.Back else CapIcons.Close,
-            stringResource(if (sheet) R.string.studio_back_to_editing else R.string.studio_close),
-            onClose,
-        )
-        AnimatedContent(
-            export.stage.takeIf { export.isOpen },
-            Modifier.weight(1f),
-            transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
-            contentAlignment = Alignment.CenterEnd,
-            label = "studio header",
-        ) { stage ->
-            when (stage) {
-                null -> EditActions(model, onExport)
-                StudioExportModel.Stage.CHOOSING ->
-                    ExportQualityChoice(export, Modifier.padding(start = 4.dp, end = 4.dp))
-                else -> Unit
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val guessed = headerSizes(maxWidth)
+        Row(
+            Modifier.fillMaxSize().padding(start = 4.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val sheet = export.isOpen && export.stage != StudioExportModel.Stage.EXPORTING
+            CapIconButton(
+                if (sheet) CapIcons.Back else CapIcons.Close,
+                stringResource(
+                    if (sheet) R.string.studio_back_to_editing else R.string.studio_close
+                ),
+                onClose,
+            )
+            AnimatedContent(
+                export.stage.takeIf { export.isOpen },
+                Modifier.weight(1f),
+                transitionSpec = {
+                    fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade())
+                },
+                contentAlignment = Alignment.CenterEnd,
+                label = "studio header",
+            ) { stage ->
+                when (stage) {
+                    null -> EditActions(model, onExport)
+                    StudioExportModel.Stage.CHOOSING ->
+                        ExportQualityChoice(
+                            export,
+                            guessed,
+                            Modifier.padding(start = 4.dp, end = 4.dp),
+                        )
+                    else -> Unit
+                }
             }
         }
     }
@@ -439,8 +484,13 @@ private fun Bench(
     val tool = model.tool
     val over = tool?.takeIf { it.tray != StudioTraySize.ROW }
     val covered = export.isOpen || over != null
-    // A tray slides in from a little below its place, and the tools would show through the gap.
-    val uncovered = animateFloatAsState(if (covered) 0f else 1f, CapMotion.fade(), label = "bench")
+    // What leaves is gone before the next comes, so the tools are never read through a tray.
+    val uncovered =
+        animateFloatAsState(
+            if (covered) 0f else 1f,
+            if (covered) tween(LEAVES) else tween(COMES, LEAVES),
+            label = "bench",
+        )
     val rest =
         when {
             tool == StudioEditorModel.Tool.ZOOM -> BenchRow.Zooms
@@ -487,10 +537,16 @@ private fun Bench(
             if (export.isOpen) null to true else over to false,
             Modifier.fillMaxSize(),
             transitionSpec = {
-                (fadeIn(CapMotion.fade()) +
-                    slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 8 }) togetherWith
-                    (fadeOut(CapMotion.fade()) +
-                        slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 8 })
+                // The bench makes room for Words and takes it with it. A slide or a size of its own
+                // would run behind, and cut its last line in two at the foot of the screen.
+                val carried =
+                    StudioEditorModel.Tool.WORDS in listOf(initialState.first, targetState.first)
+                val below = { height: Int -> if (carried) 0 else height / 8 }
+                (fadeIn(tween(COMES, LEAVES)) +
+                    slideInVertically(CapMotion.smooth(IntOffset(1, 1)), below)) togetherWith
+                    (fadeOut(tween(LEAVES)) +
+                        slideOutVertically(CapMotion.smooth(IntOffset(1, 1)), below)) using
+                    null
             },
             label = "studio tray",
         ) { (shown, exports) ->
@@ -500,11 +556,13 @@ private fun Bench(
                     .pointerInput(Unit) {}
                     .testTag("studio-panel")
             when {
-                exports -> slots.export(fill.testTag("studio-export-panel"))
+                exports -> slots.export(fill)
                 shown == StudioEditorModel.Tool.BACKGROUND ->
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.WORDS -> slots.words(fill)
+                // Nothing is as large as a tray, or the one that leaves would drift to the middle.
+                else -> Spacer(Modifier.fillMaxSize())
             }
         }
     }
@@ -517,7 +575,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
     val timing = LocalAccessibilityManager.current
     LaunchedEffect(note) {
         if (note == null) return@LaunchedEffect
-        val offers = note is StudioEditorModel.Note.ZoomsAdded
+        val offers = note is StudioEditorModel.Note.Prepared
         val millis = if (offers) NOTE_MILLIS else SAID_MILLIS
         delay(
             timing?.calculateRecommendedTimeoutMillis(
@@ -545,7 +603,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 2 },
     ) {
         val failed = onRetrySave != null
-        val offers = failed || last is StudioEditorModel.Note.ZoomsAdded
+        val offers = failed || last is StudioEditorModel.Note.Prepared
         Row(
             Modifier.clip(RoundedCornerShape(12.dp))
                 .background(CapTheme.colors.panel)
@@ -558,12 +616,22 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 if (failed) stringResource(R.string.studio_save_failed)
                 else
                     when (val shown = last) {
-                        is StudioEditorModel.Note.ZoomsAdded ->
-                            pluralStringResource(
-                                R.plurals.studio_zooms_added,
-                                shown.count,
-                                shown.count,
-                            )
+                        is StudioEditorModel.Note.Prepared ->
+                            when {
+                                shown.zooms == 0 -> stringResource(R.string.studio_end_left_out)
+                                shown.endLeftOut ->
+                                    pluralStringResource(
+                                        R.plurals.studio_zooms_added_end_left_out,
+                                        shown.zooms,
+                                        shown.zooms,
+                                    )
+                                else ->
+                                    pluralStringResource(
+                                        R.plurals.studio_zooms_added,
+                                        shown.zooms,
+                                        shown.zooms,
+                                    )
+                            }
                         else -> ""
                     }
             Text(
@@ -584,5 +652,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
     }
 }
 
+private const val LEAVES = 70
+private const val COMES = 130
 private const val NOTE_MILLIS = 8_000L
 private const val SAID_MILLIS = 2_000L
