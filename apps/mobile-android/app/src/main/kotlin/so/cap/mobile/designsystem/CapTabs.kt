@@ -51,8 +51,7 @@ fun CapTabs(
         Row(verticalAlignment = Alignment.CenterVertically) {
             BoxWithConstraints(Modifier.weight(1f)) {
                 val room = constraints.maxWidth
-                val fit =
-                    rememberTabFit(options, room, minWidth = CapTheme.touchTarget)
+                val fit = rememberTabFit(options, room, minWidth = CapTheme.touchTarget)
                 val style = CapType.control.sized(fit.size)
                 val scroll = rememberScrollState()
                 ShowChosenTab(fit, selectedIndex, room, scroll) {
