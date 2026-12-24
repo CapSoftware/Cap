@@ -263,19 +263,12 @@ class RecordingCoordinator(
             session?.toasts?.show(item.status.message, CapIcons.Warning, Toast.Style.Error)
             return
         }
-        if (recordings.retry(item.jobId)) uploadsAgain(item.jobId)
+        if (recordings.retry(item.jobId)) startUploads()
     }
 
     fun uploadAfterAsNewCap() {
         val item = afterItem() ?: return
         if (item.status !is RecentStatus.Failed || !recordings.startOver(item.jobId)) return
-        update(item.jobId) { it.copy(capId = null, shareUrl = null, linkCopied = false) }
-        uploadsAgain(item.jobId)
-    }
-
-    private fun uploadsAgain(jobId: String) {
-        update(jobId) { it.copy(status = RecentStatus.Uploading(0.0)) }
-        refreshFailures()
         startUploads()
     }
 
@@ -435,13 +428,16 @@ class RecordingCoordinator(
                 }
             }
             is RecordingUploadEvent.Retried -> {
-                update(event.jobId) {
-                    if (it.status is RecentStatus.Failed)
-                        it.copy(status = RecentStatus.Uploading(0.0))
-                    else it
+                update(event.job.id) {
+                    it.copy(
+                        status = RecentStatus.Uploading(0.0),
+                        capId = event.job.capId,
+                        shareUrl = event.job.shareUrl,
+                        linkCopied = it.linkCopied && event.job.shareUrl == it.shareUrl,
+                    )
                 }
                 refreshFailures()
-                recordings.job(event.jobId)?.let { publish(it, LivePhase.Uploading) }
+                publish(event.job, LivePhase.Uploading)
             }
             is RecordingUploadEvent.Discarded -> {
                 if (event.job.phase == RecordingJob.Phase.FAILED) refreshFailures()
