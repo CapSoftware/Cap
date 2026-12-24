@@ -65,6 +65,7 @@ pub enum Command {
         path: PathBuf,
     },
     Settings(Option<Page>),
+    NewEditor,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -291,6 +292,18 @@ pub fn parse_settings(url: &Url) -> Result<Command, Invalid> {
         .ok_or(Invalid)
 }
 
+pub fn parse_editor(url: &Url) -> Result<Command, Invalid> {
+    let name = name(url)?;
+    if url.query().is_some() {
+        return Err(Invalid);
+    }
+    if name == "new" {
+        Ok(Command::NewEditor)
+    } else {
+        Err(Invalid)
+    }
+}
+
 impl Command {
     pub fn url(&self) -> String {
         let (path, pairs): (String, Vec<(&str, String)>) = match self {
@@ -350,6 +363,7 @@ impl Command {
                 ),
                 Vec::new(),
             ),
+            Self::NewEditor => ("editor/new".into(), Vec::new()),
         };
         let mut url = format!("cap-desktop://{path}");
         for (index, (key, value)) in pairs.iter().enumerate() {
@@ -450,6 +464,7 @@ impl Command {
             Self::Settings(page) => {
                 crate::app_windows::open_settings(page.unwrap_or(Page::General), cx)
             }
+            Self::NewEditor => crate::audio_project::open_blank_in_editor(cx),
         }
     }
 }
@@ -585,6 +600,7 @@ mod tests {
         match url.domain() {
             Some("screenshot") => parse_screenshot(&url),
             Some("settings") => parse_settings(&url),
+            Some("editor") => parse_editor(&url),
             _ => Err(Invalid),
         }
     }
@@ -715,6 +731,7 @@ mod tests {
                 "cap-desktop://settings/hotkeys/".into(),
                 Command::Settings(Some(Page::Shortcuts)),
             ),
+            ("cap-desktop://editor/new".into(), Command::NewEditor),
         ];
         for (raw, expected) in cases {
             let parsed = parse(&raw).unwrap_or_else(|_| panic!("{raw}"));
@@ -809,6 +826,12 @@ mod tests {
             "cap-desktop://settings/nowhere",
             "cap-desktop://settings/general?x=1",
             "cap-desktop://settings/general/more",
+            "cap-desktop://editor",
+            "cap-desktop://editor/",
+            "cap-desktop://editor/new?x=1",
+            "cap-desktop://editor/blank",
+            "cap-desktop://editor/new/more",
+            "cap-desktop://editor/new#x",
         ] {
             assert_eq!(parse(raw), Err(Invalid), "{raw}");
         }

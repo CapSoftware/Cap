@@ -287,7 +287,7 @@ impl From<DeepLinkAction> for UrlAction {
 }
 
 /// Exact host match, like [`DeepLinkAction::try_from`]: `action`,
-/// `screenshot` and `settings` are ours, anything else (the sign-in
+/// `screenshot`, `settings` and `editor` are ours, anything else (the sign-in
 /// callback's `auth`) is [`ActionParseFromUrlError::NotAction`]. A bare
 /// screenshot name keeps its own exact parser; a name with parameters, or a
 /// newer one, is a [`crate::url_commands::Command`].
@@ -301,6 +301,9 @@ pub fn parse_url(url: &Url) -> Result<UrlAction, ActionParseFromUrlError> {
                     .map_err(|_| ActionParseFromUrlError::Invalid)
             }),
         Some("settings") => crate::url_commands::parse_settings(url)
+            .map(UrlAction::Command)
+            .map_err(|_| ActionParseFromUrlError::Invalid),
+        Some("editor") => crate::url_commands::parse_editor(url)
             .map(UrlAction::Command)
             .map_err(|_| ActionParseFromUrlError::Invalid),
         _ => DeepLinkAction::try_from(url).map(UrlAction::Action),
@@ -1338,6 +1341,7 @@ mod tests {
             "cap-desktop://screenshot/desktop-icons?set=hide",
             "cap-desktop://screenshot/bring-back",
             "cap-desktop://settings/screenshots",
+            "cap-desktop://editor/new",
         ] {
             let url = Url::parse(raw).unwrap();
             let Ok(UrlAction::Command(command)) = parse_url(&url) else {
@@ -1353,6 +1357,8 @@ mod tests {
             "cap-desktop://screenshot/area?then=upload",
             "cap-desktop://screenshot/area?x=1",
             "cap-desktop://settings/nowhere",
+            "cap-desktop://editor",
+            "cap-desktop://editor/new?x=1",
         ] {
             let url = Url::parse(raw).unwrap();
             assert_eq!(
