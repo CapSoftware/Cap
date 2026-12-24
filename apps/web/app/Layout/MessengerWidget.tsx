@@ -39,6 +39,7 @@ interface ActiveConversation {
 type PanelView = "closed" | "loading" | "home" | "chat";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const SEND_FAILED_MESSAGE = "Your message couldn't be sent. Try again.";
 
 function relativeTime(dateStr: string | null) {
 	if (!dateStr) return "";
@@ -465,7 +466,7 @@ function ChatView({
 			const result = await sendMessengerUserMessage({
 				conversationId: conversation.id,
 				content: text,
-			});
+			}).catch(() => ({ error: SEND_FAILED_MESSAGE }));
 			if ("error" in result) {
 				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
 				setInput(text);
@@ -473,12 +474,16 @@ function ChatView({
 				isSendingRef.current = false;
 				return;
 			}
-			const data = await fetchMessengerConversation(conversation.id);
-			agentMsgCountRef.current = data.messages.filter(
-				(m) => m.role === "agent" || m.role === "admin",
-			).length;
-			setMessages(data.messages);
-			setConversation(data.conversation);
+			const data = await fetchMessengerConversation(conversation.id).catch(
+				() => null,
+			);
+			if (data) {
+				agentMsgCountRef.current = data.messages.filter(
+					(m) => m.role === "agent" || m.role === "admin",
+				).length;
+				setMessages(data.messages);
+				setConversation(data.conversation);
+			}
 			isSendingRef.current = false;
 			resetPollBackoff();
 		});
