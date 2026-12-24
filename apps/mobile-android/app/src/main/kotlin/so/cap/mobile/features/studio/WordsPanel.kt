@@ -1,9 +1,6 @@
 package so.cap.mobile.features.studio
 
 import android.content.res.Resources
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.annotation.PluralsRes
@@ -47,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +89,7 @@ import so.cap.kit.SpeechAnalysis
 import so.cap.kit.SpokenPage
 import so.cap.mobile.R
 import so.cap.mobile.app.SpeechModelStatus
+import so.cap.mobile.app.network
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
@@ -108,35 +107,13 @@ enum class Connection(@StringRes val wait: Int) {
 
 @Composable
 internal fun rememberConnection(): Connection {
-    val manager = LocalContext.current.getSystemService(ConnectivityManager::class.java)
-    var connection by
-        remember(manager) {
-            mutableStateOf(connection(manager.activeNetwork?.let(manager::getNetworkCapabilities)))
-        }
-    DisposableEffect(manager) {
-        val callback =
-            object : ConnectivityManager.NetworkCallback() {
-                override fun onCapabilitiesChanged(network: Network, now: NetworkCapabilities) {
-                    connection = connection(now)
-                }
-
-                override fun onLost(network: Network) {
-                    connection = Connection.NONE
-                }
-            }
-        manager.registerDefaultNetworkCallback(callback)
-        onDispose { manager.unregisterNetworkCallback(callback) }
+    val network by LocalContext.current.network.collectAsState()
+    return when {
+        !network.online -> Connection.NONE
+        network.metered -> Connection.METERED
+        else -> Connection.FREE
     }
-    return connection
 }
-
-private fun connection(network: NetworkCapabilities?): Connection =
-    when {
-        network?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true ->
-            Connection.NONE
-        network.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) -> Connection.FREE
-        else -> Connection.METERED
-    }
 
 /** The recording as text: play it, cut it and fix it by its words. */
 @Composable
