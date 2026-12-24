@@ -44,6 +44,7 @@ class LatestCaps(
     private val takenHere: (capId: String) -> Bitmap?,
     private val wanted: () -> Int,
 ) {
+    private val foldered = FolderedCaps(api, cache)
     private val loading = Mutex()
     private var published: Pair<String, String>? = null
 
@@ -65,7 +66,8 @@ class LatestCaps(
 
     suspend fun followLibrary() = loading.withLock {
         val user = userId() ?: return@withLock
-        keep(fromLibrary(user) ?: return@withLock, user)
+        val library = fromLibrary(user) ?: return@withLock
+        keep(library, foldered.newest(user, library.folders), user)
     }
 
     suspend fun refresh() = loading.withLock {
@@ -78,7 +80,7 @@ class LatestCaps(
             } catch (_: IOException) {
                 return@withLock
             }
-        keep(page, user)
+        keep(page, foldered.newest(user, page.folders), user)
     }
 
     suspend fun pictured(count: Int): List<LatestCap> = loading.withLock {
@@ -95,8 +97,10 @@ class LatestCaps(
         forgetShortcuts(context)
     }
 
-    private suspend fun keep(page: CapsPage, user: String) {
-        val short = page.copy(folders = emptyList(), caps = page.caps.take(COUNT))
+    private suspend fun keep(page: CapsPage, inFolders: List<CapSummary>, user: String) {
+        val newest =
+            (page.caps + inFolders).distinctBy { it.id }.sortedByDescending { it.createdAt }
+        val short = page.copy(folders = emptyList(), caps = newest.take(COUNT))
         cache.write(CapsPage.serializer(), short, user, KEY)
         show(short, user)
         short.caps.firstOrNull()?.let { publish(it) }

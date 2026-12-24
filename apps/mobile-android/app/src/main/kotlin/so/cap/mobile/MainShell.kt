@@ -121,7 +121,6 @@ import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioAssembly
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
-import so.cap.mobile.services.offerTile
 
 @Serializable
 sealed interface Route : NavKey {
@@ -194,13 +193,14 @@ fun MainShell(
     val firstFrame = LocalFirstFrame.current
     val top = backStack.lastOrNull()
     val editing = top.isEditor()
+    val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val studioRecording by StudioRecordingService.current.collectAsState()
     LaunchedEffect(studioRecording) {
         val saved =
             StudioRecordingService.current.onceOpened(lifecycle) as? StudioRecordingState.Saved
                 ?: return@LaunchedEffect
-        StudioRecordingService.opened(saved.projectId)
+        StudioRecordingService.opened(context, saved.projectId)
         backStack.openEditor(Route.Studio(saved.projectId))
     }
     val screenshot by ScreenshotService.current.collectAsState()
@@ -292,7 +292,6 @@ fun MainShell(
         }
     }
 
-    val context = LocalContext.current
     val notificationPermissions = rememberRuntimePermissionRequester(firstRun)
     val askForNotifications = {
         if (!RuntimeAppPermission.Notifications.granted(context)) {
@@ -302,7 +301,6 @@ fun MainShell(
     val dismissAfter = {
         recordings.dismissAfter()
         if (afterItem != null && afterItem.status !is RecentStatus.Failed) {
-            if (RuntimeAppPermission.Notifications.granted(context)) offerTile(context, firstRun)
             askForNotifications()
         }
     }
