@@ -19,12 +19,14 @@ class StudioPlanTest {
     ) = StudioPlan(width, height, height, tray, font, full)
 
     @Test
-    fun thePictureKeepsHalfTheScreenWhateverIsOpen() {
+    fun thePictureKeepsHalfTheScreenUnlessLargeTextNeedsIt() {
         for ((width, height) in
             listOf(360.dp to 616.dp, 412.dp to 851.dp, 480.dp to 1000.dp)) for (tray in
             StudioTraySize.entries - StudioTraySize.READ) for (font in listOf(1f, 1.5f, 2f)) {
             val picture = plan(width, height, tray, font).picture
-            assertTrue("$width x $height $tray $font: $picture", picture >= height / 2)
+            val large = tray == StudioTraySize.TEXT && font > 1f
+            val least = height * if (large) 0.35f else 0.5f
+            assertTrue("$width x $height $tray $font: $picture", picture >= least)
         }
     }
 
@@ -38,6 +40,13 @@ class StudioPlanTest {
         assertTrue(rest.picture - 8.dp >= (412.dp - 32.dp) * 9 / 16)
         val tall = StudioPlan(412.dp, 851.dp, 851.dp, StudioTraySize.TEXT, 1f, false, 9f / 19)
         assertEquals(plan(412.dp, 851.dp, StudioTraySize.TALL).bottom, tall.bottom)
+    }
+
+    @Test
+    fun largeTextOnASmallScreenGetsRoomFromThePicture() {
+        val large = StudioPlan(360.dp, 592.dp, 640.dp, StudioTraySize.TEXT, 1.5f, false)
+        assertTrue("${large.bottom}", large.bottom >= 240.dp)
+        assertTrue("${large.picture}", large.picture >= 200.dp)
     }
 
     @Test
