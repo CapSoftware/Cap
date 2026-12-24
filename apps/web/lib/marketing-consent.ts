@@ -37,7 +37,6 @@ export const consentFromContacts = (
 export async function hasUnsubscribed(
 	email: string,
 	api: LoopsClient | null = loopsClient(),
-	listId = process.env.LOOPS_MAILING_LIST_ID?.trim(),
 ) {
 	if (!api) return false;
 	const contacts = await api.request<LoopsContact[]>(
@@ -47,8 +46,7 @@ export async function hasUnsubscribed(
 		(contact) =>
 			contact.subscribed === false ||
 			contact.capConsent === "unsubscribed" ||
-			contact.capConsent === "suppressed" ||
-			(listId !== undefined && contact.mailingLists?.[listId] === false),
+			contact.capConsent === "suppressed",
 	);
 }
 
