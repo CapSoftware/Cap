@@ -232,17 +232,15 @@ internal fun ConversationFeed(
     }
     FollowTheVideo(reading, text, player, shown = current == Section.Transcript)
     RevealComment(model, session, state.comments, lead)
-    val appear = remember { Animatable(1f) }
-    var before by remember { mutableStateOf(current) }
-    LaunchedEffect(current) {
-        if (before != current) {
-            before = current
-            appear.snapTo(0f)
-            appear.animateTo(1f, CapMotion.smooth())
-        }
+    // Made with the page it belongs to: reset from an effect, a page would show whole for a frame.
+    var arrived by remember { mutableStateOf(false) }
+    val appear = remember(current) { Animatable(if (arrived) 0f else 1f) }
+    LaunchedEffect(appear) {
+        arrived = true
+        appear.animateTo(1f, CapMotion.smooth())
     }
     val entrance = Modifier.graphicsLayer {
-        alpha = appear.value
+        alpha = FAINTEST + (1f - FAINTEST) * appear.value
         translationY = (1f - appear.value) * 10.dp.toPx()
     }
     val reads = current == Section.Transcript && text != null
@@ -581,6 +579,7 @@ private const val HEADER_KEY = "header"
 internal const val SECTIONS_KEY = "sections"
 internal val FEED_TOP = 16.dp
 private val HEADER_GAP = 4.dp
+private const val FAINTEST = 0.25f
 private val SOFT_EDGE = 20.dp
 private val SHORT_NAME = 72.dp
 private val MARK_GAP = 6.dp
