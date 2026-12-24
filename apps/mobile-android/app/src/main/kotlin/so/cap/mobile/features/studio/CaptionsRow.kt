@@ -262,26 +262,26 @@ private fun status(state: CaptionsState, actions: CaptionsActions): CaptionsStat
             else null
         model == SpeechModelStatus.Unsupported ->
             CaptionsStatus(stringResource(R.string.captions_unsupported), isAll = true)
-        model == SpeechModelStatus.Waiting && state.isFetching ->
+        model == SpeechModelStatus.Waiting ->
             CaptionsStatus(
                 stringResource(R.string.captions_model_waiting),
                 stringResource(R.string.captions_model_use_mobile_data),
                 actions.onUseMobileData,
             )
-        model is SpeechModelStatus.Failed && state.isFetching ->
+        model is SpeechModelStatus.Failed ->
             CaptionsStatus(
                 stringResource(R.string.captions_fetch_failed),
                 again,
                 actions.onBegin,
             )
-        state.isFetching -> {
+        state.isFetching || model is SpeechModelStatus.Downloading -> {
             val share =
                 (model as? SpeechModelStatus.Downloading)?.let {
                     (it.received * 100 / it.total.coerceAtLeast(1)).toInt()
                 }
             CaptionsStatus(
                 stringResource(R.string.captions_fetching, share ?: 0, size),
-                stop,
+                stop.takeIf { state.isFetching },
                 actions.onStop,
             )
         }

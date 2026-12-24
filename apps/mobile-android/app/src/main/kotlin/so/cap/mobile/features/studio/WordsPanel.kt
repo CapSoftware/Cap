@@ -489,11 +489,14 @@ private fun WordsBar(
                 Bar.PICKED -> PickedBar(words, editor, onCut)
                 Bar.SHOW -> ShowBar(modelBytes, connection, onShowWords)
                 Bar.WAITING ->
-                    AskBar(
-                        stringResource(R.string.words_waiting_wifi),
-                        stringResource(R.string.words_use_mobile_data),
-                        onUseMobileData,
-                    )
+                    if (connection == Connection.NONE)
+                        AskBar(stringResource(R.string.words_waiting_connection))
+                    else
+                        AskBar(
+                            stringResource(R.string.words_waiting_wifi),
+                            stringResource(R.string.words_use_mobile_data),
+                            onUseMobileData,
+                        )
                 Bar.DOWNLOAD_FAILED ->
                     AskBar(
                         stringResource(R.string.words_download_failed),
@@ -538,19 +541,25 @@ private fun ShowBar(bytes: Long, connection: Connection, onShowWords: () -> Unit
 }
 
 @Composable
-private fun AskBar(text: String, action: String, onAction: () -> Unit) {
+private fun AskBar(text: String, action: String? = null, onAction: () -> Unit = {}) {
     FlowRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, color = Color.White, style = CapType.bodyText)
-        EditorAction(
-            action,
-            onAction,
-            Modifier.testTag("words-ask"),
-            foreground = CapTheme.colors.link,
+        Text(
+            text,
+            Modifier.padding(vertical = 12.dp),
+            color = Color.White,
+            style = CapType.bodyText,
         )
+        if (action != null)
+            EditorAction(
+                action,
+                onAction,
+                Modifier.testTag("words-ask"),
+                foreground = CapTheme.colors.link,
+            )
     }
 }
 
