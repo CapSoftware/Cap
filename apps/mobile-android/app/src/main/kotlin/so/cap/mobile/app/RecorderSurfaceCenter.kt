@@ -2,16 +2,19 @@ package so.cap.mobile.app
 
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import so.cap.kit.RecorderLaunchMode
 import so.cap.mobile.features.record.ActiveCapture
 import so.cap.mobile.features.record.RecordPhase
+import so.cap.mobile.features.record.RecorderStart
 import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.RecorderSurfaceStatus
 import so.cap.mobile.features.record.activeCapture
@@ -85,19 +88,32 @@ class RecorderSurfaceCenter(
                             cameraState?.refreshElapsed(nowMillis),
                         ),
                         storedMode,
-                        starting =
+                        start =
                             when {
                                 screenState is ScreenRecordingState.Counting ->
-                                    RecorderLaunchMode.INSTANT
+                                    RecorderStart(
+                                        RecorderLaunchMode.INSTANT,
+                                        screenState.recordingAt,
+                                        screenState.floats,
+                                    )
                                 studioState is StudioRecordingState.Counting ->
-                                    RecorderLaunchMode.STUDIO
+                                    RecorderStart(
+                                        RecorderLaunchMode.STUDIO,
+                                        studioState.recordingAt,
+                                        studioState.floats,
+                                    )
                                 else -> null
                             },
                     )
                 }
-                .collect {
-                    current.value = it
-                    changed(it)
+                .collectLatest { state ->
+                    current.value = state
+                    changed(state)
+                    val start = state.start ?: return@collectLatest
+                    while (start.secondsLeft(now()) != null) {
+                        delay(start.untilNextSecond(now()))
+                        changed(state)
+                    }
                 }
         }
     }

@@ -22,11 +22,15 @@ import so.cap.mobile.R
  * the page by day and by night instead of on a tile of its own.
  */
 @Composable
-fun CapLockup(modifier: Modifier = Modifier, ring: Modifier = Modifier) {
-    val name = stringResource(R.string.app_name)
+fun CapLockup(
+    modifier: Modifier = Modifier,
+    ring: Modifier = Modifier,
+    name: Modifier = Modifier,
+) {
+    val label = stringResource(R.string.app_name)
     Row(
         modifier.semantics {
-            contentDescription = name
+            contentDescription = label
             role = Role.Image
         },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -36,7 +40,7 @@ fun CapLockup(modifier: Modifier = Modifier, ring: Modifier = Modifier) {
         Icon(
             painterResource(R.drawable.cap_wordmark),
             null,
-            Modifier.size(54.dp, 31.5.dp),
+            name.size(54.dp, 31.5.dp),
             tint = CapTheme.colors.onCanvas,
         )
     }

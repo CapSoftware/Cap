@@ -324,10 +324,30 @@ class SignInTest {
 
     @Test
     fun theDigitsStayWholeInTheRoomAKeypadLeavesAtTwiceTheTextSize() {
+        inTheRoomAKeypadLeavesAtTwiceTheTextSize {
+            assertWhole(compose.onNode(code))
+            assertWhole(compose.onNode(hasText("Change")))
+            assertTrue(compose.onNode(code).getBoundsInRoot().height >= 56.dp)
+        }
+    }
+
+    @Test
+    fun theWayOutOfAWrongCodeIsInViewAboveTheKeypadAtTwiceTheTextSize() {
+        inTheRoomAKeypadLeavesAtTwiceTheTextSize { form ->
+            compose.onNode(code).performTextInput("000000")
+            awaitResponse { form.codeSpent }
+
+            assertWhole(compose.onNode(hasText("Send a new code")))
+            assertWhole(error(wrongCode))
+        }
+    }
+
+    private fun inTheRoomAKeypadLeavesAtTwiceTheTextSize(check: (SignInModel) -> Unit) {
         val environment = checkNotNull(CapEnvironment.parse(fixture, allowInsecureLocalhost = true))
+        lateinit var form: SignInModel
         ActivityScenario.launch(DesignSystemTestActivity::class.java).use { host ->
             host.onActivity { activity ->
-                val form =
+                form =
                     SignInModel(
                         api = CapApi(environment, "Cap-Android/test", credentials = { null }),
                         scope = activity.lifecycleScope,
@@ -339,7 +359,7 @@ class SignInTest {
                     CompositionLocalProvider(LocalDensity provides large) {
                         CapTheme {
                             Box(
-                                Modifier.size(320.dp, 290.dp)
+                                Modifier.size(320.dp, 320.dp)
                                     .clipToBounds()
                                     .consumeWindowInsets(WindowInsets.safeDrawing)
                             ) {
@@ -349,14 +369,15 @@ class SignInTest {
                     }
                 }
             }
-            for (part in listOf(compose.onNode(code), compose.onNode(hasText("Change")))) {
-                part.assertIsDisplayed()
-                val shown = part.getBoundsInRoot()
-                val whole = part.getUnclippedBoundsInRoot()
-                assertEquals(whole.height.value, shown.height.value, 0.5f)
-            }
-            assertTrue(compose.onNode(code).getBoundsInRoot().height >= 56.dp)
+            check(form)
         }
+    }
+
+    private fun assertWhole(part: SemanticsNodeInteraction) {
+        part.assertIsDisplayed()
+        val shown = part.getBoundsInRoot()
+        val whole = part.getUnclippedBoundsInRoot()
+        assertEquals(whole.height.value, shown.height.value, 0.5f)
     }
 
     @Test

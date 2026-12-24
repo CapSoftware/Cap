@@ -101,8 +101,8 @@
     <string name="studio_recording_failed">Cap couldn\'t save your Studio recording.</string>
     <string name="studio_recording_unfinished">Cap couldn\'t finish saving your Studio recording. Free up some space, then open Cap to finish it.</string>
     <string name="studio_save_failed">Cap couldn\'t save your changes.</string>
-    <string name="studio_recording_saved">Your Studio recording is ready</string>
-    <string name="studio_recording_saved_detail">Tap to trim and style it before you share it.</string>
+    <string name="studio_recording_name">Studio recording</string>
+    <string name="studio_recording_saved">Ready to edit</string>
     <string name="export_failed">Cap couldn\'t export your video. Your recording is still on this phone, so you can try again.</string>
     <string name="export_failed_encoder">This phone can\'t encode video at this size. Try 720p.</string>
     <string name="export_saved">Saved to your phone</string>
@@ -142,6 +142,11 @@
         <item quantity="one">Zoomed in on %1$d moment for you</item>
         <item quantity="other">Zoomed in on %1$d moments for you</item>
     </plurals>
+    <plurals name="studio_zooms_added_end_left_out">
+        <item quantity="one">Zoomed in on %1$d moment and left out the end</item>
+        <item quantity="other">Zoomed in on %1$d moments and left out the end</item>
+    </plurals>
+    <string name="studio_end_left_out">Left out the end, where you went to stop</string>
     <string name="background_looks">Looks</string>
     <string name="background_colours">Background</string>
     <string name="background_spacing">Spacing</string>
@@ -160,20 +165,23 @@
     <string name="hide_blur">Blur</string>
     <string name="hide_pixelate">Pixelate</string>
     <string name="hide_solid">Solid</string>
-    <string name="hide_colour_around">Colour: matches the video</string>
-    <string name="hide_colour_black">Colour: black</string>
-    <string name="hide_colour_white">Colour: white</string>
-    <string name="hide_when">When it is hidden</string>
-    <string name="hide_range">%1$s to %2$s</string>
+    <string name="hide_colour">Colour</string>
+    <string name="hide_colour_around">Match the video</string>
+    <string name="hide_colour_black">Black</string>
+    <string name="hide_colour_white">White</string>
+    <string name="hide_when">When</string>
+    <string name="hide_range">Hidden from %1$s to %2$s</string>
     <string name="hide_from_here">Start here</string>
     <string name="hide_until_here">End here</string>
     <string name="hide_throughout">Whole video</string>
-    <string name="hide_remove">Remove</string>
+    <string name="hide_remove">Delete</string>
     <string name="hide_for_good">Left out of exports. The original keeps it.</string>
-    <string name="hide_following">Following it %1$d%%</string>
-    <string name="hide_lost">Lost it at %1$s. Check there</string>
+    <string name="hide_lost">Lost it at %1$s</string>
+    <string name="hide_check">Check</string>
+    <string name="hide_lost_here">Lost it here.\nMove the box onto it</string>
     <string name="hide_earlier">Hide it from %1$s too</string>
-    <string name="hide_not_followed">Can’t follow this video</string>
+    <string name="hide_also_here">Hide here too</string>
+    <string name="hide_not_followed">Can’t follow it. Check the whole video</string>
     <string name="hide_area_label">Hidden area %1$d, %2$s</string>
     <string name="hide_move_up">Move up</string>
     <string name="hide_move_down">Move down</string>

@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import java.util.UUID
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
-import so.cap.mobile.designsystem.CapAlert
 import so.cap.mobile.designsystem.CapAnnotationColors
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonSize
@@ -268,14 +267,14 @@ fun FloatingSamples(toasts: ToastCenter) {
     }
     if (renaming) {
         val name = rememberTextFieldState("Product update, week 51")
-        CapAlert(
-            title = "Rename Cap",
-            confirm = "Save",
-            onConfirm = { renaming = false },
-            onDismiss = { renaming = false },
-            confirmEnabled = name.text.isNotBlank(),
-        ) {
+        CapSheet({ renaming = false }, title = "Rename Cap", closeLabel = "Cancel") {
             CapField(name, "Name", showsLabel = false, clearable = true, takesFocus = true)
+            CapButton(
+                "Save",
+                { close() },
+                Modifier.fillMaxWidth().padding(top = 20.dp),
+                enabled = name.text.isNotBlank(),
+            )
         }
     }
     if (sheet) {

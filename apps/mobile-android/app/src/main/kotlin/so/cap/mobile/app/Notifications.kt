@@ -12,16 +12,26 @@ import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.text.format.DateUtils
 import androidx.core.net.toUri
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import so.cap.kit.CapId
 import so.cap.kit.DeepLink
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.features.screenshot.ScreenshotDoorActivity
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.UploadActions
@@ -131,25 +141,18 @@ class Notifications(
             .build()
 
     /** Opens the video that was [saved], or the recording it was made from. */
-    fun exported(projectId: String, title: String, saved: Uri?, onPhone: Boolean): Notification =
-        builder(
-                EXPORTS,
-                context.getString(if (onPhone) R.string.export_saved else R.string.export_ready),
-                null,
-            )
+    fun exported(projectId: String, title: String, saved: Uri?, onPhone: Boolean): Notification {
+        val line = context.getString(if (onPhone) R.string.export_saved else R.string.export_ready)
+        val name = title.ifEmpty { context.getString(R.string.studio_recording_name) }
+        return builder(EXPORTS, name, null)
             .setContentIntent(saved?.let(::watch) ?: openStudio(projectId))
             .setSmallIcon(CapIcons.CheckCircle)
-            .setContentText(title)
-            .setPublicVersion(
-                discreet(
-                    EXPORTS,
-                    context.getString(
-                        if (onPhone) R.string.export_saved else R.string.export_ready
-                    ),
-                )
-            )
+            .setContentText(line)
+            .setPublicVersion(discreet(EXPORTS, line))
             .setAutoCancel(true)
+            .ready()
             .build()
+    }
 
     private fun watch(video: Uri): PendingIntent =
         PendingIntent.getActivity(
@@ -213,7 +216,9 @@ class Notifications(
                     stopping,
                     studio,
                     paused,
-                    pausedAtMillis?.let { (it - startedAtMillis) / 1000 },
+                    pausedAtMillis?.let {
+                        DateUtils.formatElapsedTime((it - startedAtMillis) / 1000)
+                    },
                 )
             )
             .setOngoing(true)
@@ -294,19 +299,33 @@ class Notifications(
             .keptOnTop()
             .build()
 
+    /** Drops down over other apps when it is [loud]. */
     fun studioSaved(
         projectId: String,
-        detail: String = context.getString(R.string.studio_recording_saved_detail),
-    ): Notification =
-        builder(RECORDING, context.getString(R.string.studio_recording_saved), null)
+        name: String,
+        picture: Bitmap?,
+        loud: Boolean,
+        ending: String? = null,
+    ): Notification {
+        val channel = if (loud) CAPTURES else RECORDING
+        val detail = ending ?: context.getString(R.string.studio_recording_saved)
+        val studio = context.getString(R.string.studio_recording_name)
+        return builder(channel, name.ifEmpty { studio }, null)
             .setContentIntent(openStudio(projectId))
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(detail)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setPublicVersion(discreet(channel, studio, detail))
+            .setOnlyAlertOnce(!loud)
             .setAutoCancel(true)
+            .illustrated(picture, whole = ending == null)
+            .also {
+                if (ending == null) it.ready()
+                else it.setStyle(Notification.BigTextStyle().bigText(ending))
+            }
             .build()
+    }
 
-    fun screenshotCountdown(captureAtMillis: Long): Notification =
+    fun screenshotCountdown(captureAtMillis: Long, cancel: PendingIntent): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_counting), null)
             .setGroup(LIVE)
             .setSmallIcon(CapIcons.Timer)
@@ -316,6 +335,7 @@ class Notifications(
             .setWhen(captureAtMillis)
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
+            .addAction(action(R.string.action_cancel, cancel))
             .build()
 
     fun screenshotReady(id: String): Notification =
@@ -329,9 +349,7 @@ class Notifications(
                 PendingIntent.getActivity(
                     context,
                     0,
-                    Intent(context, MainActivity::class.java)
-                        .setAction(MainActivity.OPEN_SCREENSHOT)
-                        .putExtra(MainActivity.OPEN_SCREENSHOT, id),
+                    ScreenshotDoorActivity.intent(context, id),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
             )
@@ -383,16 +401,12 @@ class Notifications(
         val builder =
             builder(
                     channel,
-                    if (done) line else name,
+                    name,
                     state.capId?.let(CapId::parse)?.let(::capLink),
                 )
                 .setSmallIcon(icon)
                 .setContentText(
-                    when {
-                        state.phase == LivePhase.Failed -> line
-                        ending != null -> ending
-                        else -> if (done) name else line
-                    }
+                    if (ending == null || state.phase == LivePhase.Failed) line else ending
                 )
                 .setCategory(
                     if (state.isActive) Notification.CATEGORY_PROGRESS
@@ -404,6 +418,7 @@ class Notifications(
                         .setContentText(line)
                         .build()
                 )
+        if (done && ending == null) builder.ready()
         if (ending != null) {
             val whole = if (done) ending else "$line\n$ending"
             builder.setStyle(Notification.BigTextStyle().bigText(whole))
@@ -487,9 +502,6 @@ class Notifications(
         if (waiting) return
         builder.setStyle(
             Notification.ProgressStyle()
-                .setProgressTrackerIcon(
-                    Icon.createWithResource(context, R.drawable.ic_cap_time_marker)
-                )
                 .addProgressSegment(
                     Notification.ProgressStyle.Segment(100)
                         .setColor(context.getColor(R.color.widget_primary))
@@ -533,8 +545,12 @@ class Notifications(
             )
     }
 
-    internal fun isPosted(tag: String): Boolean =
-        manager.activeNotifications.any { it.id == ID && it.tag == tag }
+    internal fun isPosted(tag: String): Boolean = isPosted(tag, ID)
+
+    internal fun isPosted(id: Int): Boolean = isPosted(null, id)
+
+    private fun isPosted(tag: String?, id: Int): Boolean =
+        manager.activeNotifications.any { it.id == id && it.tag == tag }
 
     fun post(tag: String, notification: Notification) = post(tag, ID, notification)
 
@@ -543,47 +559,128 @@ class Notifications(
         post(null, id, notification)
     }
 
+    private data class Key(val tag: String?, val id: Int)
+
     private fun post(tag: String?, id: Int, notification: Notification) {
         if (!canPost) return
-        manager.notify(tag, id, notification)
-        if (notification.group == FINISHED) sumUp(finished(except = tag to id) + notification)
+        val key = Key(tag, id)
+        if (notification.group != FINISHED) return notify(key, notification)
+        val together = finished().keys.any { it != key }
+        notify(key, if (together) notification.folded() else notification.regrouped(ALONE))
+        gatherSoon()
     }
 
+    private fun notify(key: Key, notification: Notification) =
+        manager.notify(key.tag, key.id, notification)
+
     fun cancel(tag: String) {
-        val counted =
-            manager.activeNotifications.any {
-                it.tag == tag && it.id == ID && it.notification.group == FINISHED
-            }
         manager.cancel(tag, ID)
-        if (counted) sumUp(finished(except = tag to ID))
+        gatherSoon()
     }
 
     fun cancel(id: Int) {
         if (id == CAPTURE) upload = null
         manager.cancel(id)
+        gatherSoon()
     }
 
-    // Android is told about a notice, and only later lists it or stops listing it.
-    private fun finished(except: Pair<String?, Int>): List<Notification> =
+    private fun finished(): Map<Key, Notification> =
         manager.activeNotifications
-            .filter { it.id != SUMMARY && (it.tag to it.id) != except }
-            .sortedBy { it.postTime }
-            .map { it.notification }
-            .filter { it.group == FINISHED }
+            .filter { it.id != SUMMARY && it.notification.group in setOf(FINISHED, ALONE) }
+            .sortedBy { it.notification.`when` }
+            .associate { Key(it.tag, it.id) to it.notification }
+
+    private val gatherer = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var gathering: Job? = null
+
+    // Android lists a notice only some time after it was told about it, and drops updates when an
+    // app sends many at once. So this waits for the list, and looks again until it is as it should.
+    @Synchronized
+    private fun gatherSoon() {
+        gathering?.cancel()
+        gathering = gatherer.launch {
+            for (attempt in 1..GATHER_ATTEMPTS) {
+                delay(GATHER_AFTER * attempt)
+                if (gather()) break
+            }
+        }
+    }
+
+    /** Whether there was nothing left to change. */
+    private fun gather(): Boolean {
+        val finished = finished()
+        val together = finished.size > 1
+        val wrong = finished.filterValues { it.group != if (together) FINISHED else ALONE }
+        for ((key, there) in wrong) {
+            notify(key, if (together) there.folded() else there.unfolded())
+        }
+        // Taking the line above them away takes everything below it along.
+        if (!together && wrong.isNotEmpty()) return false
+        return sumUp(finished.values) && wrong.isEmpty()
+    }
+
+    private val Notification.isReady: Boolean
+        get() = extras.getBoolean(READY)
+
+    private fun Notification.Builder.ready(): Notification.Builder =
+        addExtras(Bundle().apply { putBoolean(READY, true) })
+
+    // Folded together, each is one line with its name and its words. The line above already says
+    // that they are ready, so the words wait in the heading until someone unfolds them.
+    private fun Notification.folded(): Notification {
+        if (!isReady) return regrouped(FINISHED)
+        return Notification.Builder.recoverBuilder(context, this)
+            .setSubText(extras.getCharSequence(Notification.EXTRA_TEXT))
+            .setContentText(null)
+            .setGroup(FINISHED)
+            .build()
+    }
+
+    private fun Notification.unfolded(): Notification {
+        if (!isReady) return regrouped(ALONE)
+        return Notification.Builder.recoverBuilder(context, this)
+            .setContentText(extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
+            .setSubText(null)
+            .setGroup(ALONE)
+            .build()
+    }
+
+    private fun Notification.regrouped(group: String): Notification =
+        Notification.Builder.recoverBuilder(context, this).setGroup(group).build()
 
     // Left to itself Android bundles these under a row that says nothing but Cap, and while the
     // screen is recorded it hides everything a notice doesn't call public.
-    private fun sumUp(finished: List<Notification>) {
-        if (finished.size < 2) return manager.cancel(SUMMARY)
-        val newest = finished.last().extras
+    private fun sumUp(finished: Collection<Notification>): Boolean {
+        val there = manager.activeNotifications.find { it.id == SUMMARY }?.notification
+        if (finished.size < 2) {
+            manager.cancel(SUMMARY)
+            return there == null
+        }
         val count = finished.size
-        val updates = context.resources.getQuantityString(R.plurals.notice_updates, count, count)
-        val title = newest.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: updates
+        val ready = finished.all { it.isReady }
+        val title =
+            context.resources.getQuantityString(
+                if (ready) R.plurals.notice_caps_ready else R.plurals.notice_updates,
+                count,
+                count,
+            )
+        val names =
+            finished
+                .reversed()
+                .mapNotNull { it.extras.getCharSequence(Notification.EXTRA_TITLE) }
+                .joinToString()
+        if (
+            there?.extras?.getString(Notification.EXTRA_TITLE) == title &&
+                there.extras.getString(Notification.EXTRA_TEXT) == names
+        ) {
+            return true
+        }
         val summary =
             builder(UPLOADS, title, null)
                 .setSmallIcon(R.drawable.ic_notification)
-                .setContentText(newest.getCharSequence(Notification.EXTRA_TEXT))
-                .setPublicVersion(discreet(UPLOADS, updates))
+                .setContentText(names)
+                .setSubText(title)
+                .setPublicVersion(discreet(UPLOADS, title))
                 .setGroupSummary(true)
                 .setAutoCancel(true)
         // Android takes the others down when their time is up, and would leave this one behind.
@@ -591,11 +688,15 @@ class Notifications(
             summary.setTimeoutAfter(finished.maxOf { it.timeoutAfter })
         }
         manager.notify(SUMMARY, summary.build())
+        return false
     }
 
     /** What others may read on a locked phone, or in a recording of its screen. */
-    internal fun discreet(channel: String, title: String): Notification =
-        builder(channel, title, null).setSmallIcon(R.drawable.ic_notification).build()
+    internal fun discreet(channel: String, title: String, detail: String? = null): Notification =
+        builder(channel, title, null)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentText(detail)
+            .build()
 
     private val canPost: Boolean
         get() =
@@ -645,6 +746,8 @@ class Notifications(
         internal const val LIVE = "live"
         const val SCREENSHOTS = "screenshots"
         internal const val FINISHED = "finished"
+        private const val ALONE = "alone"
+        private const val READY = "so.cap.mobile.ready"
         internal const val SUMMARY = 10
 
         const val UPLOADS = "uploads"
@@ -654,6 +757,8 @@ class Notifications(
         const val CAPTURES = "captures"
         private const val PROBLEMS = "problems"
         private const val ID = 1
+        private const val GATHER_ATTEMPTS = 8
+        private val GATHER_AFTER = 300.milliseconds
         private val READY_TIMEOUT = 60.minutes
 
         // The notice is the only way back to a screenshot that was never shared.
@@ -669,7 +774,7 @@ fun studioIntent(context: Context, projectId: String): Intent =
         .setAction(MainActivity.OPEN_STUDIO)
         .putExtra(MainActivity.OPEN_STUDIO, projectId)
 
-private fun Bitmap.top(shape: Float): Bitmap {
+internal fun Bitmap.top(shape: Float): Bitmap {
     val most = (width / shape).roundToInt()
     return if (height <= most) this else Bitmap.createBitmap(this, 0, 0, width, most)
 }

@@ -4,15 +4,24 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import so.cap.mobile.R
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.openInAppBrowser
 import so.cap.mobile.features.permissions.openAppSettings
@@ -24,8 +33,14 @@ fun AboutScreen(version: AppVersion, onLicences: () -> Unit, onBack: (() -> Unit
     SettingsPage(stringResource(R.string.about_title), onBack) {
         ContentMark("settings-about")
         SettingsNote(stringResource(R.string.about_version, version.name, version.build))
-        SettingsGroup(title = stringResource(R.string.about_group_new)) {
-            whatsNew.forEach { SettingsRow(stringResource(it)) }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                stringResource(R.string.about_group_new),
+                Modifier.semantics { heading() },
+                style = CapType.control,
+                color = CapTheme.colors.onCanvas,
+            )
+            whatsNew.forEach { SettingsNote(stringResource(it)) }
         }
         SettingsGroup(title = stringResource(R.string.about_group_app)) {
             SettingsRow(stringResource(R.string.about_permissions), leavesApp = true) {

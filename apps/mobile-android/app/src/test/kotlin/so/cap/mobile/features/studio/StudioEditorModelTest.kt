@@ -14,6 +14,7 @@ import so.cap.kit.AspectRatio
 import so.cap.kit.CameraPosition
 import so.cap.kit.CameraXPosition
 import so.cap.kit.CameraYPosition
+import so.cap.kit.CapInPicture
 import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
 import so.cap.kit.LumaFrame
@@ -280,7 +281,7 @@ class StudioEditorModelTest {
         val model = model()
         model.suggestZoomsOnOpen { report -> analyse(screen(typing = true), report) }
         assertEquals(1, model.project.zoomSegments.size)
-        assertEquals(StudioEditorModel.Note.ZoomsAdded(1), model.note)
+        assertEquals(StudioEditorModel.Note.Prepared(1, endLeftOut = false), model.note)
         assertFalse(model.canUndo)
         model.undoNote()
         assertNull(model.note)
@@ -288,6 +289,49 @@ class StudioEditorModelTest {
         assertEquals(emptyList<ZoomSegment>(), model.project.zoomSegments)
         assertTrue(model.project.zoomsSuggested)
         assertTrue(saved.last().zoomsSuggested)
+    }
+
+    private fun stoppedFromCap(): StudioProject {
+        val project = project()
+        val end = project.recording.duration
+        return project.copy(
+            recording =
+                project.recording.copy(cap = CapInPicture(listOf(EditRange(end - 1.5, end))))
+        )
+    }
+
+    @Test
+    fun theWayToStopIsLeftOutOnOpeningSaidOnceAndBroughtBackWithOneTap() {
+        val fresh = stoppedFromCap()
+        val end = fresh.recording.duration
+        val model = opened(fresh)
+        assertEquals(end - 1.5, model.timeline.outputDuration, 1e-9)
+        assertFalse(model.canUndo)
+
+        model.suggestZoomsOnOpen { report -> analyse(screen(typing = true), report) }
+        assertEquals(StudioEditorModel.Note.Prepared(1, endLeftOut = true), model.note)
+        assertEquals(end - 1.5, saved.last().timeline.outputDuration, 1e-9)
+
+        model.undoNote()
+        assertNull(model.note)
+        assertEquals(listOf(EditRange(0.0, end)), model.project.clips)
+        assertEquals(emptyList<ZoomSegment>(), model.project.zoomSegments)
+
+        assertEquals(end, opened(saved.last()).timeline.outputDuration, 1e-9)
+    }
+
+    @Test
+    fun theWayToStopIsSaidWhenThereIsNothingToZoomInOnOrTheAnalysisFails() {
+        val still = opened(stoppedFromCap())
+        still.suggestZoomsOnOpen { report -> analyse(screen(typing = false), report) }
+        assertEquals(StudioEditorModel.Note.Prepared(0, endLeftOut = true), still.note)
+
+        val unreadable = opened(stoppedFromCap())
+        unreadable.suggestZoomsOnOpen { throw IOException("unreadable") }
+        assertEquals(StudioEditorModel.Note.Prepared(0, endLeftOut = true), unreadable.note)
+        unreadable.undoNote()
+        val again = opened(saved.last())
+        assertEquals(again.project.recording.duration, again.timeline.outputDuration, 1e-9)
     }
 
     @Test

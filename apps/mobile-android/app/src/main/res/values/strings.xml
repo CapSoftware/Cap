@@ -268,6 +268,7 @@
     <string name="sign_in_send_new_code">Send a new code</string>
     <string name="sign_in_sending">Sending your code…</string>
     <string name="sign_in_sso">Continue with single sign-on</string>
+    <string name="sign_in_still_offline">Still offline. Turn on Wi-Fi or mobile data.</string>
     <string name="sign_in_terms">Terms</string>
     <string name="sign_in_title">Record your screen.\nSend a link.</string>
     <string name="sign_in_try_again">Try again</string>

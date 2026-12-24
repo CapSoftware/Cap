@@ -52,6 +52,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -84,6 +85,7 @@ import so.cap.mobile.services.saveInMovies
 /** An edit lasts until its page is closed. A Cap or a recording can cover the page meanwhile. */
 private class StudioEdit(
     val opened: StudioProject,
+    val opening: OpeningPicture?,
     private val projects: StudioProjects,
     app: Context,
 ) {
@@ -131,7 +133,10 @@ private class StudioEdit(
 
     fun retry() = save(latest)
 
-    fun close() = scope.cancel()
+    fun close() {
+        scope.cancel()
+        OpeningPicture.keepSoon(projects, model.history.current)
+    }
 }
 
 private class StudioOpening : RetainObserver {
@@ -163,10 +168,13 @@ fun StudioRoute(
     val opening = retain { StudioOpening() }
     val app = LocalContext.current.applicationContext
     LaunchedEffect(opening) {
-        val found = withContext(Dispatchers.IO) { projects.load(projectId) }
+        val found =
+            withContext(Dispatchers.IO) {
+                projects.load(projectId)?.let { it to OpeningPicture.read(projects, it) }
+            }
         if (found == null) opening.edit = EditorLoad.Missing
         else if (opening.edit !is EditorLoad.Ready)
-            opening.edit = EditorLoad.Ready(StudioEdit(found, projects, app))
+            opening.edit = EditorLoad.Ready(StudioEdit(found.first, found.second, projects, app))
     }
     val state = opening.edit
     if (state == EditorLoad.Loading) {
@@ -253,6 +261,7 @@ private fun StudioSession(
             initial.recording,
             STILL_LONG_EDGE,
             scope,
+            edit.opening.takeIf { model.outputTime == 0.0 },
         )
     }
     val density = LocalDensity.current.density
@@ -281,8 +290,12 @@ private fun StudioSession(
         }
     }
     val screenFile = remember { projects.screen(initial.id) }
-    val hide = remember { HideModel(model, recordedFrames(screenFile), scope) }
-    val covered = remember { HideStills(scope) }
+    val hide = remember { HideModel(model, FollowedFrames(screenFile, scope), scope) }
+    val covered = remember { HideStills(scope, frames.screenStill, model.project.hidden) }
+    LaunchedEffect(frames) {
+        snapshotFlow { frames.screenStill }.first { it != null && it !== edit.opening?.screen }
+        withContext(Dispatchers.IO) { OpeningPicture.keep(projects, initial) }
+    }
     val hidden = model.project.hidden
     LaunchedEffect(model.history.current.hidden) { hide.follow() }
     LaunchedEffect(hidden) {
@@ -397,6 +410,8 @@ private fun StudioSession(
                 screen = { modifier ->
                     Box(modifier) {
                         PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
+                        if (covered.shown == null && !frames.surfaceIsReady)
+                            Box(Modifier.fillMaxSize().background(CapTheme.colors.panel))
                         PausedStill(covered.shown)
                     }
                 },
@@ -484,7 +499,7 @@ private fun StudioSession(
                     )
                 },
                 hide = { modifier -> HideRow(model, hide, modifier) },
-                stage = { frame, _ -> HideStage(model, hide, frame) },
+                stage = { frame, _ -> HideStage(model, hide, covered, frame) },
             ),
         onClose = {
             val first = (context.applicationContext as CapApplication).services.firstRun
@@ -562,7 +577,7 @@ private fun WordsTray(
 
 private const val WORDS_CUT = "words-cut"
 private const val EDITS_KEPT = "studio-edits-kept"
-private const val STILL_LONG_EDGE = 1280
+internal const val STILL_LONG_EDGE = 1280
 private const val FILM_HEIGHT = 200
 
 private fun shareText(context: Context, link: String) {

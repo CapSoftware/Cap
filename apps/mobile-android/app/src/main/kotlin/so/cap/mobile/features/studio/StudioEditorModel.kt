@@ -25,6 +25,7 @@ import so.cap.kit.StudioZoom
 import so.cap.kit.TrimEdge
 import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
+import so.cap.kit.changingHidden
 import so.cap.kit.editingReframe
 import so.cap.kit.reframed
 import so.cap.mobile.features.edit.PreviewListener
@@ -58,14 +59,26 @@ class StudioEditorModel(
 
     /** Something said once: what Cap did on its own, with a way back, or what Undo took back. */
     sealed interface Note {
-        data class ZoomsAdded(val count: Int) : Note
+        /** What an edit begins with that the person didn't do. */
+        data class Prepared(val zooms: Int, val endLeftOut: Boolean) : Note
 
         data class Undone(val change: StudioChange) : Note
 
         data class Redone(val change: StudioChange) : Note
     }
 
-    var history by mutableStateOf(UndoHistory(initial))
+    val hideHints = HideHints()
+
+    /** Also hides what an area's own thing was before it starts, where [hideHints] found it. */
+    fun hideEarlier(id: String) {
+        val found = hideHints.earlier[id] ?: return
+        change(project.changingHidden(id) { it.startingEarlier(found) })
+    }
+
+    private val prepared = initial.leavingOutTheEnd()
+    private val endLeftOut = prepared.clips != initial.clips
+
+    var history by mutableStateOf(UndoHistory(prepared))
         private set
 
     private var draft: StudioProject? by mutableStateOf(null)
@@ -241,9 +254,12 @@ class StudioEditorModel(
     }
 
     fun undoNote() {
-        when (note) {
-            is Note.ZoomsAdded ->
-                change(project.copy(zoomSegments = project.zoomSegments.filterNot { it.suggested }))
+        when (val said = note) {
+            is Note.Prepared -> {
+                val own = project.zoomSegments.filterNot { it.suggested }
+                val next = project.copy(zoomSegments = own)
+                change(if (said.endLeftOut) next.bringingBackTheEnd() else next)
+            }
             else -> Unit
         }
         note = null
@@ -307,6 +323,7 @@ class StudioEditorModel(
                     throw failure
                 } catch (_: IOException) {
                     analysis = ZoomAnalysis.Failed
+                    if (opening) sayPrepared(0)
                     return@launch
                 }
             val selected = selectedZoom?.let { project.zoomSegments.getOrNull(it) }
@@ -323,9 +340,13 @@ class StudioEditorModel(
                     if (index >= 0) TimelineSelection.Zoom(index) else TimelineSelection.Nothing
             }
             val added = next.zoomSegments.count { it.suggested }
-            if (opening && added > 0) note = Note.ZoomsAdded(added)
+            if (opening) sayPrepared(added)
             analysis = ZoomAnalysis.Finished(next.zoomSegments.count { it.suggested })
         }
+    }
+
+    private fun sayPrepared(zooms: Int) {
+        if (zooms > 0 || endLeftOut) note = Note.Prepared(zooms, endLeftOut)
     }
 
     fun suggestZoomsOnOpen(find: suspend (report: (Float) -> Unit) -> List<ZoomSegment>) {

@@ -35,6 +35,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.toastsStandHere
 
 internal object ViewerSizes {
     val bar = 52.dp
@@ -77,7 +78,7 @@ internal fun ViewerScaffold(
         contents =
             listOf(
                 { Box { feed() } },
-                { Box { composer() } },
+                { Box(Modifier.toastsStandHere()) { composer() } },
                 { Box(Modifier.background(canvas)) },
                 { Box(Modifier.background(navy)) },
                 { Box { bar() } },

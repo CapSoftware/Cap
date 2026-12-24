@@ -62,7 +62,7 @@ fun LiveCameraBubble(active: () -> Boolean, modifier: Modifier = Modifier) {
 
 internal class LiveCameraPreview(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
-    private val manager = context.getSystemService(CameraManager::class.java)
+    private val manager by lazy { context.getSystemService(CameraManager::class.java) }
     private var renderer: GlFrameRenderer? = null
     private var camera: CameraCapture? = null
     private var viewfinder: Surface? = null
@@ -76,10 +76,12 @@ internal class LiveCameraPreview(private val context: Context) {
     private val availability =
         object : CameraManager.AvailabilityCallback() {
             override fun onCameraAvailable(cameraId: String) {
-                if (wanted && !released && !recording())
-                    camera?.open(BubbleCamera.available(context))
+                if (mayOpen()) camera?.open(BubbleCamera.facing.value)
             }
         }
+
+    // Home asks for the camera while it draws its first frame, which shouldn't wait for it.
+    private val opening = Runnable { if (mayOpen()) capture().open(BubbleCamera.facing.value) }
 
     fun setViewfinder(surface: Surface?) {
         viewfinder = surface
@@ -89,11 +91,6 @@ internal class LiveCameraPreview(private val context: Context) {
     fun open() {
         if (released || recording()) return
         wanted = true
-        val capture = capture()
-        if (!waiting) {
-            waiting = true
-            manager.registerAvailabilityCallback(availability, main)
-        }
         if (watch == null) {
             watch =
                 MainScope().also { scope ->
@@ -109,7 +106,8 @@ internal class LiveCameraPreview(private val context: Context) {
                     }
                 }
         }
-        capture.open(BubbleCamera.available(context))
+        main.removeCallbacks(opening)
+        main.post(opening)
     }
 
     fun turn() {
@@ -118,6 +116,7 @@ internal class LiveCameraPreview(private val context: Context) {
 
     fun close() {
         wanted = false
+        main.removeCallbacks(opening)
         watch?.cancel()
         watch = null
         stopWaiting()
@@ -135,6 +134,14 @@ internal class LiveCameraPreview(private val context: Context) {
     private fun recording() =
         StudioRecordingService.current.value != StudioRecordingState.Idle ||
             ScreenRecordingService.current.value != ScreenRecordingState.Idle
+
+    private fun mayOpen() = wanted && !released && !recording()
+
+    private fun waitForCamera() {
+        if (waiting || !mayOpen()) return
+        waiting = true
+        manager.registerAvailabilityCallback(availability, main)
+    }
 
     private fun stopWaiting() {
         if (!waiting) return
@@ -158,7 +165,7 @@ internal class LiveCameraPreview(private val context: Context) {
                 frames,
                 targetWidth = PREVIEW_LONG,
                 targetHeight = PREVIEW_SHORT,
-                onEvent = {},
+                onEvent = { if (it !is CameraCapture.Event.Running) main.post(::waitForCamera) },
             )
             .also { camera = it }
     }

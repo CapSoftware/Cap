@@ -1,4 +1,5 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:name="ring"
     android:width="28dp"
     android:height="28dp"
     android:viewportWidth="484.84"

@@ -75,7 +75,9 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
 import so.cap.mobile.designsystem.LocalStatusBarGround
+import so.cap.mobile.designsystem.LocalToastFloor
 import so.cap.mobile.designsystem.StatusBarGround
+import so.cap.mobile.designsystem.ToastFloor
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.auth.underLeavingKeyboard
@@ -147,6 +149,7 @@ class MainActivity : ComponentActivity() {
                     services.media,
                     services.playback,
                     (application as CapApplication).nowPlaying,
+                    services.outgoing,
                 )
             }
         }
@@ -156,6 +159,7 @@ class MainActivity : ComponentActivity() {
 
     internal val launchMark = LaunchMark()
     private val statusBarGround = StatusBarGround()
+    private val toastFloor = ToastFloor()
 
     internal val firstFrame = FirstFrame()
 
@@ -206,6 +210,7 @@ class MainActivity : ComponentActivity() {
                 LocalLaunchMark provides launchMark,
                 LocalFirstFrame provides firstFrame,
                 LocalStatusBarGround provides statusBarGround,
+                LocalToastFloor provides toastFloor,
             ) {
                 val appearance by
                     services.settings.appearance.collectAsState(
@@ -251,8 +256,8 @@ class MainActivity : ComponentActivity() {
     // Android remembers this for the splash, which is drawn before any of Cap's code runs.
     private fun followAppearance() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val modes = getSystemService(UiModeManager::class.java)
-        lifecycleScope.launch {
+        lifecycleScope.launch(Dispatchers.Default) {
+            val modes = getSystemService(UiModeManager::class.java)
             services.settings.appearance.collect {
                 modes.setApplicationNightMode(
                     when (it) {
@@ -279,9 +284,12 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(OPEN_SCREENSHOT)?.let {
             services.putAwayFinished()
             ScreenshotService.reopen(it)
-            if (opensScreenshot(it) && !firstFrame.shows(it)) {
-                services.screenshotAhead.start(it)
-                if (!onScreen) firstFrame.hold(this)
+            when {
+                firstFrame.shows(it) -> services.screenshotAhead.forget()
+                opensScreenshot(it) -> {
+                    services.screenshotAhead.start(it)
+                    if (!onScreen) firstFrame.hold(this)
+                }
             }
         }
         intent.getStringExtra(OPEN_STUDIO)?.let {

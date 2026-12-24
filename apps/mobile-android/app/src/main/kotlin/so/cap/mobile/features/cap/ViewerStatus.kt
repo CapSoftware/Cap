@@ -1,7 +1,5 @@
 package so.cap.mobile.features.cap
 
-import android.net.ConnectivityManager
-import android.net.Network
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -20,13 +18,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -45,8 +43,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import so.cap.kit.CapApiError
 import so.cap.kit.CapDetail
@@ -71,7 +71,14 @@ import so.cap.mobile.designsystem.openInBrowser
 internal fun StageStatus(model: CapDetailModel, detail: CapDetail?, posterFailed: Boolean) {
     val upload = detail?.cap?.upload
     when {
-        model.isOutOfReach -> StageNotice(CapIcons.Offline, stringResource(R.string.viewer_offline))
+        model.isOutOfReach ->
+            StageNotice(
+                CapIcons.Offline,
+                stringResource(
+                    if (model.leaving?.isWaiting == true) R.string.library_waiting_for_network
+                    else R.string.viewer_offline
+                ),
+            )
         detail == null -> Waiting(Modifier.size(48.dp))
         detail.viewer.overShareLimit ->
             StageMessage(
@@ -257,11 +264,12 @@ internal data class Problem(
     val message: String,
     val isMissing: Boolean = false,
     val opensInBrowser: Boolean = false,
+    val comesBack: Boolean = false,
 )
 
 @Composable
-internal fun problemFor(content: CapDetailModel.Content): Problem? =
-    when (content) {
+internal fun problemFor(model: CapDetailModel): Problem? =
+    when (val content = model.content) {
         CapDetailModel.Content.Restricted ->
             Problem(
                 CapIcons.Lock,
@@ -283,7 +291,11 @@ internal fun problemFor(content: CapDetailModel.Content): Problem? =
                     Problem(
                         CapIcons.Offline,
                         stringResource(R.string.viewer_offline),
-                        stringResource(R.string.viewer_offline_message),
+                        stringResource(
+                            if (model.leaving?.isWaiting == true) R.string.after_offline
+                            else R.string.viewer_offline_message
+                        ),
+                        comesBack = model.leaving?.isWaiting == true,
                     )
                 else ->
                     Problem(
@@ -299,11 +311,10 @@ internal fun problemFor(content: CapDetailModel.Content): Problem? =
 internal fun ProblemDetails(model: CapDetailModel, problem: Problem, onBack: () -> Unit) {
     val context = LocalContext.current
     val url = LocalCapEnvironment.current.shareUrl(model.id)
-    if (problem.icon == CapIcons.Offline) RetryWhenOnline(model)
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = CapTheme.compactMargin, vertical = 24.dp),
+            .padding(start = MARGIN, end = MARGIN, top = FEED_TOP, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
@@ -334,7 +345,7 @@ internal fun ProblemDetails(model: CapDetailModel, problem: Problem, onBack: () 
                     modifier = Modifier.fillMaxWidth(),
                     style = CapButtonStyle.Plain,
                 )
-            } else {
+            } else if (!problem.comesBack) {
                 CapButton(
                     stringResource(R.string.home_try_again),
                     onClick = { model.retry() },
@@ -346,21 +357,36 @@ internal fun ProblemDetails(model: CapDetailModel, problem: Problem, onBack: () 
 }
 
 @Composable
-private fun RetryWhenOnline(model: CapDetailModel) {
-    val context = LocalContext.current
-    val current by rememberUpdatedState(model)
-    val scope = rememberCoroutineScope()
-    DisposableEffect(context) {
-        val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        val callback =
-            object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    scope.launch { current.retry() }
-                }
-            }
-        connectivity.registerDefaultNetworkCallback(callback)
-        onDispose { connectivity.unregisterNetworkCallback(callback) }
+internal fun RetryWhenOnline(model: CapDetailModel) {
+    LaunchedEffect(model) {
+        snapshotFlow { model.hasNetwork }
+            .drop(1)
+            .collect { online -> if (online && model.isOffline) model.retry() }
     }
+}
+
+/** How far this phone is with sending a Cap whose page is already open. */
+@Composable
+internal fun LeavingLine(model: CapDetailModel, modifier: Modifier = Modifier) {
+    val leaving = model.leaving?.takeIf { model.detail != null } ?: return
+    val failure = leaving.failure
+    Text(
+        when {
+            failure != null -> stringResource(R.string.library_upload_failed, failure)
+            leaving.isWaiting -> stringResource(R.string.library_waiting_for_network)
+            else ->
+                stringResource(
+                    R.string.viewer_uploading_percent,
+                    (leaving.fraction * 100).toInt(),
+                )
+        },
+        modifier = modifier,
+        color = Color.White.copy(alpha = 0.8f),
+        style = CapType.secondary.monospacedDigit(),
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable

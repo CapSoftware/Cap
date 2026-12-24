@@ -155,12 +155,35 @@ data class StudioProject(
     val zoomsSuggested: Boolean = false,
     val wordFixes: List<WordFix> = emptyList(),
     val hidden: List<HiddenArea> = emptyList(),
+    val endConsidered: Boolean = false,
 ) {
     val timeline: EditTimeline
         get() = EditTimeline.arranged(recording.duration, clips)
 
     val showsCamera: Boolean
         get() = recording.camera != null && !camera.hide
+
+    /**
+     * The seconds at the end that show the way to Stop, unless they are too much to be only that.
+     */
+    private val wayToStop: EditRange?
+        get() =
+            recording.closing
+                ?.let { EditRange(it, recording.duration) }
+                ?.takeIf {
+                    it.duration <= minOf(Studio.LONGEST_WAY_TO_STOP, recording.duration / 2)
+                }
+
+    /** Once, before anything is edited. The end stays in the recording and can be pulled back. */
+    fun leavingOutTheEnd(): StudioProject {
+        val end = wayToStop
+        if (endConsidered || end == null) return this
+        val considered = copy(endConsidered = true)
+        val untouched = clips == listOf(EditRange(0.0, recording.duration))
+        return if (untouched) considered.cutting(listOf(end)) else considered
+    }
+
+    fun bringingBackTheEnd(): StudioProject = wayToStop?.let { restoring(it) } ?: this
 
     fun insetsAt(output: Double): InsetSpan? {
         val source = timeline.sourceTime(output)
@@ -364,6 +387,7 @@ object Studio {
     const val MIN_ZOOM = 0.5
     const val QUIET_SPEED = 4.0
     const val MIN_QUIET_PART = 0.5
+    const val LONGEST_WAY_TO_STOP = 10.0
     val SPEEDS: List<Double> = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0)
     internal const val JOIN_TOLERANCE = 1e-6
 
