@@ -113,8 +113,13 @@ class CaptureNotices(
         share?.let {
             builder.addAction(action(R.string.capture_card_share, activity(SHARE_REQUEST, it)))
         }
-        notifications.post(RECORDING, builder.build())
+        if (share == null) return notifications.post(RECORDING, builder.build())
+        // Android drops updates while the upload is posting its own, but not something new.
+        manager.cancel(RECORDING)
+        notifications.post(RECORDING_LINK, builder.build())
     }
+
+    fun showsRecording(): Boolean = manager.activeNotifications.any { it.id == RECORDING }
 
     private fun activity(request: Int, intent: Intent) =
         PendingIntent.getActivity(
@@ -209,6 +214,7 @@ class CaptureNotices(
     internal companion object {
         const val SCREENSHOT = 8
         const val RECORDING = 9
+        const val RECORDING_LINK = 11
         const val COPY = "so.cap.mobile.capture.copy"
         const val SAVE = "so.cap.mobile.capture.save"
         const val ID = "id"
@@ -216,7 +222,7 @@ class CaptureNotices(
         private const val CHANNEL = "captures"
         private const val PICTURE_HEIGHT_PIXELS = 720
         private const val SAID_MILLIS = 4_000L
-        private const val RECORDING_MILLIS = 8_000L
+        const val RECORDING_MILLIS = 8_000L
         private const val OPEN_REQUEST = 9
         private const val SHARE_REQUEST = 10
     }

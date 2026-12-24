@@ -113,7 +113,7 @@ class CaptureCardTest {
         takeScreenshot()
 
         val share = card("Share").visibleCenter
-        device.swipe(share.x, share.y, device.displayWidth - 1, share.y + 20, 20)
+        device.swipe(share.x, share.y, device.displayWidth - 1, share.y + 20, 100)
 
         gone(By.desc(EDIT))
         awaiting { ScreenshotService.current.first { it == ScreenshotState.Idle } }
@@ -159,7 +159,32 @@ class CaptureCardTest {
         assertEquals(listOf("Open", "Share"), notice.actions.map { it.title.toString() })
     }
 
-    private fun card(text: String) = shown(By.text(text))
+    @Test
+    fun aLinkThatComesLateIsSaidOnTheCard() {
+        overlay(allowed = true)
+        val link = FixtureRelay.Hold().also { relay.recordingHold = it }
+        record()
+        card("Saved on this phone")
+
+        link.release()
+
+        card("Link copied")
+        card("Share")
+    }
+
+    @Test
+    fun aLinkThatComesLateIsSaidInTheNotification() {
+        recordWithoutTheOverlay(app)
+        val link = FixtureRelay.Hold().also { relay.recordingHold = it }
+        record()
+        assertEquals(1, posted("Saved on this phone").actions.size)
+
+        link.release()
+
+        assertEquals(2, posted("Link copied").actions.size)
+    }
+
+    private fun card(text: String) = shown(By.pkg(app.packageName).text(text))
 
     /** The compose rule's clock drives the card too, so it has to be what waits for it. */
     private fun shown(what: BySelector): UiObject2 {
@@ -206,8 +231,8 @@ class CaptureCardTest {
 
     private fun record() {
         launchCap()
-        compose.onNode(hasText("Source")).performClick()
-        compose.onNode(hasTestTag("source-SCREEN")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
+        compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         awaiting { ScreenRecordingService.current.first { it is ScreenRecordingState.Recording } }
