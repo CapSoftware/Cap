@@ -36,6 +36,9 @@ export interface CommentRecording {
 	hasAudio: boolean;
 }
 
+export const RECORDING_LOST_MESSAGE =
+	"Your recording couldn't be saved. Please record it again.";
+
 /**
  * The web recorder's pipeline selector with streaming upload off: comment
  * media uploads once at the end and plays back directly (iOS included), so
@@ -210,7 +213,11 @@ export function useCommentRecorder(options: {
 		const discarded = discardRef.current;
 		updatePhase("idle");
 
-		if (discarded || !blob || blob.size === 0) return;
+		if (discarded) return;
+		if (!blob || blob.size === 0) {
+			setError(RECORDING_LOST_MESSAGE);
+			return;
+		}
 		optionsRef.current.onFinish({
 			// The final blob comes back untyped from the chunk store; downstream
 			// conversion sniffs blob.type, so stamp the negotiated mime on it.

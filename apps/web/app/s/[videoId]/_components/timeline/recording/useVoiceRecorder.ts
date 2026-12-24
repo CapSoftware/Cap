@@ -47,6 +47,7 @@ export function useVoiceRecorder(options: {
 	onDevicesChanged?: () => void;
 }) {
 	const [phase, setPhase] = useState<VoiceRecorderPhase>("idle");
+	const [recordingLost, setRecordingLost] = useState(false);
 
 	const micStreamRef = useRef<MediaStream | null>(null);
 	const mixerRef = useRef<AudioMixer | null>(null);
@@ -128,6 +129,7 @@ export function useVoiceRecorder(options: {
 		if (phaseRef.current === "recording" || phaseRef.current === "requesting")
 			return;
 		updatePhase("requesting");
+		setRecordingLost(false);
 		discardRef.current = false;
 		const runId = ++runIdRef.current;
 		const { selectedMicId } = optionsRef.current;
@@ -387,6 +389,7 @@ export function useVoiceRecorder(options: {
 		resetTimer();
 
 		if (discardRef.current || !blob || blob.size === 0) {
+			setRecordingLost(!discardRef.current);
 			updatePhase("idle");
 			return;
 		}
@@ -441,6 +444,7 @@ export function useVoiceRecorder(options: {
 
 	return {
 		phase,
+		recordingLost,
 		durationMs,
 		start,
 		stop,

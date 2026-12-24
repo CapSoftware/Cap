@@ -5,6 +5,7 @@ import { formatClock } from "../timeline-format";
 import { DevicePill } from "./DevicePill";
 import { PauseResumeButton } from "./PauseResumeButton";
 import { useCommentMediaDevices } from "./useCommentMediaDevices";
+import { RECORDING_LOST_MESSAGE } from "./useCommentRecorder";
 import { useVoiceRecorder, type VoiceRecording } from "./useVoiceRecorder";
 
 const METER_BARS = 56;
@@ -31,6 +32,7 @@ export function VoiceRecorderPanel({
 
 	const {
 		phase,
+		recordingLost,
 		durationMs,
 		start,
 		stop,
@@ -125,9 +127,11 @@ export function VoiceRecorderPanel({
 							? "Microphone is blocked. Enable it in your browser settings, then try again."
 							: phase === "requesting"
 								? "Waiting for microphone access…"
-								: devices.mics.length > 0
-									? "Pick a microphone, then click Start to record your voice note."
-									: "Click Start and your browser will ask for microphone access."}
+								: recordingLost
+									? RECORDING_LOST_MESSAGE
+									: devices.mics.length > 0
+										? "Pick a microphone, then click Start to record your voice note."
+										: "Click Start and your browser will ask for microphone access."}
 					</p>
 				</div>
 			)}

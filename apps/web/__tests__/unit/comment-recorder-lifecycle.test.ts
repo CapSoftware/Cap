@@ -166,6 +166,27 @@ describe("comment recorder lifecycle", () => {
 		expect(closeMixer).toHaveBeenCalled();
 	});
 
+	it("tells the viewer when a finished recording is lost", async () => {
+		mocks.display.mockResolvedValue(new Stream([new Track("video")]));
+		mocks.mic.mockRejectedValue(new Error("No microphone"));
+		vi.spyOn(Recorder.prototype, "stop").mockImplementation(function (
+			this: Recorder,
+		) {
+			this.state = "inactive";
+			this.onstop?.(new Event("stop"));
+		});
+		vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await act(async () => recorder.startScreen());
+		expect(recorder.phase).toBe("recording");
+		await act(async () => recorder.stop());
+
+		expect(recorder.phase).toBe("idle");
+		expect(recorder.error).toBe(
+			"Your recording couldn't be saved. Please record it again.",
+		);
+	});
+
 	it("releases capture when MediaRecorder rejects a live source", async () => {
 		const videoTrack = new Track("video");
 		mocks.display.mockResolvedValue(new Stream([videoTrack]));
