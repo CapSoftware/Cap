@@ -472,137 +472,148 @@ const copyS3ObjectForRecording = (
 		}
 	}).pipe(mapStorageError);
 
-const makeS3Access = (s3: S3BucketAccess) => ({
-	provider: "s3" as const,
-	bucketName: s3.bucketName,
-	isPathStyle: s3.isPathStyle,
-	getSignedObjectUrl: (
-		key: string,
-		signingArgs?: Parameters<S3BucketAccess["getSignedObjectUrl"]>[1],
-	) => mapStorageError(s3.getSignedObjectUrl(key, signingArgs)),
-	getSignedDownloadUrl: (
-		key: string,
-		fileName: string,
-		signingArgs?: Parameters<S3BucketAccess["getSignedDownloadUrl"]>[2],
-	) => mapStorageError(s3.getSignedDownloadUrl(key, fileName, signingArgs)),
-	getInternalSignedObjectUrl: (
-		key: string,
-		signingArgs?: Parameters<S3BucketAccess["getInternalSignedObjectUrl"]>[1],
-	) => mapStorageError(s3.getInternalSignedObjectUrl(key, signingArgs)),
-	getObject: (key: string, _options?: ObjectReadOptions) =>
-		mapStorageError(s3.getObject(key)),
-	getObjectWithETag: (key: string) =>
-		mapStorageError(s3.getObjectWithETag(key)),
-	listObjects: (input: {
-		prefix?: string;
-		maxKeys?: number;
-		continuationToken?: string;
-	}) =>
-		mapStorageError(s3.listObjects(input)).pipe(
-			Effect.map((result) => ({
-				Contents: result.Contents?.map((object) => ({
-					Key: object.Key,
-					Size: object.Size,
-					ETag: object.ETag,
-					LastModified: object.LastModified,
+const makeS3Access = (s3: S3BucketAccess) => {
+	const getSignedPrefixSigner = s3.getSignedPrefixSigner;
+	return {
+		provider: "s3" as const,
+		bucketName: s3.bucketName,
+		isPathStyle: s3.isPathStyle,
+		getSignedObjectUrl: (
+			key: string,
+			signingArgs?: Parameters<S3BucketAccess["getSignedObjectUrl"]>[1],
+		) => mapStorageError(s3.getSignedObjectUrl(key, signingArgs)),
+		...(getSignedPrefixSigner
+			? {
+					getSignedPrefixSigner: (
+						keyPrefix: string,
+						signingArgs?: Parameters<S3BucketAccess["getSignedObjectUrl"]>[1],
+					) => mapStorageError(getSignedPrefixSigner(keyPrefix, signingArgs)),
+				}
+			: {}),
+		getSignedDownloadUrl: (
+			key: string,
+			fileName: string,
+			signingArgs?: Parameters<S3BucketAccess["getSignedDownloadUrl"]>[2],
+		) => mapStorageError(s3.getSignedDownloadUrl(key, fileName, signingArgs)),
+		getInternalSignedObjectUrl: (
+			key: string,
+			signingArgs?: Parameters<S3BucketAccess["getInternalSignedObjectUrl"]>[1],
+		) => mapStorageError(s3.getInternalSignedObjectUrl(key, signingArgs)),
+		getObject: (key: string, _options?: ObjectReadOptions) =>
+			mapStorageError(s3.getObject(key)),
+		getObjectWithETag: (key: string) =>
+			mapStorageError(s3.getObjectWithETag(key)),
+		listObjects: (input: {
+			prefix?: string;
+			maxKeys?: number;
+			continuationToken?: string;
+		}) =>
+			mapStorageError(s3.listObjects(input)).pipe(
+				Effect.map((result) => ({
+					Contents: result.Contents?.map((object) => ({
+						Key: object.Key,
+						Size: object.Size,
+						ETag: object.ETag,
+						LastModified: object.LastModified,
+					})),
+					KeyCount: result.KeyCount,
+					IsTruncated: result.IsTruncated,
+					NextContinuationToken: result.NextContinuationToken,
 				})),
-				KeyCount: result.KeyCount,
-				IsTruncated: result.IsTruncated,
-				NextContinuationToken: result.NextContinuationToken,
-			})),
-		),
-	headObject: (key: string) =>
-		mapStorageError(s3.headObject(key)).pipe(
-			Effect.map(
-				(result): StorageObjectHead => ({
-					ContentLength: result.ContentLength,
-					ContentType: result.ContentType,
-					Metadata: result.Metadata,
-					ETag: result.ETag,
-				}),
 			),
-		),
-	putObject: (
-		key: string,
-		body: Parameters<S3BucketAccess["putObject"]>[1],
-		fields?: Parameters<S3BucketAccess["putObject"]>[2],
-	) => mapStorageError(s3.putObject(key, body, fields)).pipe(Effect.asVoid),
-	putObjectWithETag: (
-		key: string,
-		body: string,
-		fields?: Parameters<S3BucketAccess["putObject"]>[2],
-	) =>
-		mapStorageError(s3.putObject(key, body, fields)).pipe(
-			Effect.map((result) => ({ ETag: result.ETag })),
-		),
-	copyObject: (
-		source: string,
-		key: string,
-		args?: Omit<S3.CopyObjectCommandInput, "Bucket" | "CopySource" | "Key">,
-		options?: ConditionalWriteOptions,
-	) => mapStorageError(s3.copyObject(source, key, args, options)),
-	copyObjectForRecording: (source: string, key: string) =>
-		copyS3ObjectForRecording(s3, source, key),
-	deleteObject: (key: string) =>
-		mapStorageError(s3.deleteObject(key)).pipe(Effect.asVoid),
-	deleteObjects: (objects: Array<{ Key?: string }>) =>
-		mapStorageError(
-			s3.deleteObjects(
-				objects
-					.filter((object): object is { Key: string } => Boolean(object.Key))
-					.map((object) => ({ Key: object.Key })),
+		headObject: (key: string) =>
+			mapStorageError(s3.headObject(key)).pipe(
+				Effect.map(
+					(result): StorageObjectHead => ({
+						ContentLength: result.ContentLength,
+						ContentType: result.ContentType,
+						Metadata: result.Metadata,
+						ETag: result.ETag,
+					}),
+				),
 			),
-		).pipe(Effect.asVoid),
-	getPresignedPutUrl: (
-		key: string,
-		args?: Omit<S3.PutObjectRequest, "Key" | "Bucket">,
-		signingArgs?: Parameters<S3BucketAccess["getPresignedPutUrl"]>[2],
-	) => mapStorageError(s3.getPresignedPutUrl(key, args, signingArgs)),
-	getInternalPresignedPutUrl: (
-		key: string,
-		args?: Omit<S3.PutObjectRequest, "Key" | "Bucket">,
-		signingArgs?: Parameters<S3BucketAccess["getInternalPresignedPutUrl"]>[2],
-	) => mapStorageError(s3.getInternalPresignedPutUrl(key, args, signingArgs)),
-	getPresignedPostUrl: (
-		key: string,
-		args: Parameters<S3BucketAccess["getPresignedPostUrl"]>[1],
-	) => mapStorageError(s3.getPresignedPostUrl(key, args)),
-	multipart: makeS3MultipartAccess(s3),
-	createUploadTarget: (key: string, input: UploadTargetInput) =>
-		Effect.gen(function* () {
-			if (input.method === "put") {
-				const url = yield* s3
-					.getPresignedPutUrl(
-						key,
-						{
-							ContentType: input.contentType,
-							...(input.cacheControl
-								? { CacheControl: input.cacheControl }
-								: {}),
-						},
-						{
-							expiresIn: 1800,
-							...(input.unsignedContentType
-								? {}
-								: { signableHeaders: new Set(["content-type"]) }),
-						},
-					)
-					.pipe(mapStorageError);
-				return toPutUploadTarget(url, input.contentType, input.cacheControl);
-			}
+		putObject: (
+			key: string,
+			body: Parameters<S3BucketAccess["putObject"]>[1],
+			fields?: Parameters<S3BucketAccess["putObject"]>[2],
+		) => mapStorageError(s3.putObject(key, body, fields)).pipe(Effect.asVoid),
+		putObjectWithETag: (
+			key: string,
+			body: string,
+			fields?: Parameters<S3BucketAccess["putObject"]>[2],
+		) =>
+			mapStorageError(s3.putObject(key, body, fields)).pipe(
+				Effect.map((result) => ({ ETag: result.ETag })),
+			),
+		copyObject: (
+			source: string,
+			key: string,
+			args?: Omit<S3.CopyObjectCommandInput, "Bucket" | "CopySource" | "Key">,
+			options?: ConditionalWriteOptions,
+		) => mapStorageError(s3.copyObject(source, key, args, options)),
+		copyObjectForRecording: (source: string, key: string) =>
+			copyS3ObjectForRecording(s3, source, key),
+		deleteObject: (key: string) =>
+			mapStorageError(s3.deleteObject(key)).pipe(Effect.asVoid),
+		deleteObjects: (objects: Array<{ Key?: string }>) =>
+			mapStorageError(
+				s3.deleteObjects(
+					objects
+						.filter((object): object is { Key: string } => Boolean(object.Key))
+						.map((object) => ({ Key: object.Key })),
+				),
+			).pipe(Effect.asVoid),
+		getPresignedPutUrl: (
+			key: string,
+			args?: Omit<S3.PutObjectRequest, "Key" | "Bucket">,
+			signingArgs?: Parameters<S3BucketAccess["getPresignedPutUrl"]>[2],
+		) => mapStorageError(s3.getPresignedPutUrl(key, args, signingArgs)),
+		getInternalPresignedPutUrl: (
+			key: string,
+			args?: Omit<S3.PutObjectRequest, "Key" | "Bucket">,
+			signingArgs?: Parameters<S3BucketAccess["getInternalPresignedPutUrl"]>[2],
+		) => mapStorageError(s3.getInternalPresignedPutUrl(key, args, signingArgs)),
+		getPresignedPostUrl: (
+			key: string,
+			args: Parameters<S3BucketAccess["getPresignedPostUrl"]>[1],
+		) => mapStorageError(s3.getPresignedPostUrl(key, args)),
+		multipart: makeS3MultipartAccess(s3),
+		createUploadTarget: (key: string, input: UploadTargetInput) =>
+			Effect.gen(function* () {
+				if (input.method === "put") {
+					const url = yield* s3
+						.getPresignedPutUrl(
+							key,
+							{
+								ContentType: input.contentType,
+								...(input.cacheControl
+									? { CacheControl: input.cacheControl }
+									: {}),
+							},
+							{
+								expiresIn: 1800,
+								...(input.unsignedContentType
+									? {}
+									: { signableHeaders: new Set(["content-type"]) }),
+							},
+						)
+						.pipe(mapStorageError);
+					return toPutUploadTarget(url, input.contentType, input.cacheControl);
+				}
 
-			const data = yield* s3
-				.getPresignedPostUrl(key, {
-					Fields: {
-						"Content-Type": input.contentType,
-						...(input.fields ?? {}),
-					},
-					Expires: 1800,
-				})
-				.pipe(mapStorageError);
-			return toS3UploadTarget(data);
-		}),
-});
+				const data = yield* s3
+					.getPresignedPostUrl(key, {
+						Fields: {
+							"Content-Type": input.contentType,
+							...(input.fields ?? {}),
+						},
+						Expires: 1800,
+					})
+					.pipe(mapStorageError);
+				return toS3UploadTarget(data);
+			}),
+	};
+};
 
 const parseGoogleDriveContentLength = (file: GoogleDriveFile) => {
 	if (!file.size) return null;
