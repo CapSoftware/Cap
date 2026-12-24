@@ -10,9 +10,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -67,6 +69,7 @@ fun StudioTimeline(
     val haptics = rememberCapHaptics()
     val screen = model.project.recording.screen
     val resources = LocalResources.current
+    val zoom = rememberSaveable(model) { mutableDoubleStateOf(0.0) }
     val view =
         remember(model, density, haptics, resources) {
             TimelineView(
@@ -77,6 +80,7 @@ fun StudioTimeline(
                 { resources.getString(R.string.studio_seconds, it) },
                 density.density,
                 tileWidth(screen, density.density),
+                zoom,
             )
         }
     val lanes = timelineLanes(model, captions)

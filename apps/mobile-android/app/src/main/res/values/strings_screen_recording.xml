@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="screen_recording_countdown">Recording starts soon</string>
-    <string name="screen_recording_countdown_detail">Cap starts recording when the timer ends.</string>
+    <string name="screen_recording_countdown_detail">Go to what you want to show.</string>
     <string name="screen_recording_saved">Your recording is saved</string>
     <string name="screen_recording_too_short">Recording was too short</string>
     <string name="screen_recording_start_failed">Cap couldn\'t start recording your screen.</string>

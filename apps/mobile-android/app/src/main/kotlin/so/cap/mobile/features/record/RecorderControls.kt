@@ -563,7 +563,9 @@ internal fun RecorderControls(
         )
     }
     LeaveRoomForOverlay(
-        motion.space?.clear?.translate(motion.origin)?.takeIf { current && live && !cameraMode }
+        motion.space?.clear?.translate(motion.origin)?.takeIf {
+            current && (live || endsAt != null) && !cameraMode
+        }
     )
     val latest = rememberLatestCap(session)
     val account = session.bootstrap?.user?.displayName.orEmpty()

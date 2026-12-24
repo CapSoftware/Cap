@@ -122,6 +122,7 @@ fun RecordingDefaultsScreen(
             QuietWhileRecording(settings)
             ShowTaps()
         }
+        RecordFromAnywhere()
         SettingsGroup(title = stringResource(R.string.recording_group_saved)) {
             SettingsRow(
                 stringResource(R.string.recording_goes_instant),

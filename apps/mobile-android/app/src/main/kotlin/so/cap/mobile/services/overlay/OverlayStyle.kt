@@ -33,6 +33,9 @@ internal class OverlayStyle(private val context: Context) {
     val onInk
         get() = surface
 
+    val textScale
+        get() = context.resources.configuration.fontScale
+
     fun dp(value: Int): Int = (value * density + 0.5f).toInt()
 
     fun dp(value: Float): Float = value * density

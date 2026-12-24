@@ -171,6 +171,10 @@ class StudioTest {
             relay.close()
             app.services.vault.clear()
             app.services.studioProjects.removeAll()
+            // Otherwise the next test's Cap opens the editor of a project that is gone.
+            (StudioRecordingService.current.value as? StudioRecordingState.Saved)?.let {
+                StudioRecordingService.opened(it.projectId)
+            }
         }
     }
 

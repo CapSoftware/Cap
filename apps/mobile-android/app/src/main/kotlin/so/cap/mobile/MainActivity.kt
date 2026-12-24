@@ -83,8 +83,9 @@ import so.cap.mobile.features.cap.PictureInPicture
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.features.launch.LaunchMark
 import so.cap.mobile.features.launch.LocalLaunchMark
-import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.features.screenshot.ScreenshotAhead
 import so.cap.mobile.services.ScreenshotService
+import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioRecordingService
 
 class MainActivity : ComponentActivity() {
@@ -118,7 +119,15 @@ class MainActivity : ComponentActivity() {
                 val services = services
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
                 SessionHolder(model.phase, scope) { credentials, sessionScope ->
-                    SessionModel(services.api, services.cache, credentials, sessionScope)
+                    SessionModel(
+                        services.api,
+                        services.cache,
+                        credentials,
+                        sessionScope,
+                        onDeleted = { id ->
+                            sessionScope.launch(Dispatchers.IO) { services.editFiles.forget(id) }
+                        },
+                    )
                 }
             }
         }
@@ -142,6 +151,10 @@ class MainActivity : ComponentActivity() {
 
     internal val launchMark = LaunchMark()
 
+    internal val firstFrame = FirstFrame()
+
+    private var onScreen = false
+
     private var browserClosed = false
 
     private val authTab =
@@ -160,7 +173,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) launchMark.attach(this)
+        if (savedInstanceState == null) {
+            intent?.let(::handle)
+            if (!firstFrame.held) launchMark.attach(this)
+        }
         followAppearance()
         val pictureInPicture = PictureInPicture(this)
         this.pictureInPicture = pictureInPicture
@@ -170,7 +186,6 @@ class MainActivity : ComponentActivity() {
                 closed = lifecycle.currentState == Lifecycle.State.CREATED,
             )
         }
-        if (savedInstanceState == null) intent?.let(::handle)
         lifecycleScope.launch { services.resumeUploads() }
         services.recordingCoordinator.start()
         setContent {
@@ -183,6 +198,7 @@ class MainActivity : ComponentActivity() {
                         sessions.session?.let { capModels.prepare(Route.Cap(id), it) }
                     },
                 LocalLaunchMark provides launchMark,
+                LocalFirstFrame provides firstFrame,
             ) {
                 val appearance by
                     services.settings.appearance.collectAsState(
@@ -211,6 +227,7 @@ class MainActivity : ComponentActivity() {
                             services.version,
                             services.studioProjects,
                             services.screenshotProjects,
+                            services.screenshotAhead,
                             services.media,
                             services.speechModels,
                             services.storage,
@@ -252,13 +269,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent) {
-        if (intent.component?.className == STOP_SCREEN_RECORDING) {
-            ScreenRecordingService.stop(this)
-            StudioRecordingService.stop(this)
-        }
         intent.getStringExtra(OPEN_SCREENSHOT)?.let {
             services.putAwayFinished()
             ScreenshotService.reopen(it)
+            if (opensScreenshot(it) && !firstFrame.shows(it)) {
+                services.screenshotAhead.start(it)
+                if (!onScreen) firstFrame.hold(this)
+            }
         }
         intent.getStringExtra(OPEN_STUDIO)?.let {
             services.putAwayFinished()
@@ -271,8 +288,7 @@ class MainActivity : ComponentActivity() {
         intent.dataString?.let { url ->
             val link = DeepLink.parse(url)
             if (link is DeepLink.Share || link is DeepLink.OpenRecorder) services.putAwayFinished()
-            // Any app can fire this public link, so only the explicit non-exported component
-            // above is trusted to stop a recording.
+            // Any app can fire this public link, so it never stops a recording.
             if (link is DeepLink.OpenRecorder) {
                 val token = intent.getStringExtra(RecorderSurfaceCenter.EXTRA_START_TOKEN)
                 val trusted = services.recorderSurfaces.claimStart(token, link.mode)
@@ -283,11 +299,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun opensScreenshot(id: String) =
+        ScreenshotService.current.value == ScreenshotState.Captured(id) &&
+            model.phase.value is Phase.SignedIn &&
+            services.screenshotProjects.source(id).isFile
+
     // A browser without Auth Tab returns through the cap://auth intent filter, and the platform
     // delivers the closed tab's cancelled result before that intent. Waiting for onResume, which
     // always follows onNewIntent, lets the callback be read while the sign-in is still pending.
     override fun onResume() {
         super.onResume()
+        onScreen = true
         if (browserClosed) {
             browserClosed = false
             signIn?.cancelProvider()
@@ -296,6 +318,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        onScreen = false
         services.leftCap()
     }
 
@@ -329,7 +352,6 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        const val STOP_SCREEN_RECORDING = "so.cap.mobile.StopScreenRecording"
         const val OPEN_SCREENSHOT = "so.cap.mobile.OpenScreenshot"
         const val OPEN_RECORDING = "so.cap.mobile.OpenRecording"
         const val OPEN_STUDIO = "so.cap.mobile.OpenStudio"
@@ -388,6 +410,7 @@ private fun Root(
     version: AppVersion,
     studioProjects: StudioProjects,
     screenshotProjects: ScreenshotProjects,
+    screenshotAhead: ScreenshotAhead,
     mediaClient: OkHttpClient,
     speechModels: SpeechModels,
     storage: PhoneStorage,
@@ -432,6 +455,7 @@ private fun Root(
                                 onSignOut = { model.signOut() },
                                 studioProjects = studioProjects,
                                 screenshotProjects = screenshotProjects,
+                                screenshotAhead = screenshotAhead,
                                 mediaClient = mediaClient,
                                 speechModels = speechModels,
                                 storage = storage,

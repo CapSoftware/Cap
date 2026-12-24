@@ -125,8 +125,8 @@ internal fun RecorderActionBar(
             }
         },
     ) { children, constraints ->
-        val gap = 12.dp.roundToPx()
         val width = constraints.maxWidth
+        val gap = minOf(12.dp.roundToPx(), width)
         val half = (width - gap) / 2
         val taken = (room.coerceIn(0f, 1f) * (half + gap)).roundToInt()
         val main = children[0].measure(Constraints.fixedWidth(width - taken))
