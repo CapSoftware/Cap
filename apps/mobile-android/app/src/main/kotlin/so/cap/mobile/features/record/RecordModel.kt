@@ -274,7 +274,6 @@ class RecordModel(
         stopping = false
         limitReached = false
         RecordingUploads.markActive(job.id, true)
-        coordinator.activeModel = this
         recordings.begin(job)
         send(RecorderCommand.Start(job, screenMicrophone))
         phase = RecordPhase.Recording(timeSource.markNow())
@@ -334,10 +333,6 @@ class RecordModel(
         RecordingUploads.markActive(jobId, false)
         throwAway(jobId)
         becomeReady()
-    }
-
-    fun uploadFailed(jobId: String) {
-        if (jobId == this.jobId) stop()
     }
 
     fun recordingFinished(result: Result<Double>, cut: RecordingCut? = null) {

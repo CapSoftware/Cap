@@ -54,7 +54,7 @@ class RecordingNotices(
         val finished = update.capId ?: update.jobId
         if (state == null) {
             notifications.cancel(finished)
-            return finish(update)
+            return release(update.jobId)
         }
         if (state.phase == LivePhase.Done && state.artKey != null) {
             withContext(Dispatchers.IO) { notifications.art.share(state.artKey, finished) }
@@ -75,15 +75,18 @@ class RecordingNotices(
                 ),
             )
         }
-        finish(update)
+        // Without a Cap the news stands where the progress did.
+        if (finished != update.jobId || (state.phase != LivePhase.Failed && onScreen())) {
+            notifications.cancel(update.jobId)
+        }
+        release(update.jobId)
     }
 
     private fun ending(update: RecordingUploadUpdate): String? =
         update.cut?.message(resources, update.seconds)
 
-    private fun finish(update: RecordingUploadUpdate) {
-        notifications.cancel(update.jobId)
-        if (slot.release(update.jobId)) notifications.cancel(Notifications.CAPTURE)
+    private fun release(jobId: String) {
+        if (slot.release(jobId)) notifications.cancel(Notifications.CAPTURE)
     }
 
     private fun showActive(update: RecordingUploadUpdate, state: LiveState, stale: Boolean) {
