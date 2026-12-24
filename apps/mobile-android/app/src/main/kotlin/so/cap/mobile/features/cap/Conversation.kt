@@ -484,10 +484,6 @@ private fun CapHeader(
                 ReactionSummary(model, player)
             }
         }
-        val upload = cap.upload
-        if (upload != null && cap.isProcessing) {
-            Text(upload.statusText, color = colors.onCanvasSecondary, style = CapType.secondary)
-        }
     }
 }
 

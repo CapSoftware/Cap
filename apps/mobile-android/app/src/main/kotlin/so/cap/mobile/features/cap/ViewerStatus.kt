@@ -112,7 +112,7 @@ internal fun StageStatus(model: CapDetailModel, detail: CapDetail?, posterFailed
 }
 
 @Composable
-private fun StageMessage(
+internal fun StageMessage(
     title: String,
     message: String? = null,
     action: (@Composable () -> Unit)? = null,
@@ -143,20 +143,6 @@ private fun StageMessage(
             )
         }
         if (action != null) Box(Modifier.padding(top = 8.dp)) { action() }
-    }
-}
-
-@Composable
-internal fun StageNotice(@DrawableRes icon: Int, text: String) {
-    Column(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.76f)).padding(24.dp).semantics(
-            mergeDescendants = true
-        ) {},
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-    ) {
-        Icon(painterResource(icon), contentDescription = null, tint = Color.White)
-        Text(text, color = Color.White, style = CapType.control, textAlign = TextAlign.Center)
     }
 }
 
