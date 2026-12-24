@@ -62,6 +62,7 @@ pub struct EncoderHealthStatus {
 
 #[derive(Debug, Clone)]
 pub enum EncoderFailureReason {
+    Windows(Error),
     UnexpectedEvent(i32),
     Stalled,
     ConsecutiveProcessFailures,
@@ -580,12 +581,15 @@ impl H264Encoder {
         let mut health_monitor = EncoderHealthMonitor::new();
 
         unsafe {
-            self.transform
-                .ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)?;
-            self.transform
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            self.transform
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            for message in [
+                MFT_MESSAGE_COMMAND_FLUSH,
+                MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+                MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+            ] {
+                self.transform.ProcessMessage(message, 0).map_err(|error| {
+                    self.unhealthy(&health_monitor, EncoderFailureReason::Windows(error))
+                })?;
+            }
 
             let mut consecutive_empty_samples: u8 = 0;
             let mut should_exit = false;
@@ -594,40 +598,35 @@ impl H264Encoder {
                 if let Some(limit) = fail_after
                     && health_monitor.total_frames_encoded >= limit
                 {
-                    let frames_encoded = health_monitor.total_frames_encoded;
-                    let inputs_without_output = health_monitor.inputs_without_output;
-                    let process_failures = health_monitor.consecutive_process_failures;
-                    let _ = self.cleanup_encoder();
-                    return Err(EncoderRuntimeError::EncoderUnhealthy {
-                        reason: EncoderFailureReason::Injected,
-                        inputs_without_output,
-                        process_failures,
-                        frames_encoded,
-                    });
+                    return Err(self.unhealthy(&health_monitor, EncoderFailureReason::Injected));
                 }
                 let health_status = health_monitor.check_health();
                 if !health_status.is_healthy
                     && let Some(reason) = health_status.failure_reason
                 {
-                    let _ = self.cleanup_encoder();
-                    return Err(EncoderRuntimeError::EncoderUnhealthy {
-                        reason,
-                        inputs_without_output: health_status.inputs_without_output,
-                        process_failures: health_status.consecutive_process_failures,
-                        frames_encoded: health_status.total_frames_encoded,
-                    });
+                    return Err(self.unhealthy(&health_monitor, reason));
                 }
 
-                let event = self.event_generator.GetEvent(MF_EVENT_FLAG_NONE)?;
-
-                let event_type = MF_EVENT_TYPE(event.GetType()? as i32);
+                let event_type = self
+                    .event_generator
+                    .GetEvent(MF_EVENT_FLAG_NONE)
+                    .and_then(|event| event.GetType())
+                    .map_err(|error| {
+                        self.unhealthy(&health_monitor, EncoderFailureReason::Windows(error))
+                    })?;
+                let event_type = MF_EVENT_TYPE(event_type as i32);
                 match event_type {
                     MediaFoundation::METransformNeedInput => {
                         health_monitor.record_input();
                         should_exit = true;
                         let get_frame_started = Instant::now();
                         if !should_stop.load(Ordering::SeqCst)
-                            && let Some((texture, timestamp)) = get_frame()?
+                            && let Some((texture, timestamp)) = get_frame().map_err(|error| {
+                                self.unhealthy(
+                                    &health_monitor,
+                                    EncoderFailureReason::Windows(error),
+                                )
+                            })?
                         {
                             // `get_frame` blocks for the whole pause (frames are
                             // dropped upstream while paused), so a long park here
@@ -665,15 +664,7 @@ impl H264Encoder {
                                     if !health_status.is_healthy
                                         && let Some(reason) = health_status.failure_reason
                                     {
-                                        let _ = self.cleanup_encoder();
-                                        return Err(EncoderRuntimeError::EncoderUnhealthy {
-                                            reason,
-                                            inputs_without_output: health_status
-                                                .inputs_without_output,
-                                            process_failures: health_status
-                                                .consecutive_process_failures,
-                                            frames_encoded: health_status.total_frames_encoded,
-                                        });
+                                        return Err(self.unhealthy(&health_monitor, reason));
                                     }
                                     should_exit = false;
                                 }
@@ -689,7 +680,13 @@ impl H264Encoder {
 
                         let mut output_buffers = [output_buffer];
                         self.transform
-                            .ProcessOutput(0, &mut output_buffers, &mut status)?;
+                            .ProcessOutput(0, &mut output_buffers, &mut status)
+                            .map_err(|error| {
+                                self.unhealthy(
+                                    &health_monitor,
+                                    EncoderFailureReason::Windows(error),
+                                )
+                            })?;
 
                         if let Some(sample) = output_buffers[0].pSample.take() {
                             consecutive_empty_samples = 0;
@@ -698,24 +695,18 @@ impl H264Encoder {
                         } else {
                             consecutive_empty_samples += 1;
                             if consecutive_empty_samples > MAX_CONSECUTIVE_EMPTY_SAMPLES {
-                                let _ = self.cleanup_encoder();
-                                return Err(EncoderRuntimeError::EncoderUnhealthy {
-                                    reason: EncoderFailureReason::TooManyEmptySamples,
-                                    inputs_without_output: health_monitor.inputs_without_output,
-                                    process_failures: health_monitor.consecutive_process_failures,
-                                    frames_encoded: health_monitor.total_frames_encoded,
-                                });
+                                return Err(self.unhealthy(
+                                    &health_monitor,
+                                    EncoderFailureReason::TooManyEmptySamples,
+                                ));
                             }
                         }
                     }
                     _ => {
-                        let _ = self.cleanup_encoder();
-                        return Err(EncoderRuntimeError::EncoderUnhealthy {
-                            reason: EncoderFailureReason::UnexpectedEvent(event_type.0),
-                            inputs_without_output: health_monitor.inputs_without_output,
-                            process_failures: health_monitor.consecutive_process_failures,
-                            frames_encoded: health_monitor.total_frames_encoded,
-                        });
+                        return Err(self.unhealthy(
+                            &health_monitor,
+                            EncoderFailureReason::UnexpectedEvent(event_type.0),
+                        ));
                     }
                 }
             }
@@ -729,6 +720,20 @@ impl H264Encoder {
         }
 
         Ok(health_monitor.check_health())
+    }
+
+    fn unhealthy(
+        &mut self,
+        monitor: &EncoderHealthMonitor,
+        reason: EncoderFailureReason,
+    ) -> EncoderRuntimeError {
+        let _ = self.cleanup_encoder();
+        EncoderRuntimeError::EncoderUnhealthy {
+            reason,
+            inputs_without_output: monitor.inputs_without_output,
+            process_failures: monitor.consecutive_process_failures,
+            frames_encoded: monitor.total_frames_encoded,
+        }
     }
 
     fn cleanup_encoder(&mut self) -> windows::core::Result<()> {
@@ -792,7 +797,13 @@ mod tests {
     }
     use windows::Win32::{
         Foundation::E_FAIL,
-        Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM,
+        Graphics::{
+            Direct3D11::{D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT},
+            Dxgi::{
+                Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC},
+                DXGI_ERROR_DEVICE_REMOVED,
+            },
+        },
         Media::MediaFoundation::{
             IMFAsyncCallback, IMFAsyncResult, IMFMediaEvent, IMFMediaEventGenerator_Impl,
             MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MEError, MF_VERSION, MFCreateMediaEvent,
@@ -803,14 +814,14 @@ mod tests {
     use windows_core::{GUID, HRESULT, IUnknown, Ref, implement};
 
     #[implement(IMFMediaEventGenerator)]
-    struct RepeatedEvent(IMFMediaEvent);
+    struct RepeatedEvent(windows_core::Result<IMFMediaEvent>);
 
     impl IMFMediaEventGenerator_Impl for RepeatedEvent_Impl {
         fn GetEvent(
             &self,
             _flags: MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS,
         ) -> windows_core::Result<IMFMediaEvent> {
-            Ok(self.0.clone())
+            self.0.clone()
         }
 
         fn BeginGetEvent(
@@ -839,29 +850,157 @@ mod tests {
         }
     }
 
+    const TEST_SIZE: SizeInt32 = SizeInt32 {
+        Width: 1280,
+        Height: 720,
+    };
+
+    fn hardware_encoder() -> (H264Encoder, ID3D11Device) {
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.expect("start Media Foundation");
+        let d3d_device = crate::d3d::create_d3d_device().expect("create D3D11 device");
+        let encoder =
+            H264Encoder::new(&d3d_device, DXGI_FORMAT_R8G8B8A8_UNORM, TEST_SIZE, 30, 0.15)
+                .expect("create hardware H264 encoder");
+        (encoder, d3d_device)
+    }
+
+    fn media_event(event_type: MF_EVENT_TYPE, status: HRESULT) -> IMFMediaEvent {
+        unsafe { MFCreateMediaEvent(event_type.0 as u32, &GUID::zeroed(), status, None) }
+            .expect("create media event")
+    }
+
     #[test]
     #[ignore = "needs a hardware H264 encoder"]
     fn unexpected_media_event_ends_the_run_with_a_fallback_error() {
-        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.expect("start Media Foundation");
-        let d3d_device = crate::d3d::create_d3d_device().expect("create D3D11 device");
-        let mut encoder = H264Encoder::new(
-            &d3d_device,
-            DXGI_FORMAT_R8G8B8A8_UNORM,
-            SizeInt32 {
-                Width: 1280,
-                Height: 720,
-            },
-            30,
-            0.15,
-        )
-        .expect("create hardware H264 encoder");
-        let event = unsafe { MFCreateMediaEvent(MEError.0 as u32, &GUID::zeroed(), E_FAIL, None) }
-            .expect("create media event");
-        encoder.event_generator = RepeatedEvent(event).into();
-
+        let (mut encoder, _) = hardware_encoder();
+        encoder.event_generator = RepeatedEvent(Ok(media_event(MEError, E_FAIL))).into();
         let error = encoder
             .run(Arc::new(AtomicBool::new(false)), || Ok(None), |_| Ok(()))
             .expect_err("an unexpected media event ends the run with an error");
         assert!(error.should_fallback(), "{error}");
+        assert!(matches!(
+            error,
+            EncoderRuntimeError::EncoderUnhealthy {
+                reason: EncoderFailureReason::UnexpectedEvent(event_type),
+                ..
+            } if event_type == MEError.0
+        ));
+    }
+
+    #[test]
+    #[ignore = "needs a hardware H264 encoder"]
+    fn get_event_error_triggers_fallback() {
+        let (mut encoder, _) = hardware_encoder();
+        encoder.event_generator = RepeatedEvent(Err(DXGI_ERROR_DEVICE_REMOVED.into())).into();
+        let error = encoder
+            .run(
+                Arc::new(AtomicBool::new(false)),
+                || panic!("GetEvent did not return an event"),
+                |_| panic!("GetEvent did not return an event"),
+            )
+            .expect_err("GetEvent failed");
+        assert!(error.should_fallback(), "{error}");
+        assert!(matches!(
+            error,
+            EncoderRuntimeError::EncoderUnhealthy {
+                reason: EncoderFailureReason::Windows(error),
+                inputs_without_output: 0,
+                ..
+            } if error.code() == DXGI_ERROR_DEVICE_REMOVED
+        ));
+    }
+
+    #[test]
+    #[ignore = "needs a hardware H264 encoder"]
+    fn process_output_error_triggers_fallback() {
+        let (mut encoder, _) = hardware_encoder();
+        encoder.event_generator = RepeatedEvent(Ok(media_event(
+            MediaFoundation::METransformHaveOutput,
+            HRESULT(0),
+        )))
+        .into();
+        let error = encoder
+            .run(
+                Arc::new(AtomicBool::new(false)),
+                || panic!("no input was requested"),
+                |_| panic!("no input was queued"),
+            )
+            .expect_err("ProcessOutput failed without input");
+        assert!(error.should_fallback(), "{error}");
+        assert!(matches!(
+            error,
+            EncoderRuntimeError::EncoderUnhealthy {
+                reason: EncoderFailureReason::Windows(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    #[ignore = "needs a hardware H264 encoder"]
+    fn get_frame_error_triggers_fallback() {
+        let (mut encoder, _) = hardware_encoder();
+        encoder.event_generator = RepeatedEvent(Ok(media_event(
+            MediaFoundation::METransformNeedInput,
+            HRESULT(0),
+        )))
+        .into();
+        let error = encoder
+            .run(
+                Arc::new(AtomicBool::new(false)),
+                || Err(DXGI_ERROR_DEVICE_REMOVED.into()),
+                |_| panic!("no input was queued"),
+            )
+            .expect_err("get_frame failed");
+        assert!(error.should_fallback(), "{error}");
+        assert!(matches!(
+            error,
+            EncoderRuntimeError::EncoderUnhealthy {
+                reason: EncoderFailureReason::Windows(error),
+                inputs_without_output: 1,
+                ..
+            } if error.code() == DXGI_ERROR_DEVICE_REMOVED
+        ));
+    }
+
+    #[test]
+    #[ignore = "needs a hardware H264 encoder"]
+    fn on_sample_error_does_not_trigger_fallback() {
+        let (mut encoder, d3d_device) = hardware_encoder();
+        let texture_desc = D3D11_TEXTURE2D_DESC {
+            Width: TEST_SIZE.Width as u32,
+            Height: TEST_SIZE.Height as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            ..Default::default()
+        };
+        let mut texture = None;
+        unsafe { d3d_device.CreateTexture2D(&texture_desc, None, Some(&mut texture)) }
+            .expect("create input texture");
+        let texture = texture.expect("input texture");
+        let mut timestamp = 0;
+        let error = encoder
+            .run(
+                Arc::new(AtomicBool::new(false)),
+                || {
+                    timestamp += 333_333;
+                    Ok(Some((
+                        texture.clone(),
+                        TimeSpan {
+                            Duration: timestamp,
+                        },
+                    )))
+                },
+                |_| Err(E_FAIL.into()),
+            )
+            .expect_err("on_sample failed");
+        assert!(matches!(&error, EncoderRuntimeError::Windows(err) if err.code() == E_FAIL));
+        assert!(!error.should_fallback(), "{error}");
     }
 }
