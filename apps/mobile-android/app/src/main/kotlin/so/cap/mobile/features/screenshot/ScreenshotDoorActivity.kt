@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Bundle
 import android.view.View
+import android.view.WindowInsets
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -81,18 +82,39 @@ class ScreenshotDoorActivity : ComponentActivity() {
 
     private class Print(context: Context) : View(context) {
         var picture: Bitmap? = null
+            set(value) {
+                field = value
+                settle()
+            }
+
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         private val place = RectF()
+        private val within = RectF()
 
-        override fun onDraw(canvas: Canvas) {
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = settle()
+
+        override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+            settle()
+            return super.onApplyWindowInsets(insets)
+        }
+
+        private fun settle() {
+            within.setEmpty()
+            invalidate()
             val picture = picture ?: return
             val stage = stage() ?: return
             val content = Rect(0f, 0f, picture.width.toFloat(), picture.height.toFloat())
             val margin = STAGE_MARGIN.value * resources.displayMetrics.density
             val view = resting(content, stage.size, margin)
+            within.set(stage.left, stage.top, stage.right, stage.bottom)
             place.set(0f, 0f, content.width * view.scale, content.height * view.scale)
             place.offset(stage.left + view.x, stage.top + view.y)
-            canvas.clipRect(stage.left, stage.top, stage.right, stage.bottom)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val picture = picture ?: return
+            if (within.isEmpty) return
+            canvas.clipRect(within)
             canvas.drawBitmap(picture, null, place, paint)
         }
 
