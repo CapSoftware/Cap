@@ -8,4 +8,8 @@
     <string name="notice_copy_link">Copy link</string>
     <string name="notice_try_again">Try again</string>
     <string name="notice_percent">%1$d%%</string>
+    <plurals name="notice_updates">
+        <item quantity="one">%1$d update from Cap</item>
+        <item quantity="other">%1$d updates from Cap</item>
+    </plurals>
 </resources>

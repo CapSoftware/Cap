@@ -85,7 +85,6 @@ import so.cap.mobile.features.launch.LaunchMark
 import so.cap.mobile.features.launch.LocalLaunchMark
 import so.cap.mobile.features.screenshot.ScreenshotAhead
 import so.cap.mobile.services.CapDeletionWork
-import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioRecordingService
@@ -272,10 +271,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent) {
-        if (intent.component?.className == STOP_SCREEN_RECORDING) {
-            ScreenRecordingService.stop(this)
-            StudioRecordingService.stop(this)
-        }
         intent.getStringExtra(OPEN_SCREENSHOT)?.let {
             services.putAwayFinished()
             ScreenshotService.reopen(it)
@@ -291,8 +286,7 @@ class MainActivity : ComponentActivity() {
         intent.dataString?.let { url ->
             val link = DeepLink.parse(url)
             if (link is DeepLink.Share || link is DeepLink.OpenRecorder) services.putAwayFinished()
-            // Any app can fire this public link, so only the explicit non-exported component
-            // above is trusted to stop a recording.
+            // Any app can fire this public link, so it never stops a recording.
             if (link is DeepLink.OpenRecorder) {
                 val token = intent.getStringExtra(RecorderSurfaceCenter.EXTRA_START_TOKEN)
                 val trusted = services.recorderSurfaces.claimStart(token, link.mode)
@@ -356,7 +350,6 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        const val STOP_SCREEN_RECORDING = "so.cap.mobile.StopScreenRecording"
         const val OPEN_SCREENSHOT = "so.cap.mobile.OpenScreenshot"
         const val OPEN_STUDIO = "so.cap.mobile.OpenStudio"
     }
