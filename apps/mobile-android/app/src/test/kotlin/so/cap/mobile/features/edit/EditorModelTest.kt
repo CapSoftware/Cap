@@ -12,6 +12,7 @@ import so.cap.kit.CapEditState
 import so.cap.kit.CapId
 import so.cap.kit.CapJson
 import so.cap.kit.EditRange
+import so.cap.kit.EditTimeline
 import so.cap.kit.TrimEdge
 import so.cap.mobile.app.ApiServer
 import so.cap.mobile.app.ApiServer.Companion.json
@@ -36,6 +37,8 @@ class EditorModelTest {
         comments: List<Double> = emptyList(),
         reactions: List<Double> = emptyList(),
         length: Double? = null,
+        start: Double = 0.0,
+        draft: EditTimeline? = null,
         now: String = AVAILABLE,
         handler: (RecordedRequest) -> Reply = { json(MP4) },
     ): EditorModel {
@@ -52,6 +55,8 @@ class EditorModelTest {
             state,
             api,
             clock.scope,
+            start = start,
+            draft = draft,
             length = length,
             comments = { comments },
             reactions = { reactions },
@@ -65,6 +70,16 @@ class EditorModelTest {
     }
 
     private fun posts() = checkNotNull(server).requests.filter { it.method == "POST" }
+
+    @Test
+    fun cutsThatDidNotSaveOpenOnThePictureTheVideoWasOn() {
+        val cuts = EditTimeline(60.0, listOf(EditRange(20.0, 60.0)))
+        val model = model(start = 25.0, draft = cuts)
+        assertEquals(cuts, model.timeline)
+        assertEquals(5.0, model.outputTime, 1e-9)
+        assertTrue(model.hasChanges)
+        assertTrue(model.canUndo)
+    }
 
     @Test
     fun theEditorStaysOpenWhileASaveIsSending() = runBlocking {
