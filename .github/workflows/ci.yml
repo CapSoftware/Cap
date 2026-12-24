@@ -91,10 +91,13 @@ jobs:
 
       # Everything counts as a JS change except the Rust workspaces, so a new
       # directory runs these jobs until someone lists it here. The GPUI app's
-      # package.json is part of the Bun workspace.
+      # package.json is part of the Bun workspace, and a web test reads the
+      # CLI's skill. If this step fails, the JS jobs run and the Rust jobs keep
+      # the first filter's answer.
       - name: Check for changes outside Rust
         uses: dorny/paths-filter@v3
         id: js
+        continue-on-error: true
         with:
           base: ${{ github.event.merge_group.base_sha }}
           ref: ${{ github.event.merge_group.head_sha }}
@@ -104,7 +107,9 @@ jobs:
               - '**'
               - '!crates/**'
               - '!vendor/**'
-              - '!apps/cli/**'
+              - '!apps/cli/src/**'
+              - '!apps/cli/tests/**'
+              - '!apps/cli/*'
               - '!apps/desktop-gpui/!(package.json)'
               - '!apps/desktop-gpui/*/**'
               - '!Cargo.toml'
