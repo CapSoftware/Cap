@@ -430,7 +430,7 @@ class ScreenRecordingService : Service() {
         prepared.shipments.begin()
         prepared.feed.watchSpace()
         prepared.feed.followCap((application as CapApplication).window.shows)
-        prepared.feed.followUpload(uploads, job.id)
+        prepared.feed.followUpload(uploads, job.id, onRefused = ::showRecording)
         ContextCompat.registerReceiver(
             this,
             screenOff,
@@ -484,18 +484,24 @@ class ScreenRecordingService : Service() {
         }
         state.value =
             ScreenRecordingState.Recording(clock.startedAt, clock.pausedAt, current.stops.limit)
-        notifications.post(
-            NOTIFICATION_ID,
-            notifications.recording(
-                clock.startedAt,
-                withCamera = bubble,
-                stopping = false,
-                paused = clock.isPaused,
-                pausedAtMillis = clock.pausedAt,
-            ),
-        )
+        showRecording()
         overlay?.update()
     }
+
+    private fun showRecording() {
+        if (recording == null) return
+        notifications.post(NOTIFICATION_ID, recordingNotice(bubble))
+    }
+
+    private fun recordingNotice(withCamera: Boolean) =
+        notifications.recording(
+            clock.startedAt,
+            withCamera,
+            stopping = false,
+            paused = clock.isPaused,
+            pausedAtMillis = clock.pausedAt,
+            refused = live?.link == RecordingLink.StaysOnPhone,
+        )
 
     private fun toggleMicrophone() {
         val control = recording?.audio?.microphone ?: return
@@ -517,13 +523,7 @@ class ScreenRecordingService : Service() {
         try {
             startForeground(
                 NOTIFICATION_ID,
-                notifications.recording(
-                    clock.startedAt,
-                    withCamera = on,
-                    stopping = false,
-                    paused = clock.isPaused,
-                    pausedAtMillis = clock.pausedAt,
-                ),
+                recordingNotice(withCamera = on),
                 next,
             )
         } catch (_: SecurityException) {
