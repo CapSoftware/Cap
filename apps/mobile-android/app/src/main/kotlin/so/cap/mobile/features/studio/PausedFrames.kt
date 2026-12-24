@@ -46,11 +46,16 @@ class PausedFrames(
     private val recording: StudioRecording,
     private val longEdge: Int,
     scope: CoroutineScope,
+    opening: OpeningPicture? = null,
 ) {
-    var screenStill: StillFrame? by mutableStateOf(null)
+    var screenStill: StillFrame? by mutableStateOf(opening?.screen)
         private set
 
-    var cameraFrame: ImageBitmap? by mutableStateOf(null)
+    var cameraFrame: ImageBitmap? by mutableStateOf(opening?.camera)
+        private set
+
+    /** False while the player's surface is still black, or on a frame it only passed. */
+    var surfaceIsReady by mutableStateOf(false)
         private set
 
     private class Request(val source: Double, val moving: Boolean, val generation: Int)
@@ -61,9 +66,9 @@ class PausedFrames(
     init {
         scope.launch {
             val opening = async(Dispatchers.IO) { frameTimes(screen) }
-            val sharp = withContext(Dispatchers.IO) { Frames.open(screen) }
+            val sharp = withContext(Dispatchers.IO) { SharpFrames.open(screen) }
             val times = opening.await()
-            var sharpCamera: Frames? = null
+            var sharpCamera: SharpFrames? = null
             val quick = MovingFrames(screen, recording.screen, MOVING_LONG_EDGE)
             val quickCamera =
                 recording.camera?.let { track ->
@@ -71,7 +76,7 @@ class PausedFrames(
                 }
             try {
                 for (request in requests) {
-                    val cameraTime = cameraTime(request.source)
+                    val cameraTime = recording.cameraTime(request.source)
                     if (request.moving) {
                         withContext(Dispatchers.IO) { quick.nearby(request.source) }
                             ?.let { if (request.generation == generation) screenStill = it }
@@ -96,9 +101,11 @@ class PausedFrames(
                         screenStill = screenImage
                     val cameraImage =
                         withContext(Dispatchers.IO) {
-                            if (sharpCamera == null) sharpCamera = camera?.let { Frames.open(it) }
+                            if (sharpCamera == null)
+                                sharpCamera = camera?.let { SharpFrames.open(it) }
                             cameraTime?.let { sharpCamera?.at(it, longEdge) }
                         }
+                    if (screenImage == null) surfaceIsReady = true
                     if (request.generation != generation) continue
                     screenStill = screenImage
                     cameraFrame = cameraImage
@@ -129,6 +136,7 @@ class PausedFrames(
     }
 
     fun hideScreen() {
+        surfaceIsReady = true
         screenStill = null
     }
 
@@ -142,12 +150,6 @@ class PausedFrames(
         } catch (_: IOException) {
             null
         }
-
-    private fun cameraTime(source: Double): Double? {
-        val time = source - recording.cameraOffset
-        val end = recording.cameraDuration?.plus(CAMERA_HOLD_MILLIS / 1000.0) ?: Double.MAX_VALUE
-        return time.takeIf { it >= -CAMERA_HOLD_MILLIS / 1000.0 && it < end }?.coerceAtLeast(0.0)
-    }
 
     private class MovingFrames(private val file: File, track: StudioTrack, longEdge: Int) {
         private val sampler =
@@ -206,44 +208,54 @@ class PausedFrames(
         private fun micros(time: Double) = (time * MICROS).roundToLong().coerceAtLeast(0)
     }
 
-    private class Frames(private val retriever: MediaMetadataRetriever, private val end: Double) {
-        fun at(time: Double, longEdge: Int): ImageBitmap? =
-            retriever
-                .getScaledFrameAtTime(
-                    (time.coerceIn(0.0, end) * MICROS).roundToLong(),
-                    MediaMetadataRetriever.OPTION_CLOSEST,
-                    longEdge,
-                    longEdge,
-                )
-                ?.asImageBitmap()
-
-        fun release() = retriever.release()
-
-        companion object {
-            fun open(file: File): Frames? {
-                val retriever = MediaMetadataRetriever()
-                return try {
-                    retriever.setDataSource(file.path)
-                    val millis =
-                        retriever
-                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                            ?.toLongOrNull() ?: 0L
-                    Frames(retriever, (millis / 1000.0 - LAST_FRAME).coerceAtLeast(0.0))
-                } catch (_: RuntimeException) {
-                    retriever.release()
-                    null
-                }
-            }
-        }
-    }
-
     private companion object {
         const val TAG = "PausedFrames"
         const val MICROS = 1_000_000
         const val MOST_FAILURES = 3
-        const val LAST_FRAME = 0.05
         const val MOVING_LONG_EDGE = 800
         const val MOVING_CAMERA_EDGE = 240
+    }
+}
+
+/** The camera's own time for a moment of the screen, or null while it has no picture. */
+internal fun StudioRecording.cameraTime(source: Double): Double? {
+    val time = source - cameraOffset
+    val end = cameraDuration?.plus(CAMERA_HOLD_MILLIS / 1000.0) ?: Double.MAX_VALUE
+    return time.takeIf { it >= -CAMERA_HOLD_MILLIS / 1000.0 && it < end }?.coerceAtLeast(0.0)
+}
+
+/** Exact frames of a video, slow and as large as they are asked for. */
+internal class SharpFrames(private val retriever: MediaMetadataRetriever, private val end: Double) {
+    fun at(time: Double, longEdge: Int): ImageBitmap? =
+        retriever
+            .getScaledFrameAtTime(
+                (time.coerceIn(0.0, end) * MICROS).roundToLong(),
+                MediaMetadataRetriever.OPTION_CLOSEST,
+                longEdge,
+                longEdge,
+            )
+            ?.asImageBitmap()
+
+    fun release() = retriever.release()
+
+    companion object {
+        private const val MICROS = 1_000_000
+        private const val LAST_FRAME = 0.05
+
+        fun open(file: File): SharpFrames? {
+            val retriever = MediaMetadataRetriever()
+            return try {
+                retriever.setDataSource(file.path)
+                val millis =
+                    retriever
+                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                SharpFrames(retriever, (millis / 1000.0 - LAST_FRAME).coerceAtLeast(0.0))
+            } catch (_: RuntimeException) {
+                retriever.release()
+                null
+            }
+        }
     }
 }
 

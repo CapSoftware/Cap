@@ -77,6 +77,10 @@
     <string name="export_copy_link">Copy link</string>
     <string name="export_stop">Stop</string>
     <string name="export_notification_title">Exporting your video</string>
+    <string name="export_goes_on">Still exporting in the background</string>
+    <string name="export_goes_on_link">Still exporting. You\'ll get the link when it\'s done.</string>
+    <string name="export_goes_on_phone">Still exporting. It\'ll be on your phone when it\'s done.</string>
+    <string name="recorder_exporting">Exporting your video, %1$d%%</string>
     <string name="export_stopped">Export stopped</string>
     <string name="export_time_unknown">Working out the time left</string>
     <plurals name="export_time_seconds">

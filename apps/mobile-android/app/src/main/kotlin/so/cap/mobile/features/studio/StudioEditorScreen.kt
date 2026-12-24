@@ -133,6 +133,8 @@ fun StudioEditorScreen(
             else -> onClose()
         }
     }
+    // The cross leaves whatever is open. A tool has its own way back.
+    val leave = if (export.isOpen && !exporting) export::dismiss else onClose
     BackHandler(enabled = !exporting, onBack = back)
     val statusBarPreview = remember { mutableStateOf(false) }
     val tray =
@@ -187,7 +189,7 @@ fun StudioEditorScreen(
                 Row(Modifier.fillMaxSize()) {
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         if (!plan.beside)
-                            Header(model, export, back, onExport, Modifier.height(header))
+                            Header(model, export, leave, onExport, Modifier.height(header))
                         Box(Modifier.weight(1f).fillMaxWidth().testTag("studio-preview")) {
                             Stage(
                                 model,
@@ -222,7 +224,7 @@ fun StudioEditorScreen(
                     }
                     if (plan.beside) {
                         Column(Modifier.width(plan.pane).fillMaxHeight()) {
-                            Header(model, export, back, onExport, Modifier.height(plan.header))
+                            Header(model, export, leave, onExport, Modifier.height(plan.header))
                             if (plan.filmBesidePicture) SideFilm(plan.timeline, slots.timeline)
                             val settled = if (plan.filmBesidePicture) plan.underFilm else 0.dp
                             bench(Modifier.fillMaxWidth().weight(1f).atLeast(settled))
@@ -461,7 +463,7 @@ private fun Bench(
                     .pointerInput(Unit) {}
                     .testTag("studio-panel")
             when {
-                exports -> slots.export(fill.testTag("studio-export-panel"))
+                exports -> slots.export(fill)
                 shown == StudioEditorModel.Tool.BACKGROUND ->
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)

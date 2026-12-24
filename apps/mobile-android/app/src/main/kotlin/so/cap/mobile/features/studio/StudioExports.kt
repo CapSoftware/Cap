@@ -74,6 +74,9 @@ sealed interface StudioExportState {
     ) : StudioExportState {
         val whole: Float
             get() = ((index + fraction) / request.aspects.size).coerceIn(0f, 1f)
+
+        val percent: Int
+            get() = (whole * 100).toInt()
     }
 
     data class Finished(

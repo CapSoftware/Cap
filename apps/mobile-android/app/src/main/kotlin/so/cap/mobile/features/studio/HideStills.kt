@@ -34,8 +34,8 @@ class StillFrame(val image: ImageBitmap, val time: Double)
  * only ever holds a covered picture: while a new one is being drawn the last one stays.
  */
 @OptIn(UnstableApi::class)
-class HideStills(scope: CoroutineScope) {
-    var shown: ImageBitmap? by mutableStateOf(null)
+class HideStills(scope: CoroutineScope, first: StillFrame?, areas: List<HiddenArea>) {
+    var shown: ImageBitmap? by mutableStateOf(first?.takeIf { it.covers(areas).isEmpty() }?.image)
         private set
 
     private class Request(val still: StillFrame, val covers: List<HideCover>)
@@ -70,7 +70,7 @@ class HideStills(scope: CoroutineScope) {
     }
 
     fun show(still: StillFrame?, areas: List<HiddenArea>) {
-        val covers = still?.let { Hiding.covers(areas, it.time, it.time) }.orEmpty()
+        val covers = still?.covers(areas).orEmpty()
         if (still != null && covers.isNotEmpty()) {
             requests.trySend(Request(still, covers))
             return
@@ -79,6 +79,8 @@ class HideStills(scope: CoroutineScope) {
         requests.tryReceive()
         shown = still?.image
     }
+
+    private fun StillFrame.covers(areas: List<HiddenArea>) = Hiding.covers(areas, time, time)
 
     private companion object {
         const val TAG = "HideStills"
