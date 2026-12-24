@@ -33,8 +33,9 @@ internal class LaunchGround(@ColorInt color: Int, private val softness: Float) :
     private var edge = Float.MAX_VALUE
 
     /**
-     * What lies under an opaque ground is never drawn, so the page would be drawn for the first time
-     * just as the ring sets off. One step short of opaque looks the same and has it ready by then.
+     * What lies under an opaque ground is never drawn, so the page would be drawn for the first
+     * time just as the ring sets off. One step short of opaque looks the same and has it ready by
+     * then.
      */
     fun letThePageDraw() = raise(edge, shown = 254f / 255f)
 
@@ -60,6 +61,5 @@ internal class LaunchGround(@ColorInt color: Int, private val softness: Float) :
 
     override fun setColorFilter(filter: ColorFilter?) = Unit
 
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity() = PixelFormat.TRANSLUCENT
+    @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
