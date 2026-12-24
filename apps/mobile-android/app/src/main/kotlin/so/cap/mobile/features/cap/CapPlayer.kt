@@ -290,7 +290,7 @@ internal constructor(
         val position = if (isScrubbing) currentTime else player.currentPosition / 1000.0
         currentTime = position.coerceIn(0.0, mediaDuration ?: Double.MAX_VALUE)
         second = currentTime.toInt()
-        // The timeline draws at its own pace while it plays, and a second clock would redraw it more.
+        // While it plays the timeline draws at its own pace, and a second clock would redraw it.
         drawFrame(stepMillis = if (isPlaying) TICK_MILLIS / 2 else 1)
         bufferedMillis = player.bufferedPosition
     }
