@@ -110,22 +110,22 @@ export async function GET(request: NextRequest) {
 			);
 		}
 
-		if (isCrossSiteRequest(request)) {
+		if (video.ownerId !== user.id) {
 			return Response.json(
 				{
 					processing: false,
-					message: "Retry AI generation from Cap",
+					message: "Only the video owner can retry AI generation",
 					aiGenerationStatus: metadata.aiGenerationStatus ?? null,
 				},
 				{ status: 403 },
 			);
 		}
 
-		if (video.ownerId !== user.id) {
+		if (isCrossSiteRequest(request)) {
 			return Response.json(
 				{
 					processing: false,
-					message: "Only the video owner can retry AI generation",
+					message: "Retry AI generation from Cap",
 					aiGenerationStatus: metadata.aiGenerationStatus ?? null,
 				},
 				{ status: 403 },
