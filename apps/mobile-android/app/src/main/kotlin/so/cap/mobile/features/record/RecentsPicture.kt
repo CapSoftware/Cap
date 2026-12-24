@@ -8,6 +8,7 @@ import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -16,8 +17,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import so.cap.mobile.designsystem.CapColorTokens
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.services.LiveRecordings
 
 /**
  * Android keeps a picture of the app as it was left and shows it while the app opens again. One of
@@ -42,8 +45,29 @@ internal fun Modifier.leavesNoRecordingBehind(live: Boolean): Modifier {
     }
 }
 
+/**
+ * Counts the times Cap came back after a recording had ended without it. Nothing moves while Cap is
+ * away, so the dial would otherwise play the end of the recording then, starting from its old time.
+ */
+@Composable
+internal fun recordingsEndedAway(): Int {
+    var ended by remember { mutableIntStateOf(0) }
+    var leftOneRunning by remember { mutableStateOf(false) }
+    LifecycleStartEffect(Unit) {
+        if (leftOneRunning && LiveRecordings.current.value == null) ended++
+        onStopOrDispose { leftOneRunning = LiveRecordings.current.value != null }
+    }
+    return ended
+}
+
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private fun Activity.keepPicture(kept: Boolean, ground: Int) {
     setRecentsScreenshotEnabled(kept)
-    setTaskDescription(ActivityManager.TaskDescription.Builder().setBackgroundColor(ground).build())
+    setTaskDescription(
+        ActivityManager.TaskDescription.Builder()
+            .setBackgroundColor(ground)
+            .setStatusBarColor(ground)
+            .setNavigationBarColor(ground)
+            .build()
+    )
 }
