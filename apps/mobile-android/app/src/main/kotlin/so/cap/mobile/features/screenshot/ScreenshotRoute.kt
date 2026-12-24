@@ -25,7 +25,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -69,18 +68,6 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.studio.exportTextMeasurer
 
-private sealed interface Opening {
-    data object Reading : Opening
-
-    data object Missing : Opening
-
-    class Ready(
-        val project: ScreenshotProject,
-        val images: ScreenshotImages,
-        val taste: ScreenshotTaste,
-    ) : Opening
-}
-
 @Composable
 fun ScreenshotRoute(
     id: String,
@@ -90,32 +77,21 @@ fun ScreenshotRoute(
     toasts: ToastCenter,
     onClose: () -> Unit,
 ) {
-    val context = LocalContext.current
     val firstFrame = LocalFirstFrame.current
-    val preferences = remember(context) { ScreenshotPreferences(context) }
-    val opening by
-        produceState<Opening>(Opening.Reading, id) {
-            val picture = ahead.take(id)
-            value =
-                withContext(Dispatchers.IO) {
-                    val project = projects.load(id) ?: return@withContext Opening.Missing
-                    val images = picture.await() ?: return@withContext Opening.Missing
-                    project.annotations.firstNotNullOfOrNull { it.maskType }?.let(images::cover)
-                    Opening.Ready(project, images, preferences.taste)
-                }
-        }
+    val read = remember(id) { ahead.take(id) }
+    val whole = remember(read) { read.opening != Opening.Reading || firstFrame.held }
     CapMediaTheme {
         Box(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) {
-            val found = opening
+            val found = read.opening
             AnimatedVisibility(
                 found != Opening.Reading,
-                enter = if (firstFrame.held) EnterTransition.None else fadeIn(CapMotion.smooth()),
+                enter = if (whole) EnterTransition.None else fadeIn(CapMotion.smooth()),
                 exit = ExitTransition.None,
             ) {
                 ReportDrawn()
                 firstFrame.Shows(id)
                 if (found is Opening.Ready)
-                    ScreenshotSession(found, preferences, projects, uploads, toasts, onClose)
+                    ScreenshotSession(found, ahead.preferences, projects, uploads, toasts, onClose)
                 else MissingScreenshot(onClose)
             }
         }

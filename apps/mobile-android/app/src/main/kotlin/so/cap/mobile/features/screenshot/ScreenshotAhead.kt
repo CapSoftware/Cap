@@ -1,18 +1,41 @@
 package so.cap.mobile.features.screenshot
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
+import so.cap.kit.ScreenshotProject
 import so.cap.mobile.app.ScreenshotProjects
 
-/** Reads the picture someone asked for ahead of its page, while Cap is still on its way. */
-class ScreenshotAhead(private val projects: ScreenshotProjects) {
-    private class Read(val id: String, val images: Deferred<ScreenshotImages?>)
+internal sealed interface Opening {
+    data object Reading : Opening
+
+    data object Missing : Opening
+
+    class Ready(
+        val project: ScreenshotProject,
+        val images: ScreenshotImages,
+        val taste: ScreenshotTaste,
+    ) : Opening
+}
+
+/** Reads the screenshot someone asked for ahead of its page, so the page arrives whole. */
+class ScreenshotAhead(context: Context, private val projects: ScreenshotProjects) {
+    internal inner class Read(val id: String) {
+        var opening: Opening by mutableStateOf(Opening.Reading)
+            private set
+
+        private val reading = scope.async { open(id).also { opening = it } }
+
+        suspend fun await() = reading.await()
+    }
+
+    internal val preferences by lazy { ScreenshotPreferences(context) }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var read: Read? by mutableStateOf(null)
@@ -22,14 +45,28 @@ class ScreenshotAhead(private val projects: ScreenshotProjects) {
         get() = read?.id
 
     fun start(id: String) {
-        read = Read(id, open(id))
+        read = Read(id)
     }
 
-    fun take(id: String): Deferred<ScreenshotImages?> {
-        val images = read?.takeIf { it.id == id }?.images ?: open(id)
+    /** Waits for it, but not for long: a page of 30,000 rows can finish on its page. */
+    suspend fun ready() {
+        withTimeoutOrNull(LONGEST_WAIT) { read?.await() }
+    }
+
+    internal fun take(id: String): Read {
+        val taken = read?.takeIf { it.id == id } ?: Read(id)
         read = null
-        return images
+        return taken
     }
 
-    private fun open(id: String) = scope.async { ScreenshotImages.open(projects.source(id)) }
+    private fun open(id: String): Opening {
+        val project = projects.load(id) ?: return Opening.Missing
+        val images = ScreenshotImages.open(projects.source(id)) ?: return Opening.Missing
+        project.annotations.firstNotNullOfOrNull { it.maskType }?.let(images::cover)
+        return Opening.Ready(project, images, preferences.taste)
+    }
+
+    private companion object {
+        const val LONGEST_WAIT = 200L
+    }
 }

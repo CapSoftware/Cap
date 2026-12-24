@@ -221,6 +221,7 @@ fun MainShell(
             firstFrame.release()
             return@LaunchedEffect
         }
+        if (!firstFrame.held && screenshotAhead.wanted == captured.id) screenshotAhead.ready()
         ScreenshotService.opened(captured.id)
         if (inFront != destination) {
             backStack.remove(destination)
@@ -228,6 +229,14 @@ fun MainShell(
         }
     }
     val scope = rememberCoroutineScope()
+    fun openScreenshot(id: String) {
+        val from = backStack.lastOrNull()
+        scope.launch {
+            screenshotAhead.start(id)
+            screenshotAhead.ready()
+            if (backStack.lastOrNull() == from) backStack.add(Route.Screenshot(id))
+        }
+    }
     LifecycleStartEffect(studioProjects) {
         scope.launch {
             withContext(Dispatchers.IO) { StudioAssembly.finishUnfinished(studioProjects) }
@@ -386,7 +395,7 @@ fun MainShell(
             SettingsLinks(
                 openCap = { backStack.add(Route.Cap(it)) },
                 openProject = { backStack.add(Route.Studio(it)) },
-                openScreenshot = { backStack.add(Route.Screenshot(it)) },
+                openScreenshot = ::openScreenshot,
                 signOut = { signOut() },
             )
         }
@@ -429,7 +438,7 @@ fun MainShell(
                                 }
                             },
                             onOpenStudio = { id -> backStack.add(Route.Studio(id)) },
-                            onOpenScreenshot = { id -> backStack.add(Route.Screenshot(id)) },
+                            onOpenScreenshot = ::openScreenshot,
                             onOpenCap = { id -> backStack.add(Route.Cap(id)) },
                             failedRecordings = recordings.failedRecordings,
                             onOpenFailedRecording = recordings::openAfter,

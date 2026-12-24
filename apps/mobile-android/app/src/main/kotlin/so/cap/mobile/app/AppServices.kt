@@ -129,7 +129,7 @@ class AppServices(
             context.cacheDir.resolve("exports/screenshots"),
         )
 
-    val screenshotAhead = ScreenshotAhead(screenshotProjects)
+    val screenshotAhead = ScreenshotAhead(context, screenshotProjects)
 
     val captureCards by lazy {
         CaptureCards(context, screenshotProjects, captureNotices, settings.appearance)
