@@ -52,15 +52,23 @@ pub fn emit() {
             _ => {}
         }
     }
-    for entry in ["HEAD", "refs", "index"] {
-        if let Some(output) = git(&["rev-parse", "--git-path", entry])
-            && output.status.success()
-        {
-            let path = String::from_utf8_lossy(&output.stdout);
-            println!(
-                "cargo:rerun-if-changed={}",
-                Path::new(&directory).join(path.trim()).display()
-            );
+    // Worktrees share `refs`, and `git status` rewrites `index`, so watching
+    // either rebuilds the app when nothing in it changed. HEAD's reflog belongs
+    // to one worktree and grows on every commit, checkout and reset there.
+    let watch = |entry: &str| {
+        let Some(output) = git(&["rev-parse", "--git-path", entry]) else {
+            return false;
+        };
+        let path = String::from_utf8_lossy(&output.stdout);
+        let path = Path::new(&directory).join(path.trim());
+        let found = output.status.success() && path.exists();
+        if found {
+            println!("cargo:rerun-if-changed={}", path.display());
         }
+        found
+    };
+    watch("HEAD");
+    if !watch("logs/HEAD") {
+        watch("refs");
     }
 }
