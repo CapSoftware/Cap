@@ -5760,10 +5760,14 @@ fn begin_recovery_publication(project: &Path, workspace: &Path) -> Result<Vec<u8
             "Recovery publication receipt is too large".into(),
         ));
     }
-    for path in [
-        workspace.join(RECOVERY_PUBLICATION_RECEIPT),
-        project.join(RECOVERY_PUBLICATION),
-    ] {
+    // Everything after this looks for the journal, and a cut one can be neither resumed nor
+    // replaced, so it gets its name when it is whole.
+    let journal = project.join(RECOVERY_PUBLICATION);
+    let pending = workspace.join("pending-publication.json");
+    if journal.symlink_metadata().is_ok() {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+    }
+    for path in [&workspace.join(RECOVERY_PUBLICATION_RECEIPT), &pending] {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -5777,6 +5781,7 @@ fn begin_recovery_publication(project: &Path, workspace: &Path) -> Result<Vec<u8
         file.write_all(&bytes)?;
         file.sync_all()?;
     }
+    rename_recovery_path(&pending, &journal)?;
     Ok(bytes)
 }
 
@@ -5804,7 +5809,15 @@ fn reconcile_recovery_publication(project: &Path) -> Result<(), RecoveryError> {
         }
         Err(error) => return Err(error.into()),
     };
-    let receipt: RecoveryPublication = serde_json::from_slice(&bytes)?;
+    let receipt: RecoveryPublication = match serde_json::from_slice(&bytes) {
+        // A cut journal is one whose write failed. Nothing moves before the journal is whole, so
+        // the publication never began.
+        Err(error) if error.is_eof() && project.join("content/segments").try_exists()? => {
+            std::fs::remove_file(project.join(RECOVERY_PUBLICATION))?;
+            return reconcile_recovery_publication(project);
+        }
+        receipt => receipt?,
+    };
     let version = match receipt.version {
         1 => RecoveryPublicationStampVersion::V1,
         2 => RecoveryPublicationStampVersion::V2,
@@ -5880,7 +5893,9 @@ fn reconcile_recovery_publication(project: &Path) -> Result<(), RecoveryError> {
             && current.segments == receipt.staged.segments
             && staged.segments.is_none()
             && backup == receipt.original.segments);
-    let committed = current == receipt.staged
+    // The metadata moves last. Once it has, the project may have been renamed or edited.
+    let committed = current.segments == receipt.staged.segments
+        && current.meta.is_some()
         && backup == receipt.original.segments
         && backup_config == receipt.original.config
         && staged.segments.is_none()
@@ -10907,6 +10922,46 @@ mod transactional_recovery_tests {
             assert_eq!(
                 std::fs::read(workspace.join(RECOVERY_PUBLICATION_RECEIPT)).unwrap(),
                 receipt
+            );
+        }
+    }
+
+    #[test]
+    fn a_recording_with_a_cut_publication_journal_finishes() {
+        for half in [false, true] {
+            let (_temporary, project, workspace) = publication_fixture();
+            interrupt_publication(&project, &workspace, 0);
+            let journal = project.join(RECOVERY_PUBLICATION);
+            let whole = std::fs::read(&journal).unwrap();
+            let kept = if half { whole.len() / 2 } else { 0 };
+            std::fs::write(&journal, &whole[..kept]).unwrap();
+
+            drop(RecoveryLock::acquire(&project).unwrap());
+
+            assert!(!journal.exists());
+            assert_eq!(
+                std::fs::read(project.join("content/segments/raw.m4s")).unwrap(),
+                b"original raw"
+            );
+        }
+    }
+
+    #[test]
+    fn a_finished_publication_takes_later_edits_of_the_project() {
+        let (_temporary, project, workspace) = publication_fixture();
+        interrupt_publication(&project, &workspace, 4);
+        for name in ["recording-meta.json", "project-config.json"] {
+            std::fs::write(project.join(name), b"renamed by the user").unwrap();
+        }
+
+        drop(RecoveryLock::acquire(&project).unwrap());
+
+        assert!(!project.join(RECOVERY_PUBLICATION).exists());
+        assert!(workspace.join("original-segments/raw.m4s").is_file());
+        for name in ["recording-meta.json", "project-config.json"] {
+            assert_eq!(
+                std::fs::read(project.join(name)).unwrap(),
+                b"renamed by the user"
             );
         }
     }
