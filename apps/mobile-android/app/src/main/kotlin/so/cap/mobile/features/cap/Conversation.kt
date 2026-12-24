@@ -315,7 +315,8 @@ internal fun ConversationFeed(
 
 /**
  * No line of words is ever cut in half: they fade out at the foot of the list, above [foot] of
- * empty room for what floats there, and again where they go under the tabs.
+ * empty room for what floats there, and again where they go under the tabs or the title goes under
+ * the video.
  */
 private fun Modifier.softEdges(
     list: LazyListState,
@@ -331,12 +332,20 @@ private fun Modifier.softEdges(
         drawContent()
         drawRect(below, Offset(0f, bottom), Size(size.width, size.height - bottom))
         val rows = list.layoutInfo.visibleItemsInfo
-        val tabs = rows.firstOrNull { it.key == SECTIONS_KEY } ?: return@onDrawWithContent
+        val top = list.layoutInfo.viewportStartOffset
+        val tabs = rows.firstOrNull { it.key == SECTIONS_KEY }
+        val title = rows.firstOrNull { it.key == HEADER_KEY }
+        val gone = if (title != null) (top - title.offset) / fade else 0f
+        if (gone > 0f) {
+            val height = minOf(fade, tabs?.let { (it.offset - top).toFloat() } ?: fade)
+            drawRect(under, size = Size(size.width, height), alpha = gone.coerceAtMost(1f))
+        }
+        if (tabs == null) return@onDrawWithContent
         val first = rows.firstOrNull { it.index > tabs.index } ?: return@onDrawWithContent
         val edge = tabs.offset + tabs.size
         val hidden = (edge - first.offset) / fade
         if (hidden <= 0f) return@onDrawWithContent
-        translate(top = (edge - list.layoutInfo.viewportStartOffset).toFloat()) {
+        translate(top = (edge - top).toFloat()) {
             drawRect(under, size = Size(size.width, fade), alpha = hidden.coerceAtMost(1f))
         }
     }
