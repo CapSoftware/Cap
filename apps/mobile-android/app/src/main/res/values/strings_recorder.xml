@@ -20,17 +20,24 @@
     <string name="recorder_open_library">Open the library</string>
     <string name="recorder_latest_cap">Latest Cap: %1$s</string>
     <string name="recorder_instant_caption">Uploads as you record.</string>
+    <string name="recorder_offline_caption">Sends when you\'re online.</string>
+    <plurals name="recordings_waiting">
+        <item quantity="one">%1$d recording waiting to send</item>
+        <item quantity="other">%1$d recordings waiting to send</item>
+    </plurals>
     <string name="recorder_studio_caption">Edit before you share.</string>
     <string name="recorder_free_limit_caption">Recording stops automatically at 5:00.</string>
     <string name="recorder_mode_camera">Camera</string>
     <string name="recorder_mode_screen">Screen</string>
+    <string name="recorder_mode_one_app">One app</string>
+    <string name="recorder_mode_one_app_detail">You choose which one</string>
     <string name="recorder_start">Start recording</string>
     <string name="recorder_stop">Stop recording</string>
     <string name="recorder_flip_to_back">Switch to back camera</string>
     <string name="recorder_flip_to_front">Switch to front camera</string>
     <string name="recorder_recording">Recording</string>
-    <string name="first_recording_ready">Ten seconds is plenty.</string>
-    <string name="first_recording_rolling">Show or say anything.</string>
+    <string name="first_recording_ready">Show or say anything.</string>
+    <string name="first_recording_rolling">Ten seconds is plenty.</string>
     <string name="first_recording_enough">That\'s enough. Stop when you like.</string>
     <string name="recorder_camera_unavailable">Camera unavailable</string>
     <string name="recorder_camera_denied_title">Cap needs your camera</string>
@@ -42,7 +49,6 @@
     <string name="recorder_discard_title">Discard this recording?</string>
     <string name="recorder_discard_message">It will be deleted and its link will stop working.</string>
     <string name="recorder_discard">Discard</string>
-    <string name="recorder_keep">Keep recording</string>
     <string name="overlay_bubble">Camera bubble. Drag to move, pinch or double-tap to resize, tap to change shape.</string>
     <string name="overlay_pause">Pause recording</string>
     <string name="overlay_resume">Resume recording</string>
@@ -75,6 +81,7 @@
         <item quantity="other">%1$d seconds</item>
     </plurals>
     <string name="recorder_camera_off">No camera</string>
+    <string name="recorder_stop_here">Come back to Cap to stop</string>
     <string name="recorder_mic_off">Mic off</string>
     <string name="recorder_app_sound">App sound</string>
     <string name="recorder_no_sound">No sound</string>
@@ -88,7 +95,7 @@
     <string name="recorder_bubble_bottom_right">Move to the bottom right</string>
     <string name="recorder_storage_full">No space left to record</string>
     <plurals name="recorder_storage_low">
-        <item quantity="one">About %1$d minute of space left</item>
+        <item quantity="one">About a minute of space left</item>
         <item quantity="other">About %1$d minutes of space left</item>
     </plurals>
     <string name="screenshot_import_short">Import a picture</string>

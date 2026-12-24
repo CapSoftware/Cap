@@ -64,8 +64,7 @@
         <item quantity="one">Show %1$d more reply</item>
         <item quantity="other">Show %1$d more replies</item>
     </plurals>
-    <string name="comments_empty_message">Comments are pinned to the moment you\'re watching, so everyone can jump straight to it.</string>
-    <string name="comments_empty_title">Be the first to comment</string>
+    <string name="comments_empty">No comments yet</string>
     <string name="comments_order_newest">Newest first</string>
     <string name="comments_order_oldest">Oldest first</string>
     <string name="comments_order_video">Video order</string>
@@ -207,7 +206,7 @@
     <string name="after_copied">Link copied</string>
     <string name="after_try_again">Try again</string>
     <string name="after_open">Open</string>
-    <string name="after_share_link">Share link</string>
+    <string name="after_share_link">Share</string>
     <string name="after_not_uploaded">Not uploaded</string>
     <string name="after_live_unknown">Live. The link works now.</string>
     <string name="after_live_private">Live. Only people with access can watch.</string>
@@ -223,7 +222,7 @@
     <string name="permission_camera_settings_title">Camera is off for Cap</string>
     <string name="permission_camera_title">Use your camera?</string>
     <string name="permission_microphone_allow">Allow microphone</string>
-    <string name="permission_microphone_message">Your voice is recorded along with your screen.</string>
+    <string name="permission_microphone_message">Without it Android records no sound at all, not even an app\'s own.</string>
     <string name="permission_microphone_settings_message">Android won\'t ask again. In Settings, open Permissions, then Microphone, and choose Allow.</string>
     <string name="permission_microphone_settings_title">Microphone is off for Cap</string>
     <string name="permission_microphone_title">Record your voice?</string>

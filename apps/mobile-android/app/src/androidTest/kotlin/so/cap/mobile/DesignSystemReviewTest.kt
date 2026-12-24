@@ -3,15 +3,20 @@ package so.cap.mobile
 import android.view.View
 import android.view.Window
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -26,6 +33,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -62,6 +70,8 @@ import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapSlider
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
+import so.cap.mobile.designsystem.LocalStatusBarGround
+import so.cap.mobile.designsystem.StatusBarGround
 import so.cap.mobile.designsystem.ToastHost
 
 class DesignSystemReviewTest {
@@ -205,21 +215,18 @@ class DesignSystemReviewTest {
     }
 
     @Test
-    fun aSheetKeepsTheStatusBarIconsThePageBehindItNeeds() {
+    fun aSheetTakesTheStatusBarIconsOfWhatIsBehindIt() {
+        val ground = StatusBarGround()
+        var dark by mutableStateOf(false)
         lateinit var sheet: Window
-        compose.runOnUiThread {
-            compose.activity.window.insetsController().isAppearanceLightStatusBars = false
-        }
         compose.setContent {
-            CapTheme(darkTheme = false) {
-                CapSheet(onDismiss = {}, title = "Share") {
-                    val view = LocalView.current
-                    sheet =
-                        generateSequence<Any>(view) { (it as? View)?.parent }
-                            .filterIsInstance<DialogWindowProvider>()
-                            .first()
-                            .window
-                    Text("Copy link")
+            CompositionLocalProvider(LocalStatusBarGround provides ground) {
+                CapTheme(darkTheme = dark) {
+                    SystemBarIcons(darkStatusBar = true)
+                    CapSheet(onDismiss = {}, title = "Share") {
+                        sheet = sheetWindow()
+                        Text("Copy link")
+                    }
                 }
             }
         }
@@ -228,7 +235,78 @@ class DesignSystemReviewTest {
         compose.runOnIdle {
             assertFalse(sheet.insetsController().isAppearanceLightStatusBars)
             assertTrue(sheet.insetsController().isAppearanceLightNavigationBars)
+            ground.pageIsLight = true
         }
+        compose.runOnIdle {
+            assertTrue(sheet.insetsController().isAppearanceLightStatusBars)
+            ground.pageIsLight = false
+            dark = true
+        }
+        compose.runOnIdle {
+            assertFalse(sheet.insetsController().isAppearanceLightStatusBars)
+            assertFalse(sheet.insetsController().isAppearanceLightNavigationBars)
+        }
+    }
+
+    @Test
+    fun aSheetThatReachesTheTopSetsTheIconsForItselfAndForOneOverIt() {
+        val ground = StatusBarGround().apply { pageIsLight = false }
+        var question by mutableStateOf(false)
+        var covered by mutableStateOf(true)
+        lateinit var tall: Window
+        lateinit var over: Window
+        compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
+        compose.setContent {
+            CompositionLocalProvider(LocalStatusBarGround provides ground) {
+                CapTheme(darkTheme = false) {
+                    CapSheet(onDismiss = {}, title = "Share") {
+                        tall = sheetWindow()
+                        Spacer(Modifier.height(if (covered) 2000.dp else 100.dp))
+                    }
+                    if (question) {
+                        CapSheet(onDismiss = {}, title = "Sure?") {
+                            over = sheetWindow()
+                            Text("Copy link")
+                        }
+                    }
+                }
+            }
+        }
+
+        compose.runOnIdle {
+            assertTrue(tall.insetsController().isAppearanceLightStatusBars)
+            question = true
+        }
+        compose.onNodeWithText("Copy link").assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue(over.insetsController().isAppearanceLightStatusBars)
+            covered = false
+        }
+        compose.runOnIdle { assertFalse(over.insetsController().isAppearanceLightStatusBars) }
+    }
+
+    @Test
+    fun whatScrollsUpInASheetFadesBeforeItsHandle() {
+        compose.setContent {
+            CapTheme(darkTheme = false) {
+                CapSheet(onDismiss = {}, Modifier.testTag("sheet"), contentPadding = NoPadding) {
+                    Spacer(Modifier.fillMaxWidth().height(2000.dp).background(Color.Black))
+                }
+            }
+        }
+        val sheet = compose.onNodeWithTag("sheet")
+        sheet.performTouchInput {
+            swipe(Offset(centerX, height * 0.7f), Offset(centerX, height * 0.4f), 400)
+        }
+
+        val pixels = sheet.captureToImage().toPixelMap()
+        val density = compose.activity.resources.displayMetrics.density
+        fun grey(dp: Float) = pixels[pixels.width / 4, (dp * density).toInt()].red
+        val top =
+            (0 until pixels.height).first { pixels[pixels.width / 4, it].red < 0.98f } / density
+        assertTrue("Starts at $top dp", top >= 20f)
+        assertTrue(grey(top + 12f) in 0.2f..0.8f)
+        assertEquals(0f, grey(top + 28f), 0.02f)
     }
 
     @Test
@@ -314,5 +392,14 @@ class DesignSystemReviewTest {
         scope.cancel()
     }
 }
+
+private val NoPadding = PaddingValues(0.dp)
+
+@Composable
+private fun sheetWindow(): Window =
+    generateSequence<Any>(LocalView.current) { (it as? View)?.parent }
+        .filterIsInstance<DialogWindowProvider>()
+        .first()
+        .window
 
 private fun Window.insetsController() = WindowCompat.getInsetsController(this, decorView)

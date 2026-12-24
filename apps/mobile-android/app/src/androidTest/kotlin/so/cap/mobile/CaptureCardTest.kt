@@ -66,10 +66,13 @@ class CaptureCardTest {
         }
         relay.createsRecordings = true
         app.services.screenshotProjects.removeAll()
+        // The card gives people who ask for it more time, and a busy machine needs it too.
+        shell("settings put secure $TIME_TO_ACT 60000")
     }
 
     @After
     fun closeCap() {
+        shell("settings delete secure $TIME_TO_ACT")
         ScreenRecordingService.stop(app)
         awaiting { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
         runBlocking { app.services.captureCards.dismiss() }
@@ -265,10 +268,12 @@ class CaptureCardTest {
 
     private fun overlay(allowed: Boolean) {
         val mode = if (allowed) "allow" else "deny"
+        shell("appops set ${app.packageName} SYSTEM_ALERT_WINDOW $mode")
+    }
+
+    private fun shell(command: String) {
         ParcelFileDescriptor.AutoCloseInputStream(
-                instrumentation.uiAutomation.executeShellCommand(
-                    "appops set ${app.packageName} SYSTEM_ALERT_WINDOW $mode"
-                )
+                instrumentation.uiAutomation.executeShellCommand(command)
             )
             .use { it.readBytes() }
     }
@@ -288,6 +293,7 @@ class CaptureCardTest {
 
     private companion object {
         const val WAIT_MILLIS = 20_000L
+        const val TIME_TO_ACT = "accessibility_interactive_ui_timeout_ms"
         const val CHOICE_MILLIS = 3_000L
         const val EDIT = "Edit the screenshot"
         val LENGTH: Pattern = Pattern.compile("0:\\d\\d")

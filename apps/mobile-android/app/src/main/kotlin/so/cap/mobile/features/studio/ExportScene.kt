@@ -17,6 +17,7 @@ import so.cap.kit.StudioProject
 import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
 import so.cap.kit.StudioZoom
+import so.cap.kit.ZoomSegment
 
 /**
  * Draws one picture of the edited video. The background, shadow and phone are painted once and laid
@@ -164,9 +165,16 @@ internal class ExportScene(
 
     fun release() = effects.forEach { it.release() }
 
-    private companion object {
-        const val MICROS = 1_000_000.0
-        const val SHUTTER = 1.0 / 30
+    companion object {
+        private const val MICROS = 1_000_000.0
+        private const val SHUTTER = 1.0 / 30
+
+        /** Whether a zoom shows on [shot], or its motion blur still does. */
+        fun zooms(segments: List<ZoomSegment>, shot: ExportFrame): Boolean {
+            val time = shot.outputUs / MICROS
+            return StudioLayout.zoom(segments, time).scale > 1 ||
+                StudioLayout.zoom(segments, time - SHUTTER).scale > 1
+        }
     }
 }
 

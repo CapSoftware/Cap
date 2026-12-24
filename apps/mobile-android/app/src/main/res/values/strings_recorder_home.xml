@@ -6,6 +6,7 @@
     <string name="record_starting_camera">Starting camera</string>
     <string name="record_from_camera">Record camera</string>
     <string name="record_from_screen">Record screen</string>
+    <string name="record_from_one_app">Record one app</string>
     <string name="record_source">Source</string>
     <string name="record_dimensions">%1$d × %2$d px</string>
     <string name="record_pause_short">Pause</string>
