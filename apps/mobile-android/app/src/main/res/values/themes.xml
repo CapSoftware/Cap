@@ -2,11 +2,22 @@
 <resources>
     <style name="Theme.Cap" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
+        <item name="android:windowActivityTransitions">false</item>
     </style>
 
     <style name="Theme.Cap.Launch">
         <item name="android:windowBackground">@drawable/launch_window</item>
     </style>
+
+    <style name="Base.Cap.Editor" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/editor_background</item>
+        <item name="android:colorBackground">@color/editor_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+
+    <style name="Theme.Cap.Editor" parent="Base.Cap.Editor" />
 
     <style name="Theme.Cap.OverOtherApps" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
