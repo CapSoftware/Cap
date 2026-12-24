@@ -12,7 +12,7 @@ class CapAccessTest {
                 .copy(isPublic = true, isProtected = false, linkRestricted = false)
         assertEquals(CapAccess.Public, CapAccess.of(open))
         assertEquals(CapAccess.Password, CapAccess.of(open.copy(isProtected = true)))
-        assertEquals(CapAccess.Team, CapAccess.of(open.copy(linkRestricted = true)))
+        assertEquals(CapAccess.Organisation, CapAccess.of(open.copy(linkRestricted = true)))
         assertEquals(
             CapAccess.Private,
             CapAccess.of(open.copy(isPublic = false, isProtected = true, linkRestricted = true)),
