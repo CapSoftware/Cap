@@ -6,9 +6,15 @@
     <string name="remote_edit_bring_back">Put back</string>
     <string name="remote_edit_previous">Previous cut</string>
     <string name="remote_edit_next">Next cut</string>
-    <string name="remote_edit_hint">Drag the film to choose where to cut.</string>
-    <string name="remote_edit_hint_split">Tap the part you don\'t want.</string>
-    <string name="remote_edit_hint_part">Remove cuts this part out. You can put it back.</string>
+    <string name="remote_edit_title_short">Edit</string>
+    <string name="remote_edit_step_drag">Drag the film to choose where to cut.</string>
+    <string name="remote_edit_step_cut">Cut here, or split to take out the middle.</string>
+    <string name="remote_edit_step_pick">Tap the part you don\'t want, or split again.</string>
+    <string name="remote_edit_step_remove">Remove cuts this part out. You can put it back.</string>
+    <string name="remote_edit_step_put_back">Put back returns this part to the video.</string>
+    <string name="remote_edit_step_let_go">Let go where the cut should be.</string>
+    <string name="remote_edit_step_drag_or_save">Drag the film to cut more, or save.</string>
+    <string name="remote_edit_step_cut_or_save">Cut or split here, or save.</string>
     <string name="remote_edit_shorter">%1$s shorter</string>
     <string name="remote_edit_same_link">Same link</string>
     <string name="remote_edit_facts">What saving does</string>
@@ -20,6 +26,14 @@
     <string name="remote_edit_fact_wait_body">You can leave while it runs. Until it\'s done, people who open the link see progress instead of the video.</string>
     <string name="remote_edit_fact_comments">Comments move with the video</string>
     <string name="remote_edit_fact_comments_body">A comment or reaction on a part you remove stays, but loses its time for good.</string>
+    <plurals name="remote_edit_lost_comments">
+        <item quantity="one">%d comment loses its time</item>
+        <item quantity="other">%d comments lose their time</item>
+    </plurals>
+    <plurals name="remote_edit_lost_reactions">
+        <item quantity="one">%d reaction loses its time</item>
+        <item quantity="other">%d reactions lose their time</item>
+    </plurals>
     <plurals name="remote_edit_lost">
         <item quantity="one">%d comment or reaction loses its time</item>
         <item quantity="other">%d comments and reactions lose their time</item>
