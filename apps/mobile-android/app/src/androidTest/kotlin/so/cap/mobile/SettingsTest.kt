@@ -49,6 +49,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -354,10 +355,12 @@ class SettingsTest {
         first.performImeAction()
         awaitNameSaves(1)
         assertEquals("Edited", session?.bootstrap?.user?.name)
+        compose.onNode(hasText("Name changed")).assertExists()
 
         row("Undo").performClick()
         awaitNameSaves(2)
         assertEquals("Richie", session?.bootstrap?.user?.name)
+        assertNull(session?.toasts?.current?.value)
         compose.onNode(hasContentDescription("First name") and hasText("Richie")).assertExists()
     }
 
