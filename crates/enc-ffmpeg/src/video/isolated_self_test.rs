@@ -170,6 +170,7 @@ fn serve(raw: &str) -> Result<(), String> {
         request.output_height,
         request.bpp,
         request.crf,
+        super::HwUpload::default(),
     )
 }
 
