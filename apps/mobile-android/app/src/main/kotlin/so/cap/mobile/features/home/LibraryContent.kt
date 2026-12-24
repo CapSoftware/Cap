@@ -820,6 +820,8 @@ private class PicturePixels(val tile: Int, val wide: Int)
 internal val GAP = 12.dp
 
 internal fun pictureColumns(width: Dp): Int {
+    // Two beside each other in less leaves no room for their names.
+    if (width < 300.dp) return 1
     val least = if (width >= 800.dp) 220.dp else 176.dp
     return ((width + GAP) / (least + GAP)).toInt().coerceAtLeast(2)
 }
