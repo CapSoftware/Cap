@@ -149,8 +149,33 @@ jobs:
         shell: pwsh
         run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\\target\\ffmpeg\\bin"
 
+      # From here on a step that fails does not stop the checks after it, which
+      # test something else. The unit checks need no driver.
+      - name: Ready to build
+        id: tools
+        shell: bash
+        run: echo "toolchain and libraries are in place"
+
+      - name: RNNoise lifecycle regression tests
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && contains(format(',{0},', matrix.parts), ',units,') }}
+        run: cargo test --locked -p cap-rnnoise --lib
+
+      - name: Recording metadata and harness regression tests
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && contains(format(',{0},', matrix.parts), ',units,') }}
+        shell: bash
+        run: |
+          cargo test --locked -p cap-project --lib
+          python -B scripts/test-recording-reliability.py
+          python -B scripts/test-capbench.py
+
+      - name: Compile recording process supervisor (Windows)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && runner.os == 'Windows' && contains(format(',{0},', matrix.parts), ',units,') }}
+        shell: pwsh
+        run: Add-Type -Path scripts/recording-reliability-owned-process.cs
+
       - name: Install software Vulkan driver (Linux)
-        if: runner.os == 'Linux'
+        id: vulkan
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && runner.os == 'Linux' }}
         run: |
           APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh mesa-vulkan-drivers libvulkan1
 
@@ -165,7 +190,8 @@ jobs:
       # interactive consent prompt, which hangs headless runners. The step
       # timeout turns any such hang into a fast failure.
       - name: Install virtual audio device (Windows)
-        if: runner.os == 'Windows'
+        id: audio
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && runner.os == 'Windows' }}
         timeout-minutes: 10
         shell: pwsh
         run: |
@@ -184,29 +210,11 @@ jobs:
           if ($LASTEXITCODE -gt 1) { throw "devcon install failed with exit code $LASTEXITCODE" }
           Start-Service -Name Audiosrv -ErrorAction SilentlyContinue
 
-      # From here on every step is its own check: one that fails does not stop
-      # the ones after it, which test something else.
-      - name: Ready
+      - name: Ready to test
         id: ready
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && steps.vulkan.outcome != 'failure' && steps.audio.outcome != 'failure' }}
         shell: bash
-        run: echo "setup finished"
-
-      - name: RNNoise lifecycle regression tests
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(format(',{0},', matrix.parts), ',units,') }}
-        run: cargo test --locked -p cap-rnnoise --lib
-
-      - name: Recording metadata and harness regression tests
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(format(',{0},', matrix.parts), ',units,') }}
-        shell: bash
-        run: |
-          cargo test --locked -p cap-project --lib
-          python -B scripts/test-recording-reliability.py
-          python -B scripts/test-capbench.py
-
-      - name: Compile recording process supervisor (Windows)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' && contains(format(',{0},', matrix.parts), ',units,') }}
-        shell: pwsh
-        run: Add-Type -Path scripts/recording-reliability-owned-process.cs
+        run: echo "drivers are in place"
 
       - name: Timestamp pipeline unit + property tests
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(format(',{0},', matrix.parts), ',timestamp,') }}
