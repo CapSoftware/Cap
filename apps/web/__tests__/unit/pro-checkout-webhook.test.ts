@@ -279,7 +279,10 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 		});
 	});
 
-	it.each([{ dubCustomerId: "user-1" }, { guestCheckout: "true" }])(
+	it.each<Record<string, string>>([
+		{ dubCustomerId: "user-1" },
+		{ guestCheckout: "true" },
+	])(
 		"asks Stripe to retry when the buyer cannot be looked up (%j)",
 		async (metadata) => {
 			vi.useFakeTimers();
