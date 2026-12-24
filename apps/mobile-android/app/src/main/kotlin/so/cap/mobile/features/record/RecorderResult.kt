@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,7 +84,6 @@ import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.network
-import so.cap.mobile.app.online
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
@@ -509,9 +509,8 @@ private const val TITLE_LINES = 3
 
 @Composable
 internal fun rememberOnline(): State<Boolean> {
-    val context = LocalContext.current
-    val online = remember(context) { context.online() }
-    return online.collectAsState(initial = context.network.value.online)
+    val network = LocalContext.current.network.collectAsState()
+    return remember(network) { derivedStateOf { network.value.online } }
 }
 
 internal fun formatDuration(seconds: Double): String = recordingClock(seconds.toLong())
