@@ -268,7 +268,7 @@ internal class LongScreenshot(
             val y = at[1] + lerp(state.done.top, state.done.bottom, part).roundToInt()
             ControlMark(x, y, action, near = 60)
         }
-        return ControlPlace(at[1], card + button)
+        return ControlPlace(at[1], at[1] + root.height / 2, card + button)
     }
 
     private companion object {

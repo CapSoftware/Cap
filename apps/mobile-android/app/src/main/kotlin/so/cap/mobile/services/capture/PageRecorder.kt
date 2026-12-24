@@ -44,7 +44,7 @@ internal sealed interface PageStep {
 }
 
 /** Where Cap's own control is on the screen, and how to tell whether it can be seen there. */
-internal class ControlPlace(val top: Int, val marks: List<ControlMark>)
+internal class ControlPlace(val top: Int, val middle: Int, val marks: List<ControlMark>)
 
 /** A pixel of the control, and how far each channel may be from [colour]. */
 internal class ControlMark(val x: Int, val y: Int, val colour: Int, val near: Int)
@@ -82,6 +82,7 @@ internal class PageRecorder(
     private var control: ControlPlace? = null
     private var controlSeen: CompletableDeferred<Boolean>? = null
     private var last: CompletableDeferred<Unit>? = null
+    private var covered: IntArray? = null
     private var lostSince = 0L
     private var ended = false
 
@@ -113,11 +114,37 @@ internal class PageRecorder(
     suspend fun finish() {
         val taken = CompletableDeferred<Unit>()
         work.post {
+            covered = held?.let(::across)
             last = taken
             // The screen may have nothing more to draw, and it is only good without the control.
-            held?.let(::look)
+            held?.let { look(it) }
         }
-        withTimeoutOrNull(LAST_MILLIS) { taken.await() }
+        if (withTimeoutOrNull(LAST_MILLIS) { taken.await() } != null) return
+        // What was under the control can have its colours in the very same places, as Cap's own
+        // screens do. By now it has gone if anything there has changed.
+        val checked = CompletableDeferred<Unit>()
+        work.post {
+            held?.takeIf { last != null && uncovered(it) }?.let { look(it, uncovered = true) }
+            checked.complete(Unit)
+        }
+        checked.await()
+    }
+
+    /** The pixels of [image] straight across the middle of the control. */
+    private fun across(image: Image): IntArray? {
+        val control = control ?: return null
+        val plane = image.planes[0]
+        val row = IntArray(area.width())
+        val pixels = plane.buffer.asIntBuffer()
+        pixels.position(control.middle * plane.rowStride / 4 + area.left)
+        pixels.get(row)
+        return row
+    }
+
+    private fun uncovered(image: Image): Boolean {
+        val before = covered ?: return false
+        val now = across(image) ?: return false
+        return now.indices.count { now[it] != before[it] } > now.size / CHANGED
     }
 
     /** Stops watching. Returns the page, which has to be closed, or null if there is none. */
@@ -149,13 +176,13 @@ internal class PageRecorder(
         work.postDelayed(settled, STILL_MILLIS)
     }
 
-    private fun look(image: Image) {
+    private fun look(image: Image, uncovered: Boolean = false) {
         val plane = image.planes[0]
         val pixels = plane.buffer.asIntBuffer()
         val stride = plane.rowStride / 4
         val visible = control?.let { shows(it, pixels, stride) } ?: false
         val ending = last
-        if (ending != null && visible) return
+        if (ending != null && visible && !uncovered) return
         val now =
             take
                 ?: Take(control?.takeIf { visible }?.let { it.top - area.top } ?: area.height())
@@ -321,6 +348,9 @@ internal class PageRecorder(
         const val PULL_MILLIS = 1_500L
         const val START_MILLIS = 2_000L
         const val LAST_MILLIS = 700L
+
+        /** One pixel in this many is more than what is left of an animation on the control. */
+        const val CHANGED = 40
 
         /** Where red, green and blue are in a captured pixel, and in a colour. */
         val CHANNELS = listOf(0 to 16, 8 to 8, 16 to 0)
