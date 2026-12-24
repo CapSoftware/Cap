@@ -143,6 +143,13 @@ class RecorderTest {
             compose.onNode(hasContentDescription("Start recording")).performClick()
             compose.waitUntil(15_000) { openings.get() > 0 }
             assertEquals(1, openings.get())
+
+            // Left running, it would be the page the next launch opens on.
+            compose.onNode(hasContentDescription("Stop recording")).performClick()
+            compose.waitUntil(15_000) {
+                compose.onAllNodes(hasTestTag("afterClose")).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(hasTestTag("afterClose")).performClick()
         } finally {
             audio.unregisterAudioRecordingCallback(callback)
         }
