@@ -82,6 +82,9 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var editHold: Hold? = null
 
+    /** Sends this file instead of every video the fixture has. */
+    @Volatile var clip: ByteArray? = null
+
     @Volatile var refusesMedia = false
 
     @Volatile var createsRecordings = false
@@ -211,6 +214,10 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
         if (refusesMedia && target.startsWith("/media/")) {
             return Reply(500, "text/plain", ByteArray(0))
+        }
+        val film = clip
+        if (film != null && target.startsWith("/media/") && target.endsWith(".mp4")) {
+            return Reply(200, "video/mp4", film)
         }
         if (method == "POST" && target == "/api/mobile/recordings") {
             recordingHold?.await()

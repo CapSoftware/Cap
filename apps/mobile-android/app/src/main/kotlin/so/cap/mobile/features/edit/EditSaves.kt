@@ -36,16 +36,18 @@ class EditSaves(
         data object Restore : Request
     }
 
+    private class Unsaved(val timeline: EditTimeline, val before: Double)
+
     private val uploads = mutableStateMapOf<String, UploadProgress>()
     private val jobs = mutableMapOf<String, Job>()
-    private val unsaved = mutableMapOf<String, EditTimeline>()
+    private val unsaved = mutableMapOf<String, Unsaved>()
 
     /** What the server last said about an edit it is still working on. */
     fun progress(id: CapId): UploadProgress? = uploads[id.rawValue]
 
     /** Cuts whose render failed, if they still fit the video. */
     fun takeUnsaved(id: CapId, duration: Double): EditTimeline? =
-        unsaved.remove(id.rawValue)?.takeIf { it.sourceDuration == duration }
+        unsaved.remove(id.rawValue)?.takeIf { it.before == duration }?.timeline
 
     fun accepted(id: CapId, request: Request, before: Double) {
         unsaved.remove(id.rawValue)
@@ -89,7 +91,7 @@ class EditSaves(
             toasts.show(if (request == Request.Restore) RESTORED else SAVED)
             return
         }
-        if (request is Request.Cut) unsaved[id.rawValue] = request.timeline
+        if (request is Request.Cut) unsaved[id.rawValue] = Unsaved(request.timeline, before)
         toasts.show(
             if (request == Request.Restore) RESTORE_FAILED else SAVE_FAILED,
             CapIcons.Warning,
@@ -109,7 +111,7 @@ class EditSaves(
             "Your edit didn't save and the video is as it was. Open Edit to try again."
         const val RESTORE_FAILED = "The original didn't come back. Open Edit to try again."
         private val STARTED =
-            UploadProgress(processingMessage = "Saving your edit", processingError = null)
+            UploadProgress(processingMessage = "Applying your edit", processingError = null)
         private val GONE =
             setOf(
                 CapApiError.Unauthorized,

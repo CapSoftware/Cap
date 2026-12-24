@@ -57,6 +57,11 @@ class StudioPlanTest {
 
     @Test
     fun theTimelineBesideThePictureStepsAsideForTheWords() {
+        val phone = plan(851.dp, 388.dp)
+        val covered = plan(851.dp, 388.dp, StudioTraySize.COVER)
+        assertTrue(phone.timeline > covered.timeline)
+        assertTrue(phone.header + phone.timeline + phone.row <= 388.dp)
+        assertEquals(phone.picture, covered.picture)
         assertEquals(0.dp, plan(851.dp, 388.dp, StudioTraySize.READ).timeline)
         val tablet = plan(1280.dp, 752.dp)
         assertEquals(tablet.timeline, plan(1280.dp, 752.dp, StudioTraySize.READ).timeline)
@@ -82,7 +87,7 @@ class StudioPlanTest {
         assertTrue(phone.picture >= 388.dp / 2)
         val tablet = plan(1280.dp, 752.dp)
         assertTrue(tablet.beside && !tablet.filmBesidePicture)
-        assertTrue(tablet.timeline > phone.timeline && tablet.picture >= 752.dp / 2)
+        assertTrue(tablet.picture >= 752.dp / 2)
         assertFalse(plan(600.dp, 900.dp).beside)
     }
 

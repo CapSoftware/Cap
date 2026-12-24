@@ -24,6 +24,7 @@ class CapDeletionsTest {
     private val root = LibraryKey("org_cap", LibraryScope.Personal, folderId = null)
     private var server: ApiServer? = null
     private val refused = mutableMapOf<String, Int>()
+    private val forgotten = mutableListOf<String>()
 
     @After
     fun stopTheServer() {
@@ -45,7 +46,14 @@ class CapDeletionsTest {
         }
         server = started
         val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
-        val session = SessionModel(api, cache, Samples.richie, clock.scope)
+        val session =
+            SessionModel(
+                api,
+                cache,
+                Samples.richie,
+                clock.scope,
+                onDeleted = { forgotten += it },
+            )
         session.start()?.join()
         session.library(root).loadIfNeeded().join()
         return session
@@ -77,6 +85,21 @@ class CapDeletionsTest {
         assertEquals(2, session.library(root).total)
         assertEquals(emptyList<String>(), deletes())
         assertEquals(listOf("a", "b", "c"), savedIds())
+    }
+
+    @Test
+    fun whatThePhoneKeptOfACapGoesOnceTheServerHasDeletedIt() = runBlocking {
+        refused["c"] = 500
+        val session = session()
+
+        session.delete("b", "c")
+        assertEquals(emptyList<String>(), forgotten)
+        checkNotNull(session.deletions.finish()).join()
+
+        assertEquals(listOf("b"), forgotten)
+        val last = session.library(root).caps.first { it.id == "a" }
+        assertTrue(checkNotNull(session.delete(last)).await())
+        assertEquals(listOf("b", "a"), forgotten)
     }
 
     @Test
