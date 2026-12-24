@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -214,7 +215,16 @@ internal fun RecorderStage(
                 },
             )
         } else {
-            DialFace(motion, dial, clock, words, delay, ink, overPicture)
+            DialFace(
+                motion,
+                dial,
+                clock,
+                words,
+                delay,
+                ink,
+                overPicture,
+                labelled = picture != null,
+            )
         }
     }
 }
@@ -269,6 +279,7 @@ private fun DialFace(
     delay: DelayControl?,
     ink: Color,
     overPicture: Boolean,
+    labelled: Boolean,
 ) {
     val colors = CapTheme.colors
     val ticking by rememberDialSeconds(clock)
@@ -294,6 +305,7 @@ private fun DialFace(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.testTag("recorder-timer-caption"),
             )
+            if (labelled) Box(Modifier.background(TimeLabel, CircleShape))
         },
     ) { children, constraints ->
         val pose = motion.pose()
@@ -321,7 +333,29 @@ private fun DialFace(
         layout(constraints.maxWidth, constraints.maxHeight) {
             val half = number.height * scale / 2f
             // Centres the number by its digits, which sit high in their line, not by its line.
-            val centre = pose.number
+            val plate =
+                children.getOrNull(3)?.let {
+                    val pad = 8.dp.toPx()
+                    it.measure(
+                        Constraints.fixed(
+                            (number.width * scale + pad * 2).roundToInt(),
+                            (number.height * scale + pad).roundToInt(),
+                        )
+                    )
+                }
+            // A long time grows away from the picture's edge.
+            val centre =
+                if (plate == null) pose.number
+                else
+                    pose.number.copy(
+                        x = maxOf(pose.number.x, pose.picture.left + 10.dp.toPx() + plate.width / 2)
+                    )
+            plate?.placeWithLayer(
+                (centre.x - plate.width / 2f).roundToInt(),
+                (centre.y - plate.height / 2f).roundToInt(),
+            ) {
+                alpha = pose.docked
+            }
             number.placeWithLayer(
                 (centre.x - number.width / 2f).roundToInt(),
                 (centre.y - number.height / 2f).roundToInt(),
@@ -346,6 +380,7 @@ private fun DialFace(
 }
 
 private val SMALL_DIAL = 300.dp
+private val TimeLabel = Color.Black.copy(alpha = .62f)
 
 private val NoRoll =
     ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
