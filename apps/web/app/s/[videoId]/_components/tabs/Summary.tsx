@@ -8,7 +8,11 @@ import { Edit3 } from "lucide-react";
 import { useRef, useState } from "react";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { formatPlayerTime } from "@/lib/player-time";
-import { type RenderedSummary, SummaryText } from "../SummaryText";
+import {
+	loadMarkdown,
+	type RenderedSummary,
+	SummaryText,
+} from "../SummaryText";
 import { type SummaryEditingState, SummaryEditor } from "./SummaryEditor";
 
 type AiGenerationStatus =
@@ -118,6 +122,8 @@ export const Summary: React.FC<SummaryProps> = ({
 			aria-label="Edit summary and chapters"
 			onClick={() => {
 				setSaved(false);
+				// Shows the saved text, which the server has not rendered.
+				void loadMarkdown();
 				setIsEditing(true);
 			}}
 		>

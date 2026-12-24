@@ -1,10 +1,10 @@
 import { lazy, type ReactNode, Suspense } from "react";
 
-const ReactMarkdown = lazy(() => import("react-markdown"));
+export const loadMarkdown = () => import("react-markdown");
+const ReactMarkdown = lazy(loadMarkdown);
 
 export type RenderedSummary = { source: string; content: ReactNode };
 
-/** Uses what the server rendered unless the summary has changed since. */
 export function SummaryText({
 	text,
 	rendered,
