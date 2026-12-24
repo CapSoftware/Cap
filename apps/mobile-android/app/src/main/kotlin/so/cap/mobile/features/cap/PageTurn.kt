@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -45,6 +46,9 @@ internal class PageTurn(private val left: GraphicsLayer, private val density: De
     var arrival by mutableStateOf(Animatable(1f))
         private set
 
+    /** The words of both pages are never at half strength together: the old ones go first. */
+    fun presence(): Float = ((arrival.value - COMES_FROM) / (1f - COMES_FROM)).coerceIn(0f, 1f)
+
     fun add(row: PageRowNode) {
         rows += row
     }
@@ -53,13 +57,18 @@ internal class PageTurn(private val left: GraphicsLayer, private val density: De
         rows -= row
     }
 
-    /** Everything above [edge] belongs to both pages, and [besides] was drawn next to the rows. */
-    fun leave(edge: Float, direction: LayoutDirection, besides: DrawScope.() -> Unit) {
+    /**
+     * Everything above [edge] belongs to both pages. [foot] draws what lies over the rows and under
+     * what floats there.
+     */
+    fun leave(edge: Float, direction: LayoutDirection, foot: DrawScope.() -> Unit) {
         val place = place?.takeIf { it.isAttached } ?: return
         this.edge = edge
+        left.compositingStrategy = CompositingStrategy.Offscreen
         left.record(density, direction, place.size) {
-            for (row in rows) row.drawIn(this, place)
-            besides()
+            for (row in rows) if (!row.floats) row.drawIn(this, place)
+            foot()
+            for (row in rows) if (row.floats) row.drawIn(this, place)
         }
         arrival = Animatable(0f)
     }
@@ -81,7 +90,8 @@ internal class PageTurn(private val left: GraphicsLayer, private val density: De
             }
 
     private companion object {
-        const val GONE_BY = 0.7f
+        const val GONE_BY = 0.55f
+        const val COMES_FROM = 0.25f
     }
 }
 
@@ -96,19 +106,24 @@ internal fun rememberPageTurn(): PageTurn {
 }
 
 /** A part of a page, which comes and goes with it. */
-internal fun Modifier.onPage(turn: PageTurn): Modifier = this then PageRowElement(turn)
+internal fun Modifier.onPage(turn: PageTurn, floats: Boolean = false): Modifier =
+    this then PageRowElement(turn, floats)
 
-private data class PageRowElement(private val turn: PageTurn) : ModifierNodeElement<PageRowNode>() {
-    override fun create() = PageRowNode(turn)
+private data class PageRowElement(private val turn: PageTurn, private val floats: Boolean) :
+    ModifierNodeElement<PageRowNode>() {
+    override fun create() = PageRowNode(turn, floats)
 
-    override fun update(node: PageRowNode) = node.move(turn)
+    override fun update(node: PageRowNode) {
+        node.move(turn)
+        node.floats = floats
+    }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "onPage"
     }
 }
 
-internal class PageRowNode(private var turn: PageTurn) :
+internal class PageRowNode(private var turn: PageTurn, var floats: Boolean) :
     Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode {
     private var picture: GraphicsLayer? = null
     private var placed: LayoutCoordinates? = null
@@ -137,10 +152,9 @@ internal class PageRowNode(private var turn: PageTurn) :
 
     override fun ContentDrawScope.draw() {
         val picture = picture ?: return drawContent()
-        val here = turn.arrival.value
         picture.record { this@draw.drawContent() }
-        picture.alpha = here.coerceIn(0f, 1f)
-        picture.translationY = (1f - here) * RISE.toPx()
+        picture.alpha = turn.presence()
+        picture.translationY = (1f - turn.arrival.value) * RISE.toPx()
         drawLayer(picture)
     }
 

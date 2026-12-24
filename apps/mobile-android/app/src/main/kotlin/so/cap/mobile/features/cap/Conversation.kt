@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.translate
@@ -237,15 +238,6 @@ internal fun ConversationFeed(
     val entrance = Modifier.onPage(turn)
     val pulled = remember(model) { PulledComment() }
     var tabsHeight by remember { mutableIntStateOf(0) }
-    val red = CapTheme.colors.playhead
-    val direction = LocalLayoutDirection.current
-    DisposableEffect(current, list) {
-        onDispose {
-            turn.leave(list.tabsTop() + tabsHeight, direction) {
-                drawMarginHand(hand, list, SECTIONS_KEY, red)
-            }
-        }
-    }
     val reads = current == Section.Transcript && text != null
     val bar = rememberReadingBar(reading, activeSentence)
     val foot =
@@ -254,13 +246,34 @@ internal fun ConversationFeed(
             CapMotion.smooth(),
             label = "foot",
         )
+    val red = CapTheme.colors.playhead
+    val direction = LocalLayoutDirection.current
+    DisposableEffect(current, list) {
+        onDispose {
+            turn.leave(list.tabsTop() + tabsHeight, direction) {
+                val fade = softEdge()
+                val from = size.height - foot.value.toPx() - fade
+                drawRect(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black),
+                        from,
+                        from + fade,
+                    ),
+                    Offset(0f, from),
+                    Size(size.width, size.height - from),
+                    blendMode = BlendMode.DstOut,
+                )
+                drawMarginHand(hand, list, SECTIONS_KEY, red)
+            }
+        }
+    }
     Box(modifier.fillMaxSize()) {
         LazyColumn(
             modifier =
                 Modifier.fillMaxSize()
                     .softEdges(list, CapTheme.colors.canvas) { foot.value }
                     .then(turn.ground)
-                    .marginHand(hand, list, SECTIONS_KEY) { turn.arrival.value },
+                    .marginHand(hand, list, SECTIONS_KEY) { turn.presence() },
             state = list,
             contentPadding =
                 PaddingValues(
@@ -327,7 +340,7 @@ internal fun ConversationFeed(
                 text,
                 activeSentence,
                 session.toasts,
-                Modifier.align(Alignment.BottomCenter).onPage(turn),
+                Modifier.align(Alignment.BottomCenter).onPage(turn, floats = true),
             )
         }
     }
@@ -363,7 +376,7 @@ private fun Modifier.softEdges(
     canvas: Color,
     foot: () -> Dp,
 ): Modifier = drawWithCache {
-    val fade = SOFT_EDGE.toPx() * fontScale.coerceIn(1f, 2f)
+    val fade = softEdge()
     val clear = canvas.copy(alpha = 0f)
     val bottom = size.height - foot().toPx() - fade
     val below = Brush.verticalGradient(listOf(clear, canvas), bottom, bottom + fade)
@@ -390,6 +403,8 @@ private fun Modifier.softEdges(
         }
     }
 }
+
+private fun Density.softEdge(): Float = SOFT_EDGE.toPx() * fontScale.coerceIn(1f, 2f)
 
 @Composable
 private fun RevealComment(
