@@ -1,3 +1,5 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
+
 export const NOTE_TITLE_COLUMN_CHARS = 255;
 export const NOTE_EXCERPT_CHARS = 360;
 const EXCERPT_SOURCE_CHARS = 4_000;
@@ -14,53 +16,41 @@ export function noteTitle(title: string): string {
 	return firstCharacters(trimmed || UNTITLED_NOTE, NOTE_TITLE_COLUMN_CHARS);
 }
 
-function withoutTags(value: string): string {
-	let current = value;
-	for (;;) {
-		const next = current.replace(/<[^>]*>/g, "");
-		if (next === current) return next.replace(/[<>]/g, "");
-		current = next;
+type MarkdownNode = {
+	type: string;
+	value?: string;
+	alt?: string | null;
+	children?: MarkdownNode[];
+};
+
+function plainText(node: MarkdownNode): string {
+	const parts = node.children?.map(plainText) ?? [];
+	switch (node.type) {
+		case "text":
+		case "inlineCode":
+			return node.value ?? "";
+		case "image":
+			return node.alt ?? "";
+		case "heading":
+		case "code":
+		case "html":
+			return "";
+		case "break":
+			return " ";
+		case "listItem":
+			return `${parts.join(" ").replace(/^\[[ xX]\]\s+/, "")} `;
+		case "root":
+		case "list":
+		case "blockquote":
+			return parts.join(" ");
+		default:
+			return parts.join("");
 	}
 }
 
-// Quote and list marks can stand before a fence.
-const LINE_MARKS = /^(?:[ \t]*(?:>|[-*+]|\d{1,9}[.)])(?=[ \t`~]|$))*[ \t]*/;
-
-function outsideCodeBlocks(): (line: string) => boolean {
-	let fence = "";
-	return (line) => {
-		const text = line.replace(LINE_MARKS, "").trimEnd();
-		if (fence) {
-			const closes =
-				text.startsWith(fence) &&
-				text === (fence[0] as string).repeat(text.length);
-			if (closes) fence = "";
-			return false;
-		}
-		fence =
-			/^(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(text)?.slice(1).find(Boolean) ?? "";
-		return !fence;
-	};
-}
-
 export function noteExcerpt(markdown: string): string {
-	const text = markdown
-		.slice(0, EXCERPT_SOURCE_CHARS)
-		.split("\n")
-		.filter(outsideCodeBlocks())
-		.map((line) => line.trim())
-		.filter(
-			(line) => line && !/^#{1,6}\s/.test(line) && !/^[-*_]{3,}$/.test(line),
-		)
-		.map((line) =>
-			line
-				.replace(/^>+\s*/, "")
-				.replace(/^([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/, "")
-				.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-				.replace(/[*_~`]+/g, ""),
-		)
-		.map(withoutTags)
-		.join(" ")
+	const text = plainText(fromMarkdown(markdown.slice(0, EXCERPT_SOURCE_CHARS)))
+		.replace(/~~([^~]+)~~/g, "$1")
 		.replace(/\s+/g, " ")
 		.trim();
 	return firstCharacters(text, NOTE_EXCERPT_CHARS);

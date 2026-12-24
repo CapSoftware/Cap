@@ -306,7 +306,10 @@ export const SharedCaps = ({
 		kind: CapKind,
 	) => {
 		if (!event.dataTransfer.types.includes(CAP_DRAG_TYPE)) return;
-		if (draggedKind.current !== null && draggedKind.current !== kind) return;
+		if (draggedKind.current !== null && draggedKind.current !== kind) {
+			setDropTarget(null);
+			return;
+		}
 		event.preventDefault();
 		event.dataTransfer.dropEffect = "move";
 		const rect = event.currentTarget.getBoundingClientRect();

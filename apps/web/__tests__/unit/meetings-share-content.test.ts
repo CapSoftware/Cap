@@ -64,6 +64,7 @@ describe("note excerpt", () => {
 		["tildes", "~~~\nsecret()\n~~~"],
 		["a quote", "> ```\n> secret()\n> ```"],
 		["a list item", "- ```ts\n  secret()\n  ```"],
+		["lines that look like a list", "```diff\n- secret()\n> secret()\n```"],
 		["an indented end", "```\nsecret()\n  ```"],
 	])("leaves out a code block with %s", (_name, block) => {
 		expect(noteExcerpt(`Before\n${block}\nCall Juno.`)).toBe(
@@ -71,9 +72,20 @@ describe("note excerpt", () => {
 		);
 	});
 
+	it.each([
+		["-```js", "-```js Call Juno."],
+		["1.~~~", "1.~~~ Call Juno."],
+	])("keeps text that starts with %s", (start, expected) => {
+		expect(noteExcerpt(`${start}\nCall Juno.`)).toBe(expected);
+	});
+
+	it("keeps the text after a quote that ends inside its code block", () => {
+		expect(noteExcerpt("> ```\n> secret()\nCall Juno.")).toBe("Call Juno.");
+	});
+
 	it("keeps the text after backticks inside a line", () => {
 		expect(noteExcerpt("Use ``` to open a block.\nCall Juno.")).toBe(
-			"Use to open a block. Call Juno.",
+			"Use ``` to open a block. Call Juno.",
 		);
 		expect(noteExcerpt("```one``` line\nCall Juno.")).toBe(
 			"one line Call Juno.",

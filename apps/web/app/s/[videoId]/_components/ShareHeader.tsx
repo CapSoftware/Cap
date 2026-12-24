@@ -499,14 +499,22 @@ export const ShareHeader = ({
 		return `${m}:${String(s).padStart(2, "0")}`;
 	};
 
-	const copyShareLink = (url: string) =>
-		data.isNote
-			? navigator.clipboard.writeText(url)
-			: copyRichVideoLink({
+	const copyShareLink = async (url: string) => {
+		try {
+			if (data.isNote) await navigator.clipboard.writeText(url);
+			else
+				await copyRichVideoLink({
 					url,
 					title: displayTitle || "Cap Recording",
 					previewImageUrl: videoPreviewImageUrl(webUrl, data.id),
 				});
+		} catch {
+			toast.error("Failed to copy link");
+			return;
+		}
+		setLinkCopied(true);
+		setTimeout(() => setLinkCopied(false), 2000);
+	};
 
 	const handleCopyClick = () => {
 		const video = document.querySelector("video");
@@ -516,9 +524,7 @@ export const ShareHeader = ({
 			setCapturedTime(currentTime);
 			setShowCopyOptions(true);
 		} else {
-			copyShareLink(getVideoLink());
-			setLinkCopied(true);
-			setTimeout(() => setLinkCopied(false), 2000);
+			void copyShareLink(getVideoLink());
 		}
 	};
 
@@ -526,10 +532,8 @@ export const ShareHeader = ({
 		const link = withTimestamp
 			? `${getVideoLink()}?t=${capturedTime}`
 			: getVideoLink();
-		copyShareLink(link);
+		void copyShareLink(link);
 		setShowCopyOptions(false);
-		setLinkCopied(true);
-		setTimeout(() => setLinkCopied(false), 2000);
 	};
 
 	const openShareLinkDialog = () => {

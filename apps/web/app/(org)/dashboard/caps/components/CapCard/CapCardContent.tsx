@@ -1,7 +1,7 @@
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { editDate } from "@/actions/videos/edit-date";
 import { editTitle } from "@/actions/videos/edit-title";
@@ -48,6 +48,13 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	// after the blur.
 	const draftRef = useRef(cap.name);
 	const editingRef = useRef(false);
+
+	useEffect(() => {
+		setSavedTitle(cap.name);
+		if (editingRef.current) return;
+		draftRef.current = cap.name;
+		setTitle(cap.name);
+	}, [cap.name]);
 
 	const setEditing = (value: boolean) => {
 		editingRef.current = value;
