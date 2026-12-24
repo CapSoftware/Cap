@@ -132,15 +132,19 @@ jobs:
       # (1.4.341) crashes in loader_get_icd_and_device about once per 100
       # exports. Building only wgpu-types without them gives the app the
       # release build's instance flags.
+      #
+      # The restored cache holds CI's `--target` build, so without the flag
+      # every dependency compiles again.
       - name: Build cap-gpui
         run: >-
-          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked
+          --target x86_64-unknown-linux-gnu --bin cap-gpui
           --config 'profile.dev.package.wgpu-types.debug-assertions=false'
 
       - name: Package the build
         run: |
           mkdir -p "$RUNNER_TEMP/build/libs"
-          cp apps/desktop-gpui/target/debug/cap-gpui "$RUNNER_TEMP/build/cap-gpui"
+          cp apps/desktop-gpui/target/x86_64-unknown-linux-gnu/debug/cap-gpui "$RUNNER_TEMP/build/cap-gpui"
           strip --strip-debug "$RUNNER_TEMP/build/cap-gpui"
           cp -a target/native-deps/lib/. "$RUNNER_TEMP/build/libs/"
 
