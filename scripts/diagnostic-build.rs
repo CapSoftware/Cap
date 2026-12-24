@@ -71,4 +71,10 @@ pub fn emit() {
     if !watch("logs/HEAD") {
         watch("refs");
     }
+    // Another worktree can move this branch without touching HEAD's reflog.
+    if let Some(output) = git(&["symbolic-ref", "--quiet", "HEAD"])
+        && output.status.success()
+    {
+        watch(String::from_utf8_lossy(&output.stdout).trim());
+    }
 }
