@@ -639,6 +639,24 @@ class RecordingUploadTest {
     }
 
     @Test
+    fun aRecordingThatCannotReachCapWaitsForANetwork() = runTest {
+        world().use { world ->
+            world.api.close()
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            write(uploads, recording.id, video(0))
+            write(uploads, recording.id, video(1))
+            uploads.finish(recording.id, durationSeconds = 2.0)
+
+            val unsent = uploads.unsent.first { all -> all.any { it.waitingForNetwork } }.single()
+            assertEquals(recording.id, unsent.job.id)
+            assertNull(unsent.job.capId)
+            assertNotNull(uploads.film(recording.id))
+        }
+    }
+
+    @Test
     fun whenRoomRunsOutTheSentPartsGo() = runTest {
         world().use { world ->
             var room = true

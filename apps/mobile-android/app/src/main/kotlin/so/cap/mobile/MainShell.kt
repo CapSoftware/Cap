@@ -440,9 +440,10 @@ fun MainShell(
                             onCloseResult = dismissAfter,
                         )
                     }
-                    // One Home, wherever it was opened from: the two share what it remembers.
-                    entry<Route.Main>(clazzContentKey = { HOME }) { recorder(it) }
-                    entry<Route.Record>(clazzContentKey = { HOME }) { recorder(it) }
+                    // One Home, wherever it was opened from: with one key and one content, the two
+                    // share what it remembers.
+                    entry<Route.Main>(clazzContentKey = { HOME }, content = recorder)
+                    entry<Route.Record>(clazzContentKey = { HOME }, content = recorder)
                     entry<Route.Caps> {
                         HomeScreen(
                             session = session,

@@ -513,7 +513,7 @@ internal fun RecorderControls(
                 )
             }
         }
-        if (shots) {
+        if (shots && folder == null) {
             screenshot.last?.let { last ->
                 add(
                     RecorderHint(

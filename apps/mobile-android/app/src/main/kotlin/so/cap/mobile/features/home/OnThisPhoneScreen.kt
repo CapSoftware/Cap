@@ -310,7 +310,6 @@ internal fun PhoneListItem(
     modifier: Modifier = Modifier,
     onOpen: () -> Unit,
 ) {
-    val place = stringResource(R.string.library_on_phone)
     Row(
         modifier
             .fillMaxWidth()
@@ -324,7 +323,7 @@ internal fun PhoneListItem(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PhonePicture(phone, item, Modifier.width(LIST_PICTURE).aspectRatio(16f / 9f))
-        PhoneCaption(item, "$stamp · $place", Modifier.weight(1f), marks)
+        PhoneCaption(item, stamp, Modifier.weight(1f), marks)
     }
 }
 

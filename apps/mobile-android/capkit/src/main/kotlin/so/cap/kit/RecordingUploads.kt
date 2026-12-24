@@ -641,7 +641,7 @@ class RecordingUploads(
 
     private fun handle(error: CapApiError, jobId: String) {
         if (error.isRetryable || error == CapApiError.MissingSession) {
-            if (error is CapApiError.Transport) {
+            if (error is CapApiError.Transport || error == CapApiError.Offline) {
                 synchronized(lock) { waiting += jobId }
                 transferChanged()
             }
