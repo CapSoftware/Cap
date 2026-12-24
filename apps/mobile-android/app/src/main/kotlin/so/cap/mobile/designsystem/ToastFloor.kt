@@ -48,12 +48,18 @@ class ToastFloor {
 
 val LocalToastFloor = staticCompositionLocalOf<ToastFloor?> { null }
 
-/** Toasts stand on this, within its width. For the bar at the bottom of a screen. */
+/**
+ * Toasts stand on this, within its width. For the bar at the bottom of a screen, or with [inside]
+ * for a picture whose controls are beside it: they stand on its lower edge.
+ */
 @Composable
-fun Modifier.toastsStandHere(): Modifier {
+fun Modifier.toastsStandHere(inside: Boolean = false): Modifier {
     var place by remember { mutableStateOf<Rect?>(null) }
     ToastEdge(isSheet = false) { place }
-    return onGloballyPositioned { place = Rect(it.positionInWindow(), it.size.toSize()) }
+    return onGloballyPositioned {
+        val all = Rect(it.positionInWindow(), it.size.toSize())
+        place = if (inside) all.copy(top = all.bottom) else all
+    }
 }
 
 @Composable

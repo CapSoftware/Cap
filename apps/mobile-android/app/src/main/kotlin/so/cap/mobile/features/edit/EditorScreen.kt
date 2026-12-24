@@ -303,7 +303,13 @@ private fun Editor(
         }
         if (sideways) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                Picture(model, preview, poster, isLeaving, Modifier.weight(1f).fillMaxHeight())
+                Picture(
+                    model,
+                    preview,
+                    poster,
+                    isLeaving,
+                    Modifier.toastsStandHere(inside = true).weight(1f).fillMaxHeight(),
+                )
                 controls(Modifier.weight(1f))
             }
         } else {

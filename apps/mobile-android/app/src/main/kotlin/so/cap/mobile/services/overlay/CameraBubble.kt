@@ -141,7 +141,7 @@ internal class CameraBubble(
                         }
                     },
                 )
-                .also { it.open(BubbleCamera.available(context)) }
+                .also { it.open(BubbleCamera.facing.value) }
         val placed = place()
         size.snapTo(placed.size.toDouble())
         midX.snapTo(placed.x + placed.size / 2.0)
