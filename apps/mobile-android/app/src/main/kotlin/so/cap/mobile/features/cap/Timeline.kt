@@ -225,7 +225,7 @@ private fun Track(
         val currentStops by rememberUpdatedState(stops)
         LaunchedEffect(player, player.isPlaying, duration, width) {
             if (!player.isPlaying || duration <= 0 || width <= 0f) return@LaunchedEffect
-            val step = (duration * 1000 / width).toLong().coerceIn(16, 250)
+            val step = (duration * 1000 / width).toLong().coerceIn(33, 250)
             while (isActive) {
                 player.drawFrame(step)
                 delay(step)
