@@ -8,6 +8,7 @@ import {
 	comments,
 	videoEdits,
 	videos,
+	videoTranscriptSearch,
 	videoUploads,
 } from "@cap/database/schema";
 import type {
@@ -33,6 +34,10 @@ import {
 import { decryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
 import { startAiGeneration } from "@/lib/generate-ai";
 import { transcribeVideo } from "@/lib/transcribe";
+import {
+	indexTranscriptForSearchSafely,
+	removeTranscriptFromSearch,
+} from "@/lib/transcript-search-index";
 import {
 	clearFailedEdit,
 	type EditOperation,
@@ -653,15 +658,17 @@ async function rewriteTranscriptObjectsForEdit(
 		await bucket.deleteObjects(objects).pipe(runWorkflowPromise);
 	}
 
+	const vtt = editTranscriptWordsToCaptionVtt(
+		remapEditTranscriptThroughSpec(transcript, editSpec).words,
+	);
+
 	await bucket
-		.putObject(
-			`${video.ownerId}/${video.id}/transcription.vtt`,
-			editTranscriptWordsToCaptionVtt(
-				remapEditTranscriptThroughSpec(transcript, editSpec).words,
-			),
-			{ contentType: "text/vtt" },
-		)
+		.putObject(`${video.ownerId}/${video.id}/transcription.vtt`, vtt, {
+			contentType: "text/vtt",
+		})
 		.pipe(runWorkflowPromise);
+
+	await indexTranscriptForSearchSafely(video, vtt);
 }
 
 async function clearTranscriptObjects(video: typeof videos.$inferSelect) {
@@ -677,6 +684,8 @@ async function clearTranscriptObjects(video: typeof videos.$inferSelect) {
 	if (objects.length > 0) {
 		await bucket.deleteObjects(objects).pipe(runWorkflowPromise);
 	}
+
+	await removeTranscriptFromSearch(video.id);
 }
 
 async function readEditCompletion(
@@ -859,6 +868,10 @@ export async function saveEditResultAndComplete(
 					...(duration === undefined ? {} : { duration }),
 				})
 				.where(eq(videos.id, videoId as Video.VideoId));
+
+			await tx
+				.delete(videoTranscriptSearch)
+				.where(eq(videoTranscriptSearch.videoId, lockedVideo.id));
 
 			await tx
 				.insert(videoEdits)

@@ -6,6 +6,7 @@ import type { db } from "@cap/database";
 import {
 	videoProcessingJobs,
 	videos,
+	videoTranscriptSearch,
 	videoUploads,
 } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
@@ -72,6 +73,9 @@ export async function prepareDesktopReupload(
 		videoId: video.id,
 		userId: video.ownerId,
 	});
+	await tx
+		.delete(videoTranscriptSearch)
+		.where(eq(videoTranscriptSearch.videoId, video.id));
 	const metadata = { ...(locked.metadata ?? {}) };
 	delete metadata.desktopRecordingUpload;
 	delete metadata.summary;

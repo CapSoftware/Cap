@@ -9,6 +9,8 @@ import { eq } from "drizzle-orm";
 import { Option } from "effect";
 import { revalidatePath } from "next/cache";
 import { runPromise } from "@/lib/server";
+import { transcriptSearchFailure } from "@/lib/transcript-search";
+import { indexTranscriptForSearch } from "@/lib/transcript-search-index";
 import { updateVttEntryText } from "@/lib/transcript-vtt";
 import { decodeStorageVideo } from "@/lib/video-storage";
 
@@ -70,11 +72,24 @@ export async function editTranscriptEntry(
 			return { success: false, message: "Transcript entry not found" };
 		}
 
-		await bucket
-			.putObject(transcriptKey, updatedVttContent, {
-				contentType: "text/vtt",
-			})
-			.pipe(runPromise);
+		const saveCaptions = () =>
+			bucket
+				.putObject(transcriptKey, updatedVttContent, {
+					contentType: "text/vtt",
+				})
+				.pipe(runPromise);
+
+		if (video.bucket || video.storageIntegrationId) {
+			// These aren't searched, and saving to Drive needs a database connection,
+			// so it mustn't hold another one while it waits.
+			await saveCaptions();
+		} else {
+			// If either step fails, the old captions and their search row both stay.
+			await db().transaction(async (tx) => {
+				await indexTranscriptForSearch(video, updatedVttContent, "replace", tx);
+				await saveCaptions();
+			});
+		}
 
 		revalidatePath(`/s/${videoId}`);
 
@@ -84,7 +99,7 @@ export async function editTranscriptEntry(
 		};
 	} catch (error) {
 		console.error("Error updating transcript entry:", {
-			error: error instanceof Error ? error.message : error,
+			error: transcriptSearchFailure(error),
 			videoId,
 			entryId,
 			userId,
