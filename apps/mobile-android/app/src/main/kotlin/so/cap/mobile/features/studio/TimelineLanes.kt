@@ -8,6 +8,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import so.cap.kit.BlockDrag
+import so.cap.kit.CapFormat
 import so.cap.kit.CaptionTrack
 import so.cap.kit.EditRange
 import so.cap.kit.HiddenArea
@@ -31,6 +32,10 @@ class TimelineBlock(
     val parts: Set<BlockDrag.Part> = BlockDrag.Part.entries.toSet(),
     /** Stretches of it that need another look. */
     val doubts: List<EditRange> = emptyList(),
+    /** Read while drawing. The part that is ready while work on it goes on, or null at rest. */
+    val ready: () -> List<EditRange>? = { null },
+    /** What a tap does instead of picking the block. */
+    val onTap: (() -> Unit)? = null,
     /** For when [label] doesn't fit. */
     val short: String? = null,
 ) {
@@ -172,8 +177,11 @@ private fun hiddenLane(model: StudioEditorModel): TimelineLane {
     val timeline = model.timeline
     val name = stringResource(R.string.timeline_hidden)
     val label = stringResource(R.string.timeline_hidden_label)
+    val alsoHere = stringResource(R.string.hide_also_here)
+    val alsoLabel = stringResource(R.string.hide_earlier)
     val styles = HideStyle.entries.associateWith { hideStyleLabel(it) }
-    return remember(model, areas, timeline.clips, name, label) {
+    val earlier = model.hideHints.earlier.toMap()
+    return remember(model, areas, timeline.clips, earlier, name, label) {
         val pieces = areas.flatMapIndexed { index, area ->
             timeline.played(area.start, area.end).let { all ->
                 all.mapIndexed { at, range ->
@@ -181,30 +189,48 @@ private fun hiddenLane(model: StudioEditorModel): TimelineLane {
                 }
             }
         }
-        TimelineLane(
-            name,
-            22.dp,
-            pieces.map { piece ->
-                val style = styles.getValue(piece.area.style)
-                TimelineBlock(
-                    piece.range.start,
-                    piece.range.end,
-                    style,
-                    String.format(label, style),
-                    parts =
-                        buildSet {
-                            if (piece.first) add(BlockDrag.Part.START)
-                            if (piece.last) add(BlockDrag.Part.END)
-                        },
-                    doubts =
-                        piece.area.lost
-                            .flatMap { timeline.played(it.start, it.end) }
-                            .filter { it.start < piece.range.end && it.end > piece.range.start },
-                )
-            },
-            HiddenEditing(model, pieces),
-        ) {
-            TimelineSelection.Hidden(pieces[it].index)
+        val offers = areas.flatMapIndexed { index, area ->
+            val from = earlier[area.id]?.from?.takeIf { it < area.start }
+            if (from == null) emptyList()
+            else
+                timeline.played(from, area.start).map { HiddenPiece(index, area, it, false, false) }
+        }
+        val blocks = pieces.map { piece ->
+            val style = styles.getValue(piece.area.style)
+            TimelineBlock(
+                piece.range.start,
+                piece.range.end,
+                style,
+                String.format(label, style),
+                parts =
+                    buildSet {
+                        if (piece.first) add(BlockDrag.Part.START)
+                        if (piece.last) add(BlockDrag.Part.END)
+                    },
+                doubts =
+                    piece.area.lost
+                        .flatMap { timeline.played(it.start, it.end) }
+                        .filter { it.start < piece.range.end && it.end > piece.range.start },
+                ready = {
+                    model.hideHints.following
+                        ?.takeIf { it.area == piece.area.id }
+                        ?.let { timeline.played(it.range.start, it.range.end) }
+                },
+            )
+        }
+        val offered = offers.map { offer ->
+            TimelineBlock(
+                offer.range.start,
+                offer.range.end,
+                alsoHere,
+                String.format(alsoLabel, CapFormat.timestamp(offers.first().range.start)),
+                TimelineBlock.Look.OUTLINE,
+                parts = emptySet(),
+                onTap = { model.hideEarlier(offer.area.id) },
+            )
+        }
+        TimelineLane(name, 22.dp, blocks + offered, HiddenEditing(model, pieces)) {
+            TimelineSelection.Hidden((pieces + offers)[it].index)
         }
     }
 }
