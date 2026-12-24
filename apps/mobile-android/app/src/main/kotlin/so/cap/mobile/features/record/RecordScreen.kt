@@ -605,41 +605,53 @@ internal fun RecordScreen(
             askCamera()
         }
     }
+    // The widget, tile and shortcuts record with what was chosen here last.
+    val chooseCamera = { on: Boolean ->
+        studioCamera = on
+        screenCamera = on
+        settings.setRecordingCameraOn(on)
+    }
+    val chooseMicrophone = { on: Boolean ->
+        studioMicrophone = on
+        model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
+        if (model.screenMicrophone != on) model.toggleScreenMicrophone()
+        settings.setRecordingMicrophoneOn(on)
+    }
     val toggleStudioCamera = camera@{
         if (studio is StudioRecordingState.Recording) return@camera
         cameraGranted = RuntimeAppPermission.Camera.granted(context)
         if (studioCamera && cameraGranted) {
-            studioCamera = false
+            chooseCamera(false)
         } else if (cameraGranted) {
-            studioCamera = true
+            chooseCamera(true)
         } else {
             permissions.ask(RuntimeAppPermission.Camera) { outcome ->
                 cameraGranted = RuntimeAppPermission.Camera.granted(context)
-                if (outcome == PermissionOutcome.Granted) studioCamera = true
+                if (outcome == PermissionOutcome.Granted) chooseCamera(true)
             }
         }
     }
     val toggleStudioMicrophone = {
         if (studioMicrophone) {
-            studioMicrophone = false
+            chooseMicrophone(false)
         } else if (RuntimeAppPermission.Microphone.granted(context)) {
-            studioMicrophone = true
+            chooseMicrophone(true)
         } else {
             permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
-                if (outcome == PermissionOutcome.Granted) studioMicrophone = true
+                if (outcome == PermissionOutcome.Granted) chooseMicrophone(true)
             }
         }
     }
     val toggleScreenCamera = {
         cameraGranted = RuntimeAppPermission.Camera.granted(context)
         if (screenCamera && cameraGranted) {
-            screenCamera = false
+            chooseCamera(false)
         } else if (cameraGranted) {
-            screenCamera = true
+            chooseCamera(true)
         } else {
             permissions.ask(RuntimeAppPermission.Camera) { outcome ->
                 cameraGranted = RuntimeAppPermission.Camera.granted(context)
-                if (outcome == PermissionOutcome.Granted) screenCamera = true
+                if (outcome == PermissionOutcome.Granted) chooseCamera(true)
             }
         }
     }
@@ -790,6 +802,7 @@ internal fun RecordScreen(
                         onToggleScreenCamera = toggleScreenCamera,
                         onTurnOnOverlay = { askForOverlay(null) },
                     ),
+                onMicrophone = chooseMicrophone,
                 capture = capture,
                 firstRun = firstRun,
                 permissions = permissions,
