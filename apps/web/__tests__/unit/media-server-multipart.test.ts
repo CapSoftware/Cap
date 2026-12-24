@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 	getState: vi.fn(),
 	storage: vi.fn(),
 	signPart: vi.fn(),
+	signPublicPart: vi.fn(),
 	complete: vi.fn(),
 	abort: vi.fn(),
 	head: vi.fn(),
@@ -139,7 +140,8 @@ function useStorage(provider = "s3") {
 				provider,
 				headObject: mocks.head,
 				multipart: {
-					getPresignedUploadPartUrl: mocks.signPart,
+					getInternalPresignedUploadPartUrl: mocks.signPart,
+					getPresignedUploadPartUrl: mocks.signPublicPart,
 					complete: mocks.complete,
 					abort: mocks.abort,
 				},
@@ -155,6 +157,7 @@ describe("media-server multipart fencing", () => {
 			{ id: videoId, ownerId, source: { type: "desktopSegments" } },
 		];
 		mocks.getState.mockReset().mockResolvedValue(currentJob());
+		mocks.signPublicPart.mockReset();
 		mocks.signPart
 			.mockReset()
 			.mockReturnValue(Effect.succeed("https://storage.test/part"));
@@ -200,6 +203,7 @@ describe("media-server multipart fencing", () => {
 			"multipart-upload",
 			1,
 		);
+		expect(mocks.signPublicPart).not.toHaveBeenCalled();
 	});
 
 	it.each([

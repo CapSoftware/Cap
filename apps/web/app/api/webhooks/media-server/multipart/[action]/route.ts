@@ -224,11 +224,11 @@ export async function POST(
 				payload.data.partNumber,
 			] as const;
 			const url = await (multipartContext.loom
-				? multipartContext.bucket.multipart.getPresignedUploadPartUrl(
+				? multipartContext.bucket.multipart.getInternalPresignedUploadPartUrl(
 						...partArguments,
 						{ ContentLength: payload.data.contentLength },
 					)
-				: multipartContext.bucket.multipart.getPresignedUploadPartUrl(
+				: multipartContext.bucket.multipart.getInternalPresignedUploadPartUrl(
 						...partArguments,
 					)
 			).pipe(runPromise);
