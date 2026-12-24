@@ -657,6 +657,30 @@ class RecordingUploadTest {
     }
 
     @Test
+    fun aRecordingCutOffWithoutANetworkIsStillHereWhenCapOpens() = runTest {
+        world().use { world ->
+            world.api.close()
+            val cutOff = recording(hasAudio = false)
+            val process = world.process(backgroundScope)
+            val before = world.uploads(process)
+            before.begin(cutOff)
+            write(before, cutOff.id, video(0))
+            write(before, cutOff.id, video(1))
+            process.cancel()
+
+            val reopened = world.uploads(backgroundScope)
+            assertTrue(reopened.unsent.first().isEmpty())
+            reopened.recoverInterrupted()
+
+            val unsent = reopened.unsent.first().single()
+            assertEquals(cutOff.id, unsent.job.id)
+            assertEquals(2.0, unsent.job.durationSeconds)
+            assertNotNull(reopened.film(cutOff.id))
+            assertEquals(RecordingJob.Phase.UPLOADING, world.savedJob(cutOff.id)?.phase)
+        }
+    }
+
+    @Test
     fun whenRoomRunsOutTheSentPartsGo() = runTest {
         world().use { world ->
             var room = true
