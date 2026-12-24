@@ -6,6 +6,7 @@ import android.media.MediaFormat
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
@@ -13,24 +14,16 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
-import so.cap.kit.CameraTimes
 import so.cap.kit.CapJson
-import so.cap.kit.CaptionStyle
 import so.cap.kit.CaptionTrack
-import so.cap.kit.CopiedClip
-import so.cap.kit.EditTimeline
+import so.cap.kit.CopiedSamples
+import so.cap.kit.DrawnPictures
 import so.cap.kit.ExportFrame
-import so.cap.kit.ExportPlan
-import so.cap.kit.StudioLayout
+import so.cap.kit.ExportPart
 import so.cap.kit.StudioProject
-import so.cap.kit.StudioRect
-import so.cap.kit.leavesPictureAlone
 import so.cap.media.H264
-import so.cap.media.VideoFormat
 import so.cap.mobile.R
 
 sealed interface StudioExportResult {
@@ -43,10 +36,6 @@ sealed interface StudioExportResult {
 class StudioExport internal constructor(private val run: ExportRun) {
     fun cancel() = run.cancel()
 }
-
-/** What an edit draws over the recording's own pixels, before they are placed and zoomed. */
-private fun pictureEffects(project: StudioProject, screen: VideoTrack): List<PictureEffect> =
-    listOfNotNull(HiddenPictures.of(project, screen.samples))
 
 fun startStudioExport(
     context: Context,
@@ -65,10 +54,8 @@ fun startStudioExport(
     val run =
         ExportRun(
             context.applicationContext,
-            ExportSources(project, screen, camera.takeIf { project.showsCamera }),
-            quality,
+            ExportWork(project, quality, captions, screen, camera),
             motionBlur,
-            captions?.takeIf { it.pages.isNotEmpty() },
             ExportFile(out),
         )
     fun report(block: () -> Unit) {
@@ -88,39 +75,44 @@ fun startStudioExport(
     return StudioExport(run)
 }
 
-internal class ExportSources(val project: StudioProject, val screen: File, val camera: File?)
-
 /**
  * One export, on its own threads: pictures here, sound beside it, and each codec on its own. It
  * does the least that gives the same video: copies the recording when nothing is drawn on it, draws
- * only up to the next group after a cut when it is only trimmed, and otherwise draws every picture
- * once.
+ * only from a cut, a zoom or something hidden to the next group when the recording fills the
+ * picture, and otherwise draws every picture once.
  */
 internal class ExportRun(
     private val context: Context,
-    private val sources: ExportSources,
-    private val quality: ExportQuality,
+    private val work: ExportWork,
     private val motionBlur: Boolean,
-    private val captions: CaptionTrack?,
     private val file: ExportFile,
 ) {
-    private val project = sources.project
-    private val timeline = project.timeline
-    private val screen by lazy { VideoTrack.of(sources.screen) }
-    private val plan by lazy { ExportPlan(timeline, screen.samples) }
+    private val project = work.project
+    private val screen
+        get() = work.screen
+
     private val threads = AtomicReference<List<Thread>>(emptyList())
     private var progress: (Float) -> Unit = {}
     private var reported = 0L
+
+    /** How much there is to do and how much is done, in samples copied. */
+    private var steps = 1
+        set(value) {
+            field = value
+            done = 0
+        }
+
+    private var done = 0
 
     /** Stands for everything that decides what the file looks like. */
     private val key by lazy {
         val parts =
             listOf(
                 CapJson.json.encodeToString(project.copy(title = "", createdAt = 0)),
-                quality.name,
+                work.quality.name,
                 (motionBlur && project.zoomSegments.isNotEmpty()).toString(),
-                captions?.pages.toString(),
-                sources.screen.lastModified().toString(),
+                work.captions?.pages.toString(),
+                work.recording.lastModified().toString(),
                 context.packageManager
                     .getPackageInfo(context.packageName, 0)
                     .lastUpdateTime
@@ -165,6 +157,11 @@ internal class ExportRun(
         if (cancelled || Thread.interrupted()) throw CancellationException()
     }
 
+    private fun did(more: Int) {
+        done += more
+        report(done / steps.toFloat())
+    }
+
     private fun report(fraction: Float) {
         val now = System.nanoTime()
         if (now - reported < REPORT_NS) return
@@ -173,20 +170,24 @@ internal class ExportRun(
     }
 
     private fun export() {
-        if (file.holds(key) || copyWhole()) return
+        if (file.holds(key) || (work.copiesAll && copyWhole())) return
         var software = Software()
+        var copying = work.parts != null
         while (true) {
             try {
-                write { out -> if (!canCopy() || !copy(out)) draw(software, out) }
+                write { out ->
+                    copying = copying && copy(out)
+                    if (!copying) draw(software, out)
+                }
                 return
             } catch (error: DecoderFailed) {
                 if (cancelled || software.decoder) throw error
-                Log.w(TAG, "Decoding failed; trying again in software", error)
-                software = software.copy(decoder = true)
+                Log.w(TAG, "Decoding failed; trying again another way", error)
+                if (copying) copying = false else software = software.copy(decoder = true)
             } catch (error: EncoderFailed) {
                 if (cancelled || software.encoder) throw error
-                Log.w(TAG, "Encoding failed; trying again in software", error)
-                software = software.copy(encoder = true)
+                Log.w(TAG, "Encoding failed; trying again another way", error)
+                if (copying) copying = false else software = software.copy(encoder = true)
             }
         }
     }
@@ -201,7 +202,7 @@ internal class ExportRun(
         val sound =
             thread(start = false, name = "export-sound") {
                 try {
-                    writeSound(context, sources.screen, timeline, out)
+                    writeSound(context, work.recording, project.timeline, out)
                 } catch (error: Exception) {
                     failure.set(error)
                     pictureThread.interrupt()
@@ -211,7 +212,7 @@ internal class ExportRun(
         sound.start()
         try {
             pictures(out)
-            out.endPictures(plan.durationUs)
+            out.endPictures(work.durationUs)
             sound.join()
             failure.get()?.let { throw it }
             out.close()
@@ -227,138 +228,95 @@ internal class ExportRun(
         }
     }
 
-    /** Nothing is drawn or cut, so the export is the recording. */
-    private fun copyWhole(): Boolean {
-        if (!timeline.playsSame(EditTimeline(timeline.sourceDuration))) return false
-        val format = TrackReader.open(sources.screen, VideoTrack.VIDEO)?.use { it.format }
-        return format != null &&
-            keeps(format) &&
-            file.copy(sources.screen, key) {
-                checkRunning()
-                report(it)
-            }
-    }
-
-    private fun canCopy(): Boolean = keeps(screen.format) && screen.inOrder && plan.copiesPlayWell()
-
-    /** Whether the recorded pictures can go into the export as they are. */
-    private fun keeps(format: MediaFormat): Boolean =
-        captions == null &&
-            project.leavesPictureAlone &&
-            min(
-                format.getInteger(MediaFormat.KEY_WIDTH),
-                format.getInteger(MediaFormat.KEY_HEIGHT),
-            ) <= quality.shortEdge &&
-            format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
+    private fun copyWhole(): Boolean =
+        file.copy(work.recording, key) {
+            checkRunning()
+            report(it)
+        }
 
     /**
-     * Copies the recording's own samples and draws only what a cut leaves without a sync sample.
-     * Both have to share one set of parameters, so this gives up if the encoder makes others.
+     * Copies the recording's own samples and draws only what differs, and what a cut or a drawn
+     * picture leaves without a sync sample. All of it has to share one set of parameters, so this
+     * gives up if the encoder makes others.
      */
     private fun copy(out: Mp4Output): Boolean {
-        val clips = plan.copies()
-        val drawn = openings(clips) ?: return false
-        val total = clips.sumOf { it.copied?.run { end - first } ?: 0 }.coerceAtLeast(1)
-        out.startPictures(screen.format)
-        val buffer =
-            ByteBuffer.allocateDirect(max(screen.largestSample, screen.width * screen.height))
-        var done = 0
-        screen.reader().use { reader ->
-            clips.forEachIndexed { index, clip ->
-                for (sample in drawn[index]) {
-                    out.picture(ByteBuffer.wrap(sample.data), sample.timeUs, sample.sync)
-                }
-                val copied = clip.copied ?: return@forEachIndexed
-                val from = screen.samples.times[copied.first]
-                if (reader.timeUs != from) reader.seek(from)
-                while (!reader.ended && reader.timeUs < from) reader.advance()
-                repeat(copied.end - copied.first) {
-                    checkRunning()
-                    buffer.clear()
-                    buffer.limit(reader.read(buffer).coerceAtLeast(0))
-                    out.picture(buffer, copied.outputUs(reader.timeUs), reader.isSync)
-                    reader.advance()
-                    report(++done / total.toFloat())
-                }
+        val parts = work.parts ?: return false
+        val shots = parts.filterIsInstance<DrawnPictures>().flatMap { it.frames }
+        steps =
+            shots.size * DRAWING +
+                parts.filterIsInstance<CopiedSamples>().sumOf { it.end - it.first }
+        if (shots.isEmpty()) {
+            out.startPictures(screen.format)
+            copy(parts, out) {}
+            return true
+        }
+        ExportCanvas().use { canvas ->
+            val format = recorderFormat(canvas) ?: return false
+            out.startPictures(screen.format)
+            val matching = Matching(parameters(screen.format), out)
+            Drawing(canvas, shots, format, Software()).use { drawing ->
+                copy(parts, out) { drawing.draw(it, matching) }
             }
         }
         return true
     }
 
-    private class Sample(val data: ByteArray, val timeUs: Long, val sync: Boolean)
-
-    /** The pictures between each cut and the next sync sample, compressed as the recorder does. */
-    private fun openings(clips: List<CopiedClip>): List<List<Sample>>? {
-        if (clips.all { it.drawn.isEmpty() }) return clips.map { emptyList() }
-        if (screen.turned != 0) return null
-        return recordedFormats(screen).firstNotNullOfOrNull { openings(clips, it) }
-    }
-
-    private fun openings(
-        clips: List<CopiedClip>,
-        format: PictureFormat,
-    ): List<List<Sample>>? {
-        val wanted = clips.flatMap { it.drawn }.map { it.screen }
-        val matching = Matching(parameters(screen.format))
-        return try {
-            ExportCanvas().use { canvas ->
-                val texture = canvas.externalTexture()
-                PictureDecoder(context, screen, wanted, texture, softwareOnly = false).use { decoder
-                    ->
-                    val whole =
-                        StudioRect(
-                            0.0,
-                            0.0,
-                            screen.width.toDouble(),
-                            screen.height.toDouble(),
-                        )
-                    clips.map { clip ->
-                        if (clip.drawn.isEmpty()) return@map emptyList()
-                        val samples = mutableListOf<Sample>()
-                        val sink =
-                            object : EncodedPictures {
-                                override fun started(format: MediaFormat) = matching.check(format)
-
-                                override fun encoded(
-                                    data: ByteBuffer,
-                                    info: MediaCodec.BufferInfo,
-                                ) {
-                                    val bytes = ByteArray(data.remaining()).also(data::get)
-                                    samples += Sample(bytes, info.presentationTimeUs, info.isSync)
-                                }
-                            }
-                        PictureEncoder(format, softwareOnly = false, sink).use { encoder ->
-                            canvas.attach(encoder.input, screen.width, screen.height)
-                            for (shot in clip.drawn) {
-                                checkRunning()
-                                encoder.check()
-                                decoder.show(shot.screen)
-                                canvas.begin()
-                                canvas.draw(decoder.picture(texture, screen), whole, opaque = true)
-                                canvas.show(shot.outputUs)
-                            }
-                            encoder.finish()
-                            canvas.detach()
+    private fun copy(
+        parts: List<ExportPart>,
+        out: Mp4Output,
+        draw: (List<ExportFrame>) -> Unit,
+    ) {
+        val buffer =
+            ByteBuffer.allocateDirect(max(screen.largestSample, screen.width * screen.height))
+        screen.reader().use { reader ->
+            for (part in parts) {
+                when (part) {
+                    is DrawnPictures -> draw(part.frames)
+                    is CopiedSamples -> {
+                        val from = screen.samples.times[part.first]
+                        if (reader.timeUs != from) reader.seek(from)
+                        while (!reader.ended && reader.timeUs < from) reader.advance()
+                        repeat(part.end - part.first) {
+                            checkRunning()
+                            buffer.clear()
+                            buffer.limit(reader.read(buffer).coerceAtLeast(0))
+                            out.picture(buffer, part.outputUs(reader.timeUs), reader.isSync)
+                            reader.advance()
+                            did(1)
                         }
-                        samples
                     }
                 }
             }
-        } catch (error: DecoderFailed) {
-            if (cancelled) throw error
-            null
-        } catch (error: EncoderFailed) {
-            if (cancelled) throw error
-            Log.i(
-                TAG,
-                "Could not continue the recording at ${format.rate}: ${error.cause?.message}",
-            )
-            null
         }
     }
 
-    private class Matching(private val recorded: List<ByteArray>) {
-        fun check(format: MediaFormat) {
+    /** The settings that give the recording's own parameters on this phone, if any still do. */
+    private fun recorderFormat(canvas: ExportCanvas): PictureFormat? =
+        recordedFormats(screen).firstOrNull { format ->
+            try {
+                PictureEncoder(format, false, Matching(parameters(screen.format), null)).use {
+                    encoder ->
+                    canvas.attach(encoder.input, screen.width, screen.height)
+                    canvas.begin()
+                    canvas.show(0)
+                    encoder.finish()
+                    canvas.detach()
+                }
+                true
+            } catch (error: EncoderFailed) {
+                if (cancelled) throw error
+                Log.i(
+                    TAG,
+                    "Can't continue the recording at ${format.rate}: ${error.cause?.message}",
+                )
+                false
+            }
+        }
+
+    /** Hands pictures on to [out] if they can be decoded with what the recording says. */
+    private class Matching(private val recorded: List<ByteArray>, private val out: Mp4Output?) :
+        EncodedPictures {
+        override fun started(format: MediaFormat) {
             val made = parameters(format)
             check(
                 made.size == recorded.size &&
@@ -367,21 +325,13 @@ internal class ExportRun(
                 "The encoder's parameters differ from the recording's"
             }
         }
+
+        override fun encoded(data: ByteBuffer, info: MediaCodec.BufferInfo) {
+            out?.picture(data, info.presentationTimeUs, info.isSync)
+        }
     }
 
     private fun draw(software: Software, out: Mp4Output) {
-        val (width, height) =
-            StudioLayout.exportSize(
-                StudioLayout.baseSize(project),
-                quality.longEdge,
-                quality.shortEdge,
-            )
-        val camera = sources.camera?.let(VideoTrack::of)
-        val shots = plan.frames(camera?.let(::cameraTimes), project.zoomSegments, cues())
-        val rate =
-            (shots.size * 1_000_000.0 / plan.durationUs.coerceAtLeast(1)).roundToInt().let {
-                if (it > 45) 60 else 30
-            }
         val sink =
             object : EncodedPictures {
                 override fun started(format: MediaFormat) = out.startPictures(format)
@@ -389,53 +339,61 @@ internal class ExportRun(
                 override fun encoded(data: ByteBuffer, info: MediaCodec.BufferInfo) =
                     out.picture(data, info.presentationTimeUs, info.isSync)
             }
-        val format = PictureFormat(width, height, drawnBitrate(width, height, rate), rate)
+        steps = work.shots.size * DRAWING
         ExportCanvas().use { canvas ->
-            PictureEncoder(format, software.encoder, sink).use { encoder ->
-                canvas.attach(encoder.input, width, height)
-                drawShots(canvas, encoder, camera, shots, software, width, height)
-                encoder.finish()
-                canvas.detach()
-            }
+            Drawing(canvas, work.shots, work.format, software).use { it.draw(work.shots, sink) }
         }
     }
 
-    private fun drawShots(
-        canvas: ExportCanvas,
-        encoder: PictureEncoder,
-        camera: VideoTrack?,
+    /** Draws [shots] a stretch at a time, each compressed on its own. */
+    private inner class Drawing(
+        private val canvas: ExportCanvas,
         shots: List<ExportFrame>,
-        software: Software,
-        width: Int,
-        height: Int,
-    ) {
-        val screenTexture = canvas.externalTexture()
-        val cameraTexture = canvas.externalTexture()
-        val cameraShots = shots.mapNotNull { it.camera }
-        val screenShots = shots.map { it.screen }
-        PictureDecoder(context, screen, screenShots, screenTexture, software.decoder).use {
-            screenDecoder ->
-            val cameraDecoder =
-                camera
-                    ?.takeIf { cameraShots.isNotEmpty() }
-                    ?.let {
-                        PictureDecoder(context, it, cameraShots, cameraTexture, software.decoder)
-                    }
+        private val format: PictureFormat,
+        private val software: Software,
+    ) : Closeable {
+        private val camera = work.camera
+        private val needs = work.needs(shots, format)
+        private var drawn = 0
+        private val screenTexture = canvas.externalTexture()
+        private val cameraTexture = canvas.externalTexture()
+        private val scene =
+            ExportScene(
+                context,
+                canvas,
+                project,
+                format.width,
+                format.height,
+                motionBlur && project.zoomSegments.isNotEmpty(),
+                work.captions,
+                listOfNotNull(HiddenPictures.of(project, screen.samples)),
+            )
+        private val screenDecoder =
+            PictureDecoder(
+                context,
+                screen,
+                shots.map { it.screen },
+                screenTexture,
+                software.decoder,
+            )
+        private val cameraDecoder =
             try {
-                val scene =
-                    ExportScene(
-                        context,
-                        canvas,
-                        project,
-                        width,
-                        height,
-                        motionBlur && project.zoomSegments.isNotEmpty(),
-                        captions,
-                        pictureEffects(project, screen),
-                    )
-                shots.forEachIndexed { index, shot ->
+                val faces = shots.mapNotNull { it.camera }
+                camera
+                    ?.takeIf { faces.isNotEmpty() }
+                    ?.let { PictureDecoder(context, it, faces, cameraTexture, software.decoder) }
+            } catch (error: DecoderFailed) {
+                screenDecoder.close()
+                throw error
+            }
+
+        fun draw(shots: List<ExportFrame>, sink: EncodedPictures) =
+            PictureEncoder(format, software.encoder, sink).use { encoder ->
+                canvas.attach(encoder.input, format.width, format.height)
+                for (shot in shots) {
                     checkRunning()
                     encoder.check()
+                    encoder.aim(needs.bitrate(drawn++))
                     screenDecoder.show(shot.screen)
                     val face =
                         shot.camera?.let { sample ->
@@ -444,38 +402,25 @@ internal class ExportRun(
                         }
                     scene.draw(shot, screenDecoder.picture(screenTexture, screen), face)
                     canvas.show(shot.outputUs)
-                    report((index + 1) / shots.size.toFloat())
+                    did(DRAWING)
                 }
-                scene.release()
-            } finally {
-                cameraDecoder?.close()
+                encoder.finish()
+                canvas.detach()
             }
+
+        override fun close() {
+            scene.release()
+            screenDecoder.close()
+            cameraDecoder?.close()
         }
     }
-
-    private fun cameraTimes(camera: VideoTrack) =
-        CameraTimes(
-            camera.samples,
-            project.recording.cameraOffset,
-            project.recording.cameraDuration,
-        )
-
-    /** When the words on screen change. */
-    private fun cues(): List<Double> =
-        captions
-            ?.pages
-            ?.flatMap { page ->
-                val words =
-                    if (project.captions.style == CaptionStyle.MINIMAL) emptyList()
-                    else page.words.map { it.start }
-                words + page.start + page.end
-            }
-            ?.distinct()
-            .orEmpty()
 
     private companion object {
         const val TAG = "StudioExporter"
         const val REPORT_NS = 100_000_000L
+
+        /** Drawing a picture takes about as long as copying this many. */
+        const val DRAWING = 50
     }
 }
 
@@ -486,24 +431,3 @@ private fun parameters(format: MediaFormat): List<ByteArray> =
     listOf("csd-0", "csd-1").flatMap { key ->
         format.getByteBuffer(key)?.let { H264.units(it.duplicate().apply { rewind() }) }.orEmpty()
     }
-
-/** What an export that has to be drawn asks its encoder for. */
-internal fun drawnBitrate(width: Int, height: Int, rate: Int = 30): Int =
-    (width * height * rate * 0.14).toInt()
-
-/** The recorder's own settings, now and before, at the frame rates it asks for, likelier first. */
-private fun recordedFormats(screen: VideoTrack): List<PictureFormat> {
-    val seconds = (screen.samples.times.last() - screen.samples.times.first()) / 1_000_000.0
-    val rates = if (screen.samples.size > 45 * seconds) listOf(60, 30) else listOf(30, 60)
-    return rates.flatMap { rate ->
-        PictureFormat.Recorder.entries.map { recorder ->
-            PictureFormat(
-                screen.width,
-                screen.height,
-                VideoFormat.studioBitrate(screen.width, screen.height, rate),
-                rate,
-                recorder,
-            )
-        }
-    }
-}

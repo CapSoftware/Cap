@@ -281,7 +281,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         if (!job.isActive) jobs.remove(job)
     }
 
-    /** Null when nobody is signed in. */
+    /** Null when nobody is signed in. A [title] is what the Cap is called instead of its file. */
     fun enqueue(
         uri: Uri,
         source: UploadSource,
