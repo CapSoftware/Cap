@@ -60,6 +60,7 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.capFloatingShadow
+import so.cap.mobile.designsystem.clearOfCursor
 
 private enum class DockMode {
     REST,
@@ -196,6 +197,7 @@ private fun SearchField(
                         if (words.text.isEmpty()) {
                             Text(
                                 hint,
+                                Modifier.clearOfCursor(),
                                 color = colors.onCanvasSecondary,
                                 style = CapType.bodyText,
                                 maxLines = 1,

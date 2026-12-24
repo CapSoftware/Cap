@@ -75,7 +75,9 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
 import so.cap.mobile.designsystem.LocalStatusBarGround
+import so.cap.mobile.designsystem.LocalToastFloor
 import so.cap.mobile.designsystem.StatusBarGround
+import so.cap.mobile.designsystem.ToastFloor
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.auth.underLeavingKeyboard
@@ -157,6 +159,7 @@ class MainActivity : ComponentActivity() {
 
     internal val launchMark = LaunchMark()
     private val statusBarGround = StatusBarGround()
+    private val toastFloor = ToastFloor()
 
     internal val firstFrame = FirstFrame()
 
@@ -207,6 +210,7 @@ class MainActivity : ComponentActivity() {
                 LocalLaunchMark provides launchMark,
                 LocalFirstFrame provides firstFrame,
                 LocalStatusBarGround provides statusBarGround,
+                LocalToastFloor provides toastFloor,
             ) {
                 val appearance by
                     services.settings.appearance.collectAsState(

@@ -92,6 +92,7 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.clearOfCursor
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 
@@ -427,7 +428,12 @@ private fun RowScope.SearchField(words: WordsModel) {
         onKeyboardAction = { words.nextMatch(1) },
         decorator = { field ->
             if (query.isEmpty()) {
-                Text(label, color = CapTheme.colors.onCanvasSecondary, style = CapType.reading)
+                Text(
+                    label,
+                    Modifier.clearOfCursor(),
+                    color = CapTheme.colors.onCanvasSecondary,
+                    style = CapType.reading,
+                )
             }
             field()
         },
