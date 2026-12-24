@@ -254,21 +254,21 @@ export async function deleteSharedNote(
 	user: ShareUser,
 	documentId: string,
 ): Promise<boolean | "conflict"> {
+	// One read by document, whoever owns it. The app forgets the link when it
+	// hears the note is gone, so a note that is moving to another owner must
+	// not look gone.
 	const [row] = await db()
-		.select({ videoId: videoNotes.videoId, capOwnerId: videos.ownerId })
+		.select({
+			videoId: videoNotes.videoId,
+			ownerId: videoNotes.ownerId,
+			capOwnerId: videos.ownerId,
+		})
 		.from(videoNotes)
 		.leftJoin(videos, eq(videos.id, videoNotes.videoId))
-		.where(
-			and(
-				eq(videoNotes.ownerId, user.id),
-				eq(videoNotes.documentId, documentId),
-			),
-		)
+		.where(eq(videoNotes.documentId, documentId))
 		.limit(1);
-	if (!row) {
-		// The app forgets the link when it hears the note is gone.
-		return (await isSharedElsewhere(user.id, documentId)) ? "conflict" : false;
-	}
+	if (!row) return false;
+	if (row.ownerId !== user.id) return "conflict";
 	if (!row.capOwnerId) {
 		await db().delete(videoNotes).where(eq(videoNotes.videoId, row.videoId));
 		return true;
