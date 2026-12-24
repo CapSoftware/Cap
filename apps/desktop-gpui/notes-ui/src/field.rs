@@ -3,7 +3,8 @@ use std::ops::Range;
 use crate::actions::*;
 use crate::layout::body_font;
 use crate::text::{
-    next_grapheme, offset_from_utf16, offset_to_utf16, prev_grapheme, word_end, word_start,
+    next_grapheme, offset_from_utf16, offset_to_utf16, prev_grapheme, text_for_utf16_range,
+    word_end, word_start,
 };
 use crate::theme::NotesTheme;
 use gpui::{
@@ -560,10 +561,7 @@ impl EntityInputHandler for LineField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let start = offset_from_utf16(&self.text, range.start);
-        let end = offset_from_utf16(&self.text, range.end).max(start);
-        adjusted.replace(offset_to_utf16(&self.text, start)..offset_to_utf16(&self.text, end));
-        self.text.get(start..end).map(str::to_string)
+        Some(text_for_utf16_range(&self.text, range, adjusted))
     }
 
     fn selected_text_range(
