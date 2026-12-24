@@ -2693,6 +2693,7 @@ describe("Google Drive folder listing", () => {
 			]);
 			for (const url of requests) {
 				expect(url.searchParams.get("fields")).toContain("nextPageToken");
+				expect(url.searchParams.get("pageSize")).toBe("1000");
 				expect(url.searchParams.get("q")).toContain(
 					"'shared-parent' in parents",
 				);
@@ -2734,5 +2735,48 @@ describe("Google Drive folder listing", () => {
 		);
 		expect(error.cause).toBeInstanceOf(Error);
 		expect((error.cause as Error).message).toContain("403 Permission lost");
+	});
+
+	it("stops when Drive repeats a page token", async () => {
+		const fetchMock = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async () => jsonResponse({}))
+			.mockResolvedValueOnce(jsonResponse({ nextPageToken: "first" }))
+			.mockResolvedValueOnce(jsonResponse({ nextPageToken: "second" }))
+			.mockResolvedValueOnce(jsonResponse({ nextPageToken: "first" }));
+
+		const error = await Effect.runPromise(
+			listGoogleDriveFolders(makeConfig(), "root", makeTokenStore()).pipe(
+				Effect.flip,
+			),
+		);
+
+		expect(error.cause).toEqual(
+			new Error("Google Drive returned a repeated folder page token"),
+		);
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+	});
+
+	it("stops after 100 pages when Drive keeps returning new tokens", async () => {
+		let page = 0;
+		const fetchMock = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async () => {
+				page += 1;
+				return jsonResponse(
+					page <= 100 ? { nextPageToken: `page-${page}` } : {},
+				);
+			});
+
+		const error = await Effect.runPromise(
+			listGoogleDriveFolders(makeConfig(), "root", makeTokenStore()).pipe(
+				Effect.flip,
+			),
+		);
+
+		expect(error.cause).toEqual(
+			new Error("Google Drive folder listing exceeded 100 pages"),
+		);
+		expect(fetchMock).toHaveBeenCalledTimes(100);
 	});
 });

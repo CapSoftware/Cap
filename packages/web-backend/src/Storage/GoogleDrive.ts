@@ -18,6 +18,7 @@ import type {
 const DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3";
+const MAX_DRIVE_FOLDER_PAGES = 100;
 export const GOOGLE_DRIVE_FOLDER_MIME_TYPE =
 	"application/vnd.google-apps.folder";
 const DRIVE_FOLDER_OBJECT_PREFIX = ".cap-folders";
@@ -852,10 +853,10 @@ export const listGoogleDriveFolders = (
 		);
 		url.searchParams.set("fields", "nextPageToken,files(id,name,driveId)");
 		url.searchParams.set("spaces", "drive");
+		url.searchParams.set("pageSize", "1000");
 		const folders: Array<Required<GoogleDriveFolderLocation>> = [];
-		let pageToken: string | undefined;
-		do {
-			if (pageToken) url.searchParams.set("pageToken", pageToken);
+		const seenPageTokens = new Set<string>();
+		for (let page = 0; page < MAX_DRIVE_FOLDER_PAGES; page += 1) {
 			const response = yield* driveFetch(
 				config,
 				url.toString(),
@@ -875,9 +876,27 @@ export const listGoogleDriveFolders = (
 					driveName: null,
 				});
 			}
-			pageToken = body.nextPageToken;
-		} while (pageToken);
-		return folders;
+			const nextPageToken = body.nextPageToken;
+			if (!nextPageToken) return folders;
+			if (seenPageTokens.has(nextPageToken)) {
+				return yield* Effect.fail(
+					new Storage.StorageError({
+						cause: new Error(
+							"Google Drive returned a repeated folder page token",
+						),
+					}),
+				);
+			}
+			seenPageTokens.add(nextPageToken);
+			url.searchParams.set("pageToken", nextPageToken);
+		}
+		return yield* Effect.fail(
+			new Storage.StorageError({
+				cause: new Error(
+					`Google Drive folder listing exceeded ${MAX_DRIVE_FOLDER_PAGES} pages`,
+				),
+			}),
+		);
 	});
 
 export const getGoogleDriveFolderLocation = (
