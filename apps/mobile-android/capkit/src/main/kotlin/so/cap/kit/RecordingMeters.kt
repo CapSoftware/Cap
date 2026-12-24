@@ -88,6 +88,8 @@ data class RecordingTransfer(
     val recordedBytes: Long = 0,
     val bytesPerSecond: Long? = null,
     val waitingForNetwork: Boolean = false,
+    /** Cap won't take the rest as things are, so it stays on the phone. */
+    val refused: Boolean = false,
 ) {
     val pendingBytes: Long
         get() = max(0, recordedBytes - uploadedBytes)
