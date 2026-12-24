@@ -500,10 +500,11 @@ async function findUserWithRetry(
 			}
 		} catch (error) {
 			console.error(`Error during attempt ${i + 1}:`, error);
-			if (i < maxRetries - 1) {
-				const delay = 2 ** i * 1000;
-				await new Promise((resolve) => setTimeout(resolve, delay));
-			}
+			// A failed lookup is not a missing user. Throwing answers 400, so
+			// Stripe sends the event again.
+			if (i === maxRetries - 1) throw error;
+			const delay = 2 ** i * 1000;
+			await new Promise((resolve) => setTimeout(resolve, delay));
 		}
 	}
 

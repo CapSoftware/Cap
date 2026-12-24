@@ -14,6 +14,7 @@ const state = {
 	users: [] as Row[],
 	updates: [] as Record<string, unknown>[],
 	inserts: [] as Record<string, unknown>[],
+	lookupError: null as Error | null,
 };
 
 const matches = (row: Row, condition: unknown) => {
@@ -27,6 +28,7 @@ const query = () => {
 	let condition: unknown;
 	let changes: Record<string, unknown> | undefined;
 	const run = () => {
+		if (!changes && state.lookupError) throw state.lookupError;
 		const rows = state.users.filter((row) => matches(row, condition));
 		if (!changes) return rows;
 		for (const row of rows) Object.assign(row, changes);
@@ -206,6 +208,7 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 		state.users = [];
 		state.updates = [];
 		state.inserts = [];
+		state.lookupError = null;
 		mockStripe.subscriptions.retrieve.mockResolvedValue({
 			id: "sub_1",
 			status: "active",
@@ -275,6 +278,43 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			metadata: { userId: "user-1", source: "app" },
 		});
 	});
+
+	it.each([{ dubCustomerId: "user-1" }, { guestCheckout: "true" }])(
+		"asks Stripe to retry when the buyer cannot be looked up (%j)",
+		async (metadata) => {
+			vi.useFakeTimers();
+			state.users = [
+				{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
+			];
+			state.lookupError = new Error("connection lost");
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_1",
+				email: "paid@example.com",
+				metadata: {},
+			});
+			mockStripe.webhooks.constructEvent.mockReturnValue(completed(metadata));
+
+			const pending = POST(request());
+			await vi.runAllTimersAsync();
+			const failed = await pending;
+			vi.useRealTimers();
+
+			expect(failed.status).toBe(400);
+			expect(state.updates).toEqual([]);
+			expect(state.inserts).toEqual([]);
+			expect(mockStripe.customers.update).not.toHaveBeenCalled();
+
+			state.lookupError = null;
+			expect((await POST(request())).status).toBe(200);
+			expect(state.inserts).toEqual([]);
+			expect(state.updates).toContainEqual(
+				expect.objectContaining({
+					stripeSubscriptionId: "sub_1",
+					stripeCustomerId: "cus_1",
+				}),
+			);
+		},
+	);
 
 	it("emails gift links without putting the buyer on Pro", async () => {
 		state.users = [
