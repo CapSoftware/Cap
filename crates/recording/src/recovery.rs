@@ -5795,6 +5795,15 @@ fn reconcile_recovery_publication(project: &Path) -> Result<(), RecoveryError> {
                     .ok()
                     .is_some_and(|meta| meta.studio_meta().is_some())
             {
+                // The receipt in the workspace says what the journal said.
+                for entry in std::fs::read_dir(project)? {
+                    let receipt = entry?.path().join(RECOVERY_PUBLICATION_RECEIPT);
+                    if let Ok(bytes) = read_recovery_publication(&receipt)
+                        && reconcile_publication(project, &bytes).is_ok()
+                    {
+                        return Ok(());
+                    }
+                }
                 for entry in std::fs::read_dir(project)? {
                     if entry?
                         .file_name()
@@ -5809,15 +5818,20 @@ fn reconcile_recovery_publication(project: &Path) -> Result<(), RecoveryError> {
         }
         Err(error) => return Err(error.into()),
     };
-    let receipt: RecoveryPublication = match serde_json::from_slice(&bytes) {
-        // A cut journal is one whose write failed. Nothing moves before the journal is whole, so
-        // the publication never began.
-        Err(error) if error.is_eof() && project.join("content/segments").try_exists()? => {
-            std::fs::remove_file(project.join(RECOVERY_PUBLICATION))?;
-            return reconcile_recovery_publication(project);
-        }
-        receipt => receipt?,
-    };
+    // A cut journal is one whose write failed. Nothing moves before the journal is whole, so the
+    // publication never began. Its workspace stays: the staged copy is flushed to the disk before
+    // the journal is written, and the originals may not be.
+    if serde_json::from_slice::<RecoveryPublication>(&bytes).is_err_and(|error| error.is_eof())
+        && project.join("content/segments").try_exists()?
+    {
+        std::fs::remove_file(project.join(RECOVERY_PUBLICATION))?;
+        return reconcile_recovery_publication(project);
+    }
+    reconcile_publication(project, &bytes)
+}
+
+fn reconcile_publication(project: &Path, bytes: &[u8]) -> Result<(), RecoveryError> {
+    let receipt: RecoveryPublication = serde_json::from_slice(bytes)?;
     let version = match receipt.version {
         1 => RecoveryPublicationStampVersion::V1,
         2 => RecoveryPublicationStampVersion::V2,
@@ -5956,7 +5970,10 @@ fn reconcile_recovery_publication(project: &Path) -> Result<(), RecoveryError> {
             "Conflicting recovery publication state; all files retained".into(),
         ));
     }
-    finish_recovery_publication(project, &workspace, &bytes)
+    if !project.join(RECOVERY_PUBLICATION).try_exists()? {
+        return Ok(());
+    }
+    finish_recovery_publication(project, &workspace, bytes)
 }
 
 /// Older builds accepted a publication that installed the recovered segments
@@ -10935,13 +10952,130 @@ mod transactional_recovery_tests {
             let whole = std::fs::read(&journal).unwrap();
             let kept = if half { whole.len() / 2 } else { 0 };
             std::fs::write(&journal, &whole[..kept]).unwrap();
+            let staged = recovery_snapshot(&workspace.join("staged")).unwrap();
 
             drop(RecoveryLock::acquire(&project).unwrap());
 
             assert!(!journal.exists());
             assert_eq!(
+                recovery_snapshot(&workspace.join("staged")).unwrap(),
+                staged
+            );
+            assert_eq!(
                 std::fs::read(project.join("content/segments/raw.m4s")).unwrap(),
                 b"original raw"
+            );
+        }
+    }
+
+    #[test]
+    fn the_staged_copy_stays_when_the_originals_never_reached_the_disk() {
+        for journal_written in [false, true] {
+            let (_temporary, project, workspace) = publication_fixture();
+            interrupt_publication(&project, &workspace, 0);
+            std::fs::write(project.join("content/segments/raw.m4s"), b"").unwrap();
+            let journal = project.join(RECOVERY_PUBLICATION);
+            if journal_written {
+                std::fs::write(&journal, b"").unwrap();
+            } else {
+                std::fs::remove_file(&journal).unwrap();
+            }
+            let staged = recovery_snapshot(&workspace.join("staged")).unwrap();
+
+            drop(RecoveryLock::acquire(&project).unwrap());
+
+            assert!(!journal.exists());
+            assert_eq!(
+                recovery_snapshot(&workspace.join("staged")).unwrap(),
+                staged
+            );
+        }
+    }
+
+    #[test]
+    fn an_interrupted_publication_without_its_journal_keeps_the_recording() {
+        for display in ["display", "display.mp4"] {
+            for after in 0..=3 {
+                let (temporary, project, workspace) = scannable_publication_fixture();
+                let meta = project.join("recording-meta.json");
+                let mut value: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&meta).unwrap()).unwrap();
+                value["segments"] = serde_json::json!([{
+                    "display": { "path": format!("content/segments/segment-0/{display}"), "fps": 30 }
+                }]);
+                std::fs::write(&meta, serde_json::to_vec(&value).unwrap()).unwrap();
+                std::fs::write(
+                    workspace.join("staged/content/segments/segment-0/display.mp4"),
+                    b"validated output",
+                )
+                .unwrap();
+                let original = recovery_snapshot(&project).unwrap();
+                interrupt_publication(&project, &workspace, after);
+                std::fs::remove_file(project.join(RECOVERY_PUBLICATION)).unwrap();
+
+                let found = RecoveryManager::find_incomplete(temporary.path());
+
+                assert_eq!(found.len(), 1, "{display} after {after}");
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&std::fs::read(&meta).unwrap())
+                        .unwrap(),
+                    value,
+                    "{display} after {after}"
+                );
+                if display == "display.mp4" && after > 1 {
+                    // The metadata already names the files that moved in, so the project opens
+                    // with them and the originals stay in the workspace.
+                    assert!(workspace.join("original-segments/raw.m4s").is_file());
+                    assert!(
+                        project
+                            .join("content/segments/segment-0/display.mp4")
+                            .is_file()
+                    );
+                } else {
+                    assert_eq!(
+                        recovery_snapshot(&project).unwrap(),
+                        original,
+                        "{display} after {after}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_receipt_of_another_publication_moves_nothing() {
+        for after in [1, 4] {
+            let (temporary, project, workspace) = scannable_publication_fixture();
+            interrupt_publication(&project, &workspace, after);
+            std::fs::remove_file(project.join(RECOVERY_PUBLICATION)).unwrap();
+            if after == 1 {
+                let receipt = workspace.join(RECOVERY_PUBLICATION_RECEIPT);
+                let mut other: RecoveryPublication =
+                    serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+                other.project = temporary.path().canonicalize().unwrap();
+                std::fs::write(&receipt, serde_json::to_vec(&other).unwrap()).unwrap();
+                std::fs::write(workspace.join("original-recording-meta.json"), b"{}").unwrap();
+            } else {
+                std::fs::remove_dir_all(project.join("content/segments")).unwrap();
+            }
+            let kept = recovery_publication_segments_stamp(
+                &workspace.join("original-segments"),
+                RecoveryPublicationStampVersion::V3,
+            )
+            .unwrap();
+            assert!(kept.is_some());
+
+            let _ = RecoveryLock::acquire(&project);
+
+            assert!(!project.join("content/segments").exists(), "after {after}");
+            assert_eq!(
+                recovery_publication_segments_stamp(
+                    &workspace.join("original-segments"),
+                    RecoveryPublicationStampVersion::V3,
+                )
+                .unwrap(),
+                kept,
+                "after {after}"
             );
         }
     }
