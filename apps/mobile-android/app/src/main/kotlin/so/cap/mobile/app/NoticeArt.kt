@@ -105,7 +105,9 @@ class NoticeArt(private val directory: File) {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(video.path)
-            val whole = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            val whole = decodedFrame {
+                retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
             whole?.let {
                 val (width, height) = fitted(it.width, it.height)
                 it.scale(width, height)
