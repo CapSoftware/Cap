@@ -128,7 +128,7 @@ internal fun CaptureCard(
                 val open = state.opened.value
                 alpha = if (state.landed || open > 0f) 1f - state.leaving.value else 0f
                 translationX = state.leaving.value * 24.dp.toPx()
-                shadowElevation = 10.dp.toPx() * open.coerceIn(0f, 1f) * state.rest.value
+                shadowElevation = 6.dp.toPx() * open.coerceIn(0f, 1f) * state.rest.value
                 shape = OpeningShape(open, picture)
                 clip = true
             }
