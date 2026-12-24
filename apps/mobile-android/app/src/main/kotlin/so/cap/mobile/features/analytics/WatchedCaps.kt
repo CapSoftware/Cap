@@ -48,7 +48,6 @@ import so.cap.mobile.designsystem.RemoteImage
 import so.cap.mobile.designsystem.RemoteImageRequest
 import so.cap.mobile.designsystem.capShared
 import so.cap.mobile.designsystem.monospacedDigit
-import so.cap.mobile.designsystem.pictureEdge
 import so.cap.mobile.designsystem.thumbnailBucket
 
 internal data class WatchedCap(
@@ -85,8 +84,7 @@ internal fun CapPicture(
                     maxPixelSize = thumbnailBucket(width),
                 )
             },
-        modifier =
-            modifier.capShared("cap-thumb-$id", shape).size(size).clip(shape).pictureEdge(shape),
+        modifier = modifier.capShared("cap-thumb-$id", shape).size(size).clip(shape),
     ) {
         Box(Modifier.fillMaxSize().background(CapTheme.colors.panel))
     }
