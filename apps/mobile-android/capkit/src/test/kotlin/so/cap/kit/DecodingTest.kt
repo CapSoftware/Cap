@@ -209,8 +209,8 @@ class DecodingTest {
                 imageUrl = null,
                 activeOrganizationId = "org_1",
             )
-        assertEquals("Richie McIlroy", user(" Richie ", "McIlroy").displayName)
-        assertEquals("McIlroy", user("  ", "McIlroy").displayName)
+        assertEquals("Maya Chen", user(" Maya ", "Chen").displayName)
+        assertEquals("Chen", user("  ", "Chen").displayName)
         assertEquals("richie", user(null, null).displayName)
         assertEquals("cap.so", user(null, "", email = "@cap.so").displayName)
         assertEquals("@", user(null, null, email = "@").displayName)

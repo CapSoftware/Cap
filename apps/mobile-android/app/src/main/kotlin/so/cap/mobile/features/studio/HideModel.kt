@@ -13,6 +13,8 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.EditRange
@@ -23,6 +25,7 @@ import so.cap.kit.HideEarlier
 import so.cap.kit.HideFollowing
 import so.cap.kit.HideFrames
 import so.cap.kit.HideStyle
+import so.cap.kit.Hiding
 import so.cap.kit.LumaFrame
 import so.cap.kit.Rgb
 import so.cap.kit.StudioProject
@@ -31,6 +34,21 @@ import so.cap.kit.changingHidden
 import so.cap.kit.hiding
 import so.cap.kit.trimmingHidden
 import so.cap.kit.unhiding
+
+/** The stretch of the recording in which an area has been followed so far. */
+class HideProgress(val area: String, start: Double) {
+    var range by mutableStateOf(EditRange(start, start))
+        internal set
+}
+
+/** What the timeline shows about hidden areas beyond the areas themselves. */
+class HideHints {
+    var following: HideProgress? by mutableStateOf(null)
+        internal set
+
+    /** Where the same thing was already on screen before its area starts, by area. */
+    val earlier = mutableStateMapOf<String, HideEarlier>()
+}
 
 /** Hiding private things in the open project: what is picked, being drawn and being followed. */
 class HideModel(
@@ -47,11 +65,8 @@ class HideModel(
     var lines: List<HideBox> by mutableStateOf(emptyList())
         private set
 
-    /** How far along the area being followed is. */
-    var progress: Pair<String, Float>? by mutableStateOf(null)
-        private set
-
-    private val earlier = mutableStateMapOf<String, HideEarlier>()
+    private val hints = editor.hideHints
+    private val lookingBack = mutableMapOf<String, Job>()
     private val unfollowed = mutableStateMapOf<String, HiddenArea>()
     private var following: Following? = null
     private var still: StillFrame? by mutableStateOf(null)
@@ -91,9 +106,9 @@ class HideModel(
     fun lostAt(area: HiddenArea): Double? =
         area.lost.firstNotNullOfOrNull { gap -> firstPlayed(gap.start, gap.end) }
 
-    /** When the thing under [area] was already on screen before it was hidden. */
-    fun earlierStart(area: HiddenArea): Double? =
-        earlier[area.id]?.takeIf { it.from < area.start }?.let { firstPlayed(it.from, area.start) }
+    /** Whether [area] is lost in the picture on show. */
+    fun isLostHere(area: HiddenArea): Boolean =
+        area.lost.any { time >= it.start - Hiding.SAME_MOMENT && time <= it.end }
 
     private fun firstPlayed(from: Double, to: Double): Double? =
         editor.timeline.clips
@@ -129,12 +144,15 @@ class HideModel(
         select(area.id)
     }
 
-    fun move(id: String, box: HideBox) = place(id) { it.placing(time, box).coloured(box) }
+    fun move(id: String, box: HideBox) = place(id) { it.moving(time, box).coloured(box) }
 
     fun resize(id: String, box: HideBox) = place(id) { it.resizing(time, box).coloured(box) }
 
-    private fun place(id: String, change: (HiddenArea) -> HiddenArea) =
+    private fun place(id: String, change: (HiddenArea) -> HiddenArea) {
+        hints.earlier.remove(id)
+        lookingBack.remove(id)?.cancel()
         adjust(editor.history.current.changingHidden(id, change))
+    }
 
     private fun adjust(next: StudioProject) {
         stopFollowing()
@@ -190,17 +208,20 @@ class HideModel(
         change(editor.project.trimmingHidden(id, start, end))
     }
 
-    fun startEarlier(id: String) {
-        val found = earlier.remove(id) ?: return
-        change(id) { it.startingEarlier(found) }
-    }
-
     private fun change(id: String, next: (HiddenArea) -> HiddenArea) =
         change(editor.project.changingHidden(id, next))
 
     private fun change(next: StudioProject) {
         editor.change(next)
         follow()
+    }
+
+    /** Gets the frames from here on ready, so that following is quick once something is drawn. */
+    fun prepare() = frames.prepare(time)
+
+    /** Nothing more is going to be drawn for now. */
+    fun rest() {
+        if (following == null) frames.release()
     }
 
     /** Follows whatever in the project has not been followed yet, one area after another. */
@@ -212,41 +233,68 @@ class HideModel(
             stopFollowing()
         }
         val area = waiting.firstOrNull() ?: return
-        progress = area.id to 0f
+        val progress = HideProgress(area.id, area.placedKeys.first().time)
         val job = scope.launch {
+            val telling = launch {
+                delay(WORTH_SHOWING_MILLIS)
+                hints.following = progress
+            }
             try {
-                val found =
+                val path =
                     withContext(Dispatchers.Default) {
-                        HideFollowing.follow(area, frames) { done ->
-                            scope.launch {
-                                if (following?.asked == area) progress = area.id to done
-                            }
-                        }
+                        HideFollowing.follow(area, frames) { progress.range = it }
                     }
                 following = null
-                earlier.remove(area.id)
-                found.earlier?.let { earlier[area.id] = it }
                 editor.amend { project ->
                     project.changingHidden(area.id) {
-                        if (it.matches(area))
-                            it.following(EditRange(area.start, area.end), found.path)
+                        if (it.matches(area)) it.following(EditRange(area.start, area.end), path)
                         else it
                     }
                 }
+                lookBack(area)
             } catch (_: IOException) {
                 following = null
                 unfollowed[area.id] = area
             }
-            progress = null
+            telling.cancel()
+            hints.following = null
             follow()
         }
         following = Following(area, job)
     }
 
+    /** Looks for the same thing before the area starts, which nothing has to wait for. */
+    private fun lookBack(area: HiddenArea) {
+        lookingBack.remove(area.id)?.cancel()
+        lookingBack[area.id] = scope.launch {
+            try {
+                withContext(Dispatchers.Default) { HideFollowing.earlier(area, frames) }
+                    ?.takeIf { areas.any { it.matches(area) } }
+                    ?.let { found(area, it) }
+            } catch (_: IOException) {
+                return@launch
+            }
+            if (editor.tool == StudioEditorModel.Tool.HIDE) prepare() else rest()
+        }
+    }
+
+    /** What showed for long is offered on the timeline, and what showed briefly is just hidden. */
+    private fun found(area: HiddenArea, earlier: HideEarlier) {
+        if (!earlier.isBrief(area)) {
+            hints.earlier[area.id] = earlier
+            return
+        }
+        editor.amend { project ->
+            project.changingHidden(area.id) {
+                if (it.matches(area)) it.startingEarlier(earlier) else it
+            }
+        }
+    }
+
     private fun stopFollowing() {
         following?.job?.cancel()
         following = null
-        progress = null
+        hints.following = null
     }
 
     fun couldNotFollow(area: HiddenArea): Boolean = unfollowed[area.id] == area
@@ -254,14 +302,17 @@ class HideModel(
     /** Waits until everything has been followed, and says whether it all could be. */
     suspend fun followed() {
         follow()
-        while (true) (following ?: return).job.join()
+        while (true) (following ?: break).job.join()
+        lookingBack.values.toList().joinAll()
     }
 
-    private fun HiddenArea.coloured(box: HideBox): HiddenArea {
-        if (style != HideStyle.SOLID || colorChosen) return this
-        val picture = still?.image ?: return this
-        return copy(color = HideColor.around(pixels, picture.width, picture.height, box))
-    }
+    private fun HiddenArea.coloured(box: HideBox): HiddenArea =
+        if (style != HideStyle.SOLID || colorChosen) this
+        else copy(color = colourAround(box) ?: color)
+
+    /** What a solid box here has to look like to blend in. */
+    fun colourAround(box: HideBox): Rgb? =
+        still?.image?.let { HideColor.around(pixels, it.width, it.height, box) }
 
     private fun StillFrame.luma(): LumaFrame {
         val picture = image.asAndroidBitmap()
@@ -283,5 +334,6 @@ class HideModel(
 
     private companion object {
         const val LINES_EDGE = 360
+        const val WORTH_SHOWING_MILLIS = 120L
     }
 }

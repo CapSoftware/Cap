@@ -15,6 +15,7 @@
     <string name="viewer_next_chapter">Next chapter</string>
     <string name="viewer_next_comment">Next comment</string>
     <string name="viewer_offline">You\'re offline</string>
+    <string name="viewer_uploading_percent">Uploading %1$d%%</string>
     <string name="viewer_offline_message">This Cap opens by itself when you\'re back online.</string>
     <string name="viewer_open_video">Show the whole video</string>
     <string name="viewer_previous_comment">Previous comment</string>

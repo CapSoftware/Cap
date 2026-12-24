@@ -114,6 +114,25 @@ class LongScreenshotTest {
     }
 
     @Test
+    fun cancellingDuringTheCountdownNeverStartsThePage() {
+        app.services.settings.setRecordingCountdownSeconds(10)
+        overlay(allowed = false)
+        start()
+        fun counting() =
+            notifications.activeNotifications.firstOrNull {
+                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE) ==
+                    "Taking a screenshot"
+            }
+        awaiting { counting() != null }
+
+        checkNotNull(counting()).notification.actions.single().actionIntent.send()
+
+        awaiting { ScreenshotService.current.value == ScreenshotState.Idle }
+        awaiting { notifications.activeNotifications.isEmpty() }
+        assertEquals(emptyList<String>(), app.cacheDir.list().orEmpty().filter { "page" in it })
+    }
+
+    @Test
     fun turningThePhoneKeepsThePageSoFar() {
         startOverSettings()
         scroll()

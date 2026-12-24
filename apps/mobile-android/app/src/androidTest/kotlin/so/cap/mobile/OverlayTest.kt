@@ -24,9 +24,10 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.provider.Settings
+import android.view.Choreographer
 import android.view.InputDevice
 import android.view.MotionEvent
-import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -56,6 +57,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.BeforeClass
@@ -74,6 +76,7 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
+import so.cap.mobile.services.TimedRecordingState
 
 @RunWith(AndroidJUnit4::class)
 class OverlayTest {
@@ -409,7 +412,7 @@ class OverlayTest {
 
         startFromTheTile()
 
-        val starts = Pattern.compile("Starts in \\d+")
+        val starts = STARTS_IN
         assertNotNull(device.wait(Until.findObject(By.text(starts)), WAIT_MILLIS))
         assertTrue(ScreenRecordingService.current.value is ScreenRecordingState.Counting)
         save("overlay-countdown")
@@ -427,6 +430,55 @@ class OverlayTest {
         assertTrue(device.wait(Until.gone(By.text(starts)), WAIT_MILLIS))
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
         openControls()
+    }
+
+    @Test
+    fun noPictureOfAStudioRecordingShowsTheCountdownHoweverLateItGoes() {
+        val countdown = countDownOverABluePage("STUDIO")
+        LateFrames().start()
+        waitFor {
+            StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+        }
+        val screen = app.services.studioProjects.screen(studioRecording())
+        repeat(3) { awaitMore(screen) }
+        val copy = screen.copyTo(File(app.cacheDir, "overlay-start.mp4"), overwrite = true)
+        TrackFile.finish(copy)
+        assertCountdownIsNotIn(copy, countdown)
+    }
+
+    @Test
+    fun noPictureOfAnInstantRecordingShowsTheCountdownHoweverLateItGoes() {
+        val countdown = countDownOverABluePage("INSTANT")
+        LateFrames().start()
+        val first = "segments/video/segment_001.m4s"
+        await { relay.stored.containsKey(first) }
+        val joined = File(app.cacheDir, "overlay-start.mp4")
+        joined.outputStream().use { out ->
+            out.write(relay.stored.getValue("segments/video/init.mp4"))
+            out.write(relay.stored.getValue(first))
+        }
+        assertCountdownIsNotIn(joined, countdown)
+    }
+
+    @Test
+    fun aRecordingStillStartsWhenTheCountdownIsOutOfSight() {
+        countDownOverABluePage("INSTANT")
+        // Android hides everything that floats while this page is open.
+        startsUnder("-a ${Settings.ACTION_MANAGE_OVERLAY_PERMISSION} -d package:${app.packageName}")
+
+        device.pressHome()
+        startFromTheTile()
+        assertNotNull(device.wait(Until.findObject(By.text(STARTS_IN)), WAIT_MILLIS))
+        startsUnder("-n ${app.packageName}/${MainActivity::class.java.name}")
+    }
+
+    private fun startsUnder(page: String) {
+        shell("am start -W $page")
+        waitFor {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        ScreenRecordingService.stop(app)
+        waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
     }
 
     @Test
@@ -1039,6 +1091,7 @@ class OverlayTest {
             save("overlay-reverse-landscape")
         } finally {
             device.setOrientationNatural()
+            await { displaySize().let { (width, height) -> width < height } }
             device.pressBack()
             assertTrue(device.wait(Until.gone(By.pkg(browser)), WAIT_MILLIS))
         }
@@ -1203,6 +1256,64 @@ class OverlayTest {
         acceptCaptureConsent()
     }
 
+    private fun countDownOverABluePage(mode: String): List<Rect> {
+        overlay(allowed = true)
+        openRecorderScreen()
+        app.services.settings.setRecordingCountdownSeconds(5)
+        app.services.settings.setRecordingCameraOn(false)
+        waitFor { app.services.capture.setMode(mode) }
+        val tests = instrumentation.context
+        app.startActivity(
+            Intent()
+                .setClassName(tests.packageName, BlueActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        assertTrue(device.wait(Until.hasObject(By.pkg(tests.packageName)), WAIT_MILLIS))
+        startFromTheTile()
+        val words = device.wait(Until.findObject(By.text(STARTS_IN)), WAIT_MILLIS)
+        assertNotNull(words)
+        return listOf(words.visibleBounds, device.findObject(By.desc("Cancel")).visibleBounds)
+    }
+
+    private fun assertCountdownIsNotIn(film: File, countdown: List<Rect>) {
+        var seen = 0
+        decode(film) { picture ->
+            val scale = picture.width.toFloat() / device.displayWidth
+            for (part in countdown) {
+                for (x in part.left until part.right step 4) {
+                    val colour =
+                        picture.getPixel((x * scale).toInt(), (part.centerY() * scale).toInt())
+                    if (Color.blue(colour) < 200 || Color.red(colour) > 60) {
+                        File(app.cacheDir, "overlay-start-$seen.png").outputStream().use {
+                            picture.compress(Bitmap.CompressFormat.PNG, 100, it)
+                        }
+                        fail("Picture $seen has ${Integer.toHexString(colour)} at $x")
+                    }
+                }
+            }
+            seen++
+            seen < FIRST_PICTURES
+        }
+        assertTrue("$seen pictures", seen > 1)
+    }
+
+    // A phone with too much to do draws late. This holds back every step of the countdown's way out
+    // in the same way, until the recording is well under way.
+    private inner class LateFrames : Choreographer.FrameCallback {
+        fun start() = instrumentation.runOnMainSync {
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+
+        override fun doFrame(frameTimeNanos: Long) {
+            val recording =
+                ScreenRecordingService.current.value as? TimedRecordingState
+                    ?: StudioRecordingService.current.value as? TimedRecordingState
+            if ((recording?.elapsed(System.currentTimeMillis()) ?: 0) > SHORT_MILLIS) return
+            SystemClock.sleep(LATE_MILLIS)
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
     private fun bubbleIsClearOf(vararg controls: String): Boolean {
         val bubble = device.findObject(By.desc(BUBBLE))?.visibleBounds ?: return false
         return controls.all { control ->
@@ -1255,6 +1366,15 @@ class OverlayTest {
     }
 
     private fun frame(video: File, at: Double = 0.0): Bitmap {
+        var frame: Bitmap? = null
+        decode(video, at) {
+            frame = it
+            false
+        }
+        return checkNotNull(frame)
+    }
+
+    private fun decode(video: File, at: Double = 0.0, more: (Bitmap) -> Boolean) {
         val extractor = MediaExtractor()
         extractor.setDataSource(video.path)
         val track =
@@ -1279,10 +1399,10 @@ class OverlayTest {
         codec.configure(format, null, null, 0)
         codec.start()
         val info = MediaCodec.BufferInfo()
-        var frame: Bitmap? = null
+        var wanted = true
         var fed = false
         var drained = false
-        while (frame == null && !drained) {
+        while (wanted && !drained) {
             if (!fed) {
                 val input = codec.dequeueInputBuffer(CODEC_TIMEOUT_US)
                 if (input >= 0) {
@@ -1301,14 +1421,12 @@ class OverlayTest {
             val output = codec.dequeueOutputBuffer(info, CODEC_TIMEOUT_US)
             if (output < 0) continue
             drained = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-            if (info.size > 0) frame = codec.getOutputImage(output)!!.use(::bitmap)
+            if (info.size > 0) wanted = more(codec.getOutputImage(output)!!.use(::bitmap))
             codec.releaseOutputBuffer(output, false)
         }
         codec.stop()
         codec.release()
         extractor.release()
-        assertNotNull(frame)
-        return frame!!
     }
 
     private fun bitmap(image: Image): Bitmap {
@@ -1349,19 +1467,7 @@ class OverlayTest {
         start.click()
     }
 
-    private fun await(signal: () -> Boolean) {
-        val resource =
-            object : IdlingResource {
-                override val isIdleNow: Boolean
-                    get() = signal()
-            }
-        compose.registerIdlingResource(resource)
-        try {
-            compose.waitForIdle()
-        } finally {
-            compose.unregisterIdlingResource(resource)
-        }
-    }
+    private fun await(signal: () -> Boolean) = compose.waitUntil(SETUP_MILLIS, signal)
 
     private companion object {
         private var tallCutout = false
@@ -1412,6 +1518,9 @@ class OverlayTest {
 
         const val BUBBLE =
             "Camera bubble. Drag to move, pinch or double-tap to resize, tap to change shape."
+        val STARTS_IN: Pattern = Pattern.compile("Starts in \\d+")
+        const val LATE_MILLIS = 150L
+        const val FIRST_PICTURES = 40
         const val PAUSE = "Pause recording"
         const val RESUME = "Resume recording"
         const val STOP = "Stop recording"
