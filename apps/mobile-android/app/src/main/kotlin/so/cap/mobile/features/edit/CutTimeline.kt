@@ -663,9 +663,9 @@ private fun DrawScope.drawChips(
             measurer.measure(CapFormat.length(seam.removed.duration), style)
         val width = text.size.width + 34.dp.toPx()
         if (centre + width < 0 || centre - width > size.width) continue
-        val fits = centre - width / 2 > free
-        val left = centre - (if (fits) width else height) / 2
+        val fits = besideEdge(centre, width) > free
         val wide = if (fits) width else height
+        val left = besideEdge(centre, wide)
         if (!fits && !chosen && left < free) continue
         free = left + wide + 4.dp.toPx()
         drawRoundRect(
@@ -677,7 +677,7 @@ private fun DrawScope.drawChips(
         )
         val ink = if (chosen) colors.viewer else Color.White
         val mark = 5.dp.toPx()
-        val middle = Offset(if (fits) left + 14.dp.toPx() else centre, top + height / 2)
+        val middle = Offset(left + if (fits) 14.dp.toPx() else wide / 2, top + height / 2)
         val stroke = 1.75.dp.toPx()
         drawLine(ink, middle - Offset(mark, 0f), middle + Offset(mark, 0f), stroke, alpha = alpha)
         drawLine(ink, middle - Offset(0f, mark), middle + Offset(0f, mark), stroke, alpha = alpha)
@@ -690,6 +690,16 @@ private fun DrawScope.drawChips(
             )
         }
     }
+}
+
+/**
+ * Where a chip around [centre] starts. It is whole while its cut is on screen, and leaves with it.
+ */
+private fun DrawScope.besideEdge(centre: Float, wide: Float): Float {
+    val edge = 8.dp.toPx()
+    val inside = centre.coerceIn(0f, size.width)
+    val last = maxOf(edge, size.width - wide - edge)
+    return (inside - wide / 2).coerceIn(edge, last) + centre - inside
 }
 
 /** What a screen reader finds on the film: the parts, their ends and what was removed. */
