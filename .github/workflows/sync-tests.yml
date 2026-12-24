@@ -364,17 +364,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # cap-enc-ffmpeg's decode_limit test reads render-farm's fixtures.
       - name: Scope
         id: scope
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           RUSTUP_TOOLCHAIN: stable
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt"
           python3 scripts/verify/plan.py packages --packages cap-enc-ffmpeg,cap-enc-avfoundation \
-            --files "$RUNNER_TEMP/changed.txt" --also .github/workflows/sync-tests.yml > "$RUNNER_TEMP/scope.txt"
+            --files "$RUNNER_TEMP/changed.txt" --also .github/workflows/sync-tests.yml 'crates/render-farm/tests/fixtures/**' > "$RUNNER_TEMP/scope.txt"
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/scope.txt"
           grep '^run=' "$RUNNER_TEMP/scope.txt" >> "$GITHUB_OUTPUT"
 
