@@ -256,6 +256,12 @@ class CapDetailModel(
     var undoableCommentId: String? by mutableStateOf(null)
         private set
 
+    private var reactionsOpen = false
+
+    /** A reaction that couldn't be removed, for the open list of reactions to say. */
+    var reactionProblem by mutableStateOf<CapApiError?>(null)
+        private set
+
     var bursts by mutableStateOf(emptyList<ReactionBurst>())
         private set
 
@@ -945,7 +951,19 @@ class CapDetailModel(
         }
     }
 
-    fun removeReaction(reaction: CapComment): Job = remove(reaction, after = Duration.ZERO)
+    fun removeReaction(reaction: CapComment): Job {
+        reactionProblem = null
+        return remove(reaction, after = Duration.ZERO)
+    }
+
+    fun reactionsOpened() {
+        reactionsOpen = true
+        reactionProblem = null
+    }
+
+    fun reactionsClosed() {
+        reactionsOpen = false
+    }
 
     fun burst(emoji: String) {
         val last = lastBurst
@@ -1022,7 +1040,9 @@ class CapDetailModel(
                     api.deleteComment(comment.id)
                 } catch (failure: CapApiException) {
                     restore()
-                    session.toasts.show(failure.error)
+                    if (comment.type == CommentKind.EMOJI && reactionsOpen) {
+                        reactionProblem = failure.error
+                    } else session.toasts.show(failure.error)
                 }
             }
         if (after > Duration.ZERO) {

@@ -31,6 +31,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -164,6 +165,10 @@ internal fun personName(model: CapDetailModel, comment: CapComment): String =
 private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: () -> Unit) {
     val reactions = model.reactions
     val at = remember { player?.currentTime ?: 0.0 }
+    DisposableEffect(model) {
+        model.reactionsOpened()
+        onDispose { model.reactionsClosed() }
+    }
     CapSheet(
         onDismiss = onDismiss,
         title = pluralStringResource(R.plurals.marker_reactions, reactions.size, reactions.size),
@@ -198,6 +203,10 @@ private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: 
                     }
                 }
             }
+            SheetProblem(
+                model.reactionProblem?.description,
+                Modifier.padding(horizontal = 4.dp).padding(bottom = 8.dp),
+            )
             val list = rememberLazyListState()
             LazyColumn(Modifier.fillMaxWidth().fadingTop(list), list) {
                 items(reactions, key = { model.rowKey(it.id) }, contentType = { "reaction" }) {
