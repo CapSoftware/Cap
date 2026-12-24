@@ -1025,6 +1025,7 @@ export const CapCard = ({
 						isLoadingAnalytics={isLoadingAnalytics}
 						totalComments={cap.totalComments}
 						totalReactions={cap.totalReactions}
+						canOpen={!isNote || isOwner}
 					/>
 				</div>
 			</fieldset>

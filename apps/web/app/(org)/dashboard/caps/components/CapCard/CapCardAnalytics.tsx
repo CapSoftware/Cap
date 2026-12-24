@@ -22,6 +22,7 @@ interface CapCardAnalyticsProps {
 	isLoadingAnalytics: boolean;
 	totalReactions: number;
 	isOwner?: boolean;
+	canOpen?: boolean;
 }
 
 export const CapCardAnalytics = Object.assign(
@@ -32,64 +33,21 @@ export const CapCardAnalytics = Object.assign(
 		totalReactions,
 		isLoadingAnalytics,
 		isOwner = true,
-	}: CapCardAnalyticsProps) =>
-		isLoadingAnalytics ? (
+		canOpen = true,
+	}: CapCardAnalyticsProps) => {
+		const href = canOpen ? capAnalyticsHref(capId) : undefined;
+		return isLoadingAnalytics ? (
 			<CapCardAnalytics.Skeleton />
 		) : (
 			<Shell>
 				<div className="flex flex-wrap gap-3.5 items-center">
-					<Tooltip
-						content="View analytics"
-						className="bg-gray-12 text-gray-1 border-gray-11 shadow-lg"
-						delayDuration={100}
-					>
-						<Link
-							href={capAnalyticsHref(capId)}
-							className="inline-flex cursor-pointer"
-						>
-							<IconItem icon={faEye}>
-								<span className="text-[13px] tabular-nums text-gray-11">
-									{displayCount}
-								</span>
-							</IconItem>
-						</Link>
-					</Tooltip>
-					<Tooltip
-						content="View analytics"
-						className="bg-gray-12 text-gray-1 border-gray-11 shadow-lg"
-						delayDuration={100}
-					>
-						<Link
-							href={capAnalyticsHref(capId)}
-							className="inline-flex cursor-pointer"
-						>
-							<IconItem icon={faComment}>
-								<span className="text-[13px] tabular-nums text-gray-11">
-									{totalComments}
-								</span>
-							</IconItem>
-						</Link>
-					</Tooltip>
-					<Tooltip
-						content="View analytics"
-						className="bg-gray-12 text-gray-1 border-gray-11 shadow-lg"
-						delayDuration={100}
-					>
-						<Link
-							href={capAnalyticsHref(capId)}
-							className="inline-flex cursor-pointer"
-						>
-							<IconItem icon={faSmile}>
-								<span className="text-[13px] tabular-nums text-gray-11">
-									{totalReactions}
-								</span>
-							</IconItem>
-						</Link>
-					</Tooltip>
+					<Count href={href} icon={faEye} value={displayCount} />
+					<Count href={href} icon={faComment} value={totalComments} />
+					<Count href={href} icon={faSmile} value={totalReactions} />
 				</div>
-				{isOwner && (
+				{isOwner && href && (
 					<Link
-						href={capAnalyticsHref(capId)}
+						href={href}
 						target="_blank"
 						rel="noopener noreferrer"
 						className="text-xs font-medium transition-colors text-gray-10 hover:text-gray-12"
@@ -98,7 +56,8 @@ export const CapCardAnalytics = Object.assign(
 					</Link>
 				)}
 			</Shell>
-		),
+		);
+	},
 	{
 		Skeleton: () => (
 			<Shell>
@@ -109,6 +68,34 @@ export const CapCardAnalytics = Object.assign(
 		),
 	},
 );
+
+const Count = ({
+	href,
+	icon,
+	value,
+}: {
+	href?: string;
+	icon: IconDefinition;
+	value: number;
+}) => {
+	const item = (
+		<IconItem icon={icon}>
+			<span className="text-[13px] tabular-nums text-gray-11">{value}</span>
+		</IconItem>
+	);
+	if (!href) return item;
+	return (
+		<Tooltip
+			content="View analytics"
+			className="bg-gray-12 text-gray-1 border-gray-11 shadow-lg"
+			delayDuration={100}
+		>
+			<Link href={href} className="inline-flex cursor-pointer">
+				{item}
+			</Link>
+		</Tooltip>
+	);
+};
 
 const Shell = (props: PropsWithChildren) => (
 	<div className="flex flex-wrap gap-4 justify-between items-center pt-3 mt-auto text-sm border-t border-gray-3">

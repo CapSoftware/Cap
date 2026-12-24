@@ -10,7 +10,7 @@ import {
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
 import { makeCurrentUserLayer, Videos } from "@cap/web-backend";
 import { type Organisation, type User, Video } from "@cap/web-domain";
-import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { Effect } from "effect";
 import { runPromise } from "@/lib/server";
 import type { MeetingShareRequest } from "./schemas";
@@ -182,6 +182,26 @@ async function updateSharedNote(
 	});
 }
 
+// The same document under another account: the one it was shared from before,
+// or the one a team manager moved it to.
+async function isSharedElsewhere(
+	userId: User.UserId,
+	documentId: string,
+): Promise<boolean> {
+	const [note] = await db()
+		.select({ videoId: videoNotes.videoId })
+		.from(videoNotes)
+		.innerJoin(videos, eq(videos.id, videoNotes.videoId))
+		.where(
+			and(
+				eq(videoNotes.documentId, documentId),
+				ne(videoNotes.ownerId, userId),
+			),
+		)
+		.limit(1);
+	return note !== undefined;
+}
+
 export async function upsertSharedNote(
 	user: ShareUser,
 	input: MeetingShareRequest,
@@ -190,6 +210,9 @@ export async function upsertSharedNote(
 		const existing = await updateSharedNote(user.id, input);
 		if (existing === "conflict") return "conflict";
 		if (existing) return { ...existing, created: false };
+		// The app keeps one link per document. A second one would leave the first
+		// open with nobody looking after it.
+		if (await isSharedElsewhere(user.id, input.documentId)) return "conflict";
 
 		const orgId = await resolveShareOrganization(user, input.orgId);
 		if (!orgId) return "no_organization";
@@ -239,15 +262,8 @@ export async function deleteSharedNote(
 		)
 		.limit(1);
 	if (!row) {
-		// The app forgets the link when it hears the note is gone, so it has to
-		// know when the same document is still shared by someone else, such as
-		// the account it was shared from before.
-		const [elsewhere] = await db()
-			.select({ videoId: videoNotes.videoId })
-			.from(videoNotes)
-			.where(eq(videoNotes.documentId, documentId))
-			.limit(1);
-		return elsewhere ? "conflict" : false;
+		// The app forgets the link when it hears the note is gone.
+		return (await isSharedElsewhere(user.id, documentId)) ? "conflict" : false;
 	}
 	if (!row.capOwnerId) {
 		await db().delete(videoNotes).where(eq(videoNotes.videoId, row.videoId));

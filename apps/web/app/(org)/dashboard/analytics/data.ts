@@ -352,6 +352,7 @@ export const getOrgAnalyticsData = async (
 			// The whole team reads this list, and a note's link opens the note.
 			topCaps: tinybirdData.topCapsRaw
 				.filter((row: TopCapRow) => !videoNames.get(row.videoId)?.isNote)
+				.slice(0, TOP_CAPS_SHOWN)
 				.map((row: TopCapRow) => ({
 					id: row.videoId,
 					name: videoNames.get(row.videoId)?.name ?? row.videoId,
@@ -895,6 +896,10 @@ const queryOperatingSystems = (
 	);
 };
 
+// Notes are left out of the list after this, so ask for more than it shows.
+const TOP_CAPS_SHOWN = 10;
+const TOP_CAPS_FETCHED = 50;
+
 const queryTopCaps = (
 	tinybird: TinybirdService,
 	orgId: OrgId,
@@ -914,7 +919,7 @@ const queryTopCaps = (
 			${pathnameFilter}
 		GROUP BY pathname
 		ORDER BY views DESC
-		LIMIT 10
+		LIMIT ${TOP_CAPS_FETCHED}
 	`;
 
 	const rawSql = `
@@ -929,7 +934,7 @@ const queryTopCaps = (
 		GROUP BY pathname
 		HAVING startsWith(pathname, '/s/')
 		ORDER BY views DESC
-		LIMIT 10
+		LIMIT ${TOP_CAPS_FETCHED}
 	`;
 
 	type Row = { pathname: string; views: number };

@@ -1,7 +1,7 @@
 {
 	"version": "5",
 	"dialect": "mysql",
-	"id": "e85fdb95-cbf9-47b9-a1e3-06b067fd5bca",
+	"id": "a87c70c3-c2f5-497f-8b91-866bca379470",
 	"prevId": "c14dc35f-3ad6-464d-8d8b-596d7eca5841",
 	"tables": {
 		"accounts": {
@@ -6793,6 +6793,11 @@
 					"name": "owner_document_idx",
 					"columns": ["ownerId", "documentId"],
 					"isUnique": true
+				},
+				"document_idx": {
+					"name": "document_idx",
+					"columns": ["documentId"],
+					"isUnique": false
 				}
 			},
 			"foreignKeys": {

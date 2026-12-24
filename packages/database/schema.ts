@@ -799,6 +799,7 @@ export const videoNotes = mysqlTable(
 	},
 	(table) => [
 		uniqueIndex("owner_document_idx").on(table.ownerId, table.documentId),
+		index("document_idx").on(table.documentId),
 	],
 );
 

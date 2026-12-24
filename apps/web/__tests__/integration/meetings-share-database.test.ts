@@ -256,15 +256,21 @@ describe.runIf(Boolean(databaseUrl))("shared notes in MySQL", () => {
 		expect(caps).toHaveLength(1);
 	});
 
-	it("gives two people their own link for the same document id", async () => {
+	it("keeps one link per document, whoever is signed in", async () => {
 		const [first, second] = await Promise.all([createUser(), createUser()]);
 		const input = note();
 
 		const mine = await saved(first.user, input);
-		const theirs = await saved(second.user, input);
 
-		expect(mine.id).not.toBe(theirs.id);
-		expect([mine.created, theirs.created]).toEqual([true, true]);
+		expect(await share.upsertSharedNote(second.user, input)).toBe("conflict");
+		expect(await saved(first.user, input)).toMatchObject({
+			id: mine.id,
+			created: false,
+		});
+		expect(await share.deleteSharedNote(first.user, input.documentId)).toBe(
+			true,
+		);
+		expect(await saved(second.user, input)).toMatchObject({ created: true });
 	});
 
 	it("keeps new text out of a team the owner has left, and still stops", async () => {
