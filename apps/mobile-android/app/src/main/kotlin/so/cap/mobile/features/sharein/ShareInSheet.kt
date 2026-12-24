@@ -3,8 +3,10 @@ package so.cap.mobile.features.sharein
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -69,7 +71,7 @@ internal fun ShareInSheet(
         onDismiss = onClose,
         title =
             stringResource(
-                if (choosing) R.string.share_in_choose_folder else R.string.share_in_label
+                if (choosing) R.string.share_in_choose_folder else R.string.share_in_title
             ),
         closeLabel = null,
         dismissible = !sending,
@@ -151,7 +153,7 @@ private fun Preview(item: SharedItem) {
     Box(
         Modifier.height(PREVIEW_HEIGHT)
             .aspectRatio((picture.width.toFloat() / picture.height).coerceIn(NARROWEST, WIDEST))
-            .clip(RoundedCornerShape(12.dp))
+            .clip(PREVIEW_SHAPE)
             .background(CapTheme.colors.panel)
     ) {
         Image(
@@ -161,19 +163,32 @@ private fun Preview(item: SharedItem) {
             alignment = Alignment.TopCenter,
             contentScale = ContentScale.Crop,
         )
-        item.duration?.let {
-            Text(
-                it,
-                modifier =
-                    Modifier.align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                style = CapType.label,
-                color = Color.White,
-            )
-        }
+        PreviewEdge()
+        item.duration?.let { Length(it) }
     }
+}
+
+// A picture of a white page would run into the white sheet.
+@Composable
+private fun BoxScope.PreviewEdge() {
+    Box(
+        Modifier.matchParentSize()
+            .border(1.dp, CapTheme.colors.onCanvas.copy(alpha = 0.1f), PREVIEW_SHAPE)
+    )
+}
+
+@Composable
+private fun BoxScope.Length(length: String) {
+    Text(
+        length,
+        modifier =
+            Modifier.align(Alignment.BottomEnd)
+                .padding(4.dp)
+                .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        style = CapType.label,
+        color = Color.White,
+    )
 }
 
 @Composable
@@ -190,7 +205,7 @@ private fun Previews(items: List<SharedItem>) {
             Box(
                 Modifier.weight(1f)
                     .height(96.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(PREVIEW_SHAPE)
                     .background(CapTheme.colors.panel),
                 contentAlignment = Alignment.Center,
             ) {
@@ -202,7 +217,9 @@ private fun Previews(items: List<SharedItem>) {
                         contentScale = ContentScale.Crop,
                     )
                 }
+                PreviewEdge()
                 val hidden = items.size - SHOWN
+                if (index != shown.lastIndex || hidden <= 0) item.duration?.let { Length(it) }
                 if (index == shown.lastIndex && hidden > 0) {
                     Box(
                         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
@@ -296,4 +313,5 @@ private fun CapSheetScope.Message(message: Int, action: Int, onAction: () -> Uni
 private const val SHOWN = 4
 private const val NARROWEST = 0.6f
 private const val WIDEST = 1.6f
+private val PREVIEW_SHAPE = RoundedCornerShape(12.dp)
 private val PREVIEW_HEIGHT = 80.dp

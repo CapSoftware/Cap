@@ -188,7 +188,8 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             lastFraction = fraction
             setProgress(workDataOf(FRACTION to fraction))
         }
-        live?.update(record.liveState(LivePhase.Uploading, fraction))
+        val phase = if (fraction < 1) LivePhase.Uploading else LivePhase.Finishing
+        live?.update(record.liveState(phase, fraction))
         if (record.isImage || !serverReports.shouldReport(finished = sent >= total)) return
         val capId = CapId.parse(record.capId) ?: return
         try {

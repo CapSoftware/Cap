@@ -88,8 +88,8 @@ object RecordingCopy {
             paused && elapsedSeconds != null ->
                 "Paused at ${recordingClock(elapsedSeconds)}. Nothing is being recorded."
             paused -> "Paused. Nothing is being recorded."
-            studio -> "Tap to stop and edit"
-            else -> "Tap to stop and get your link"
+            studio -> "Ready to edit when you stop"
+            else -> "Your link is ready when you stop"
         }
 }
 
