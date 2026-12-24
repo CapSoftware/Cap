@@ -297,7 +297,11 @@ async function uploadPreviews(
 			);
 		}
 	} catch (error) {
-		signal.throwIfAborted();
+		if (signal.aborted) {
+			const rendered = await gif?.catch(() => undefined);
+			await rendered?.cleanup();
+			signal.throwIfAborted();
+		}
 		console.warn("[loom-importer] Thumbnail failed", error);
 	}
 	try {
@@ -347,6 +351,7 @@ export async function runLoomImport(
 		request.originalUpload?.upload,
 	].filter((target): target is StorageUploadTarget => target !== undefined);
 	let workDir: string | undefined;
+	let terminalUpdate: Parameters<typeof updateJob>[1];
 	try {
 		await mkdir(settings.workRoot, { recursive: true });
 		await waitForDiskSpace(settings.workRoot, settings.minFreeBytes, signal);
@@ -479,16 +484,14 @@ export async function runLoomImport(
 		);
 		await uploadPreviews(outputPath, metadata, request, signal);
 		signal.throwIfAborted();
-		const completed = updateJob(job.jobId, {
+		terminalUpdate = {
 			phase: "complete",
 			progress: 100,
 			message: deferredSourceKey
 				? "Imported original Loom video"
 				: "Loom video imported",
 			deferredSourceKey,
-		});
-		if (completed)
-			await deliverTerminalWebhook(completed, settings.terminalWebhookAttempts);
+		};
 	} catch (error) {
 		await Promise.all(
 			targets
@@ -497,7 +500,7 @@ export async function runLoomImport(
 		);
 		const cancelled = signal.aborted;
 		if (!cancelled) console.error(`[loom-importer] ${job.jobId} failed`, error);
-		const failed = updateJob(job.jobId, {
+		terminalUpdate = {
 			phase: cancelled ? "cancelled" : "error",
 			progress: 0,
 			error: cancelled
@@ -506,12 +509,14 @@ export async function runLoomImport(
 					? error.message
 					: String(error),
 			message: cancelled ? "Server shutting down" : "Loom import failed",
-		});
-		if (failed)
-			await deliverTerminalWebhook(failed, settings.terminalWebhookAttempts);
+		};
 	} finally {
 		progressWebhooks.forget(job.jobId);
 		if (workDir)
 			await rm(workDir, { recursive: true, force: true }).catch(() => {});
 	}
+
+	const finished = updateJob(job.jobId, terminalUpdate);
+	if (finished)
+		await deliverTerminalWebhook(finished, settings.terminalWebhookAttempts);
 }
