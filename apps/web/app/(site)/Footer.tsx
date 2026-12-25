@@ -282,7 +282,7 @@ export const Footer = () => {
 					<div className="flex flex-col gap-6 pt-8 mt-20 border-t sm:flex-row sm:justify-between sm:items-end border-gray-4">
 						<div className="flex flex-col gap-4">
 							<ComplianceBadges />
-							<p className="text-sm text-gray-9">
+							<p className="text-sm text-gray-9" suppressHydrationWarning>
 								© Cap Software, Inc. {new Date().getFullYear()}.
 							</p>
 						</div>
