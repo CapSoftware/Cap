@@ -1169,10 +1169,13 @@ impl SettingsWindow {
     /// without ever scheduling a frame.
     pub fn start_enumeration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_user_profile(window, cx);
+        if !SHOWS_EXCLUDED_WINDOWS {
+            return;
+        }
         cx.spawn_in(window, async move |this, cx| {
             let windows = cx
                 .background_executor()
-                .spawn(async { crate::devices::DeviceSnapshot::enumerate().windows })
+                .spawn(async { crate::devices::list_windows() })
                 .await;
             this.update(cx, |this, cx| {
                 this.windows = windows;
