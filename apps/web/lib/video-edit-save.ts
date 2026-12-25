@@ -98,7 +98,7 @@ async function ensureOriginalSourceCopy(
 	if (!hasSource) {
 		const resultKey = getResultKey(video.ownerId, video.id);
 		await bucket
-			.copyObject(`${bucket.bucketName}/${resultKey}`, sourceKey)
+			.copyObjectForRecording(`${bucket.bucketName}/${resultKey}`, sourceKey)
 			.pipe(runPromise);
 	}
 
