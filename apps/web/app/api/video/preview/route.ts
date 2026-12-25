@@ -9,6 +9,14 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
 const PREVIEW_GIF_EXPIRES_SECONDS = 60 * 60;
+const uncachedHeaders = { "Cache-Control": "private, no-store, max-age=0" };
+
+function redirectWithoutCaching(url: string | URL) {
+	return NextResponse.redirect(url, {
+		status: 302,
+		headers: uncachedHeaders,
+	});
+}
 
 function getPreviewGifKey(ownerId: string, videoId: string) {
 	return `${ownerId}/${videoId}/preview/animated-preview.gif`;
@@ -16,20 +24,18 @@ function getPreviewGifKey(ownerId: string, videoId: string) {
 
 function getFallbackResponse(request: NextRequest, videoId: string) {
 	if (request.nextUrl.searchParams.get("fallback") !== "og") {
-		return new NextResponse(null, { status: 404 });
+		return new NextResponse(null, { status: 404, headers: uncachedHeaders });
 	}
 
 	const fallbackUrl = new URL("/api/video/og", request.url);
 	fallbackUrl.searchParams.set("videoId", videoId);
-	const response = NextResponse.redirect(fallbackUrl, 302);
-	response.headers.set("Cache-Control", "private, no-store, max-age=0");
-	return response;
+	return redirectWithoutCaching(fallbackUrl);
 }
 
 export async function GET(request: NextRequest) {
 	const rawVideoId = request.nextUrl.searchParams.get("videoId");
 	if (!rawVideoId) {
-		return new NextResponse(null, { status: 400 });
+		return new NextResponse(null, { status: 400, headers: uncachedHeaders });
 	}
 
 	const videoId = Video.VideoId.make(rawVideoId);
@@ -63,16 +69,14 @@ export async function GET(request: NextRequest) {
 		}).pipe(provideOptionalAuth, runPromise);
 	} catch (error) {
 		console.warn("[video/preview] Failed to resolve preview GIF:", error);
-		return new NextResponse(null, { status: 404 });
+		return new NextResponse(null, { status: 404, headers: uncachedHeaders });
 	}
 
 	if (!previewUrl) {
 		return getFallbackResponse(request, rawVideoId);
 	}
 
-	const response = NextResponse.redirect(previewUrl, 302);
-	response.headers.set("Cache-Control", "public, max-age=300");
-	return response;
+	return redirectWithoutCaching(previewUrl);
 }
 
 export const HEAD = GET;
