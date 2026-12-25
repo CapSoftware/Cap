@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SpeedController } from "@/components/tools/SpeedController";
 
+vi.mock("@/lib/tool-audio", () => ({ needsAudioTrack: async () => false }));
 vi.mock("@cap/ui", () => ({
 	Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) =>
 		createElement("button", { ...props, type: "button" }),
