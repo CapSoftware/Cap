@@ -55,12 +55,14 @@ it("opens the page after sign-in once, without loading it during sign-in", async
 	if (!input) throw new Error("Missing code input");
 	const paste = new Event("paste", { bubbles: true, cancelable: true });
 	Object.assign(paste, { clipboardData: { getData: () => "123456" } });
+	const opened = new Promise<void>((resolve) => {
+		router.replace.mockImplementation(() => resolve());
+	});
 	await act(async () => {
 		input.dispatchEvent(paste);
+		await opened;
 	});
-	await vi.waitFor(() =>
-		expect(router.replace).toHaveBeenCalledExactlyOnceWith(checkout),
-	);
+	expect(router.replace).toHaveBeenCalledExactlyOnceWith(checkout);
 	expect(requests).toHaveBeenCalledWith(
 		expect.stringContaining("/api/auth/callback/email"),
 		{ redirect: "manual" },
