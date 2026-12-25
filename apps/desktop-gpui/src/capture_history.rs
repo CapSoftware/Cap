@@ -543,9 +543,8 @@ fn scan(prefs: &Prefs, now: f64, limit: usize) -> Vec<HistoryItem> {
             path: item.path,
             bundle: item.bundle,
         });
-    let recordings = library::recordings_since(since, limit)
+    let recordings = library::complete_recordings_since(since, limit)
         .into_iter()
-        .filter(|item| item.status.is_complete())
         .map(|item| HistoryItem {
             kind: match item.mode {
                 library::RecordingMode::Studio => Kind::Studio,
