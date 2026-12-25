@@ -267,9 +267,13 @@ impl WavWriter {
     }
 
     fn samples(&mut self, samples: &[f32]) -> std::io::Result<()> {
-        for sample in samples {
-            let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
-            self.file.write_all(&value.to_le_bytes())?;
+        let mut bytes = [[0u8; 2]; 1024];
+        for chunk in samples.chunks(bytes.len()) {
+            for (pair, sample) in bytes.iter_mut().zip(chunk) {
+                let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+                *pair = value.to_le_bytes();
+            }
+            self.file.write_all(bytes[..chunk.len()].as_flattened())?;
         }
         self.samples += samples.len() as u64;
         Ok(())
