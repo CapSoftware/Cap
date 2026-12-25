@@ -121,6 +121,11 @@ export const users = mysqlTable(
 				trackedEvents?: {
 					user_signed_up?: boolean;
 				};
+				adClick?: {
+					type: "gclid" | "gbraid" | "wbraid";
+					id: string;
+					at: number;
+				};
 				dashboard?: {
 					pageSize?: number;
 				};
@@ -1400,6 +1405,7 @@ export const mcpOAuthCodes = mysqlTable(
 		codeChallenge: varchar("codeChallenge", { length: 64 }).notNull(),
 		redirectUri: varchar("redirectUri", { length: 512 }).notNull(),
 		resource: varchar("resource", { length: 512 }).notNull(),
+		scope: varchar("scope", { length: 255 }).notNull().default("caps:read"),
 		expiresAt: timestamp("expiresAt").notNull(),
 		consumedAt: timestamp("consumedAt"),
 		createdAt: timestamp("createdAt").notNull().defaultNow(),
@@ -1419,6 +1425,7 @@ export const mcpOAuthTokens = mysqlTable(
 		clientId: varchar("clientId", { length: 128 }).notNull(),
 		familyId: nanoId("familyId").notNull(),
 		resource: varchar("resource", { length: 512 }).notNull(),
+		scope: varchar("scope", { length: 255 }).notNull().default("caps:read"),
 		accessHash: varchar("accessHash", { length: 64 }).notNull(),
 		refreshHash: varchar("refreshHash", { length: 64 }).notNull(),
 		accessExpiresAt: timestamp("accessExpiresAt").notNull(),

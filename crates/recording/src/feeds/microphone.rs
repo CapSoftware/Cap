@@ -155,8 +155,8 @@ struct SteadyDeliveryClock {
     frames: u64,
     /// When the stream (or its recovery from a loss) has settled.
     settle_at: Option<Instant>,
-    /// Recent arrivals, each with the anchor it implies: the arrival minus
-    /// the frames delivered by then.
+    /// Candidate minima in arrival order. A later, lower implied anchor
+    /// outlives the earlier one in both the history and recent windows.
     recent: std::collections::VecDeque<(Instant, Instant)>,
     window_started: Option<Instant>,
     window_earliest: Option<Instant>,
@@ -230,29 +230,26 @@ impl SteadyDeliveryClock {
         {
             self.recent.pop_front();
         }
-        let kept_floor = self.recent.iter().map(|(_, implied)| *implied).min();
+        let kept_floor = self.recent[0].1;
+        while self
+            .recent
+            .back()
+            .is_some_and(|&(_, floor)| floor >= implied)
+        {
+            self.recent.pop_back();
+        }
         self.recent.push_back((received, implied));
-        let recent = |at: &Instant| received.saturating_duration_since(*at) <= Self::RECENT;
-        let floor = |is_recent: bool| {
-            self.recent
-                .iter()
-                .filter(|(at, _)| recent(at) == is_recent)
-                .map(|(_, implied)| *implied)
-                .min()
-        };
-        let lost = match (kept_floor, floor(true), floor(false)) {
-            // A stall: this arrival alone is far later than all before it.
-            (Some(kept), _, _) if implied.saturating_duration_since(kept) > Self::STALL => {
-                Some(implied.saturating_duration_since(kept))
-            }
-            // Even the earliest recent arrival is this much later than the
-            // ones before them.
-            (_, Some(now), Some(before)) if now.saturating_duration_since(before) > Self::LOSS => {
-                Some(now.saturating_duration_since(before))
-            }
-            _ => None,
-        };
-        if let Some(lost) = lost {
+        let stall = implied.saturating_duration_since(kept_floor);
+        // If the minimum is itself recent, the recent floor cannot have risen.
+        // Otherwise it is the older floor to compare the first recent entry to.
+        let first_recent = self
+            .recent
+            .partition_point(|(at, _)| received.saturating_duration_since(*at) > Self::RECENT);
+        let rise = self.recent[first_recent]
+            .1
+            .saturating_duration_since(kept_floor);
+        if stall > Self::STALL || rise > Self::LOSS {
+            let lost = if stall > Self::STALL { stall } else { rise };
             // The frames between were lost, so the audio after them moves on
             // by as much.
             anchor += lost;
@@ -268,7 +265,7 @@ impl SteadyDeliveryClock {
         // Losses too short to stand out one by one have added up: even the
         // earliest recent arrival lags far more than once the stream settled.
         if let Some(settled) = self.settled_lag
-            && let Some(floor) = self.recent.iter().map(|(_, implied)| *implied).min()
+            && let Some(&(_, floor)) = self.recent.front()
             && floor.saturating_duration_since(anchor) > settled + Self::LOSS
         {
             anchor += floor
@@ -468,13 +465,13 @@ impl CallbackSampleRateEstimator {
 
     fn sample_rate_for(
         &mut self,
-        timestamp: cpal::InputStreamTimestamp,
+        capture: cpal::StreamInstant,
         frame_count: usize,
     ) -> SampleRateEstimate {
         if let (Some(previous_capture), Some(previous_frame_count)) =
             (self.previous_capture, self.previous_frame_count)
         {
-            match timestamp.capture.duration_since(&previous_capture) {
+            match capture.duration_since(&previous_capture) {
                 Some(delta) => {
                     if let Some(inferred) = self.observation.push(previous_frame_count, delta) {
                         let previous_rate = self.gate.current_rate;
@@ -500,7 +497,7 @@ impl CallbackSampleRateEstimator {
             }
         }
 
-        self.previous_capture = Some(timestamp.capture);
+        self.previous_capture = Some(capture);
         self.previous_frame_count = Some(frame_count);
         SampleRateEstimate {
             sample_rate: self.gate.current_rate,
@@ -2524,23 +2521,12 @@ impl MicrophoneFeed {
                     cap_timestamp::Timestamps::now(),
                 );
 
-                let latency_info = estimate_input_latency(
+                #[cfg(target_os = "macos")]
+                let input_delay = estimate_input_latency(
                     callback_sample_rate,
                     buffer_size_frames.unwrap_or(1024),
                     Some(&label),
-                );
-                let capture_latency = Duration::from_secs_f64(
-                    latency_info
-                        .device_latency_secs
-                        .clamp(0.0, MAX_CAPTURE_LATENCY_COMPENSATION_SECS),
-                );
-                if !capture_latency.is_zero() {
-                    info!(
-                        "🎤 Compensating capture timestamps by {:.1}ms input pipeline latency (transport: {:?})",
-                        capture_latency.as_secs_f64() * 1000.0,
-                        latency_info.transport
-                    );
-                }
+                ).device_latency_secs;
 
                 #[cfg(target_os = "linux")]
                 let input_route = match crate::sources::screen_capture::PulseInputRoute::prepare(
@@ -2659,8 +2645,9 @@ impl MicrophoneFeed {
                                 callback_channels,
                             );
                             let input_timestamp = info.timestamp();
+                            let capture = first_sample_time(input_timestamp, cfg!(target_os = "macos"));
                             let effective_sample_rate =
-                                sample_rate_estimator.sample_rate_for(input_timestamp, frame_count);
+                                sample_rate_estimator.sample_rate_for(capture, frame_count);
 
                             if callback_count == 0 {
                                 #[cfg(target_os = "linux")]
@@ -2675,13 +2662,16 @@ impl MicrophoneFeed {
                             }
                             callback_count += 1;
 
-                            let timestamp = Timestamp::from_cpal(input_timestamp.capture);
+                            #[cfg(target_os = "macos")]
+                            let timestamp = core_audio_capture_time(Timestamp::from_cpal(capture), input_delay);
+                            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+                            let timestamp = Timestamp::from_cpal(capture);
                             #[cfg(target_os = "linux")]
-                            // Linux Timestamp::from_cpal uses receipt time, so the route gate
-                            // separately accounts for ALSA buffers without changing A/V compensation.
+                            let capture_delay = input_timestamp.callback.duration_since(&capture);
+                            #[cfg(target_os = "linux")]
                             if !audio_follows_confirmed_route(
                                 callback_received,
-                                input_timestamp.callback.duration_since(&input_timestamp.capture),
+                                capture_delay,
                                 route_required,
                                 routed_at.get().copied(),
                             ) {
@@ -2709,16 +2699,12 @@ impl MicrophoneFeed {
                             if !sample_follows_route_resume(
                                 &capture_gate.resume,
                                 callback_received,
-                                input_timestamp
-                                    .callback
-                                    .duration_since(&input_timestamp.capture),
+                                capture_delay,
                             ) {
                                 return;
                             }
                             #[cfg(target_os = "linux")]
-                            let captured_at = input_timestamp
-                                .callback
-                                .duration_since(&input_timestamp.capture)
+                            let captured_at = capture_delay
                                 .and_then(|delay| callback_received.checked_sub(delay))
                                 .unwrap_or(callback_received);
                             #[cfg(not(target_os = "linux"))]
@@ -2736,11 +2722,11 @@ impl MicrophoneFeed {
                                         effective_sample_rate.sample_rate,
                                     )
                                 }
-                                None => timestamp,
+                                None => alsa_capture_time(callback_received, capture_delay),
                             };
                             #[cfg(windows)]
                             let timestamp = capture_clock.timestamp(
-                                timestamp,
+                                Timestamp::from_cpal(capture),
                                 Instant::now(),
                                 Duration::from_secs_f64(
                                     frame_count as f64
@@ -2754,7 +2740,7 @@ impl MicrophoneFeed {
                                 sample_rate: effective_sample_rate.sample_rate,
                                 channels: callback_channels,
                                 info: info.clone(),
-                                timestamp: timestamp - capture_latency,
+                                timestamp,
                                 #[cfg(target_os = "linux")]
                                 capture_epoch,
                             };
@@ -3065,13 +3051,36 @@ const WIRELESS_TARGET_LATENCY_MS: u32 = 80;
 const WIRELESS_MIN_LATENCY_MS: u32 = 50;
 const WIRELESS_MAX_LATENCY_MS: u32 = 200;
 
-// The cpal capture timestamp (mHostTime / QPC) marks when samples left the
-// audio HAL, not when the sound reached the microphone. The gap between the
-// two is the input pipeline latency (device latency + safety offset + stream
-// latency), which otherwise lands in the recording as the mic track running
-// late relative to video. Buffer latency is deliberately excluded: the
-// callback timestamp already refers to the first frame of the buffer.
-const MAX_CAPTURE_LATENCY_COMPENSATION_SECS: f64 = 0.5;
+// CPAL a8c4b41 puts AUHAL's first-frame host time in callback, then
+// subtracts a guessed extra buffer for capture. WASAPI uses the packet's
+// QPC timestamp directly and ALSA already subtracts its queue depth.
+fn first_sample_time(
+    timestamp: cpal::InputStreamTimestamp,
+    core_audio: bool,
+) -> cpal::StreamInstant {
+    if core_audio {
+        timestamp.callback
+    } else {
+        timestamp.capture
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn core_audio_capture_time(host: Timestamp, device_delay_secs: f64) -> Timestamp {
+    let delay = Duration::try_from_secs_f64(device_delay_secs)
+        .unwrap_or_default()
+        .min(Duration::from_millis(500));
+    host - delay
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn alsa_capture_time(received: Instant, delay: Option<Duration>) -> Timestamp {
+    let captured = delay
+        .filter(|delay| *delay <= Duration::from_millis(500))
+        .and_then(|delay| received.checked_sub(delay))
+        .unwrap_or(received);
+    Timestamp::Instant(captured)
+}
 
 fn stream_config_with_latency(
     config: &SupportedStreamConfig,
@@ -4797,6 +4806,12 @@ pub mod synthetic {
             }
         }
 
+        pub async fn lock_wireless(&self) -> anyhow::Result<MicrophoneFeedLock> {
+            let mut lock = self.lock().await?;
+            lock.audio_info = lock.audio_info.with_wireless_transport(true);
+            Ok(lock)
+        }
+
         pub async fn lock(&self) -> anyhow::Result<MicrophoneFeedLock> {
             self.feed
                 .ask(Lock)
@@ -4894,6 +4909,71 @@ pub mod synthetic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wireless_capture_clocks_do_not_subtract_the_same_delay_twice() {
+        let base = cap_timestamp::Timestamps::now();
+        let origin = synthetic::zero_callback_info().timestamp().callback;
+        let mut clock = crate::sources::capture_clock::CaptureClock::new(base);
+        for rate in [8_000, 16_000, 24_000, 32_000, 44_100, 48_000] {
+            for delay_ms in [0, 35, 85, 120, 210, 320] {
+                let delay = Duration::from_millis(delay_ms);
+                let mut estimator = CallbackSampleRateEstimator::new(rate);
+                let mut elapsed = Duration::from_secs(1);
+                for packet in 0..80 {
+                    let frames = (rate as usize / 100) * [1, 2, 4, 8][packet % 4];
+                    let period = Duration::from_secs_f64(frames as f64 / f64::from(rate));
+                    let host = origin.add(elapsed + delay).unwrap();
+                    let core_audio = cpal::InputStreamTimestamp {
+                        callback: host,
+                        capture: host.sub(period).unwrap(),
+                    };
+                    let first = first_sample_time(core_audio, true);
+                    let estimate = estimator.sample_rate_for(first, frames);
+                    assert_eq!(estimate.sample_rate, rate);
+                    let at = base.instant() + first.duration_since(&origin).unwrap();
+                    let mac = core_audio_capture_time(Timestamp::Instant(at), delay.as_secs_f64());
+
+                    let jitter = Duration::from_millis((packet * 7 % 13) as u64);
+                    let arrival = elapsed + delay + period + jitter;
+                    let packet_time = cpal::InputStreamTimestamp {
+                        callback: origin.add(arrival).unwrap(),
+                        capture: origin.add(elapsed).unwrap(),
+                    };
+                    let first = first_sample_time(packet_time, false);
+                    let received = base.instant() + arrival;
+                    let alsa =
+                        alsa_capture_time(received, packet_time.callback.duration_since(&first));
+                    let qpc =
+                        Timestamp::Instant(base.instant() + first.duration_since(&origin).unwrap());
+                    let wasapi = clock.timestamp(qpc, received, period);
+                    for actual in [mac, alsa, wasapi] {
+                        assert_eq!(actual.checked_duration_since(base), Some(elapsed));
+                    }
+                    elapsed += period;
+                }
+                assert!(estimator.settled);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_capture_delays_do_not_move_audio_outside_the_capture_window() {
+        let base = cap_timestamp::Timestamps::now();
+        for delay in [None, Some(Duration::from_secs(20))] {
+            assert_eq!(
+                alsa_capture_time(base.instant(), delay).checked_duration_since(base),
+                Some(Duration::ZERO)
+            );
+        }
+        for delay in [f64::NAN, f64::INFINITY, -1.0] {
+            assert_eq!(
+                core_audio_capture_time(Timestamp::Instant(base.instant()), delay)
+                    .checked_duration_since(base),
+                Some(Duration::ZERO)
+            );
+        }
+    }
 
     #[derive(Clone, Default)]
     struct EnqueueFailureWarnings(Arc<std::sync::atomic::AtomicUsize>);

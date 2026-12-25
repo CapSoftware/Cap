@@ -1285,6 +1285,7 @@ describe.runIf(Boolean(databaseUrl))(
 							.digest("base64url"),
 						state: null,
 						resource,
+						scopes: ["caps:read"],
 					});
 					return new URLSearchParams({
 						grant_type: "authorization_code",

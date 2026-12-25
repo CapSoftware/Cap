@@ -209,12 +209,16 @@ seconds_3 = "3 segundos"
 seconds_5 = "5 segundos"
 
 [settings.general.recording.confirm_without_mic]
-description = "Pide confirmación si no hay ningún micrófono seleccionado o si el micrófono seleccionado no está disponible."
+description = "Pide confirmación si aún no has elegido una opción de micrófono o si el micrófono seleccionado no está disponible."
 label = "Confirmar antes de grabar sin micrófono"
 
 [settings.general.recording.studio_sound]
 description = "Limpia el audio del micrófono automáticamente. Puedes desactivarlo en el editor para cualquier grabación."
 label = "Studio Sound en las grabaciones nuevas"
+
+[settings.general.recording.stereo_mic]
+description = "Conserva los dos canales de una fuente estéreo como Loopback o una mesa de mezclas. Déjalo desactivado para un micrófono normal."
+label = "Grabar el micrófono en estéreo"
 
 [settings.general.recording.main_window_start]
 description = "Qué ocurre con la ventana principal cuando empieza una grabación."
@@ -1008,6 +1012,37 @@ noun = "Eliminación"
 phrase = "Grabación eliminada"
 runs = "Se ejecuta con cada grabación eliminada."
 
+[settings.automations.trigger.meeting_started]
+label = "Reunión iniciada"
+runs = "Se ejecuta cuando Cap Notes empieza a grabar una nueva reunión."
+
+[settings.automations.trigger.meeting_ended]
+label = "Reunión finalizada"
+runs = "Se ejecuta cuando Cap guarda la transcripción de la reunión."
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "Resumen de la reunión listo"
+runs = "Se ejecuta cuando Cap guarda el primer resumen de una nueva reunión."
+
+[settings.automations.meeting]
+send_test = "Enviar datos de prueba"
+test_ok = "El destino aceptó la reunión de prueba."
+test_failed = "La prueba falló. Revisa la URL, el token y el destino."
+url = "URL del webhook (POST)"
+description = "Cap envía el evento y el ID de la reunión en JSON. Elige qué más enviar. El resumen puede incluir detalles de tus notas."
+title = "Título de la reunión"
+date = "Fecha y hora"
+attendees = "Asistentes (nombres o correos)"
+duration = "Duración"
+transcript = "Transcripción"
+summary = "Resumen"
+action_items = "Tareas"
+invalid = "Revisa la URL del webhook, las acciones y las condiciones. No se envió ninguna solicitud."
+invalid_url = "Usa HTTPS o una dirección HTTP local sin credenciales ni fragmentos."
+paste_token = "Pegar token Bearer"
+remove_token = "Eliminar token Bearer"
+invalid_token = "Copia primero un token válido."
+
 [settings.automations.action.copy_to_clipboard]
 label = "Copiar al portapapeles"
 noun = "Portapapeles"
@@ -1293,6 +1328,7 @@ personal = "Personal"
 cancel = "Cancelar grabación"
 paused_notice = "Grabación en pausa. Cap se ocultará antes de reanudar."
 resume = "Reanudar"
+saving = "Guardando... {percent} %"
 starting = "Iniciando..."
 starts_in = "La grabación empieza en {remaining}"
 stop = "Detener grabación"
@@ -1424,6 +1460,7 @@ paused = "En pausa"
 pausing = "Pausa…"
 resuming = "Continúa…"
 saving = "Guardar…"
+saving_percent = "{percent} %"
 starting = "Iniciando"
 
 [controls.disconnected]
@@ -3346,6 +3383,7 @@ draw = "Trazar"
 add_shot = "Añadir toma"
 add_shot_with_look = "Añadir toma · {look} · {seconds} s"
 paused = "En pausa"
+saving = "Guardando… {percent} %"
 title = "Línea de tiempo"
 
 [editor.timeline.empty]
@@ -3841,6 +3879,7 @@ title = "Actualizar Cap"
 [message.recording]
 microphone_unavailable = "Cap no pudo acceder al micrófono seleccionado. Revisa los ajustes de sonido o elige otro micrófono."
 task_failed = "La tarea de grabación ha fallado."
+folder_unavailable = "Cap no puede guardar grabaciones aquí de forma segura. Elige una carpeta local en Ajustes → General → Almacenamiento."
 startup_failed = "No se pudo iniciar la grabación"
 ended_unexpectedly = "La grabación terminó de forma inesperada."
 stop_task_failed_plain = "La tarea de detención ha fallado."
@@ -4150,6 +4189,10 @@ auto_description = "Al terminar la grabación, Cap escribe un resumen, decisione
 template = "Plantilla predeterminada"
 language = "Idioma de las notas"
 same_as_meeting = "El de la reunión"
+auto_share = "Crear un enlace tras cada reunión"
+auto_share_description = "Cap crea un enlace al resumen cuando está listo. Tus notas personales siguen siendo privadas."
+auto_share_transcript = "Incluir transcripciones en enlaces automáticos"
+auto_share_transcript_description = "Quien pueda abrir el enlace podrá leer la transcripción completa."
 
 [settings.meetings.calendars]
 title = "Calendarios"
@@ -4383,6 +4426,7 @@ replace = "Reemplazar"
 [documents.toast]
 moved_line = "Movida a {name}"
 renamed = "Renombrado a {name}"
+merged = "Combinado con {name}"
 copied = "Copiado"
 nothing_to_copy = "Aún no hay nada que copiar"
 exported = "Exportado"
@@ -4579,6 +4623,44 @@ folder = "Carpeta"
 notes = "Resumen"
 my_notes = "Mis notas"
 transcript = "Transcripción"
+
+[documents.share]
+include_my_notes = "Incluir mis notas"
+choose_content = "¿Qué quieres compartir?"
+review_summary = "Revisa si el resumen contiene detalles personales. Es posible que Cap haya usado tus notas para redactarlo."
+no_summary = "Aún no hay resumen. El enlace compartirá lo que escribiste en Mis notas."
+share_summary = "Compartir resumen"
+share_both = "Compartir resumen y mis notas"
+share_my_notes = "Compartir mis notas"
+share = "Compartir"
+shared = "Compartida"
+creating = "Creando enlace…"
+updating = "Actualizando…"
+copy_link = "Copiar enlace"
+open = "Abrir en el navegador"
+update = "Actualizar la copia compartida"
+changed = "Cambios aún sin compartir"
+include_transcript = "Incluir transcripción"
+stop = "Dejar de compartir"
+link_copied = "Enlace copiado"
+open_link = "Abrir enlace"
+updated = "Copia compartida actualizada"
+new_link = "Nuevo enlace copiado"
+link_created = "Enlace creado"
+stopped = "Ya no se comparte"
+confirm_stop = "¿Dejar de compartir esta nota?"
+confirm_stop_detail = "El enlace dejará de funcionar para todos los que lo tengan."
+nothing = "Aún no hay nada que compartir"
+error_sign_in = "Inicia sesión en Cap para compartir esta nota."
+error_too_long = "Esta nota es demasiado larga para compartirla."
+error_too_long_transcript = "Demasiado larga para compartirla con la transcripción. Sin ella sí cabe."
+error_too_long_even = "Esta nota es demasiado larga para compartirla, incluso sin la transcripción."
+error_no_organization = "Tu cuenta no tiene ninguna organización en la que compartir."
+error_conflict = "Este enlace pertenece ahora a otra cuenta."
+error_unavailable = "Compartir notas aún no está disponible en este servidor."
+error_failed = "No se pudo compartir la nota. Vuelve a intentarlo."
+error_stop_failed = "No se pudo dejar de compartir. Vuelve a intentarlo."
+error_transcript = "No se pudo leer la transcripción, así que no se compartió nada."
 
 [settings.meetings.accounts]
 google = "Google Calendar"

@@ -397,44 +397,44 @@ fn special_key_symbol(key: &str) -> Option<&'static str> {
         .map(|&(_, symbol)| symbol)
 }
 
-fn display_char_for_key(key: &str) -> Option<String> {
-    if key.len() == 1 {
-        return Some(key.to_string());
-    }
-
-    if let Some(symbol) = special_key_symbol(key) {
-        return Some(symbol.to_string());
-    }
-
-    if is_modifier_key(key) {
-        return None;
-    }
-
-    None
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Modifiers {
+    control: bool,
+    option: bool,
+    shift: bool,
+    command: bool,
 }
 
-fn modifier_prefix(active_modifiers: &[String]) -> String {
-    let mut parts = Vec::new();
-
-    let has = |names: &[&str]| active_modifiers.iter().any(|m| names.contains(&m.as_str()));
-
-    if has(&["LControl", "RControl"]) {
-        parts.push("⌃");
-    }
-    if has(&["LAlt", "RAlt", "LOption", "ROption"]) {
-        parts.push("⌥");
-    }
-    if has(&["LShift", "RShift"]) {
-        parts.push("⇧");
-    }
-    if has(&["LMeta", "RMeta", "Meta", "Command", "RCommand"]) {
-        parts.push("⌘");
+impl Modifiers {
+    fn from_keys(keys: &[impl AsRef<str>]) -> Self {
+        let has = |names: &[&str]| keys.iter().any(|key| names.contains(&key.as_ref()));
+        Self {
+            control: has(&["LControl", "RControl"]),
+            option: has(&["LAlt", "RAlt", "LOption", "ROption"]),
+            shift: has(&["LShift", "RShift"]),
+            command: has(&["LMeta", "RMeta", "Meta", "Command", "RCommand"]),
+        }
     }
 
-    if parts.is_empty() {
-        String::new()
-    } else {
-        parts.join("")
+    fn shift_only(self) -> bool {
+        self.shift && !self.control && !self.option && !self.command
+    }
+
+    fn prefix(self) -> String {
+        let mut prefix = String::new();
+        if self.control {
+            prefix.push('⌃');
+        }
+        if self.option {
+            prefix.push('⌥');
+        }
+        if self.shift {
+            prefix.push('⇧');
+        }
+        if self.command {
+            prefix.push('⌘');
+        }
+        prefix
     }
 }
 
@@ -480,6 +480,7 @@ impl KeyboardTrackSegment {
         self.end = map(self.end).max(new_start);
     }
 
+    #[inline]
     pub fn ripple_delete(&mut self, cut_start: f64, cut_end: f64, shift: f64) -> bool {
         if self.end <= cut_start {
             return true;
@@ -487,37 +488,39 @@ impl KeyboardTrackSegment {
         if self.start >= cut_start && self.end <= cut_end {
             return false;
         }
+        self.rebase_after_cut(cut_start, cut_end, shift)
+    }
+
+    fn rebase_after_cut(&mut self, cut_start: f64, cut_end: f64, shift: f64) -> bool {
         let old_start = self.start;
-        let retained: Vec<bool> = self
-            .keys
-            .iter()
-            .map(|key| {
-                let time = old_start + key.time_offset / 1000.0;
-                time < cut_start || time >= cut_end
-            })
-            .collect();
-        let removes_keys = retained.iter().any(|keep| !keep);
-        let chars: Vec<char> = self.display_text.chars().collect();
+        let retained = |key: &KeyPressDisplay| {
+            let time = old_start + key.time_offset / 1000.0;
+            time < cut_start || time >= cut_end
+        };
+        let removes_keys = !self.keys.iter().all(retained);
         // A shortcut is one combination, not typed text: a cut through some
         // of its presses keeps its label. Shortcut or typed text, it goes
         // when no key besides its modifiers is left.
-        let combination = is_one_combination(self);
         if removes_keys {
             let key_left = self
                 .keys
                 .iter()
-                .zip(&retained)
-                .any(|(key, keep)| *keep && !is_modifier_key(&key.key));
-            if !key_left || (!combination && chars.len() != self.keys.len()) {
+                .any(|key| retained(key) && !is_modifier_key(&key.key));
+            if !key_left {
                 return false;
             }
-        }
-        if removes_keys && !combination {
-            self.display_text = chars
-                .into_iter()
-                .zip(&retained)
-                .filter_map(|(ch, keep)| keep.then_some(ch))
-                .collect();
+            if !is_one_combination(self) {
+                if self.display_text.chars().count() != self.keys.len() {
+                    return false;
+                }
+                let mut text = String::with_capacity(self.display_text.len());
+                for (ch, key) in self.display_text.chars().zip(&self.keys) {
+                    if retained(key) {
+                        text.push(ch);
+                    }
+                }
+                self.display_text = text;
+            }
         }
         if self.start >= cut_end {
             self.start -= shift;
@@ -531,16 +534,14 @@ impl KeyboardTrackSegment {
             self.end = (self.end - shift).max(self.start);
         }
         let new_start = self.start;
-        let mut index = 0;
         self.keys.retain_mut(|key| {
-            let keep = retained[index];
-            index += 1;
-            if keep {
-                let time = old_start + key.time_offset / 1000.0;
-                let mapped = if time >= cut_end { time - shift } else { time };
-                key.time_offset = ((mapped - new_start) * 1000.0).max(0.0);
+            if removes_keys && !retained(key) {
+                return false;
             }
-            keep
+            let time = old_start + key.time_offset / 1000.0;
+            let mapped = if time >= cut_end { time - shift } else { time };
+            key.time_offset = ((mapped - new_start) * 1000.0).max(0.0);
+            true
         });
         self.end > self.start && (!removes_keys || !self.keys.is_empty())
     }
@@ -549,25 +550,46 @@ impl KeyboardTrackSegment {
         if !at.is_finite() || at <= self.start || at >= self.end {
             return None;
         }
-        let mut left = self.clone();
-        let mut right = self.clone();
-        left.end = at;
-        right.start = at;
         if self.keys.is_empty() {
+            let mut left = self.clone();
+            let mut right = self.clone();
+            left.end = at;
+            right.start = at;
             return Some((left, right));
         }
         let combination = is_one_combination(self);
-        let chars: Vec<char> = self.display_text.chars().collect();
-        if !combination && chars.len() != self.keys.len() {
+        if !combination && self.display_text.chars().count() != self.keys.len() {
             return None;
         }
-        left.keys.clear();
-        right.keys.clear();
-        if !combination {
-            left.display_text.clear();
-            right.display_text.clear();
+        let left_count = self
+            .keys
+            .iter()
+            .filter(|key| self.start + key.time_offset / 1000.0 < at)
+            .count();
+        if left_count == 0 || left_count == self.keys.len() {
+            return None;
         }
-        for (index, key) in self.keys.iter().enumerate() {
+        let part = |start, end, count| Self {
+            id: self.id.clone(),
+            start,
+            end,
+            display_text: if combination {
+                self.display_text.clone()
+            } else {
+                String::with_capacity(count)
+            },
+            keys: Vec::with_capacity(count),
+            fade_duration_override: self.fade_duration_override,
+            position_override: self.position_override.clone(),
+            color_override: self.color_override.clone(),
+            background_color_override: self.background_color_override.clone(),
+            font_size_override: self.font_size_override,
+            uppercase_override: self.uppercase_override,
+        };
+        let mut left = part(self.start, at, left_count);
+        let mut right = part(at, self.end, self.keys.len() - left_count);
+        let mut chars = self.display_text.chars();
+        for key in &self.keys {
             let absolute = self.start + key.time_offset / 1000.0;
             let half = if absolute < at {
                 left.keys.push(key.clone());
@@ -580,13 +602,10 @@ impl KeyboardTrackSegment {
                 &mut right
             };
             if !combination {
-                half.display_text.push(chars[index]);
+                half.display_text.push(chars.next()?);
             }
         }
         let struck = |half: &Self| half.keys.iter().any(|key| !is_modifier_key(&key.key));
-        if left.keys.is_empty() || right.keys.is_empty() {
-            return None;
-        }
         // A modifier held over typed keys shows with them, so typed text is
         // held to this as a shortcut is.
         if !(struck(&left) && struck(&right)) {
@@ -1154,24 +1173,24 @@ pub fn group_key_events(
 ) -> Vec<KeyboardTrackSegment> {
     let mut segments: Vec<KeyboardTrackSegment> = Vec::new();
 
-    let down_events: Vec<&KeyPressEvent> = events.presses.iter().filter(|e| e.down).collect();
-
-    if down_events.is_empty() {
+    let Some(first_press) = events.presses.iter().position(|event| event.down) else {
         return segments;
-    }
-
-    let ordered = events.presses.iter().all(|event| event.time_ms.is_finite())
-        && events
-            .presses
-            .windows(2)
-            .all(|pair| pair[0].time_ms <= pair[1].time_ms);
+    };
+    let mut last_lookup = f64::NEG_INFINITY;
     let mut next_modifier_event = 0;
-    let mut active = Vec::new();
-    let mut active_modifiers_at = |time_ms: f64| -> Vec<String> {
-        if !ordered {
+    let mut active: Vec<&str> = Vec::new();
+    let mut held = Modifiers::default();
+    let mut active_modifiers_at = |time_ms: f64| {
+        if !show_modifiers {
+            return Modifiers::default();
+        }
+        // A later lookup can reuse the scanned prefix even if other presses arrived out of order.
+        let mut changed = time_ms < last_lookup || last_lookup.is_nan();
+        if changed {
             next_modifier_event = 0;
             active.clear();
         }
+        last_lookup = time_ms;
         while let Some(event) = events.presses.get(next_modifier_event) {
             if event.time_ms > time_ms {
                 break;
@@ -1180,15 +1199,19 @@ pub fn group_key_events(
             next_modifier_event += 1;
             if is_modifier_key(&event.key) {
                 if event.down {
-                    if !active.contains(&event.key) {
-                        active.push(event.key.clone());
+                    if !active.contains(&event.key.as_str()) {
+                        active.push(&event.key);
                     }
                 } else {
-                    active.retain(|k| k != &event.key);
+                    active.retain(|key| *key != event.key);
                 }
+                changed = true;
             }
         }
-        active.clone()
+        if changed {
+            held = Modifiers::from_keys(&active);
+        }
+        held
     };
 
     let mut current_group_start: Option<f64> = None;
@@ -1197,14 +1220,18 @@ pub fn group_key_events(
     let mut last_key_time: f64 = 0.0;
     let mut segment_counter: u64 = 0;
 
-    for event in &down_events {
+    for event in events.presses[first_press..]
+        .iter()
+        .filter(|event| event.down)
+    {
         let is_modifier = is_modifier_key(&event.key);
 
         if is_modifier && !show_modifiers {
             continue;
         }
 
-        let is_special = special_key_symbol(&event.key).is_some() && event.key != "Space";
+        let symbol = special_key_symbol(&event.key);
+        let is_special = symbol.is_some() && event.key != "Space";
 
         if is_special && !show_special_keys && !is_modifier {
             continue;
@@ -1313,7 +1340,7 @@ pub fn group_key_events(
 
         if is_modifier {
             let modifiers = active_modifiers_at(event.time_ms);
-            let prefix = modifier_prefix(&modifiers);
+            let prefix = modifiers.prefix();
             if !prefix.is_empty() {
                 current_group_start = Some(event.time_ms);
                 current_display = prefix;
@@ -1337,17 +1364,9 @@ pub fn group_key_events(
         }
 
         let active_mods = active_modifiers_at(event.time_ms);
-        let has_command_mod = active_mods.iter().any(|m| {
-            matches!(
-                m.as_str(),
-                "LMeta" | "RMeta" | "Meta" | "Command" | "RCommand" | "LControl" | "RControl"
-            )
-        });
-
-        if has_command_mod && show_modifiers {
-            let prefix = modifier_prefix(&active_mods);
-            let key_display = display_char_for_key(&event.key).unwrap_or_else(|| event.key.clone());
-            let combo = format!("{prefix}{}", key_display.to_uppercase());
+        if active_mods.command || active_mods.control {
+            let mut combo = active_mods.prefix();
+            combo.push_str(&symbol.unwrap_or(&event.key).to_uppercase());
 
             segment_counter += 1;
             segments.push(KeyboardTrackSegment {
@@ -1374,13 +1393,14 @@ pub fn group_key_events(
             continue;
         }
 
-        if let Some(display_char) = display_char_for_key(&event.key) {
+        if let Some(display_char) = symbol.or((event.key.len() == 1).then_some(event.key.as_str()))
+        {
             if current_group_start.is_none() {
                 current_group_start = Some(event.time_ms);
             }
 
             let offset = event.time_ms - current_group_start.unwrap();
-            current_display.push_str(&display_char);
+            current_display.push_str(display_char);
             current_keys.push(KeyPressDisplay {
                 key: event.key.clone(),
                 time_offset: offset,
@@ -1481,10 +1501,11 @@ pub fn group_shortcuts(
     linger_duration_ms: f64,
     show_single_keys: bool,
 ) -> Vec<KeyboardTrackSegment> {
-    struct Press {
-        time_ms: f64,
-        key: String,
-        display: String,
+    struct Stroke<'a> {
+        event: &'a KeyPressEvent,
+        held: Modifiers,
+        character: bool,
+        typing: bool,
     }
 
     let mut ordered: Vec<&KeyPressEvent> = events
@@ -1495,99 +1516,99 @@ pub fn group_shortcuts(
     ordered.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
 
     // Each struck key with the modifiers held as it went down.
-    let mut active: Vec<String> = Vec::new();
-    let mut strokes: Vec<(&KeyPressEvent, Vec<String>)> = Vec::new();
+    let mut active: Vec<&str> = Vec::new();
+    let mut held = Modifiers::default();
+    let mut strokes: Vec<Stroke> = Vec::new();
+    let mut previous_plain: Option<usize> = None;
     for event in ordered {
         if is_modifier_key(&event.key) {
             if event.down {
-                if !active.contains(&event.key) {
-                    active.push(event.key.clone());
+                if !active.contains(&event.key.as_str()) {
+                    active.push(&event.key);
                 }
             } else {
-                active.retain(|key| key != &event.key);
+                active.retain(|key| *key != event.key);
             }
+            held = Modifiers::from_keys(&active);
             continue;
         }
         if event.down {
-            strokes.push((event, active.clone()));
-        }
-    }
-
-    let mut presses: Vec<Press> = Vec::new();
-    let mut plain: Vec<(usize, f64)> = Vec::new();
-    for (index, (event, held)) in strokes.iter().enumerate() {
-        let character = is_single_character(&event.key);
-        // Only Shift on its own, on a character or space, can be typing; Cmd
-        // or Ctrl with Shift is a shortcut even when typing follows (a command
-        // palette, then a query), and so is Shift on a named key (Shift+Tab).
-        let shift = !held.is_empty()
-            && held
-                .iter()
-                .all(|key| matches!(key.as_str(), "LShift" | "RShift"))
-            && (character || event.key == "Space");
-        // Typing carries on when the next key comes within a second with
-        // nothing held, or with Shift still held on a character or space
-        // (a word in capitals, a question mark and a space).
-        let typing_on = strokes.get(index + 1).is_some_and(|(next, next_held)| {
-            let shift_only = next_held
-                .iter()
-                .all(|key| matches!(key.as_str(), "LShift" | "RShift"));
-            let typed = is_single_character(&next.key) || next.key == "Space";
-            next.time_ms - event.time_ms < SHIFT_TYPING_MS
-                && (next_held.is_empty() || (shift_only && typed))
-        });
-        if shift && typing_on {
-            continue;
-        }
-        let display_key = display_char_for_key(&event.key).unwrap_or_else(|| event.key.clone());
-        if !held.is_empty() {
-            presses.push(Press {
-                time_ms: event.time_ms,
-                key: event.key.clone(),
-                display: format!("{}{}", modifier_prefix(held), display_key.to_uppercase()),
-            });
-        } else if show_single_keys || SOLO_SHORTCUT_KEYS.contains(&event.key.as_str()) {
-            if show_single_keys && character {
-                plain.push((presses.len(), event.time_ms));
+            let character = is_single_character(&event.key);
+            let mut typing = false;
+            if show_single_keys && active.is_empty() && character {
+                if let Some(previous) = previous_plain
+                    && event.time_ms - strokes[previous].event.time_ms <= TYPING_GAP_MS
+                {
+                    strokes[previous].typing = true;
+                    typing = true;
+                }
+                previous_plain = Some(strokes.len());
             }
-            presses.push(Press {
-                time_ms: event.time_ms,
-                key: event.key.clone(),
-                display: if character {
-                    display_key.to_uppercase()
-                } else {
-                    display_key
-                },
+            strokes.push(Stroke {
+                event,
+                held,
+                character,
+                typing,
             });
         }
     }
-
-    // Lone characters next to other characters within a second are typing.
-    let typing: std::collections::HashSet<usize> = plain
-        .windows(2)
-        .filter(|pair| pair[1].1 - pair[0].1 <= TYPING_GAP_MS)
-        .flat_map(|pair| [pair[0].0, pair[1].0])
-        .collect();
 
     let mut segments: Vec<KeyboardTrackSegment> = Vec::new();
     let mut last_press_ms = f64::NEG_INFINITY;
-    for (index, press) in presses.into_iter().enumerate() {
-        if typing.contains(&index) {
+    for (index, stroke) in strokes.iter().enumerate() {
+        let event = stroke.event;
+        let held = stroke.held;
+        if stroke.typing
+            || (held == Modifiers::default()
+                && !show_single_keys
+                && !SOLO_SHORTCUT_KEYS.contains(&event.key.as_str()))
+        {
             continue;
         }
+        let character = stroke.character;
+        // Only Shift on its own, on a character or space, can be typing; Cmd
+        // or Ctrl with Shift is a shortcut even when typing follows (a command
+        // palette, then a query), and so is Shift on a named key (Shift+Tab).
+        let shift = held.shift_only() && (character || event.key == "Space");
+        // Typing carries on when the next key comes within a second with
+        // nothing held, or with Shift still held on a character or space
+        // (a word in capitals, a question mark and a space).
+        let typing_on = shift
+            && strokes.get(index + 1).is_some_and(|next| {
+                let typed = next.character || next.event.key == "Space";
+                next.event.time_ms - event.time_ms < SHIFT_TYPING_MS
+                    && (next.held == Modifiers::default() || (next.held.shift_only() && typed))
+            });
+        if typing_on {
+            continue;
+        }
+        let display_key = if character {
+            event.key.as_str()
+        } else {
+            special_key_symbol(&event.key).unwrap_or(&event.key)
+        };
+        let display = if held != Modifiers::default() {
+            let mut label = held.prefix();
+            label.push_str(&display_key.to_uppercase());
+            label
+        } else if character {
+            display_key.to_uppercase()
+        } else {
+            display_key.to_string()
+        };
         if let Some(previous) = segments.last_mut()
-            && previous.display_text == press.display
-            && press.time_ms - last_press_ms <= SHORTCUT_REPEAT_MS
+            && previous.display_text == display
+            && event.time_ms - last_press_ms <= SHORTCUT_REPEAT_MS
         {
             previous.keys.push(KeyPressDisplay {
-                key: press.key,
-                time_offset: press.time_ms - previous.start * 1000.0,
+                key: event.key.clone(),
+                time_offset: event.time_ms - previous.start * 1000.0,
             });
-            previous.end = (press.time_ms + linger_duration_ms) / 1000.0;
-            last_press_ms = press.time_ms;
+            previous.end = (event.time_ms + linger_duration_ms) / 1000.0;
+            last_press_ms = event.time_ms;
             continue;
         }
-        let mut start = ((press.time_ms - SHORTCUT_LEAD_MS) / 1000.0).max(0.0);
+        let mut start = ((event.time_ms - SHORTCUT_LEAD_MS) / 1000.0).max(0.0);
         if let Some(previous) = segments.last_mut() {
             previous.end = previous
                 .end
@@ -1598,11 +1619,11 @@ pub fn group_shortcuts(
         segments.push(KeyboardTrackSegment {
             id: format!("kb-{}", segments.len() + 1),
             start,
-            end: (press.time_ms + linger_duration_ms) / 1000.0,
-            display_text: press.display,
+            end: (event.time_ms + linger_duration_ms) / 1000.0,
+            display_text: display,
             keys: vec![KeyPressDisplay {
-                key: press.key,
-                time_offset: (press.time_ms - start * 1000.0).max(0.0),
+                key: event.key.clone(),
+                time_offset: (event.time_ms - start * 1000.0).max(0.0),
             }],
             fade_duration_override: None,
             position_override: None,
@@ -1611,7 +1632,7 @@ pub fn group_shortcuts(
             font_size_override: None,
             uppercase_override: None,
         });
-        last_press_ms = press.time_ms;
+        last_press_ms = event.time_ms;
     }
     segments.retain(|segment| segment.end > segment.start);
     segments
@@ -1820,6 +1841,52 @@ mod tests {
             .map(|s| s.display_text)
             .collect();
         assert_eq!(texts, ["⎋", "X"]);
+    }
+
+    #[test]
+    fn typing_spans_a_shortcut_and_respects_the_exact_gap() {
+        let events = KeyboardEvents {
+            presses: vec![
+                key_down("a", 1000.0),
+                key_down("LMeta", 1200.0),
+                key_down("RMeta", 1300.0),
+                key_up("LMeta", 1400.0),
+                key_down("s", 1500.0),
+                key_up("RMeta", 1600.0),
+                key_down("字", 2000.0),
+                key_down("b", 3000.0),
+                key_down("ß", 4000.1),
+            ],
+        };
+        let segments = group_shortcuts(&events, 1500.0, true);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].display_text, "⌘S");
+        assert_eq!(segments[0].keys[0].key, "s");
+        assert_eq!(segments[0].start, 1.4);
+        assert_eq!(segments[1].display_text, "SS");
+        assert_eq!(segments[1].keys[0].key, "ß");
+    }
+
+    #[test]
+    fn shift_looks_ahead_to_a_hidden_stroke_before_grouping() {
+        let events = KeyboardEvents {
+            presses: vec![
+                key_down("RShift", 100.0),
+                key_down("a", 200.0),
+                key_up("RShift", 300.0),
+                key_down("b", 400.0),
+                key_down("c", 500.0),
+                key_down("LShift", 1500.0),
+                key_down("d", 1600.0),
+                key_up("LShift", 1700.0),
+                key_down("e", 2600.0),
+            ],
+        };
+        for show_single_keys in [false, true] {
+            let segments = group_shortcuts(&events, 1500.0, show_single_keys);
+            assert_eq!(segments[0].display_text, "⇧D");
+            assert_eq!(segments.len(), if show_single_keys { 2 } else { 1 });
+        }
     }
 
     #[test]
@@ -2327,6 +2394,33 @@ mod tests {
     }
 
     #[test]
+    fn typing_tracks_each_physical_modifier_until_its_release() {
+        let events = KeyboardEvents {
+            presses: vec![
+                key_down("LMeta", 10.0),
+                key_down("RMeta", 20.0),
+                key_up("LMeta", 30.0),
+                key_down("a", 40.0),
+                key_down("Left", 50.0),
+                key_down("b", 60.0),
+                key_up("RMeta", 60.0),
+                key_down("c", 70.0),
+            ],
+        };
+        for (visible, expected) in [(true, vec!["⌘", "⌘A", "⌘←", "bc"]), (false, vec!["a←bc"])]
+        {
+            let segments = group_key_events(&events, 300.0, 500.0, visible, true);
+            assert_eq!(
+                segments
+                    .iter()
+                    .map(|segment| segment.display_text.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn modifiers_at_the_same_timestamp_include_later_presses_and_releases() {
         for (presses, expected) in [
             (
@@ -2418,6 +2512,20 @@ mod tests {
         assert_eq!(segments[1].display_text, "⌘b");
         assert_eq!(segments[1].start, 0.3);
         assert_eq!(segments[1].keys[1].time_offset, -100.0);
+    }
+
+    #[test]
+    fn modifier_lookup_rewinds_after_a_nan_timestamp_consumes_the_release() {
+        let events = KeyboardEvents {
+            presses: vec![
+                key_down("LMeta", 100.0),
+                key_down("a", f64::NAN),
+                key_up("LMeta", 200.0),
+                key_down("b", 150.0),
+            ],
+        };
+        let segments = group_key_events(&events, 300.0, 500.0, true, true);
+        assert_eq!(segments.last().unwrap().display_text, "⌘B");
     }
 
     #[test]
@@ -2910,6 +3018,31 @@ mod timing_tests {
         assert_eq!(segment.display_text, "ac");
         assert_eq!(segment.start, 10.0);
         assert_eq!(segment.end, 12.0);
+        assert_eq!(segment.keys[1].time_offset, 1000.0);
+    }
+
+    #[test]
+    fn cuts_and_splits_follow_out_of_order_keys_and_keep_styling() {
+        let mut segment = typed_segment();
+        segment.keys.swap(0, 1);
+        segment.display_text = "éa字".into();
+        segment.position_override = Some("top".into());
+        segment.uppercase_override = Some(true);
+        segment.font_size_override = Some(28);
+        let (left, right) = segment.split_at(11.0).unwrap();
+        assert_eq!(left.display_text, "a");
+        assert_eq!(right.display_text, "é字");
+        assert_eq!(right.keys[0].time_offset, 0.0);
+        assert_eq!(right.keys[1].time_offset, 1000.0);
+        for half in [left, right] {
+            assert_eq!(half.position_override, segment.position_override);
+            assert_eq!(half.uppercase_override, segment.uppercase_override);
+            assert_eq!(half.font_size_override, segment.font_size_override);
+        }
+        assert!(segment.ripple_delete(10.0, 11.0, 1.0));
+        assert_eq!(segment.display_text, "é字");
+        assert_eq!(segment.keys[0].key, "b");
+        assert_eq!(segment.keys[0].time_offset, 0.0);
         assert_eq!(segment.keys[1].time_offset, 1000.0);
     }
 

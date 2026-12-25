@@ -33,11 +33,11 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { toast } from "sonner";
 import {
 	restoreVideoToOriginal,
 	saveVideoEdits,
 } from "@/actions/videos/save-edits";
+import { toast } from "@/components/lazy-toast";
 import { getClientErrorMessage } from "@/lib/client-error-message";
 import { formatClock, formatClockWithHundredths } from "@/lib/player-time";
 import {

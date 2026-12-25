@@ -1365,6 +1365,86 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             "Import",
         ),
         (
+            tr::settings::automations::meeting::send_test(),
+            "Send sample data",
+        ),
+        (
+            tr::settings::automations::meeting::test_ok(),
+            "The endpoint accepted the sample meeting.",
+        ),
+        (
+            tr::settings::automations::meeting::test_failed(),
+            "The test failed. Check the URL, token and receiver.",
+        ),
+        (
+            tr::settings::automations::trigger::meeting_started::label(),
+            "Meeting started",
+        ),
+        (
+            tr::settings::automations::trigger::meeting_started::runs(),
+            "Runs when Cap Notes starts recording a new meeting.",
+        ),
+        (
+            tr::settings::automations::trigger::meeting_ended::label(),
+            "Meeting ended",
+        ),
+        (
+            tr::settings::automations::trigger::meeting_ended::runs(),
+            "Runs after Cap saves the meeting transcript.",
+        ),
+        (
+            tr::settings::automations::trigger::meeting_summary_ready::label(),
+            "Meeting summary ready",
+        ),
+        (
+            tr::settings::automations::trigger::meeting_summary_ready::runs(),
+            "Runs when Cap saves the first summary for a new meeting.",
+        ),
+        (
+            tr::settings::automations::meeting::url(),
+            "Webhook URL (POST)",
+        ),
+        (
+            tr::settings::automations::meeting::description(),
+            "Cap sends the event and meeting ID as JSON. Choose what else to send. The summary can include details from your notes.",
+        ),
+        (tr::settings::automations::meeting::title(), "Meeting title"),
+        (tr::settings::automations::meeting::date(), "Date and time"),
+        (
+            tr::settings::automations::meeting::attendees(),
+            "Attendees (names or emails)",
+        ),
+        (tr::settings::automations::meeting::duration(), "Duration"),
+        (
+            tr::settings::automations::meeting::transcript(),
+            "Transcript",
+        ),
+        (tr::settings::automations::meeting::summary(), "Summary"),
+        (
+            tr::settings::automations::meeting::action_items(),
+            "Action items",
+        ),
+        (
+            tr::settings::automations::meeting::invalid(),
+            "Check the webhook URL, actions and conditions. No request was sent.",
+        ),
+        (
+            tr::settings::automations::meeting::invalid_url(),
+            "Use HTTPS or a local HTTP address without credentials or a fragment.",
+        ),
+        (
+            tr::settings::automations::meeting::paste_token(),
+            "Paste bearer token",
+        ),
+        (
+            tr::settings::automations::meeting::remove_token(),
+            "Remove bearer token",
+        ),
+        (
+            tr::settings::automations::meeting::invalid_token(),
+            "Copy a valid token first.",
+        ),
+        (
             tr::settings::automations::trigger::recording_deleted::label(),
             "On recording deleted",
         ),

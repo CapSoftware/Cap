@@ -32,6 +32,11 @@ pub const SETTLE: Duration = Duration::from_millis(400);
 /// The longest a capture may take before the panes give up on it.
 const TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// Wayland captures encode and decode a full-layout PNG through the desktop
+/// portal, which can exceed `TIMEOUT` on multi-monitor or 4K desktops.
+#[cfg(target_os = "linux")]
+const WAYLAND_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How long the main thread runs between leaving the overlay out of captures
 /// and capturing. The window server only learns of the change once the run
 /// loop turns over: a capture started straight away held the overlay every
@@ -92,7 +97,7 @@ async fn capture_wayland_bgra(
 ) -> Vec<(DisplayId, image::RgbaImage)> {
     let captured = gpui_tokio::Tokio::spawn(cx, async move {
         let captured = tokio::time::timeout(
-            TIMEOUT,
+            WAYLAND_TIMEOUT,
             cap_recording::screenshot::capture_wayland_displays(),
         )
         .await;
@@ -296,6 +301,22 @@ async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::Rg
         })
         .await
         .into()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn opaque_bgra(bytes: &[u8], width: usize, height: usize, stride: usize) -> Vec<u8> {
+    let row_bytes = width * 4;
+    let mut pixels = Vec::with_capacity(width * height);
+    for row in bytes.chunks_exact(stride).take(height) {
+        pixels.extend(
+            row[..row_bytes]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[b, g, r, _]| [b, g, r, 255]),
+        );
+    }
+    pixels.into_flattened()
 }
 
 #[cfg(target_os = "macos")]
@@ -509,13 +530,7 @@ mod mac {
             if width == 0 || height == 0 || stride < width * 4 || bytes.len() < stride * height {
                 return None;
             }
-            let mut pixels = Vec::with_capacity(width * height * 4);
-            for row in bytes.chunks_exact(stride).take(height) {
-                pixels.extend_from_slice(&row[..width * 4]);
-            }
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel[3] = 255;
-            }
+            let pixels = super::opaque_bgra(bytes, width, height, stride);
             image::RgbaImage::from_raw(width as u32, height as u32, pixels)
         };
         pixels
@@ -632,6 +647,12 @@ pub fn native(window: &Window) -> Option<crate::platform::NativeWindow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backdrop_keeps_bgra_order_and_skips_row_padding() {
+        let bytes = [1, 2, 3, 0, 9, 9, 4, 5, 6, 128, 8, 8];
+        assert_eq!(opaque_bgra(&bytes, 1, 2, 6), [1, 2, 3, 255, 4, 5, 6, 255]);
+    }
 
     #[test]
     fn the_controls_bar_joins_every_grab_exclusion_while_it_is_up() {

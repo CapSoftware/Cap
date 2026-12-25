@@ -1112,7 +1112,12 @@ fn voiced(id: &str, source: Source, start: u64, text: &str, speaker: u32) -> Utt
     }
 }
 
-fn info(id: u32, track: cap_diarize::Track, first_ms: u64, is_user: bool) -> cap_diarize::SpeakerInfo {
+fn info(
+    id: u32,
+    track: cap_diarize::Track,
+    first_ms: u64,
+    is_user: bool,
+) -> cap_diarize::SpeakerInfo {
     cap_diarize::SpeakerInfo {
         id: SpeakerId(id),
         track,
@@ -1168,7 +1173,11 @@ fn voices_split_turns_and_resolve_to_user_people_and_names() {
         info(3, Track::System, 2_400, false),
     ]));
     let turns = t.turns();
-    assert_eq!(turns.len(), 4, "a new voice on the same track is a new turn");
+    assert_eq!(
+        turns.len(),
+        4,
+        "a new voice on the same track is a new turn"
+    );
     let labels: Vec<SpeakerLabel> = turns.iter().map(|turn| t.turn_speaker(turn)).collect();
     assert_eq!(
         labels,
@@ -1229,7 +1238,10 @@ fn final_pass_relabels_utterances_and_renames_follow_merges() {
     t.apply(LogLine::SpeakerNames { names });
     let turns = t.turns();
     assert_eq!(turns.len(), 2);
-    assert_eq!(t.turn_speaker(&turns[1]), SpeakerLabel::Named("Dana".into()));
+    assert_eq!(
+        t.turn_speaker(&turns[1]),
+        SpeakerLabel::Named("Dana".into())
+    );
     assert_eq!(turns[1].text, "Dana speaking. Still Dana.");
 }
 
@@ -1311,7 +1323,9 @@ fn gaps_survive_the_file_and_close_by_id() {
         &[
             LogLine::Gap { gap: a.clone() },
             LogLine::Gap { gap: b.clone() },
-            LogLine::GapClosed { ids: vec![a.id.clone()] },
+            LogLine::GapClosed {
+                ids: vec![a.id.clone()],
+            },
         ],
     )
     .unwrap();
@@ -1332,9 +1346,16 @@ fn a_gap_again_replaces_itself_and_an_empty_one_is_ignored() {
     a.end_sample = 400;
     t.apply(LogLine::Gap { gap: a.clone() });
     assert_eq!(t.gaps(), &[a]);
-    t.apply(LogLine::Gap { gap: gap(Source::Mic, 50, 51) });
     t.apply(LogLine::Gap {
-        gap: Gap { id: "x".into(), start_sample: 9, end_sample: 9, ..Gap::default() },
+        gap: gap(Source::Mic, 50, 51),
+    });
+    t.apply(LogLine::Gap {
+        gap: Gap {
+            id: "x".into(),
+            start_sample: 9,
+            end_sample: 9,
+            ..Gap::default()
+        },
     });
     assert_eq!(t.gaps().len(), 2);
     assert_eq!(t.close_gaps(&["nope"]), 0);
@@ -1342,9 +1363,15 @@ fn a_gap_again_replaces_itself_and_an_empty_one_is_ignored() {
 
 #[test]
 fn readers_without_the_ledger_skip_its_lines() {
-    let line = serde_json::to_string(&LogLine::Gap { gap: gap(Source::Mic, 0, 10) }).unwrap();
+    let line = serde_json::to_string(&LogLine::Gap {
+        gap: gap(Source::Mic, 0, 10),
+    })
+    .unwrap();
     assert!(line.contains("\"op\":\"gap\""));
-    let closed = serde_json::to_string(&LogLine::GapClosed { ids: vec!["gm0".into()] }).unwrap();
+    let closed = serde_json::to_string(&LogLine::GapClosed {
+        ids: vec!["gm0".into()],
+    })
+    .unwrap();
     assert!(closed.contains("\"op\":\"gapClosed\""));
 }
 
@@ -1929,4 +1956,56 @@ fn similar_questions_on_different_devices_need_independent_echo_evidence() {
         );
     }
     assert_eq!(t.mixed_echo_edits(&[], &Default::default(), HEARD).len(), 1);
+}
+
+#[test]
+fn parse_line_rejects_null_op_and_keeps_legacy_utterances() {
+    assert!(parse_line(r#"{"op":null,"id":"u1","text":"hi"}"#).is_none());
+    assert!(parse_line(r#"{"op":"unknownOp","id":"u1"}"#).is_none());
+    assert!(parse_line(r#"{"id":"","text":"hi"}"#).is_none());
+    let legacy = parse_line(
+        r#"{"id":"u1","source":"mic","startMs":10,"endMs":20,"text":"hi","isFinal":true}"#,
+    );
+    assert!(matches!(legacy, Some(LogLine::Upsert { ref utterance }) if utterance.id == "u1"));
+}
+
+#[test]
+fn id_index_stays_consistent_across_upserts_removals_and_reassignments() {
+    let mut t = Transcript::new();
+    for i in (0..20u64).rev() {
+        t.upsert(Utterance {
+            id: format!("u-{i}"),
+            source: Source::Mic,
+            start_ms: i * 1000,
+            end_ms: i * 1000 + 500,
+            text: format!("line {i}"),
+            is_final: i % 2 == 0,
+            ..Default::default()
+        });
+    }
+    assert_eq!(t.len(), 20);
+    t.upsert(Utterance {
+        id: "u-10".into(),
+        source: Source::Mic,
+        start_ms: 25_000,
+        end_ms: 26_000,
+        text: "moved".into(),
+        is_final: true,
+        ..Default::default()
+    });
+    assert_eq!(t.get("u-10").unwrap().text, "moved");
+    assert_eq!(t.retract_partials(Source::Mic), 10);
+    let ids: Vec<String> = (0..10).map(|i| format!("u-{}", i * 2)).collect();
+    let assign: Vec<(String, u32)> = ids
+        .iter()
+        .enumerate()
+        .map(|(k, id)| (id.clone(), k as u32 + 1))
+        .collect();
+    assert_eq!(t.assign_speakers(&assign), 10);
+    for (id, spk) in &assign {
+        assert_eq!(t.get(id).unwrap().speaker_id, Some(*spk));
+    }
+    assert_eq!(t.remove(&ids[..9]), 9);
+    assert_eq!(t.len(), 1);
+    assert_eq!(t.get("u-18").unwrap().speaker_id, Some(10));
 }

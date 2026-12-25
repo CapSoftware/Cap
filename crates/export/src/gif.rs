@@ -6,7 +6,7 @@ use specta::Type;
 use std::{path::PathBuf, sync::Arc};
 use tracing::trace;
 
-use crate::{ExportError, ExporterBase, prepare_new_output};
+use crate::{ExportError, ExporterBase, mp4::TemporaryExportOutput};
 
 pub const DEFAULT_GIF_QUALITY: u8 = 90;
 
@@ -97,7 +97,7 @@ impl GifExportSettings {
             if let Some(parent) = gif_output_path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            prepare_new_output(&gif_output_path)?
+            Some(TemporaryExportOutput::stage(&gif_output_path)?)
         };
 
         trace!(
@@ -117,7 +117,7 @@ impl GifExportSettings {
         let encoder_path = base
             .reserved_encoder_path
             .as_deref()
-            .or_else(|| temporary_output.as_ref().map(AsRef::as_ref))
+            .or_else(|| temporary_output.as_deref().map(AsRef::as_ref))
             .unwrap_or(&gif_output_path);
         let gif_encoder = cap_enc_gif::GifEncoderWrapper::new_with_quality(
             encoder_path,
@@ -130,7 +130,9 @@ impl GifExportSettings {
 
         let sample_timing = base.sample_timing.clone();
         let reserved_encoder_path = base.reserved_encoder_path.clone();
+        let encoder_output = temporary_output.clone();
         let encoder_thread = tokio::task::spawn_blocking(move || {
+            let _output_guard = encoder_output;
             let _reserved_encoder_guard = reserved_encoder_path;
             let mut gif_encoder = gif_encoder;
             let mut frame_count = 0;
@@ -204,12 +206,6 @@ impl GifExportSettings {
         let (encoder, render) = tokio::join!(encoder_thread, render_video_task);
         encoder?;
         render?;
-        if let Some(temporary_output) = temporary_output {
-            temporary_output
-                .persist_noclobber(&gif_output_path)
-                .map_err(|e| e.to_string())?;
-        }
-
-        Ok(gif_output_path)
+        base.finish_video_output(gif_output_path, temporary_output)
     }
 }

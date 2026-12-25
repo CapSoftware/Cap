@@ -11304,12 +11304,24 @@ impl RendererLayers {
             };
         }
 
-        if should_render_screen && self.frame.has_content() {
-            self.frame.render(passes.pass(content_view!(), load));
+        let target = session.current_texture().size();
+        if should_render_screen
+            && self.frame.has_content()
+            && let Some(frame) = &uniforms.frame_chrome
+        {
+            frame
+                .composite
+                .draw_in_bounds(passes.pass(content_view!(), load), target, |pass| {
+                    self.frame.render(pass)
+                });
         }
 
         if should_render_screen {
-            self.display.render(passes.pass(content_view!(), load));
+            uniforms
+                .display
+                .draw_in_bounds(passes.pass(content_view!(), load), target, |pass| {
+                    self.display.render(pass)
+                });
         }
 
         if should_render_cursor {
@@ -11322,8 +11334,15 @@ impl RendererLayers {
 
         // After the cursor, which really does disappear behind the notch on a
         // Mac, but before masks and text, which are editor annotations.
-        if should_render_screen && self.notch.has_content() {
-            self.notch.render(passes.pass(content_view!(), load));
+        if should_render_screen
+            && self.notch.has_content()
+            && let Some(notch) = &uniforms.notch
+        {
+            notch
+                .composite
+                .draw_in_bounds(passes.pass(content_view!(), load), target, |pass| {
+                    self.notch.render(pass)
+                });
         }
 
         if let Some(visualizer) = self
@@ -11335,15 +11354,22 @@ impl RendererLayers {
         }
 
         // Render camera-only layer when transitioning with CameraOnly mode
-        if uniforms.scene.is_transitioning_camera_only() {
-            self.camera_only.render(passes.pass(content_view!(), load));
+        if uniforms.scene.is_transitioning_camera_only()
+            && let Some(camera) = &uniforms.camera_only
+        {
+            camera.draw_in_bounds(passes.pass(content_view!(), load), target, |pass| {
+                self.camera_only.render(pass)
+            });
         }
 
         // Also render regular camera overlay during transitions when its opacity > 0
         if uniforms.scene.should_render_camera()
             && uniforms.scene.regular_camera_transition_opacity() > 0.01
+            && let Some(camera) = &uniforms.camera
         {
-            self.camera.render(passes.pass(content_view!(), load));
+            camera.draw_in_bounds(passes.pass(content_view!(), load), target, |pass| {
+                self.camera.render(pass)
+            });
         }
 
         if camera3d_active {
@@ -14340,6 +14366,104 @@ mod per_frame_cache_tests {
 #[cfg(all(test, target_os = "windows"))]
 mod dx12_compiler_fallback_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the bundled DXC libraries and a DX12 adapter"]
+    fn bundled_dxc_compiles_concurrent_pipelines_on_one_device() {
+        const WORKERS: usize = 8;
+        const PIPELINES: usize = WORKERS * 4;
+
+        let compiler = bundled_dxc_compiler();
+        assert!(
+            matches!(compiler, wgpu::Dx12Compiler::DynamicDxc { .. }),
+            "place dxcompiler.dll and dxil.dll next to the test binary"
+        );
+        let instance = dx12_instance(compiler);
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("DX12 adapter with bundled DXC");
+        let (device, queue) =
+            pollster::block_on(request_rendering_device(&adapter)).expect("DX12 device");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("parallel DXC test"),
+            source: wgpu::ShaderSource::Wgsl(
+                "override slot: u32;
+                 @group(0) @binding(0) var<storage, read_write> words: array<u32>;
+                 @compute @workgroup_size(1) fn main() { words[slot] = slot + 1u; }"
+                    .into(),
+            ),
+        });
+        let start = std::sync::Barrier::new(WORKERS);
+        let compile = |worker| {
+            start.wait();
+            (worker..PIPELINES)
+                .step_by(WORKERS)
+                .map(|slot| {
+                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: None,
+                        layout: None,
+                        module: &module,
+                        entry_point: Some("main"),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &[("slot", slot as f64)],
+                            ..Default::default()
+                        },
+                        cache: None,
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let pipelines = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..WORKERS)
+                .map(|worker| scope.spawn(move || compile(worker)))
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().expect("DXC worker"))
+                .collect::<Vec<_>>()
+        });
+
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (PIPELINES * size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for pipeline in &pipelines {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: output.as_entire_binding(),
+                }],
+            });
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        wgpu::util::DownloadBuffer::read_buffer(
+            &device,
+            &queue,
+            &output.slice(..),
+            move |result| {
+                tx.send(result.map(|bytes| bytes.to_vec())).unwrap();
+            },
+        );
+        device
+            .poll(wgpu::PollType::Wait)
+            .expect("finish dispatches");
+        let actual = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("DXC readback callback")
+            .expect("read DXC output");
+        let expected: Vec<u32> = (1..=PIPELINES as u32).collect();
+        assert_eq!(actual, bytemuck::cast_slice::<_, u8>(&expected));
+    }
 
     #[test]
     fn unloadable_dxc_falls_back_to_fxc() {

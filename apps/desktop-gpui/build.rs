@@ -5,18 +5,23 @@ fn main() {
     diagnostic_build::emit();
     cap_i18n_build::build("locales");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+        let minimum = std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "12.3".into());
+        let min_version_flag = format!("-mmacosx-version-min={minimum}");
         println!("cargo:rerun-if-changed=native/exception_guard.m");
         cc::Build::new()
             .file("native/exception_guard.m")
+            .flag(&min_version_flag)
             .flag("-fobjc-exceptions")
             .flag("-fno-objc-arc")
             .compile("cap_exception_guard");
         println!("cargo:rustc-link-lib=framework=Foundation");
-        build_live_text();
+        build_live_text(&minimum);
         if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
             println!("cargo:rerun-if-changed=native/hdr_screenshot.m");
             cc::Build::new()
                 .file("native/hdr_screenshot.m")
+                .flag(&min_version_flag)
                 .flag("-fobjc-arc")
                 .compile("cap_hdr_screenshot");
             for framework in ["ScreenCaptureKit", "ImageIO", "CoreImage", "CoreGraphics"] {
@@ -46,20 +51,18 @@ fn main() {
 
 /// `native/live_text.swift` as a static library: Live Text is a Swift-only
 /// API. VisionKit is weak-linked, since Cap still starts on macOS 12.
-fn build_live_text() {
+fn build_live_text(minimum: &str) {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
     let source = "native/live_text.swift";
     println!("cargo:rerun-if-changed={source}");
-    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("aarch64") => "arm64",
         Ok("x86_64") => "x86_64",
         other => panic!("no Swift target for {other:?}"),
     };
-    let minimum = std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "12.3".into());
     let xcrun = |args: &[&str]| -> String {
         let output = Command::new("xcrun")
             .args(args)

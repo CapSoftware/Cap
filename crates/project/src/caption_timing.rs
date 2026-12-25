@@ -346,7 +346,7 @@ fn map_captions_to_edited_timeline(
     let mut result = Vec::new();
 
     for caption in raw_segments {
-        let mut mapped_caption_segments: Vec<MappedCaption> = Vec::new();
+        let first_mapped = result.len();
         let word_bounds = if caption.words.is_empty() {
             None
         } else {
@@ -442,8 +442,8 @@ fn map_captions_to_edited_timeline(
                 let end = mapped_words
                     .last()
                     .map_or(f64::from(caption.end), |word| f64::from(word.end));
-                mapped_caption_segments.push(MappedCaption {
-                    id: caption.id.clone(),
+                result.push(MappedCaption {
+                    id: String::new(),
                     start,
                     end,
                     text: caption_text_from_words(&mapped_words),
@@ -458,8 +458,8 @@ fn map_captions_to_edited_timeline(
                     continue;
                 };
                 let (start, end) = hold_adjusted(start, end);
-                mapped_caption_segments.push(MappedCaption {
-                    id: caption.id.clone(),
+                result.push(MappedCaption {
+                    id: String::new(),
                     start,
                     end,
                     text: caption.text.clone(),
@@ -468,10 +468,9 @@ fn map_captions_to_edited_timeline(
             }
         }
 
-        let total = mapped_caption_segments.len();
-        for (index, mut segment) in mapped_caption_segments.into_iter().enumerate() {
+        let total = result.len() - first_mapped;
+        for (index, segment) in result[first_mapped..].iter_mut().enumerate() {
             segment.id = mapped_caption_segment_id(&caption.id, index, total);
-            result.push(segment);
         }
     }
 
@@ -483,12 +482,26 @@ pub fn derive_caption_track_segments(
     timeline: &TimelineConfiguration,
     recording_durations: &[f64],
 ) -> Vec<CaptionTrackSegment> {
-    let mut overrides_by_source_id = HashMap::new();
-    for segment in &timeline.caption_segments {
-        overrides_by_source_id
-            .entry(source_caption_id(&segment.id))
-            .or_insert(segment);
-    }
+    let overrides_by_source_id = timeline
+        .caption_segments
+        .iter()
+        .any(|segment| {
+            segment.fade_duration_override.is_some()
+                || segment.linger_duration_override.is_some()
+                || segment.position_override.is_some()
+                || segment.color_override.is_some()
+                || segment.background_color_override.is_some()
+                || segment.font_size_override.is_some()
+        })
+        .then(|| {
+            let mut overrides = HashMap::new();
+            for segment in &timeline.caption_segments {
+                overrides
+                    .entry(source_caption_id(&segment.id))
+                    .or_insert(segment);
+            }
+            overrides
+        });
 
     let mut mapped =
         map_captions_to_edited_timeline(source_segments, timeline, recording_durations);
@@ -497,7 +510,9 @@ pub fn derive_caption_track_segments(
     mapped
         .into_iter()
         .map(|segment| {
-            let overrides = overrides_by_source_id.get(source_caption_id(&segment.id));
+            let overrides = overrides_by_source_id
+                .as_ref()
+                .and_then(|by_id| by_id.get(source_caption_id(&segment.id)));
             CaptionTrackSegment {
                 id: segment.id,
                 start: segment.start,

@@ -209,12 +209,16 @@ seconds_3 = "3 सेकंड"
 seconds_5 = "5 सेकंड"
 
 [settings.general.recording.confirm_without_mic]
-description = "जब कोई माइक्रोफ़ोन चुना न हो या चुना गया माइक्रोफ़ोन उपलब्ध न हो, तब पुष्टि माँगें।"
+description = "जब आपने माइक्रोफ़ोन का विकल्प न चुना हो या चुना गया माइक्रोफ़ोन उपलब्ध न हो, तब पुष्टि माँगें।"
 label = "बिना माइक्रोफ़ोन रिकॉर्ड करने से पहले पुष्टि करें"
 
 [settings.general.recording.studio_sound]
 description = "माइक्रोफ़ोन ऑडियो को अपने-आप साफ़ करें। आप एडिटर में किसी भी रिकॉर्डिंग के लिए इसे बंद कर सकते हैं।"
 label = "नई रिकॉर्डिंग में Studio Sound"
+
+[settings.general.recording.stereo_mic]
+description = "Loopback या मिक्सर जैसे स्टीरियो स्रोत के दोनों चैनल रखें। सामान्य माइक्रोफ़ोन के लिए इसे बंद रखें।"
+label = "माइक्रोफ़ोन को स्टीरियो में रिकॉर्ड करें"
 
 [settings.general.recording.main_window_start]
 description = "रिकॉर्डिंग शुरू होने पर मुख्य विंडो के साथ क्या होता है।"
@@ -1008,6 +1012,37 @@ noun = "डिलीट"
 phrase = "रिकॉर्डिंग डिलीट हुई"
 runs = "हर रिकॉर्डिंग डिलीट होने पर चलता है।"
 
+[settings.automations.trigger.meeting_started]
+label = "मीटिंग शुरू हुई"
+runs = "जब Cap Notes नई मीटिंग रिकॉर्ड करना शुरू करता है, तब चलता है।"
+
+[settings.automations.trigger.meeting_ended]
+label = "मीटिंग खत्म हुई"
+runs = "जब Cap मीटिंग की ट्रांसक्रिप्ट सेव करता है, तब चलता है।"
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "मीटिंग का सारांश तैयार है"
+runs = "जब Cap नई मीटिंग का पहला सारांश सेव करता है, तब चलता है।"
+
+[settings.automations.meeting]
+send_test = "नमूना डेटा भेजें"
+test_ok = "एंडपॉइंट ने नमूना मीटिंग स्वीकार कर ली।"
+test_failed = "टेस्ट विफल रहा। URL, टोकन और रिसीवर जाँचें।"
+url = "वेबहुक URL (POST)"
+description = "Cap इवेंट और मीटिंग ID को JSON में भेजता है। चुनें कि और क्या भेजना है। सारांश में आपके नोट्स की जानकारी हो सकती है।"
+title = "मीटिंग का शीर्षक"
+date = "तारीख और समय"
+attendees = "प्रतिभागी (नाम या ईमेल)"
+duration = "अवधि"
+transcript = "ट्रांसक्रिप्ट"
+summary = "सारांश"
+action_items = "करने के काम"
+invalid = "वेबहुक URL, कार्रवाइयाँ और शर्तें जाँचें। कोई अनुरोध नहीं भेजा गया।"
+invalid_url = "बिना लॉगिन जानकारी या फ़्रैगमेंट के HTTPS या स्थानीय HTTP पता इस्तेमाल करें।"
+paste_token = "Bearer टोकन पेस्ट करें"
+remove_token = "Bearer टोकन हटाएँ"
+invalid_token = "पहले एक मान्य टोकन कॉपी करें।"
+
 [settings.automations.action.copy_to_clipboard]
 label = "क्लिपबोर्ड पर कॉपी करें"
 noun = "क्लिपबोर्ड"
@@ -1293,6 +1328,7 @@ personal = "पर्सनल"
 cancel = "रिकॉर्डिंग रद्द करें"
 paused_notice = "रिकॉर्डिंग रुकी हुई है। फिर से शुरू करने से पहले Cap छिप जाएगा।"
 resume = "फिर से शुरू करें"
+saving = "सहेजा जा रहा है... {percent}%"
 starting = "शुरू हो रहा है..."
 starts_in = "रिकॉर्डिंग {remaining} सेकंड में शुरू होगी"
 stop = "रिकॉर्डिंग रोकें"
@@ -1424,6 +1460,7 @@ paused = "पॉज़"
 pausing = "पॉज़…"
 resuming = "फिर शुरू…"
 saving = "सहेज रहा…"
+saving_percent = "{percent}%"
 starting = "शुरू हो रहा"
 
 [controls.disconnected]
@@ -3346,6 +3383,7 @@ draw = "ड्रॉ"
 add_shot = "शॉट जोड़ें"
 add_shot_with_look = "शॉट जोड़ें · {look} · {seconds} सेकंड"
 paused = "रुका हुआ"
+saving = "सहेज रहा… {percent}%"
 title = "टाइमलाइन"
 
 [editor.timeline.empty]
@@ -3841,6 +3879,7 @@ title = "Cap अपडेट करें"
 [message.recording]
 microphone_unavailable = "Cap चुने गए माइक्रोफ़ोन का इस्तेमाल नहीं कर सका। अपनी साउंड सेटिंग जाँचें या कोई दूसरा माइक्रोफ़ोन चुनें।"
 task_failed = "रिकॉर्डिंग का काम विफल हो गया।"
+folder_unavailable = "Cap यहाँ रिकॉर्डिंग सुरक्षित रूप से नहीं सहेज सकता। सेटिंग्स → सामान्य → स्टोरेज में कोई स्थानीय फ़ोल्डर चुनें।"
 startup_failed = "रिकॉर्डिंग शुरू नहीं हो सकी"
 ended_unexpectedly = "रिकॉर्डिंग अचानक बंद हो गई।"
 stop_task_failed_plain = "रोकने का काम विफल हो गया।"
@@ -4150,6 +4189,10 @@ auto_description = "रिकॉर्डिंग खत्म होने प
 template = "डिफ़ॉल्ट टेम्पलेट"
 language = "नोट्स की भाषा"
 same_as_meeting = "मीटिंग वाली"
+auto_share = "हर मीटिंग के बाद लिंक बनाएँ"
+auto_share_description = "सारांश तैयार होते ही Cap उसका लिंक बनाता है। आपके निजी नोट साझा नहीं होते।"
+auto_share_transcript = "अपने आप बने लिंक में ट्रांसक्रिप्ट शामिल करें"
+auto_share_transcript_description = "जो भी लिंक खोल सकता है, वह पूरी ट्रांसक्रिप्ट पढ़ सकता है।"
 
 [settings.meetings.calendars]
 title = "कैलेंडर"
@@ -4383,6 +4426,7 @@ replace = "बदलें"
 [documents.toast]
 moved_line = "{name} को दी गई"
 renamed = "नाम बदलकर {name} किया गया"
+merged = "{name} के साथ मिलाया गया"
 copied = "कॉपी हो गया"
 nothing_to_copy = "अभी कॉपी करने को कुछ नहीं है"
 exported = "एक्सपोर्ट हो गया"
@@ -4579,6 +4623,44 @@ folder = "फ़ोल्डर"
 notes = "सारांश"
 my_notes = "मेरे नोट"
 transcript = "ट्रांसक्रिप्ट"
+
+[documents.share]
+include_my_notes = "मेरे नोट शामिल करें"
+choose_content = "आप क्या साझा करना चाहते हैं?"
+review_summary = "देख लें कि सारांश में कोई निजी जानकारी तो नहीं है। हो सकता है कि Cap ने इसे लिखने के लिए आपके नोट इस्तेमाल किए हों।"
+no_summary = "अभी सारांश नहीं है। इस लिंक से आपने ‘मेरे नोट’ में जो लिखा है, वह साझा होगा।"
+share_summary = "सारांश साझा करें"
+share_both = "सारांश और मेरे नोट साझा करें"
+share_my_notes = "मेरे नोट साझा करें"
+share = "शेयर करें"
+shared = "शेयर किया गया"
+creating = "लिंक बन रहा है…"
+updating = "अपडेट हो रहा है…"
+copy_link = "लिंक कॉपी करें"
+open = "ब्राउज़र में खोलें"
+update = "शेयर की गई कॉपी अपडेट करें"
+changed = "बदलाव अभी शेयर नहीं हुए"
+include_transcript = "ट्रांसक्रिप्ट शामिल करें"
+stop = "शेयर करना बंद करें"
+link_copied = "लिंक कॉपी हो गया"
+open_link = "लिंक खोलें"
+updated = "शेयर की गई कॉपी अपडेट हो गई"
+new_link = "नया लिंक कॉपी हो गया"
+link_created = "लिंक बन गया"
+stopped = "शेयर करना बंद हो गया"
+confirm_stop = "इस नोट को शेयर करना बंद करें?"
+confirm_stop_detail = "जिनके पास यह लिंक है, उनके लिए यह काम करना बंद कर देगा।"
+nothing = "अभी शेयर करने को कुछ नहीं है"
+error_sign_in = "यह नोट शेयर करने के लिए Cap में साइन इन करें।"
+error_too_long = "यह नोट शेयर करने के लिए बहुत लंबा है।"
+error_too_long_transcript = "ट्रांसक्रिप्ट के साथ शेयर करने के लिए बहुत लंबा है। उसके बिना यह शेयर हो सकता है।"
+error_too_long_even = "यह नोट ट्रांसक्रिप्ट के बिना भी शेयर करने के लिए बहुत लंबा है।"
+error_no_organization = "आपके खाते में शेयर करने के लिए कोई संगठन नहीं है।"
+error_conflict = "यह लिंक अब किसी दूसरे खाते का है।"
+error_unavailable = "इस सर्वर पर नोट शेयर करना अभी उपलब्ध नहीं है।"
+error_failed = "नोट शेयर नहीं हो सका। फिर से कोशिश करें।"
+error_stop_failed = "शेयर करना बंद नहीं हो सका। फिर से कोशिश करें।"
+error_transcript = "ट्रांसक्रिप्ट पढ़ी नहीं जा सकी, इसलिए कुछ भी शेयर नहीं हुआ।"
 
 [settings.meetings.accounts]
 google = "Google Calendar"

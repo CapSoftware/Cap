@@ -209,12 +209,16 @@ seconds_3 = "3 秒"
 seconds_5 = "5 秒"
 
 [settings.general.recording.confirm_without_mic]
-description = "未选择麦克风或所选麦克风不可用时，要求确认。"
+description = "尚未选择麦克风选项或所选麦克风不可用时，要求确认。"
 label = "无麦克风录制前确认"
 
 [settings.general.recording.studio_sound]
 description = "自动优化麦克风音频。你仍可在编辑器中为任意录制关闭此功能。"
 label = "新录制默认开启 Studio Sound"
+
+[settings.general.recording.stereo_mic]
+description = "保留 Loopback 或调音台等立体声音源的两个声道。普通麦克风请保持关闭。"
+label = "以立体声录制麦克风"
 
 [settings.general.recording.main_window_start]
 description = "录制开始后主窗口的处理方式。"
@@ -1008,6 +1012,37 @@ noun = "删除"
 phrase = "录制已删除"
 runs = "每次删除录制时都会运行。"
 
+[settings.automations.trigger.meeting_started]
+label = "会议已开始"
+runs = "Cap Notes 开始录制新会议时运行。"
+
+[settings.automations.trigger.meeting_ended]
+label = "会议已结束"
+runs = "Cap 保存会议转录文本后运行。"
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "会议摘要已就绪"
+runs = "Cap 首次保存新会议的摘要时运行。"
+
+[settings.automations.meeting]
+send_test = "发送示例数据"
+test_ok = "接收端已接受示例会议。"
+test_failed = "测试失败。请检查网址、令牌和接收端。"
+url = "Webhook 网址 (POST)"
+description = "Cap 会以 JSON 格式发送事件和会议 ID。请选择要额外发送的内容。摘要可能包含你在笔记中记录的信息。"
+title = "会议标题"
+date = "日期和时间"
+attendees = "参会者（姓名或电子邮件）"
+duration = "时长"
+transcript = "转录文本"
+summary = "摘要"
+action_items = "待办事项"
+invalid = "请检查 Webhook 网址、操作和条件。未发送请求。"
+invalid_url = "请使用不含凭据或片段的 HTTPS 网址或本地 HTTP 地址。"
+paste_token = "粘贴 Bearer 令牌"
+remove_token = "移除 Bearer 令牌"
+invalid_token = "请先复制有效令牌。"
+
 [settings.automations.action.copy_to_clipboard]
 label = "复制到剪贴板"
 noun = "剪贴板"
@@ -1293,6 +1328,7 @@ personal = "个人版"
 cancel = "取消录制"
 paused_notice = "录制已暂停。继续录制前 Cap 会先隐藏。"
 resume = "继续"
+saving = "正在保存... {percent}%"
 starting = "正在开始..."
 starts_in = "{remaining} 秒后开始录制"
 stop = "停止录制"
@@ -1424,6 +1460,7 @@ paused = "已暂停"
 pausing = "暂停中…"
 resuming = "恢复中…"
 saving = "保存中…"
+saving_percent = "{percent}%"
 starting = "正在开始"
 
 [controls.disconnected]
@@ -3346,6 +3383,7 @@ draw = "描绘"
 add_shot = "添加镜头"
 add_shot_with_look = "添加镜头 · {look} · {seconds} 秒"
 paused = "已暂停"
+saving = "保存中… {percent}%"
 title = "时间线"
 
 [editor.timeline.empty]
@@ -3841,6 +3879,7 @@ title = "更新 Cap"
 [message.recording]
 microphone_unavailable = "Cap 无法使用所选麦克风。请检查声音设置或选择其他麦克风。"
 task_failed = "录制任务失败。"
+folder_unavailable = "Cap 无法在此处安全保存录制。请在「设置」→「通用」→「存储」中选择本地文件夹。"
 startup_failed = "录制启动失败"
 ended_unexpectedly = "录制意外结束。"
 stop_task_failed_plain = "停止任务失败。"
@@ -4150,6 +4189,10 @@ auto_description = "录音结束后，Cap 会撰写摘要、决定和待办事�
 template = "默认模板"
 language = "笔记语言"
 same_as_meeting = "与会议相同"
+auto_share = "每次会议后创建链接"
+auto_share_description = "摘要生成后，Cap 会为其创建链接。你的个人笔记仍然保密。"
+auto_share_transcript = "在自动创建的链接中包含转写"
+auto_share_transcript_description = "能打开链接的人都可以阅读完整转写。"
 
 [settings.meetings.calendars]
 title = "日历"
@@ -4383,6 +4426,7 @@ replace = "替换"
 [documents.toast]
 moved_line = "已移到 {name}"
 renamed = "已重命名为 {name}"
+merged = "已合并到 {name}"
 copied = "已复制"
 nothing_to_copy = "还没有可复制的内容"
 exported = "已导出"
@@ -4579,6 +4623,44 @@ folder = "文件夹"
 notes = "摘要"
 my_notes = "我的笔记"
 transcript = "转写"
+
+[documents.share]
+include_my_notes = "包含我的笔记"
+choose_content = "你想分享什么？"
+review_summary = "请检查摘要中是否有私人信息。Cap 可能参考了你的笔记来撰写摘要。"
+no_summary = "暂无摘要。此链接将分享你在“我的笔记”中写下的内容。"
+share_summary = "分享摘要"
+share_both = "分享摘要和我的笔记"
+share_my_notes = "分享我的笔记"
+share = "分享"
+shared = "已分享"
+creating = "正在创建链接…"
+updating = "正在更新…"
+copy_link = "复制链接"
+open = "在浏览器中打开"
+update = "更新已分享的副本"
+changed = "更改尚未分享"
+include_transcript = "包含转写"
+stop = "停止分享"
+link_copied = "链接已复制"
+open_link = "打开链接"
+updated = "已分享的副本已更新"
+new_link = "新链接已复制"
+link_created = "链接已创建"
+stopped = "已停止分享"
+confirm_stop = "要停止分享这条笔记吗？"
+confirm_stop_detail = "所有拿到链接的人都将无法再打开。"
+nothing = "还没有可分享的内容"
+error_sign_in = "登录 Cap 后即可分享这条笔记。"
+error_too_long = "这条笔记太长，无法分享。"
+error_too_long_transcript = "连同转写太长，无法分享。不含转写则可以分享。"
+error_too_long_even = "这条笔记即使不含转写也太长，无法分享。"
+error_no_organization = "你的账户没有可用于分享的组织。"
+error_conflict = "此链接现在属于另一个账户。"
+error_unavailable = "此服务器尚不支持分享笔记。"
+error_failed = "无法分享这条笔记。请重试。"
+error_stop_failed = "无法停止分享。请重试。"
+error_transcript = "无法读取转录内容，因此没有共享任何内容。"
 
 [settings.meetings.accounts]
 google = "Google 日历"

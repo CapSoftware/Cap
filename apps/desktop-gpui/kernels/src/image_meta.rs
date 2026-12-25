@@ -135,16 +135,23 @@ fn png_header_chunks(png: &[u8]) -> Vec<([u8; 4], std::ops::Range<usize>)> {
     chunks
 }
 
+fn has_valid_png_ihdr(png: &[u8]) -> bool {
+    png.len() >= PNG_HEAD
+        && png.starts_with(PNG_SIGNATURE)
+        && &png[8..16] == b"\x00\x00\x00\x0dIHDR"
+}
+
 /// `png` with `meta` after its IHDR, replacing any resolution or colour
 /// chunks it had. Anything that is not a PNG comes back as it was.
 pub fn tag_png(png: Vec<u8>, meta: &ImageMeta) -> Vec<u8> {
-    if png.len() < PNG_HEAD || &png[12..16] != b"IHDR" {
+    if !has_valid_png_ihdr(&png) {
         return png;
     }
     let replaced: Vec<std::ops::Range<usize>> = png_header_chunks(&png)
         .into_iter()
         .filter(|(kind, _)| matches!(kind, b"pHYs" | b"sRGB" | b"iCCP"))
         .map(|(_, data)| data.start - 8..data.end + 4)
+        .filter(|range| range.start >= PNG_HEAD)
         .collect();
     let chunks = png_chunks(meta);
     if chunks.is_empty() && replaced.is_empty() {
@@ -199,7 +206,7 @@ pub fn read_png(png: &[u8]) -> ImageMeta {
 /// replacing one with the same keyword. Anything that is not a PNG comes back
 /// as it was.
 pub fn with_text(png: Vec<u8>, keyword: &str, text: &str) -> Vec<u8> {
-    if png.len() < PNG_HEAD || &png[12..16] != b"IHDR" {
+    if !has_valid_png_ihdr(&png) {
         return png;
     }
     let mut data = keyword.as_bytes().to_vec();
@@ -214,6 +221,7 @@ pub fn with_text(png: Vec<u8>, keyword: &str, text: &str) -> Vec<u8> {
                 && png[range.clone()].split(|byte| *byte == 0).next() == Some(keyword.as_bytes())
         })
         .map(|(_, data)| data.start - 8..data.end + 4)
+        .filter(|range| range.start >= PNG_HEAD)
         .collect();
     let mut out = Vec::with_capacity(png.len() + chunk.len());
     out.extend_from_slice(&png[..PNG_HEAD]);
@@ -699,5 +707,19 @@ mod tests {
         assert_eq!(tag_jpeg(b"nope".to_vec(), &meta), b"nope");
         assert_eq!(tag_webp(b"nope".to_vec(), &meta), b"nope");
         assert_eq!(read_png(b"nope"), ImageMeta::default());
+    }
+
+    #[test]
+    fn malformed_short_ihdr_png_does_not_panic() {
+        let mut bad = PNG_SIGNATURE.to_vec();
+        png_chunk(&mut bad, b"IHDR", &[0, 0, 0, 1]);
+        png_chunk(&mut bad, b"sRGB", &[0]);
+        png_chunk(&mut bad, b"tEXt", b"Cap render\x001");
+        let meta = ImageMeta {
+            dpi: Some(144.),
+            colour: Colour::Srgb,
+        };
+        assert_eq!(tag_png(bad.clone(), &meta), bad);
+        assert_eq!(with_text(bad.clone(), "Cap render", "2"), bad);
     }
 }
