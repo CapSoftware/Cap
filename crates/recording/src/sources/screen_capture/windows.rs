@@ -483,10 +483,6 @@ impl RefreshPacer {
         Duration::from_nanos(self.interval as u64 * 100)
     }
 
-    fn half_refresh(&self) -> i64 {
-        (self.refresh_interval / 2.0) as i64
-    }
-
     /// Lets every refresh through up to the highest measured one, and never fewer
     /// than the frame rate.
     fn open_interval(&self) -> i64 {
@@ -566,12 +562,16 @@ impl RefreshPacer {
     }
 }
 
+/// One millisecond, which no display's refresh is shorter than. It does not
+/// follow the reported refresh, since that can be missing or out of date.
+const SECOND_PICTURE_DELAY: i64 = 10_000;
+
 /// A fullscreen app can flip twice in one refresh, and Windows then delivers
-/// both pictures with that refresh's time. The second goes half a refresh on,
-/// where no other frame can be.
-fn recorded_time(time: i64, last: &mut Option<i64>, half_refresh: i64) -> i64 {
+/// both pictures with that refresh's time. The second goes a little on, ahead
+/// of the next refresh.
+fn recorded_time(time: i64, last: &mut Option<i64>, second_picture_delay: i64) -> i64 {
     if last.replace(time) == Some(time) {
-        time + half_refresh
+        time + second_picture_delay
     } else {
         time
     }
@@ -1036,7 +1036,7 @@ fn create_d3d_capturer(
                 .cadence_interval_hns
                 .filter(|_| params.pacer.is_none())
                 .map(FrameCadenceGate::new);
-            let half_refresh = params.pacer.map_or(0, |pacer| pacer.half_refresh());
+            let second_picture_delay = params.pacer.map_or(0, |_| SECOND_PICTURE_DELAY);
             let mut last_time = None;
             let mut tx = params.video_tx.clone();
             let expected_width = params.expected_width;
@@ -1064,7 +1064,7 @@ fn create_d3d_capturer(
                     PerformanceCounterTimestamp::from_100ns(recorded_time(
                         capture_time.Duration,
                         &mut last_time,
-                        half_refresh,
+                        second_picture_delay,
                     )),
                 );
 
@@ -2658,9 +2658,36 @@ mod update_interval_tests {
         let mut times = Vec::new();
         for time in [1_000_000, 1_000_000, 1_069_444, 1_138_889] {
             assert!(keeps(&mut pacer, 144.0, time));
-            times.push(recorded_time(time, &mut last, pacer.half_refresh()));
+            times.push(recorded_time(time, &mut last, SECOND_PICTURE_DELAY));
         }
-        assert_eq!(times, [1_000_000, 1_034_722, 1_069_444, 1_138_889]);
+        assert_eq!(times, [1_000_000, 1_010_000, 1_069_444, 1_138_889]);
+    }
+
+    #[test]
+    fn a_second_picture_stays_ahead_of_the_next_when_the_refresh_is_misreported() {
+        for (fps, at_first, later, actual) in [
+            (24u32, 1.0, 1.0, 60.0),
+            (60, 1.0, 1.0, 144.0),
+            (60, 60.0, 144.0, 144.0),
+            (60, 60.0, 360.0, 360.0),
+        ] {
+            let mut pacer = RefreshPacer::new(fps, &[at_first]);
+            // Some refreshes show nothing new, so that frames also come late.
+            let flipped_twice = moving(actual, 60.0)
+                .filter(|(_, n)| n % 7 < 4)
+                .flat_map(|(time, n)| [(time, 2 * n), (time, 2 * n + 1)]);
+            let frames = Windows::default()
+                .deliver(flipped_twice, 0, |time, _| keeps(&mut pacer, later, time));
+            let mut last = None;
+            let times = frames
+                .iter()
+                .map(|(time, _)| recorded_time(*time, &mut last, SECOND_PICTURE_DELAY))
+                .collect::<Vec<_>>();
+            assert!(
+                times.is_sorted_by(|earlier, later| earlier < later),
+                "{fps} fps on {actual} Hz, reported as {at_first} and then {later}"
+            );
+        }
     }
 
     #[test]
