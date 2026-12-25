@@ -35,10 +35,13 @@ export function ProfileImage({
 	);
 	const [isLocalPreview, setIsLocalPreview] = useState(false);
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const savedPreviewUrlRef = useRef(initialPreviewUrl);
+	const uploadingRef = useRef(false);
 
 	// Reset isRemoving when the parent confirms the operation completed
 	useEffect(() => {
-		if (initialPreviewUrl !== undefined) {
+		savedPreviewUrlRef.current = initialPreviewUrl;
+		if (initialPreviewUrl !== undefined && !uploadingRef.current) {
 			setPreviewUrl(initialPreviewUrl);
 			setIsLocalPreview(false);
 		}
@@ -65,11 +68,14 @@ export function ProfileImage({
 		const objectUrl = URL.createObjectURL(file);
 		setPreviewUrl(ImageUpload.ImageUrl.make(objectUrl));
 		setIsLocalPreview(true);
+		uploadingRef.current = true;
 		try {
 			await onChange?.(file);
 		} catch {
-			setPreviewUrl(initialPreviewUrl ?? null);
+			setPreviewUrl(savedPreviewUrlRef.current ?? null);
 			setIsLocalPreview(false);
+		} finally {
+			uploadingRef.current = false;
 		}
 	};
 

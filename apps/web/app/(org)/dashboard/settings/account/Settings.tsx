@@ -70,9 +70,10 @@ export const Settings = ({
 	}, [initialProfileImage, profileImageOverride]);
 
 	// Track if form has unsaved changes
+	const savedLastName = user?.lastName || "";
 	const hasChanges =
 		firstName !== (user?.name || "") ||
-		lastName !== (user?.lastName || "") ||
+		(lastName !== savedLastName && lastName.trim() !== savedLastName) ||
 		defaultOrgId !== user?.defaultOrgId;
 
 	const { mutate: updateName, isPending: updateNamePending } = useMutation({
@@ -140,6 +141,8 @@ export const Settings = ({
 		onError: (error) => {
 			console.error("Error uploading profile image:", error);
 			setProfileImageOverride(undefined);
+			// The new image can be saved even when removing the old one fails.
+			router.refresh();
 			toast.error(
 				error instanceof Error
 					? error.message

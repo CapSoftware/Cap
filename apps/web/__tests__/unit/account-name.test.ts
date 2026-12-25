@@ -145,6 +145,11 @@ describe("account last name updates", () => {
 			await flush();
 			expect(mocks.user.lastName).toBe("");
 			expect(mocks.success).toHaveBeenCalledWith("Name updated successfully");
+			await render();
+			expect(
+				host.querySelector<HTMLButtonElement>('button[type="submit"]')
+					?.disabled,
+			).toBe(true);
 			await act(async () => root.render(null));
 			await render();
 			expect(

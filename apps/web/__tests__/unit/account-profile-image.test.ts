@@ -171,11 +171,14 @@ describe("account profile image failures", () => {
 			);
 			await render();
 			await upload();
+			await flush();
 			expect(preview()).toBe("blob:profile-preview");
 			expect(fileInput().disabled).toBe(true);
+			mocks.refresh.mockClear();
 			await act(async () => pending.reject(new Error("Upload failed")));
 			await flush();
 			expect(mocks.error).toHaveBeenCalled();
+			expect(mocks.refresh).toHaveBeenCalledOnce();
 			expect(mocks.success).not.toHaveBeenCalled();
 			expect(preview()).toBe(savedImage ?? undefined);
 			expect(mocks.revokeObjectURL).toHaveBeenCalledWith(
@@ -187,6 +190,20 @@ describe("account profile image failures", () => {
 			expect(mocks.updateUser).toHaveBeenCalledTimes(2);
 		},
 	);
+	it("restores the newest saved image when it changed during a failed upload", async () => {
+		const pending = Promise.withResolvers<void>();
+		mocks.updateUser.mockReturnValueOnce(
+			Effect.tryPromise(() => pending.promise),
+		);
+		await render();
+		await upload();
+		mocks.imageUrl = "https://example.com/newer.png";
+		await render();
+		expect(preview()).toBe("blob:profile-preview");
+		await act(async () => pending.reject(new Error("Upload failed")));
+		await flush();
+		expect(preview()).toBe("https://example.com/newer.png");
+	});
 	it("restores the image after removal fails", async () => {
 		mocks.updateUser.mockReturnValueOnce(
 			Effect.fail(new Error("Delete failed")),

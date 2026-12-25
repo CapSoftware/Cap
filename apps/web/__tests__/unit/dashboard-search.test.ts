@@ -147,6 +147,28 @@ describe("DashboardSearch", () => {
 		expect(container.textContent).not.toContain("Org A launch demo");
 	});
 
+	it("searches again when the organization switches after reopening", async () => {
+		mocks.searchDashboardVideos.mockResolvedValueOnce([
+			video("video-a", "Org A launch demo"),
+		]);
+		render();
+		toggleWithShortcut();
+		typeQuery("demo");
+		await settleSearch();
+		expect(container.textContent).toContain("Org A launch demo");
+
+		mocks.activeOrganizationId = "org-b";
+		mocks.searchDashboardVideos.mockResolvedValueOnce([
+			video("video-b", "Org B onboarding demo"),
+		]);
+		render();
+		await settleSearch();
+
+		expect(mocks.searchDashboardVideos).toHaveBeenCalledTimes(2);
+		expect(container.textContent).toContain("Org B onboarding demo");
+		expect(container.textContent).not.toContain("Org A launch demo");
+	});
+
 	it("reuses results for a repeated query while the dialog stays open", async () => {
 		mocks.searchDashboardVideos.mockResolvedValue([
 			video("video-a", "Org A launch demo"),

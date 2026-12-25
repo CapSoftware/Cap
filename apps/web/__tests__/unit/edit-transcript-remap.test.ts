@@ -421,16 +421,19 @@ describe("remapEditTranscriptThroughSpec benchmark", () => {
 					referenceRemap(transcript, spec);
 					remapEditTranscriptThroughSpec(transcript, spec);
 				}
-				const oldTimes: number[] = [];
-				const newTimes: number[] = [];
+				const referenceTimes: number[] = [];
+				const currentTimes: number[] = [];
 				for (let run = 0; run < runs; run++) {
 					let start = performance.now();
-					const oldResult = referenceRemap(transcript, spec);
-					oldTimes.push(performance.now() - start);
+					const referenceResult = referenceRemap(transcript, spec);
+					referenceTimes.push(performance.now() - start);
 					start = performance.now();
-					const newResult = remapEditTranscriptThroughSpec(transcript, spec);
-					newTimes.push(performance.now() - start);
-					expect(newResult.words.length).toBe(oldResult.words.length);
+					const currentResult = remapEditTranscriptThroughSpec(
+						transcript,
+						spec,
+					);
+					currentTimes.push(performance.now() - start);
+					expect(currentResult.words.length).toBe(referenceResult.words.length);
 				}
 				const summary = (times: number[]) => {
 					const sorted = [...times].sort((a, b) => a - b);
@@ -446,8 +449,8 @@ describe("remapEditTranscriptThroughSpec benchmark", () => {
 						rangeCount,
 						keptWords: expected.words.length,
 						runs,
-						old: summary(oldTimes),
-						new: summary(newTimes),
+						reference: summary(referenceTimes),
+						current: summary(currentTimes),
 					}),
 				);
 			}

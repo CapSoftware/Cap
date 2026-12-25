@@ -130,6 +130,7 @@ export function DashboardSearch({
 	const router = useRouter();
 	const pathname = usePathname();
 	const { activeOrganization, spacesData, user } = useDashboardContext();
+	const activeOrganizationId = activeOrganization?.organization.id;
 	const { platform } = useDetectPlatform();
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
@@ -303,9 +304,7 @@ export function DashboardSearch({
 		return () => window.cancelAnimationFrame(animationFrame);
 	}, [open]);
 
-	// Cached results are keyed by query only, but they belong to the active
-	// organization and to the caps as they were, both of which can change
-	// while the dialog is closed.
+	// Caps can change while the dialog is closed.
 	useEffect(() => {
 		if (!open) videoCacheRef.current.clear();
 	}, [open]);
@@ -318,7 +317,8 @@ export function DashboardSearch({
 			return;
 		}
 
-		const cachedResults = videoCacheRef.current.get(normalizedQuery);
+		const cacheKey = `${activeOrganizationId}:${normalizedQuery}`;
+		const cachedResults = videoCacheRef.current.get(cacheKey);
 		if (cachedResults) {
 			requestIdRef.current += 1;
 			setVideoResults(cachedResults);
@@ -335,7 +335,7 @@ export function DashboardSearch({
 				.then((results) => {
 					if (requestIdRef.current !== requestId) return;
 
-					videoCacheRef.current.set(normalizedQuery, results);
+					videoCacheRef.current.set(cacheKey, results);
 					if (videoCacheRef.current.size > MAX_VIDEO_CACHE_SIZE) {
 						const firstKey = videoCacheRef.current.keys().next().value;
 						if (firstKey) videoCacheRef.current.delete(firstKey);
@@ -355,7 +355,7 @@ export function DashboardSearch({
 			requestIdRef.current += 1;
 			window.clearTimeout(timeout);
 		};
-	}, [canSearchVideos, normalizedQuery, open]);
+	}, [activeOrganizationId, canSearchVideos, normalizedQuery, open]);
 
 	const navigateTo = (href: string) => {
 		setOpen(false);

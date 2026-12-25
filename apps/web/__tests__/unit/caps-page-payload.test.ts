@@ -1,11 +1,10 @@
-import { gzipSync } from "node:zlib";
 import { Context, Effect } from "effect";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import CapsPage from "@/app/(org)/dashboard/caps/page";
 
-const videoCount = Number(process.env.CAP_CAPS_VIDEOS ?? 2);
-const folderCount = Number(process.env.CAP_CAPS_FOLDERS ?? 2);
+const videoCount = 2;
+const folderCount = 2;
 
 const mocks = vi.hoisted(() => ({ query: vi.fn() }));
 
@@ -112,17 +111,6 @@ describe("Caps page payload", () => {
 	it("passes folders once instead of embedding them in every Cap", async () => {
 		const props = await loadPage();
 		const serialized = JSON.stringify(props);
-
-		if (process.env.CAP_CAPS_BENCH) {
-			console.log(
-				JSON.stringify({
-					videos: videoCount,
-					folders: folderCount,
-					payloadBytes: serialized.length,
-					gzipBytes: gzipSync(serialized).length,
-				}),
-			);
-		}
 
 		expect(props.data).toHaveLength(videoCount);
 		expect(props.folders).toHaveLength(folderCount);

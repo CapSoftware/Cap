@@ -47,7 +47,7 @@ type TranscriptSidebarProps = {
 	videoId: Video.VideoId;
 	videoRef: RefObject<HTMLVideoElement | null>;
 	keepRanges: VideoEditRange[];
-	onDeleteRanges: (ranges: VideoEditRange[]) => void;
+	onDeleteRanges: (ranges: VideoEditRange[]) => VideoEditRange[];
 };
 
 const SIDEBAR_CLASS_NAME =
@@ -399,7 +399,7 @@ export function TranscriptSidebar({
 
 	const deleteFillers = useCallback(() => {
 		if (!transcript) return;
-		const { ranges, fillerCount, skippedCount } = planFillerCuts(
+		const { ranges, fillerCount } = planFillerCuts(
 			transcript.words,
 			transcript.durationMs,
 			deletedWordIds,
@@ -409,8 +409,22 @@ export function TranscriptSidebar({
 			return;
 		}
 
-		onDeleteRanges(toVideoRanges(ranges));
-		const removedCount = fillerCount - skippedCount;
+		// A cut can still be dropped where the video is already trimmed.
+		const cutWordIds = getDeletedTranscriptWordIds(
+			transcript.words,
+			onDeleteRanges(toVideoRanges(ranges)),
+		);
+		const removedCount = transcript.words.filter(
+			(word) =>
+				isFillerWord(word.text) &&
+				!deletedWordIds.has(word.id) &&
+				cutWordIds.has(word.id),
+		).length;
+		if (removedCount === 0) {
+			toast.error("No filler words could be removed.");
+			return;
+		}
+		const skippedCount = fillerCount - removedCount;
 		clearSelection();
 		if (skippedCount > 0) {
 			toast.info(
