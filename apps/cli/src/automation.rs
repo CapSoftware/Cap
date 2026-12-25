@@ -416,7 +416,7 @@ impl AutomationHost for CliAutomationHost {
 }
 
 const MAX_NAME_ATTEMPTS: u32 = 10_000;
-const MAX_FILE_NAME_BYTES: usize = 255;
+const MAX_FILE_NAME_UNITS: usize = 255;
 
 fn reserve_unused_path(wanted: &Path) -> Result<PathBuf, String> {
     for attempt in 0..MAX_NAME_ATTEMPTS {
@@ -452,14 +452,28 @@ fn numbered_path(wanted: &Path, attempt: u32) -> PathBuf {
         Some(extension) => format!(" ({attempt}).{}", extension.to_string_lossy()),
         None => format!(" ({attempt})"),
     };
-    let mut end = MAX_FILE_NAME_BYTES
-        .saturating_sub(suffix.len())
-        .min(stem.len());
-    while !stem.is_char_boundary(end) {
-        end -= 1;
+    let suffix_units = suffix.chars().map(file_name_units).sum();
+    let mut room = MAX_FILE_NAME_UNITS.saturating_sub(suffix_units);
+    let mut name = String::new();
+    for character in stem.chars() {
+        let units = file_name_units(character);
+        if units > room {
+            break;
+        }
+        room -= units;
+        name.push(character);
     }
-    let stem = &stem[..end];
-    wanted.with_file_name(format!("{stem}{suffix}"))
+    name.push_str(&suffix);
+    wanted.with_file_name(name)
+}
+
+// NTFS and APFS limit names by UTF-16 units, Linux filesystems by bytes.
+fn file_name_units(character: char) -> usize {
+    if cfg!(any(windows, target_os = "macos")) {
+        character.len_utf16()
+    } else {
+        character.len_utf8()
+    }
 }
 
 fn map_compression(
@@ -854,13 +868,41 @@ mod tests {
 
     #[test]
     fn numbered_names_trim_whole_characters_to_fit_the_limit() {
-        let wanted = Path::new("/saved").join(format!("{}.png", "é".repeat(125)));
+        let wanted = Path::new("/saved").join(format!("{}.png", "😀".repeat(125)));
+        let kept = if cfg!(any(windows, target_os = "macos")) {
+            123
+        } else {
+            61
+        };
 
         let name = numbered_path(&wanted, 1).file_name().unwrap().to_owned();
 
-        let name = name.to_str().unwrap();
-        assert!(name.len() <= MAX_FILE_NAME_BYTES);
-        assert_eq!(name, format!("{} (1).png", "é".repeat(123)));
+        assert_eq!(
+            name.to_str().unwrap(),
+            format!("{} (1).png", "😀".repeat(kept))
+        );
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    async fn cli_save_to_location_keeps_long_non_ascii_names_that_fit() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("capture.png");
+        std::fs::write(&source, b"screenshot").unwrap();
+        let ctx = TriggerContext::new().with_image_path(source);
+        let stem = "漢".repeat(83);
+
+        for ending in ["A", "B"] {
+            let wanted = format!("{stem}{ending}.png");
+            for _ in 0..2 {
+                CliAutomationHost
+                    .save_to_location(&ctx, temp.path().to_str().unwrap(), Some(&wanted))
+                    .await
+                    .unwrap();
+            }
+            let copy = temp.path().join(format!("{stem}{ending} (1).png"));
+            assert!(copy.exists(), "missing copy for {ending}");
+        }
     }
 
     #[tokio::test]
