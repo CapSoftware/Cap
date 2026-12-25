@@ -94,6 +94,9 @@ const FADED_OUT_ALPHA: f64 = 0.1;
 /// again at the check after it stopped.
 const FADING_ALPHA: f64 = 0.9;
 
+/// The two ways a window's alpha is read can round it differently.
+const SAME_ALPHA: f64 = 0.001;
+
 /// A window being minimized shrinks toward the Dock, still shown. Below this
 /// share of its usual area it is on its way there.
 const MINIMIZING_AREA: f64 = 0.25;
@@ -151,7 +154,8 @@ impl WatchedWindow {
 
         let (alpha, area) = match window.listing() {
             Some(WindowListing::Shown { alpha, area }) => (alpha, area),
-            _ => (0.0, 0.0),
+            // It fades in when it is shown.
+            _ => (1.0, 0.0),
         };
         Self {
             window,
@@ -220,7 +224,8 @@ fn minimizing(usual: &mut f64, last: &mut f64, area: f64) -> bool {
 /// seen, or it is under [`FADING_ALPHA`] and its alpha has moved since the
 /// last check.
 fn in_a_fade(usual: f64, last: f64, alpha: f64) -> bool {
-    alpha < usual * FADED_OUT_ALPHA || (alpha < usual * FADING_ALPHA && alpha != last)
+    alpha < usual * FADED_OUT_ALPHA
+        || (alpha < usual * FADING_ALPHA && (alpha - last).abs() > SAME_ALPHA)
 }
 
 /// `space` is `None` when the window server does not say which Space a
@@ -3388,6 +3393,10 @@ mod tests {
         assert_eq!(
             sighted_at(1.0, &[1.0, 0.7, 0.7, 0.7, 0.7]),
             [Present, PutAway, Present, Present, Present]
+        );
+        assert_eq!(
+            sighted_at(1.0, &[1.0, 0.85, f64::from(0.85f32), 0.85]),
+            [Present, PutAway, Present, Present]
         );
         assert_eq!(
             sighted_at(1.0, &[1.0, 0.8, 0.7, 0.7, 1.0]),
