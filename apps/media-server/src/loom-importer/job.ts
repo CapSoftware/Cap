@@ -35,10 +35,15 @@ import {
 	isAudioCopyFailure,
 	PLAYLIST_INPUT_ARGS,
 	probeCodecs,
+	probeEnds,
 	probeOutput,
 	runCommand,
 } from "./media";
 import { isMissingHlsPlaylist, rebuildLoomHlsFromSegments } from "./rebuild";
+import {
+	LoomLengthMismatchError,
+	RECORDING_TOLERANCE_SECONDS,
+} from "./segment-length";
 import { prefetchMaterializedHls, UnsupportedStreamError } from "./streaming";
 
 const storageUploadSchema = z.discriminatedUnion("type", [
@@ -182,6 +187,8 @@ interface PreparedSource {
 	input: string;
 	inputArgs: string[];
 	skippedSeconds: number;
+	// Null for a source without playlists.
+	playlists: { listedSeconds: number | null } | null;
 }
 
 async function prepareSource(
@@ -209,13 +216,19 @@ async function prepareSource(
 		);
 		if (result.bytes > maxBytes)
 			throw new Error("Loom imports are limited to 10 GB");
-		return { input: sourcePath, inputArgs: [], skippedSeconds: 0 };
+		return {
+			input: sourcePath,
+			inputArgs: [],
+			skippedSeconds: 0,
+			playlists: null,
+		};
 	}
 	const manifestDir = join(workDir, "manifest");
 	const segmentDir = join(workDir, "segments");
 	await mkdir(manifestDir);
 	await mkdir(segmentDir);
 	let master: string;
+	let listedDurationsKnown = true;
 	try {
 		master = await materializeStreamingInput(
 			request.videoUrl,
@@ -235,6 +248,7 @@ async function prepareSource(
 			: null;
 		if (!rebuilt) throw error;
 		master = rebuilt;
+		listedDurationsKnown = false;
 	}
 	if (!master.endsWith(".m3u8"))
 		throw new UnsupportedStreamError("This Loom DASH layout is not supported");
@@ -248,6 +262,7 @@ async function prepareSource(
 		priority: request.importPriority === "customer",
 		maxBytes,
 		expectedDurationSeconds: request.expectedDurationSeconds,
+		listedDurationsKnown,
 		onProgress: (progress) => {
 			if (
 				progress.completedSegments % 50 === 0 ||
@@ -268,7 +283,37 @@ async function prepareSource(
 		input: prefetched.masterPath,
 		inputArgs: PLAYLIST_INPUT_ARGS(await getFfmpegHlsCapabilities()),
 		skippedSeconds: prefetched.skippedSeconds,
+		playlists: { listedSeconds: prefetched.listedSeconds },
 	};
+}
+
+async function assertRecordingLength(
+	{ videoId, expectedDurationSeconds: reported }: ImportRequest,
+	{ playlists }: PreparedSource,
+	path: string,
+	signal: AbortSignal,
+) {
+	const { picture, sound, last } = await probeEnds(path, signal);
+	const isOver = (end: number, seconds: number) =>
+		end > seconds + RECORDING_TOLERANCE_SECONDS;
+	if (!playlists) {
+		if (
+			picture !== null &&
+			sound !== null &&
+			isOver(sound, picture) &&
+			(reported === undefined || isOver(sound, reported))
+		)
+			throw new LoomLengthMismatchError();
+		return;
+	}
+	// Either length alone can be too short for a recording that is complete.
+	const { listedSeconds } = playlists;
+	if (reported === undefined || listedSeconds === null) {
+		console.warn(`[loom-importer] loom-length-unknown video ${videoId}`);
+		return;
+	}
+	if (isOver(last, reported) && isOver(last, listedSeconds))
+		throw new LoomLengthMismatchError();
 }
 
 async function uploadPreviews(
@@ -428,6 +473,7 @@ export async function runLoomImport(
 				);
 				await packageOutput("encode");
 			}
+			await assertRecordingLength(request, source, outputPath, signal);
 			if (container === "webm") deferredSourceKey = request.originalUpload?.key;
 		}
 		const metadata = await probeOutput(outputPath, signal);
@@ -496,6 +542,10 @@ export async function runLoomImport(
 				.map((target) => abortStorageUploadTarget(target).catch(() => {})),
 		);
 		const cancelled = signal.aborted;
+		if (error instanceof LoomLengthMismatchError)
+			console.warn(
+				`[loom-importer] loom-length-mismatch video ${request.videoId}`,
+			);
 		if (!cancelled) console.error(`[loom-importer] ${job.jobId} failed`, error);
 		const failed = updateJob(job.jobId, {
 			phase: cancelled ? "cancelled" : "error",

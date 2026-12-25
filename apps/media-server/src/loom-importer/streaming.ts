@@ -7,6 +7,7 @@ import {
 	type Semaphore,
 } from "./fetch";
 import { joinClips } from "./join-clips";
+import { assertListedLengths } from "./segment-length";
 import { keepTrackIds } from "./transport-stream";
 
 export class UnsupportedStreamError extends Error {}
@@ -204,6 +205,8 @@ export interface PrefetchOptions extends Omit<DownloadToFileOptions, "signal"> {
 	priority?: boolean;
 	maxBytes: number;
 	expectedDurationSeconds?: number;
+	// False when the playlists were made here and only guess at the lengths.
+	listedDurationsKnown?: boolean;
 	onProgress?: (progress: PrefetchProgress) => void;
 }
 
@@ -212,6 +215,8 @@ export interface PrefetchResult {
 	bytes: number;
 	segments: number;
 	skippedSeconds: number;
+	// The length the playlists give, or null when they leave part of it open.
+	listedSeconds: number | null;
 }
 
 const MISSING_SEGMENT_FRACTION = 0.01;
@@ -475,6 +480,19 @@ export async function prefetchMaterializedHls(
 				`Loom is missing ${lost.length} of ${kept.length} ${playlist.name} segments`,
 			);
 	}
+	const listed = downloads
+		.filter((download) => !download.resource.attribute)
+		.map((download) => ({
+			path: download.path,
+			playlist: download.playlist,
+			seconds: download.duration,
+			missing: missing.has(download),
+		}));
+	const listedKnown =
+		options.listedDurationsKnown !== false &&
+		listed.every(({ seconds }) => seconds > 0);
+	if (options.listedDurationsKnown !== false)
+		await assertListedLengths(listed, options.signal);
 	for (const playlist of playlists)
 		await keepTrackIds(
 			downloads
@@ -572,5 +590,14 @@ export async function prefetchMaterializedHls(
 		bytes: progress.bytes,
 		segments: downloads.length,
 		skippedSeconds,
+		listedSeconds: listedKnown
+			? Math.max(
+					...playlists.map((playlist) =>
+						listed
+							.filter((segment) => segment.playlist === playlist)
+							.reduce((sum, { seconds }) => sum + seconds, 0),
+					),
+				)
+			: null,
 	};
 }

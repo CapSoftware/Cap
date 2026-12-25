@@ -34,14 +34,14 @@ interface Clip {
 
 const wrap = (ticks: number) => ((ticks % CLOCK) + CLOCK) % CLOCK;
 // How far a lies after b on a clock that starts again after 26.5 hours.
-const after = (a: number, b: number) => {
+export const after = (a: number, b: number) => {
 	const ticks = wrap(a - b);
 	return ticks > CLOCK / 2 ? ticks - CLOCK : ticks;
 };
 
 const at = (bytes: Uint8Array, offset: number) => bytes[offset] ?? 0;
 
-const readStamp = (bytes: Uint8Array, offset: number) =>
+export const readStamp = (bytes: Uint8Array, offset: number) =>
 	((at(bytes, offset) >> 1) & 0x07) * 2 ** 30 +
 	((at(bytes, offset + 1) << 22) |
 		((at(bytes, offset + 2) >> 1) << 15) |

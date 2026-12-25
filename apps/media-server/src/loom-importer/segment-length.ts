@@ -1,0 +1,141 @@
+import { open } from "node:fs/promises";
+import { after, readStamp } from "./join-clips";
+import { readSegment } from "./transport-stream";
+
+export const SEGMENT_TOLERANCE_SECONDS = 1;
+export const RECORDING_TOLERANCE_SECONDS = 2;
+
+const TICKS = 90_000;
+const PACKET_BYTES = 188;
+const CHUNK_BYTES = 4096 * PACKET_BYTES;
+const AAC_STREAM = 0x0f;
+const AAC_FRAME_SAMPLES = 1024;
+const AAC_RATES = [
+	96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000,
+	12_000, 11_025, 8_000, 7_350,
+];
+
+export class LoomLengthMismatchError extends Error {
+	constructor() {
+		super("This Loom recording's parts do not match its length");
+	}
+}
+
+const at = (bytes: Uint8Array, offset: number) => bytes[offset] ?? 0;
+
+interface Track {
+	first: number;
+	last: number;
+	lastPacket: { start: number; parts: Uint8Array[] };
+}
+
+// One packet can carry several seconds of AAC and only says when the first starts.
+function aacTicks(parts: Uint8Array[]): number {
+	const payload = Buffer.concat(parts);
+	let offset = 9 + at(payload, 8);
+	let frames = 0;
+	let rate = 0;
+	while (offset + 7 <= payload.length) {
+		if (
+			at(payload, offset) !== 0xff ||
+			(at(payload, offset + 1) & 0xf0) !== 0xf0
+		)
+			break;
+		const bytes =
+			((at(payload, offset + 3) & 0x03) << 11) |
+			(at(payload, offset + 4) << 3) |
+			(at(payload, offset + 5) >> 5);
+		if (bytes < 7) break;
+		rate ||= AAC_RATES[(at(payload, offset + 2) >> 2) & 0x0f] ?? 0;
+		frames++;
+		offset += bytes;
+	}
+	return rate && frames ? ((frames - 1) * AAC_FRAME_SAMPLES * TICKS) / rate : 0;
+}
+
+// How much the longest track of a transport stream holds, or null when the file
+// is something else.
+export async function readHeldSeconds(
+	path: string,
+	signal: AbortSignal,
+): Promise<number | null> {
+	const handle = await open(path, "r");
+	try {
+		const chunk = Buffer.alloc(CHUNK_BYTES);
+		const tracks = new Map<number, Track | null>();
+		let aac: number | undefined;
+		for (let position = 0; ; position += CHUNK_BYTES) {
+			signal.throwIfAborted();
+			const { bytesRead } = await handle.read(chunk, 0, CHUNK_BYTES, position);
+			if (position === 0) {
+				const segment = readSegment(chunk.subarray(0, bytesRead));
+				if (!segment) return null;
+				for (const pid of segment.tracks.values()) tracks.set(pid, null);
+				aac = segment.tracks.get(AAC_STREAM);
+			}
+			for (
+				let packet = 0;
+				packet + PACKET_BYTES <= bytesRead;
+				packet += PACKET_BYTES
+			) {
+				if (chunk[packet] !== 0x47) return null;
+				const pid =
+					((at(chunk, packet + 1) & 0x1f) << 8) | at(chunk, packet + 2);
+				const flags = at(chunk, packet + 3);
+				const track = tracks.get(pid);
+				if (track === undefined || !(flags & 0x10)) continue;
+				const end = packet + PACKET_BYTES;
+				const payload =
+					packet + 4 + (flags & 0x20 ? 1 + at(chunk, packet + 4) : 0);
+				if (!(at(chunk, packet + 1) & 0x40)) {
+					if (pid === aac)
+						track?.lastPacket.parts.push(
+							Uint8Array.prototype.slice.call(chunk, payload, end),
+						);
+					continue;
+				}
+				if (payload + 14 > end || !(at(chunk, payload + 7) & 0x80)) continue;
+				const shown = readStamp(chunk, payload + 9);
+				const lastPacket = {
+					start: shown,
+					parts:
+						pid === aac
+							? [Uint8Array.prototype.slice.call(chunk, payload, end)]
+							: [],
+				};
+				if (!track) tracks.set(pid, { first: shown, last: shown, lastPacket });
+				else {
+					if (after(shown, track.first) < 0) track.first = shown;
+					if (after(shown, track.last) > 0) track.last = shown;
+					track.lastPacket = lastPacket;
+				}
+			}
+			if (bytesRead < CHUNK_BYTES) break;
+		}
+		let held = 0;
+		for (const [pid, track] of tracks) {
+			if (!track) continue;
+			const inLastPacket = pid === aac ? aacTicks(track.lastPacket.parts) : 0;
+			held = Math.max(
+				held,
+				after(track.last, track.first),
+				after(track.lastPacket.start, track.first) + inLastPacket,
+			);
+		}
+		return held / TICKS;
+	} finally {
+		await handle.close();
+	}
+}
+
+export async function assertListedLengths(
+	segments: { path: string; seconds: number; missing: boolean }[],
+	signal: AbortSignal,
+): Promise<void> {
+	for (const { path, seconds, missing } of segments) {
+		if (missing || !(seconds > 0)) continue;
+		const held = await readHeldSeconds(path, signal);
+		if (held !== null && held > seconds + SEGMENT_TOLERANCE_SECONDS)
+			throw new LoomLengthMismatchError();
+	}
+}

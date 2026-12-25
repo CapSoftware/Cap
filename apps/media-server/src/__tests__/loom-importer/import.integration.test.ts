@@ -342,6 +342,74 @@ describe("runLoomImport", () => {
 				),
 			);
 		}
+		await cp(hls, join(root, "hls-long-segment"), { recursive: true });
+		ffmpeg(
+			[
+				"-f",
+				"lavfi",
+				"-i",
+				"sine=frequency=440:sample_rate=48000",
+				"-t",
+				"30",
+				"-c:a",
+				"aac",
+				"-output_ts_offset",
+				"8",
+				"-f",
+				"mpegts",
+				"stream2-004.ts",
+			],
+			join(root, "hls-long-segment"),
+		);
+		ffmpeg(
+			[
+				"-t",
+				"9",
+				"-f",
+				"lavfi",
+				"-i",
+				"testsrc2=size=320x240:rate=30",
+				"-t",
+				"30",
+				"-f",
+				"lavfi",
+				"-i",
+				"sine=frequency=440:sample_rate=48000",
+				"-c:v",
+				"libx264",
+				"-preset",
+				"ultrafast",
+				"-c:a",
+				"aac",
+				"single.mp4",
+			],
+			root,
+		);
+		await mkdir(join(root, "hls-gap-in-time"));
+		for (const variant of ["master", "stream0", "stream1", "stream2"])
+			await cp(
+				join(hls, `${variant}.m3u8`),
+				join(root, "hls-gap-in-time", `${variant}.m3u8`),
+			);
+		for (const variant of [0, 2])
+			for (const segment of [0, 1, 2, 3, 4].map(
+				(index) => `stream${variant}-00${index}.ts`,
+			))
+				ffmpeg(
+					[
+						"-copyts",
+						"-i",
+						join(hls, segment),
+						"-c",
+						"copy",
+						"-output_ts_offset",
+						segment.endsWith("4.ts") ? "9" : "0",
+						"-f",
+						"mpegts",
+						segment,
+					],
+					join(root, "hls-gap-in-time"),
+				);
 		await cp(hls, join(root, "hls-holes"), { recursive: true });
 		await rm(join(root, "hls-holes", "stream2-001.ts"));
 		await rm(join(root, "hls-holes", "stream2-003.ts"));
@@ -1000,6 +1068,43 @@ describe("runLoomImport", () => {
 				const second = both[index + one.length] ?? 0;
 				expect(Math.abs(second - time - 9)).toBeLessThan(0.06);
 			}
+		}
+	});
+
+	test("refuses a recording whose parts do not match its length", async () => {
+		for (const [source, lengths] of [
+			["hls-long-segment/master.m3u8", [undefined, 9, 60]],
+			["hls-gap-in-time/master.m3u8", [9]],
+			["single.mp4", [undefined, 9]],
+		] as const)
+			for (const expectedDurationSeconds of lengths) {
+				const videoId = `mismatch-${source.replace("/", "-")}-${expectedDurationSeconds}`;
+				const job = await run(
+					request(videoId, `${base}/media/${source}?${SIGNATURE}`, {
+						expectedDurationSeconds,
+					}),
+				);
+				expect(job?.phase).toBe("error");
+				expect(job?.error).toContain("do not match its length");
+				expect(uploads.has(`${videoId}/result.mp4`)).toBe(false);
+			}
+	});
+
+	test("does not refuse a recording because of one length alone", async () => {
+		for (const [source, expectedDurationSeconds] of [
+			["hls/master.m3u8", 3],
+			["hls/master.m3u8", 60],
+			["hls-gap-in-time/master.m3u8", 18],
+			["hls-gap-in-time/master.m3u8", undefined],
+			["single.mp4", 30],
+		] as const) {
+			const job = await run(
+				request("one-length", `${base}/media/${source}?${SIGNATURE}`, {
+					expectedDurationSeconds,
+				}),
+			);
+			expect(job?.error).toBeUndefined();
+			expect(job?.phase).toBe("complete");
 		}
 	});
 
