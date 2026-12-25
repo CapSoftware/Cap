@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { CapRecorder } from "../src/index";
+import type { RecorderPhase } from "../src/types";
 import { createUpload, UPLOAD_TOKEN, UPLOADS_URL } from "./create-upload";
 
 class Track {
@@ -62,13 +63,23 @@ const originals = new Map(
 	].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
 );
 
+let displayTracks: Track[];
+let denyDisplay: boolean;
+
 beforeEach(() => {
-	const stream = new Stream([new Track()]);
+	displayTracks = [];
+	denyDisplay = false;
 	const globals = {
 		navigator: {
 			mediaDevices: {
-				getUserMedia: async () => stream,
-				getDisplayMedia: async () => stream,
+				getUserMedia: async () => new Stream([new Track()]),
+				getDisplayMedia: async () => {
+					if (denyDisplay)
+						throw new DOMException("Permission denied", "NotAllowedError");
+					const track = new Track();
+					displayTracks.push(track);
+					return new Stream([track]);
+				},
 			},
 		},
 		MediaStream: Stream,
@@ -79,20 +90,23 @@ beforeEach(() => {
 	}
 });
 
+function setTestClock(now: () => number) {
+	const NativeDate = Date;
+	Object.defineProperty(globalThis, "Date", {
+		configurable: true,
+		value: class extends NativeDate {
+			static now() {
+				return now();
+			}
+		},
+	});
+}
 test.each(["recording", "paused"] as const)(
 	"uploads the duration at stop when %s",
 	async (phase) => {
 		let now = 0;
 		const durations: number[] = [];
-		const NativeDate = Date;
-		Object.defineProperty(globalThis, "Date", {
-			configurable: true,
-			value: class extends NativeDate {
-				static now() {
-					return now;
-				}
-			},
-		});
+		setTestClock(() => now);
 		Object.defineProperty(globalThis, "fetch", {
 			configurable: true,
 			value: async (input: string, init?: RequestInit) => {
@@ -179,6 +193,53 @@ test.each([
 	}
 });
 
+function serveUploads() {
+	let uploads = 0;
+	let failPart = false;
+	const uploadedBytes: number[] = [];
+	const requests: string[] = [];
+	const credentials: (string | undefined)[] = [];
+	const fetch = mock(async (input: string, init?: RequestInit) => {
+		requests.push(input);
+		credentials.push(
+			(init?.headers as Record<string, string> | undefined)?.Authorization,
+		);
+		if (input === UPLOADS_URL)
+			return Response.json({
+				videoId: `test-video-${++uploads}`,
+				s3Key: "test-key",
+				shareUrl: "https://cap.so/s/test-video",
+				embedUrl: "https://cap.so/embed/test-video",
+			});
+		if (input.endsWith("/initiate"))
+			return Response.json({ uploadId: "test-upload" });
+		if (input.endsWith("/presign-part"))
+			return Response.json({
+				parts: [{ partNumber: 1, presignedUrl: "https://upload.invalid/part" }],
+			});
+		if (input === "https://upload.invalid/part") {
+			if (failPart) return new Response(null, { status: 500 });
+			uploadedBytes.push((init?.body as Blob).size);
+			return new Response(null, { headers: { ETag: "test-etag" } });
+		}
+		if (input.endsWith("/abort")) return Response.json({ success: true });
+		if (input.endsWith("/complete")) return Response.json({ success: true });
+		throw new Error(`Unexpected request: ${input}`);
+	});
+	Object.defineProperty(globalThis, "fetch", {
+		configurable: true,
+		value: fetch,
+	});
+	return {
+		requests,
+		credentials,
+		uploadedBytes,
+		setFailPart(value: boolean) {
+			failPart = value;
+		},
+	};
+}
+
 test.each([
 	{ options: {}, expectedBase: "https://cap.so" },
 	{
@@ -191,35 +252,7 @@ test.each([
 	},
 	{ options: { apiBase: "" }, expectedBase: "" },
 ])("uploads to '$expectedBase' with options $options", async (scenario) => {
-	const requests: string[] = [];
-	const credentials: (string | undefined)[] = [];
-	const fetch = mock(async (input: string, init?: RequestInit) => {
-		requests.push(input);
-		credentials.push(
-			(init?.headers as Record<string, string> | undefined)?.Authorization,
-		);
-		if (input === UPLOADS_URL)
-			return Response.json({
-				videoId: "test-video",
-				s3Key: "test-key",
-				shareUrl: "https://cap.so/s/test-video",
-				embedUrl: "https://cap.so/embed/test-video",
-			});
-		if (input.endsWith("/initiate"))
-			return Response.json({ uploadId: "test-upload" });
-		if (input.endsWith("/presign-part"))
-			return Response.json({
-				parts: [{ partNumber: 1, presignedUrl: "https://upload.invalid/part" }],
-			});
-		if (input === "https://upload.invalid/part")
-			return new Response(null, { headers: { ETag: "test-etag" } });
-		if (input.endsWith("/complete")) return Response.json({ success: true });
-		throw new Error(`Unexpected request: ${input}`);
-	});
-	Object.defineProperty(globalThis, "fetch", {
-		configurable: true,
-		value: fetch,
-	});
+	const { requests, credentials } = serveUploads();
 	const recorder = new CapRecorder({
 		createUpload,
 		microphone: { enabled: false },
@@ -319,3 +352,210 @@ test.each([
 		}
 	},
 );
+
+function createRecorder() {
+	return new CapRecorder({
+		createUpload,
+		camera: { enabled: false },
+		microphone: { enabled: false },
+	});
+}
+
+test("starts again after capture permission is denied", async () => {
+	denyDisplay = true;
+	serveUploads();
+	const phases: RecorderPhase[] = [];
+	const recorder = createRecorder();
+	recorder.on("phasechange", ({ phase }) => phases.push(phase));
+	try {
+		await expect(recorder.start()).rejects.toThrow();
+		expect(recorder.phase).toBe("error");
+
+		denyDisplay = false;
+		await recorder.start();
+		expect(recorder.phase).toBe("recording");
+
+		const result = await recorder.stop();
+		expect(result.videoId).toBe("test-video-1");
+		expect(phases).toEqual([
+			"requesting-permission",
+			"error",
+			"requesting-permission",
+			"recording",
+			"stopping",
+			"uploading",
+			"complete",
+		]);
+	} finally {
+		recorder.destroy();
+	}
+});
+
+test("starts again after a failed upload without leaking the old capture", async () => {
+	const calls = serveUploads();
+	calls.setFailPart(true);
+
+	const recorder = createRecorder();
+	try {
+		await recorder.start();
+		await expect(recorder.stop()).rejects.toThrow();
+		expect(recorder.phase).toBe("error");
+		expect(displayTracks[0]?.readyState).toBe("ended");
+		expect(calls.requests.filter((url) => url.endsWith("/abort"))).toHaveLength(
+			1,
+		);
+
+		calls.setFailPart(false);
+		await recorder.start();
+		expect(recorder.phase).toBe("recording");
+		expect(displayTracks).toHaveLength(2);
+		expect(displayTracks[1]?.readyState).toBe("live");
+
+		const result = await recorder.stop();
+		expect(result.videoId).toBe("test-video-2");
+		expect(calls.requests.filter((url) => url === UPLOADS_URL)).toHaveLength(2);
+		expect(calls.uploadedBytes).toEqual([9]);
+	} finally {
+		recorder.destroy();
+	}
+});
+
+test.each(["complete", "error"] as const)(
+	"restarting from the %s callback without destroy keeps recording",
+	async (event) => {
+		const calls = serveUploads();
+		calls.setFailPart(event === "error");
+		const recorder = createRecorder();
+		let restart: Promise<void> | undefined;
+		recorder.on(event, () => {
+			if (restart) return;
+			calls.setFailPart(false);
+			restart = recorder.start();
+		});
+		try {
+			await recorder.start();
+			if (event === "error") {
+				await expect(recorder.stop()).rejects.toThrow(
+					"Failed to upload part 1",
+				);
+			} else {
+				await recorder.stop();
+			}
+			expect(restart).toBeDefined();
+			await restart;
+			expect(recorder.phase).toBe("recording");
+			expect(displayTracks).toHaveLength(2);
+
+			const second = await recorder.stop();
+			expect(second.videoId).toBe("test-video-2");
+			expect(calls.requests.filter((url) => url === UPLOADS_URL)).toHaveLength(
+				2,
+			);
+		} finally {
+			recorder.destroy();
+		}
+	},
+);
+
+test("starts again after a completed recording with fresh state", async () => {
+	const calls = serveUploads();
+	const recorder = createRecorder();
+	try {
+		await recorder.start();
+		const first = await recorder.stop();
+		expect(first.videoId).toBe("test-video-1");
+		expect(recorder.phase).toBe("complete");
+		expect(displayTracks[0]?.readyState).toBe("ended");
+
+		await recorder.start();
+		expect(recorder.phase).toBe("recording");
+		expect(recorder.videoId).toBeNull();
+		expect(recorder.durationMs).toBe(0);
+		expect(displayTracks).toHaveLength(2);
+		expect(displayTracks[1]?.readyState).toBe("live");
+
+		const second = await recorder.stop();
+		expect(second.videoId).toBe("test-video-2");
+		expect(calls.requests.filter((url) => url === UPLOADS_URL)).toHaveLength(2);
+	} finally {
+		recorder.destroy();
+	}
+});
+
+test("the restart owns startup before a listener can start again", async () => {
+	const recorder = createRecorder();
+	try {
+		denyDisplay = true;
+		await expect(recorder.start()).rejects.toThrow();
+		denyDisplay = false;
+		let nested: Promise<void> | undefined;
+		recorder.on("phasechange", ({ phase }) => {
+			if (phase === "idle" || phase === "requesting-permission")
+				nested ??= recorder.start();
+		});
+		await recorder.start();
+		await expect(nested).rejects.toThrow(
+			'Cannot start from phase "requesting-permission"',
+		);
+		expect(displayTracks).toHaveLength(1);
+	} finally {
+		recorder.destroy();
+	}
+});
+
+test.each(["phasechange", "durationchange"] as const)(
+	"destroy during %s cancels restart before opening capture",
+	async (event) => {
+		const recorder = createRecorder();
+		serveUploads();
+		try {
+			let now = 1000;
+			setTestClock(() => now);
+			await recorder.start();
+			now = 2600;
+			await recorder.stop();
+			expect(recorder.durationMs).toBe(1600);
+			const resets: number[] = [];
+			recorder.on("phasechange", ({ phase }) => {
+				if (event === "phasechange" && phase === "requesting-permission")
+					recorder.destroy();
+			});
+			recorder.on("durationchange", ({ durationMs }) => {
+				resets.push(durationMs);
+				if (event === "durationchange") recorder.destroy();
+			});
+			await recorder.start();
+			expect(recorder.phase).toBe("idle");
+			expect(displayTracks).toHaveLength(1);
+			expect(resets).toEqual(event === "phasechange" ? [] : [0]);
+		} finally {
+			recorder.destroy();
+		}
+	},
+);
+
+test("resets a nonzero duration once even when the new permission request fails", async () => {
+	const recorder = createRecorder();
+	serveUploads();
+	try {
+		let now = 1000;
+		setTestClock(() => now);
+		await recorder.start();
+		now = 3000;
+		await recorder.stop();
+		const durations: number[] = [];
+		recorder.on("durationchange", ({ durationMs }) =>
+			durations.push(durationMs),
+		);
+		denyDisplay = true;
+		await expect(recorder.start()).rejects.toThrow();
+		expect(recorder.videoId).toBeNull();
+		expect(recorder.durationMs).toBe(0);
+		expect(durations).toEqual([0]);
+		denyDisplay = false;
+		await recorder.start();
+		expect(durations).toEqual([0]);
+	} finally {
+		recorder.destroy();
+	}
+});
