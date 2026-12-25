@@ -17,7 +17,7 @@ import {
 
 vi.mock("@/actions/videos/new-comment", () => ({ newComment: vi.fn() }));
 const showError = vi.hoisted(() => vi.fn());
-vi.mock("sonner", () => ({ toast: { error: showError } }));
+vi.mock("@/components/lazy-toast", () => ({ toast: { error: showError } }));
 vi.mock("@/app/Layout/AuthContext", () => ({
 	useCurrentUser: () => ({ id: "viewer", name: "Viewer", imageUrl: null }),
 }));
