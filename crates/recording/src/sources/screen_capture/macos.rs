@@ -328,6 +328,8 @@ struct RegionWindow {
     screen_from: AtomicU64,
     /// The time from which a frame held is recorded if no newer one came.
     held_from: AtomicU64,
+    /// The time the watcher last recorded a frame held.
+    replayed_at: AtomicU64,
     frame_interval: Duration,
     /// The last frame captured while black ones were recorded in its place.
     held_back: Mutex<Option<arc::R<cm::SampleBuf>>>,
@@ -368,6 +370,7 @@ impl RegionWindow {
             last_away: AtomicU64::new(0),
             screen_from: AtomicU64::new(0),
             held_from: AtomicU64::new(0),
+            replayed_at: AtomicU64::new(0),
             frame_interval,
             held_back: Mutex::new(None),
             holding: AtomicBool::new(false),
@@ -408,11 +411,15 @@ impl RegionWindow {
 
     /// What to record for a captured frame: the frame, or a black one while
     /// the window is away and for a margin after, with the frame held for
-    /// [`Self::show_held`]. `None` when no black frame could be made: the
-    /// frame is then dropped, never shown.
+    /// [`Self::show_held`]. `None` when no black frame could be made, or for
+    /// a frame that arrives after the watcher recorded a later time: it is
+    /// held for the next check, because a black one there would flash.
     fn frame(&self, sample_buf: arc::R<cm::SampleBuf>) -> Option<arc::R<cm::SampleBuf>> {
         let pts = sample_buf.pts();
-        if self.gate.frame() == Picture::Screen && pts.as_secs() >= Self::secs(&self.screen_from) {
+        let back = self.gate.frame() == Picture::Screen
+            && pts.as_secs() >= Self::secs(&self.screen_from);
+        let late = back && pts.as_secs() < Self::secs(&self.replayed_at);
+        if back && !late {
             if self.holding.load(atomic::Ordering::Acquire)
                 && let Ok(mut held_back) = self.held_back.lock()
             {
@@ -421,7 +428,9 @@ impl RegionWindow {
             }
             return Some(sample_buf);
         }
-        let black = self.black().and_then(|black| black.at(pts));
+        let black = (!late)
+            .then(|| self.black().and_then(|black| black.at(pts)))
+            .flatten();
         if let Ok(mut held_back) = self.held_back.lock() {
             *held_back = Some(sample_buf);
             self.holding.store(true, atomic::Ordering::Release);
@@ -463,8 +472,7 @@ impl RegionWindow {
         if sample_buf.pts().as_secs() < Self::secs(&self.last_away) {
             return;
         }
-        // A frame captured before now and delivered after it waits its turn.
-        self.screen_from
+        self.replayed_at
             .store(host_secs.to_bits(), atomic::Ordering::Release);
         if let Err(sample_buf) = record_now(sample_buf, cidre::mach::abs_time(), video_tx) {
             *held_back = Some(sample_buf);
@@ -3503,7 +3511,7 @@ mod tests {
         region.show_held(20.15, &video_tx);
         assert_eq!(watcher_recorded(), None);
 
-        assert_eq!(recorded(92, 20.045), Some(16));
+        assert_eq!(recorded(92, 20.045), None);
         region.show_held(20.15, &video_tx);
         assert_eq!(watcher_recorded(), Some(92));
 

@@ -761,7 +761,6 @@ pub enum WindowSpace {
     Between,
 }
 
-/// Whether the app with this process id is hidden.
 pub fn app_is_hidden(pid: i32) -> bool {
     use objc::rc::autoreleasepool;
 
