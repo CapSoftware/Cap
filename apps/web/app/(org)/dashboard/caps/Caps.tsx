@@ -57,6 +57,7 @@ export type VideoData = {
 	public: boolean;
 	totalComments: number;
 	totalReactions: number;
+	foldersData: FolderDataType[];
 	sharedOrganizations: {
 		id: string;
 		name: string;

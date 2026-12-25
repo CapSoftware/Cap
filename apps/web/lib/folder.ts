@@ -384,6 +384,7 @@ export const getVideosByFolderId = Effect.fn(function* (
 					inheritedSpaceSettings: rules.inheritedSettings,
 					settings: video.settings,
 					hasActiveUpload: video.hasActiveUpload,
+					foldersData: [], // Empty array since videos in a folder don't need folder data
 				};
 			}),
 		),
