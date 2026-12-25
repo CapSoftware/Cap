@@ -66,6 +66,10 @@ const handler = async (request: Request) => {
 							durationMs: commentType(index) === "text" ? null : 4_000,
 							parentCommentId: null,
 							url: `https://cap.so/s/video-1?comment=comment-${index}`,
+							mediaUrl:
+								commentType(index) === "text"
+									? null
+									: `https://cap.so/media/comment-${index}`,
 							createdAt: "2026-12-17T00:00:00.000Z",
 							updatedAt: "2026-12-17T00:00:00.000Z",
 							author: { id: "owner", name: "Owner" },
@@ -192,6 +196,7 @@ describe("hosted MCP tool behaviour", () => {
 				content: string;
 				durationMs: number | null;
 				url: string;
+				mediaUrl: string | null;
 			}[];
 		};
 		expect(state.reads).toEqual(["/caps/video-1/comments"]);
@@ -207,6 +212,7 @@ describe("hosted MCP tool behaviour", () => {
 			content: "",
 			durationMs: 4_000,
 			url: "https://cap.so/s/video-1?comment=comment-1",
+			mediaUrl: "https://cap.so/media/comment-1",
 		});
 	});
 

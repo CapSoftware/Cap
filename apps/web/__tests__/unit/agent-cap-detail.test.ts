@@ -64,6 +64,7 @@ let access: "allowed" | "denied" | "missing" | "locked" = "allowed";
 let missingRow = false;
 let failedQuery = "";
 let disabled = false;
+let transcriptDisabled = false;
 let spaceCount = 3;
 let latency = 0;
 let authorized = false;
@@ -114,6 +115,34 @@ const client = drizzle(async (sql) => {
 						],
 			};
 		}
+		if (sql.includes("from `comments` left join")) {
+			const comment = (id: string, type: string, mediaKey: string | null) => [
+				id,
+				"video",
+				type,
+				type === "text" ? "Looks good" : type === "emoji" ? "👍" : "",
+				type === "emoji" ? null : 1.5,
+				mediaKey,
+				mediaKey ? 4 : null,
+				"",
+				date,
+				date,
+				"guest",
+				"Guest",
+			];
+			return {
+				rows: [
+					comment("text-1", "text", null),
+					comment(
+						"voice-1",
+						"audio",
+						"owner/video/comments/voice-1/media.webm",
+					),
+					comment("video-1", "video", "owner/video/comments/video-1/media.mp4"),
+					comment("emoji-1", "emoji", null),
+				],
+			};
+		}
 		if (sql.includes("from `space_videos`")) {
 			if (sql.startsWith("select `space_videos`.`spaceId`")) {
 				return { rows: [["space-0", "Space 0", "org", null, date]] };
@@ -123,7 +152,10 @@ const client = drizzle(async (sql) => {
 					"video",
 					`space-${index}`,
 					`Space ${index}`,
-					disabled ? { disableTranscript: true, disableComments: true } : {},
+					{
+						disableTranscript: disabled || transcriptDisabled,
+						disableComments: disabled,
+					},
 					index === 0,
 				]),
 			};
@@ -165,6 +197,7 @@ vi.mock("@/lib/agent-server", async () => {
 					Layer.provide(
 						Layer.mock(Videos, {
 							_tag: "Videos",
+							getAnalytics: () => Effect.succeed({ count: 7 }),
 							getByIdForViewing: () =>
 								Effect.gen(function* () {
 									authorizationCalls++;
@@ -282,6 +315,7 @@ beforeEach(() => {
 	missingRow = false;
 	failedQuery = "";
 	disabled = false;
+	transcriptDisabled = false;
 	spaceCount = 3;
 	latency = 0;
 	authorized = false;
@@ -330,6 +364,49 @@ describe("agent Cap detail reads", () => {
 		const transcript = await request("/transcript");
 		expect(transcript.status).toBe(403);
 		expect(await transcript.json()).toMatchObject({ code: "CONTENT_DISABLED" });
+	});
+
+	it("lists voice and video comments in the context and counts them", async () => {
+		transcriptDisabled = true;
+		const response = await request("/context");
+		expect(response.status).toBe(200);
+		const context = await response.json();
+		expect(context.comments.value).toEqual([
+			expect.objectContaining({
+				id: "text-1",
+				type: "text",
+				content: "Looks good",
+				durationMs: null,
+				parentCommentId: null,
+				mediaUrl: null,
+			}),
+			expect.objectContaining({
+				id: "voice-1",
+				type: "audio",
+				timestampMs: 1_500,
+				durationMs: 4_000,
+				mediaUrl:
+					"http://localhost/api/storage/object?videoId=video&key=owner%2Fvideo%2Fcomments%2Fvoice-1%2Fmedia.webm",
+			}),
+			expect.objectContaining({ id: "video-1", type: "video" }),
+		]);
+		expect(context.reactions.value.map(({ id }: { id: string }) => id)).toEqual(
+			["emoji-1"],
+		);
+		const capQuery = queries.find((sql) => sql.includes("SELECT COUNT(*)"));
+		expect(capQuery?.match(/<> 'emoji'/g)).toHaveLength(1);
+		expect(capQuery).not.toContain("= 'text'");
+	});
+
+	it("returns no comments in the context when they are off", async () => {
+		disabled = true;
+		const context = await (await request("/context")).json();
+		expect(context.comments).toEqual({
+			status: "unavailable",
+			reason: "CONTENT_DISABLED",
+			value: null,
+		});
+		expect(JSON.stringify(context)).not.toContain("Looks good");
 	});
 
 	it.each(["denied", "missing"] as const)(

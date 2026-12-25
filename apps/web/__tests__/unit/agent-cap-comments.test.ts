@@ -77,6 +77,10 @@ const row = (
 	type,
 	content: type === "text" ? `Text ${id}` : type === "emoji" ? "👍" : "",
 	timestamp: 1.25,
+	mediaKey:
+		type === "audio" || type === "video"
+			? `user_owner/${videoId}/comments/${id}/media.webm`
+			: null,
 	mediaDuration: type === "audio" || type === "video" ? 3.5 : null,
 	parentCommentId: null,
 	createdAt: new Date("2026-12-17T00:00:00.000Z"),
@@ -124,6 +128,7 @@ describe("agent Cap comments", () => {
 			durationMs: null,
 			parentCommentId: null,
 			url: `${webUrl}/s/${videoId}?comment=c_text`,
+			mediaUrl: null,
 			createdAt: "2026-12-17T00:00:00.000Z",
 			updatedAt: "2026-12-17T00:00:01.000Z",
 			author: { id: viewerId, name: "Viewer" },
@@ -133,6 +138,7 @@ describe("agent Cap comments", () => {
 			content: "",
 			durationMs: 3_500,
 			url: `${webUrl}/s/${videoId}?comment=c_audio`,
+			mediaUrl: `${webUrl}/api/storage/object?videoId=${videoId}&key=user_owner%2F${videoId}%2Fcomments%2Fc_audio%2Fmedia.webm`,
 		});
 		expect(result.comments?.[2]).toMatchObject({
 			type: "video",

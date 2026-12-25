@@ -199,6 +199,7 @@ type CapComments = {
 				durationMs: number | null;
 				parentCommentId: string | null;
 				url: string;
+				mediaUrl: string | null;
 				createdAt: string;
 				author: { name: string | null };
 		  }[]
@@ -400,6 +401,7 @@ export const mcpTools: McpToolDefinition[] = [
 					author: comment.author.name,
 					createdAt: comment.createdAt,
 					url: comment.url,
+					mediaUrl: comment.mediaUrl,
 				})),
 				nextOffset: end < comments.length ? end : null,
 			};

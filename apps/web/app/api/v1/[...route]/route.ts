@@ -669,7 +669,7 @@ const getCapRows = Effect.fn("Agent.getCapRows")(function* (
 				commentCount: sql<number>`(
 					SELECT COUNT(*) FROM ${Db.comments}
 					WHERE ${Db.comments.videoId} = ${Db.videos.id}
-						AND ${Db.comments.type} = 'text'
+						AND ${Db.comments.type} <> 'emoji'
 				)`.mapWith(Number),
 				reactionCount: sql<number>`(
 					SELECT COUNT(*) FROM ${Db.comments}
@@ -972,7 +972,7 @@ const listCaps = Effect.fn("Agent.listCaps")(function* (
 				commentCount: sql<number>`(
 					SELECT COUNT(*) FROM ${Db.comments}
 					WHERE ${Db.comments.videoId} = ${Db.videos.id}
-						AND ${Db.comments.type} = 'text'
+						AND ${Db.comments.type} <> 'emoji'
 				)`.mapWith(Number),
 				reactionCount: sql<number>`(
 					SELECT COUNT(*) FROM ${Db.comments}
@@ -1055,6 +1055,7 @@ const getFeedback = Effect.fn("Agent.getFeedback")(function* (
 				type: Db.comments.type,
 				content: Db.comments.content,
 				timestamp: Db.comments.timestamp,
+				mediaKey: Db.comments.mediaKey,
 				mediaDuration: Db.comments.mediaDuration,
 				parentCommentId: Db.comments.parentCommentId,
 				createdAt: Db.comments.createdAt,
@@ -1115,19 +1116,12 @@ const getContext = Effect.fn("Agent.getContext")(function* (
 		{ concurrency: 3 },
 	);
 
-	const comments = feedback
-		.filter((item) => item.type === "text")
-		.map((item) => ({
-			id: Comment.CommentId.make(item.id),
-			videoId: item.videoId,
-			content: item.content,
-			timestampMs:
-				item.timestamp === null ? null : Math.round(item.timestamp * 1000),
-			parentCommentId: item.parentCommentId,
-			createdAt: item.createdAt.toISOString(),
-			updatedAt: item.updatedAt.toISOString(),
-			author: { id: item.authorId, name: item.authorName },
-		}));
+	const { comments } = agentCapComments({
+		cap,
+		feedback,
+		webUrl: serverEnv().WEB_URL,
+		requestId,
+	});
 	const reactions = feedback
 		.filter((item) => item.type === "emoji")
 		.map((item) => ({
