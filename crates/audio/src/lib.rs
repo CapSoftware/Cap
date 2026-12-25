@@ -15,7 +15,7 @@ pub use calibration_store::*;
 pub use latency::*;
 pub use progressive::*;
 pub use renderer::*;
-pub use streaming::*;
+pub use streaming::{AudioChunk, AudioStreamError, ChunkRead, read_ahead::AudioStream};
 pub use sync_analysis::*;
 pub use transcription_timing::*;
 pub use voice::*;
