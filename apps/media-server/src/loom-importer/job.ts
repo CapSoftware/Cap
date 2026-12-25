@@ -499,9 +499,10 @@ export async function runLoomImport(
 				JSON.stringify({
 					event: "loom_import_packaged",
 					container,
-					video: trimmed ? "encode" : "copy",
+					video: trimmed || container === "audio-only" ? "encode" : "copy",
 					trimmed,
-					mediaSeconds: Math.round(codecs.duration ?? 0),
+					sourceSeconds:
+						codecs.duration === null ? null : Math.round(codecs.duration),
 				}),
 			);
 			await assertRecordingLength(request, source, outputPath, signal);
