@@ -489,6 +489,32 @@ describe("streaming upload completion", () => {
 		});
 	});
 
+	it("offers recovery when the recorder never reports a stop after an error", async () => {
+		const failures = () => recovery.filter(({ kind }) => kind === "failure");
+		expect(
+			await start({ microphone: { enabled: false, deviceId: null } }),
+		).toMatchObject({ status: { phase: "recording" } });
+		latestRecorder.ondataavailable?.({ data: new Blob(["saved"]) });
+		latestRecorder.state = "inactive";
+		latestRecorder.onerror?.();
+		await vi.advanceTimersByTimeAsync(4_999);
+		expect(failures()).toEqual([]);
+		await vi.advanceTimersByTimeAsync(10);
+
+		expect(failures()).toMatchObject([
+			{
+				entry: {
+					sessionId: spool.sessionId,
+					videoId: "video-test",
+					totalBytes: 5,
+				},
+			},
+		]);
+		expect(await send({ type: "get-recording-status" })).toMatchObject({
+			status: { phase: "error", recoverable: true },
+		});
+	});
+
 	it("refuses to complete an empty recording", async () => {
 		const { InstantRecordingUploader } = await import("@cap/recorder-core");
 		const finalize = vi.spyOn(InstantRecordingUploader.prototype, "finalize");

@@ -1064,6 +1064,7 @@ const beginTake = (
 		// The recorder can deliver one last dataavailable event after an error.
 		recorder.onerror = () => {
 			recorderError = new Error("MediaRecorder failed");
+			window.setTimeout(() => resolve(recorderError), 5_000);
 		};
 		recorder.onstop = () => resolve(recorderError);
 	});
