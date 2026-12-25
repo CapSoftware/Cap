@@ -13,7 +13,12 @@ const mocks = vi.hoisted(() => ({
 	signIn: vi.fn(),
 	refresh: vi.fn(),
 	close: vi.fn(),
-	toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
+	toast: {
+		error: vi.fn(),
+		info: vi.fn(),
+		success: vi.fn(),
+		warning: vi.fn(),
+	},
 }));
 
 vi.mock("@/actions/organization/send-invites", () => ({
@@ -120,6 +125,7 @@ describe("invitation email delivery messages", () => {
 				skippedEmails: ["skipped@example.com"],
 				pendingEmails: [],
 				addedEmails: [],
+				sentEmails: [],
 			});
 			await render(
 				createElement(InviteDialog, { isOpen: true, setIsOpen: mocks.close }),
@@ -159,6 +165,66 @@ describe("invitation email delivery messages", () => {
 		},
 	);
 
+	const inviteByEmail = async (emails: string) => {
+		await render(
+			createElement(InviteDialog, { isOpen: true, setIsOpen: mocks.close }),
+		);
+		const input = document.querySelector<HTMLInputElement>(
+			"input[placeholder='name@company.com']",
+		);
+		if (!input) throw new Error("Missing invitation email input");
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(
+				HTMLInputElement.prototype,
+				"value",
+			)?.set?.call(input, emails);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await clickButton("Send Invites");
+	};
+
+	it.each([
+		{
+			name: "only the person with a pending invite",
+			pendingEmails: ["pending@example.com"],
+			sentEmails: [],
+			info: "Already invited, so no new email was sent: pending@example.com",
+			success: undefined,
+		},
+		{
+			name: "a new person and one with a pending invite",
+			pendingEmails: ["pending@example.com"],
+			sentEmails: ["new@example.com"],
+			info: "Already invited, so no new email was sent: pending@example.com",
+			success: "Invites sent successfully",
+		},
+		{
+			name: "only existing members",
+			pendingEmails: [],
+			sentEmails: [],
+			info: undefined,
+			success: "Everyone is already a member",
+		},
+	])(
+		"reports only emails that went out when inviting $name",
+		async ({ pendingEmails, sentEmails, info, success }) => {
+			mocks.invites.mockResolvedValue({
+				success: true,
+				failedEmails: [],
+				skippedEmails: [],
+				pendingEmails,
+				addedEmails: [],
+				sentEmails,
+			});
+			await inviteByEmail("someone@example.com");
+			expect(mocks.toast.info.mock.calls).toEqual(info ? [[info]] : []);
+			expect(mocks.toast.success.mock.calls).toEqual(
+				success ? [[success]] : [],
+			);
+			expect(mocks.close).toHaveBeenCalledWith(false);
+		},
+	);
+
 	const addWithoutEmail = async (emails: string) => {
 		await render(
 			createElement(InviteDialog, { isOpen: true, setIsOpen: mocks.close }),
@@ -195,6 +261,7 @@ describe("invitation email delivery messages", () => {
 			skippedEmails: [],
 			pendingEmails: ["someone@elsewhere.dev"],
 			addedEmails: ["teammate@acme.dev"],
+			sentEmails: [],
 		});
 		await addWithoutEmail("teammate@acme.dev, someone@elsewhere.dev");
 		expect(mocks.toast.success).toHaveBeenCalledExactlyOnceWith(
@@ -210,6 +277,7 @@ describe("invitation email delivery messages", () => {
 			skippedEmails: [],
 			pendingEmails: ["pending@elsewhere.dev"],
 			addedEmails: [],
+			sentEmails: [],
 		});
 		await addWithoutEmail("pending@elsewhere.dev");
 		expect(mocks.toast.success).toHaveBeenCalledExactlyOnceWith(
@@ -227,6 +295,7 @@ describe("invitation email delivery messages", () => {
 			skippedEmails: [],
 			pendingEmails: ["someone@elsewhere.dev"],
 			addedEmails: [],
+			sentEmails: [],
 		});
 		await addWithoutEmail("failed@acme.dev, someone@elsewhere.dev");
 		expect(mocks.toast.warning).toHaveBeenCalledExactlyOnceWith(
@@ -244,6 +313,7 @@ describe("invitation email delivery messages", () => {
 			skippedEmails: [],
 			pendingEmails: [],
 			addedEmails: [],
+			sentEmails: [],
 		});
 		await addWithoutEmail("teammate@acme.dev, member@elsewhere.dev");
 		expect(mocks.toast.success).toHaveBeenCalledExactlyOnceWith(
@@ -259,6 +329,7 @@ describe("invitation email delivery messages", () => {
 			skippedEmails: [],
 			pendingEmails: [],
 			addedEmails: ["teammate@acme.dev"],
+			sentEmails: [],
 		});
 		await addWithoutEmail("teammate@acme.dev");
 		expect(mocks.toast.success).toHaveBeenCalledExactlyOnceWith(

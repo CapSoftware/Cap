@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 	delete: vi.fn(),
 	isRateLimited: vi.fn(),
 	existingInviteEmails: [] as string[],
+	acceptedInviteEmails: [] as string[],
 	existingMemberEmails: [] as string[],
 	sequence: 0,
 }));
@@ -46,15 +47,20 @@ vi.mock("@cap/database", () => {
 	const tx = {
 		select: () => ({
 			from: () => ({
-				where: () =>
-					Object.assign(
+				where: (condition: SQL) => {
+					const { params } = new MySqlDialect().sqlToQuery(condition);
+					return Object.assign(
 						Promise.resolve(
-							mocks.existingInviteEmails.map((invitedEmail) => ({
-								invitedEmail,
-							})),
+							[
+								...mocks.existingInviteEmails,
+								...(params.includes("pending")
+									? []
+									: mocks.acceptedInviteEmails),
+							].map((invitedEmail) => ({ invitedEmail })),
 						),
 						{ for: async () => [] },
-					),
+					);
+				},
 				innerJoin: () => ({
 					where: async () =>
 						mocks.existingMemberEmails.map((email) => ({ email })),
@@ -100,6 +106,7 @@ describe("organization invite delivery", () => {
 		mocks.isRateLimited.mockReset();
 		mocks.isRateLimited.mockResolvedValue(false);
 		mocks.existingInviteEmails = [];
+		mocks.acceptedInviteEmails = [];
 		mocks.existingMemberEmails = [];
 		vi.mocked(provisionOrganizationInvitee).mockReset();
 		vi.mocked(provisionOrganizationInvitee).mockResolvedValue(
@@ -140,6 +147,7 @@ describe("organization invite delivery", () => {
 		expect(result).toMatchObject({
 			failedEmails: ["failed@example.com"],
 			skippedEmails: ["skipped@example.com"],
+			sentEmails: ["sent@example.com"],
 		});
 		const condition = mocks.delete.mock.calls[0]?.[0] as SQL;
 		expect(new MySqlDialect().sqlToQuery(condition).params).toEqual([
@@ -212,6 +220,7 @@ describe("organization invite delivery", () => {
 			skippedEmails: [],
 			pendingEmails: [],
 			addedEmails: ["teammate@acme.dev"],
+			sentEmails: [],
 		});
 		expect(provisionOrganizationInvitee).toHaveBeenCalledTimes(1);
 		expect(provisionOrganizationInvitee).toHaveBeenCalledWith({
@@ -241,6 +250,7 @@ describe("organization invite delivery", () => {
 			skippedEmails: [],
 			pendingEmails: ["someone@elsewhere.dev", "person@gmail.com"],
 			addedEmails: ["teammate@acme.dev"],
+			sentEmails: [],
 		});
 		expect(provisionOrganizationInvitee).toHaveBeenCalledTimes(1);
 		expect(provisionOrganizationInvitee).toHaveBeenCalledWith(
@@ -333,6 +343,7 @@ describe("organization invite delivery", () => {
 			skippedEmails: [],
 			pendingEmails: [],
 			addedEmails: [],
+			sentEmails: [],
 		});
 		expect(mocks.insert).not.toHaveBeenCalled();
 	});
@@ -350,10 +361,14 @@ describe("organization invite delivery", () => {
 		mocks.existingInviteEmails = ["pending@example.com"];
 		mocks.existingMemberEmails = ["member@example.com"];
 		mocks.sendEmail.mockResolvedValue({ data: { id: "sent" }, error: null });
-		await sendOrganizationInvites(
+		const result = await sendOrganizationInvites(
 			["Pending@example.com", "member@example.com", "new@example.com"],
 			Organisation.OrganisationId.make("org-1"),
 		);
+		expect(result).toMatchObject({
+			pendingEmails: ["pending@example.com"],
+			sentEmails: ["new@example.com"],
+		});
 		expect(mocks.insert).toHaveBeenCalledWith([
 			expect.objectContaining({ invitedEmail: "new@example.com" }),
 		]);
@@ -361,6 +376,20 @@ describe("organization invite delivery", () => {
 		expect(mocks.sendEmail).toHaveBeenCalledWith(
 			expect.objectContaining({ email: "new@example.com" }),
 		);
+	});
+
+	it("invites an address again once its last invite was accepted", async () => {
+		mocks.acceptedInviteEmails = ["old-address@example.com"];
+		mocks.sendEmail.mockResolvedValue({ data: { id: "sent" }, error: null });
+		const result = await sendOrganizationInvites(
+			["old-address@example.com"],
+			Organisation.OrganisationId.make("org-1"),
+		);
+		expect(result).toMatchObject({
+			pendingEmails: [],
+			sentEmails: ["old-address@example.com"],
+		});
+		expect(mocks.sendEmail).toHaveBeenCalledOnce();
 	});
 
 	it("does not count a batch whose addresses are all invited or members", async () => {
@@ -375,8 +404,9 @@ describe("organization invite delivery", () => {
 			success: true,
 			failedEmails: [],
 			skippedEmails: [],
-			pendingEmails: [],
+			pendingEmails: ["pending@example.com"],
 			addedEmails: [],
+			sentEmails: [],
 		});
 		expect(mocks.isRateLimited).not.toHaveBeenCalled();
 		expect(mocks.insert).not.toHaveBeenCalled();
