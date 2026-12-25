@@ -8247,6 +8247,73 @@ mod clean_studio_snapshot_tests {
     }
 
     #[test]
+    fn a_picture_that_ends_before_the_sound_lasts_until_the_sound_ends() {
+        let (directory, fragments) = torn_fixture();
+        let project = directory.path();
+        add_fragmented_audio(project, "audio-input", 320);
+        tear_fragment(fragments.last().unwrap());
+        fs::write(
+            fragments[0]
+                .parent()
+                .and_then(Path::parent)
+                .unwrap()
+                .join(SEGMENT_START_TIMES_FILE),
+            r#"{"display":0.5,"camera":null,"mic":0.25,"system_audio":null}"#,
+        )
+        .unwrap();
+        let recording = RecoveryManager::inspect_recording(project).unwrap();
+        let recovered = RecoveryManager::recover(&recording).unwrap();
+        let StudioRecordingMeta::MultipleSegments { inner } = recovered.meta else {
+            panic!("Expected segmented Studio metadata");
+        };
+        let mic = inner.segments[0].mic.as_ref().expect("mic track kept");
+        let sound = get_media_duration(&project.join(mic.path.as_str())).unwrap();
+        let picture = get_media_duration(&project.join(OUTPUT)).unwrap();
+        assert!((picture.as_secs_f64() + 0.25 - sound.as_secs_f64()).abs() < 0.05);
+        let timeline = ProjectConfiguration::load(project)
+            .unwrap()
+            .timeline
+            .unwrap();
+        assert!((timeline.segments[0].end - picture.as_secs_f64()).abs() < 0.001);
+        assert!((1..TORN_FIXTURE_FRAMES).contains(&recovered_packets(project)));
+    }
+
+    #[test]
+    fn a_still_picture_lasts_as_long_as_its_fragments_say() {
+        let directory = studio_project_with_frames(
+            StudioRecordingStatus::InProgress,
+            30,
+            (0..9).map(|second| second * 1_000_000),
+        );
+        let project = directory.path();
+        let display = project.join(DISPLAY);
+        let mut fragments: Vec<PathBuf> = fs::read_dir(&display)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "m4s"))
+            .collect();
+        fragments.sort();
+        tear_fragment(&fragments.pop().unwrap());
+        let written: Duration = fragments
+            .iter()
+            .map(|fragment| {
+                read_fragment_prefix(&display.join("init.mp4"), fragment)
+                    .unwrap()
+                    .duration
+            })
+            .sum();
+        assert!(written >= Duration::from_secs(2), "{written:?}");
+
+        let recording = RecoveryManager::inspect_recording(project).unwrap();
+        RecoveryManager::recover(&recording).unwrap();
+        let picture = get_media_duration(&project.join(OUTPUT)).unwrap();
+        assert!(
+            picture.as_secs_f64() + 0.05 > written.as_secs_f64(),
+            "{picture:?} of {written:?}"
+        );
+    }
+
+    #[test]
     fn empty_orphan_segment_directory_recovers_every_real_frame() {
         let directory = playable_studio_project(StudioRecordingStatus::InProgress);
         let project = directory.path();
