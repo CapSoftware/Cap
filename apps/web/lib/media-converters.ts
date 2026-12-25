@@ -1,3 +1,9 @@
+import type { ConversionVideoOptions, InputVideoTrack } from "mediabunny";
+import { checkMp4, createMp4Output } from "./mp4-output";
+import { getMp4Trim } from "./mp4-presentation";
+import { applyPlaybackColor } from "./playback-color";
+import { runMediaConversion } from "./run-media-conversion";
+
 export const GIF_TO_MP4_UNSUPPORTED_MESSAGE =
 	"Your browser can't convert GIFs to MP4. Try using Chrome or Edge.";
 
@@ -137,11 +143,31 @@ export const convertMp4ToMov = (file: Blob, options: MediaConversionOptions) =>
 export const convertMp4ToWebm = (file: Blob, options: MediaConversionOptions) =>
 	convertMp4(file, "webm", options);
 
-const convertMp4 = async (
+export const convertMovToMp4 = (file: Blob, options: MediaConversionOptions) =>
+	convertMp4(file, "mp4", options);
+
+async function webmVideoOptions(
+	track: InputVideoTrack,
 	file: Blob,
-	target: "mov" | "webm",
+	signal: AbortSignal,
+): Promise<ConversionVideoOptions> {
+	const pixels = (await track.getCodedWidth()) * (await track.getCodedHeight());
+	await applyPlaybackColor(track, file, signal);
+	return {
+		codec: "vp8",
+		bitrate: Math.max(
+			280_000,
+			Math.round((4_500_000 * pixels) / (1920 * 1080)),
+		),
+		keyFrameInterval: 1.3333,
+	};
+}
+
+async function convertMp4(
+	file: Blob,
+	target: "mov" | "webm" | "mp4",
 	{ signal, onProgress }: MediaConversionOptions,
-): Promise<Blob> => {
+): Promise<Blob> {
 	signal.throwIfAborted();
 	const mediabunny = await import("mediabunny");
 	signal.throwIfAborted();
@@ -149,37 +175,73 @@ const convertMp4 = async (
 		source: new mediabunny.BlobSource(file),
 		formats: mediabunny.ALL_FORMATS,
 	});
+	const stream =
+		target === "mp4" ? createMp4Output(mediabunny.StreamTarget) : null;
 	const output = new mediabunny.Output({
-		format:
-			target === "webm"
+		format: stream
+			? new mediabunny.Mp4OutputFormat({ fastStart: false })
+			: target === "webm"
 				? new mediabunny.WebMOutputFormat()
 				: new mediabunny.MovOutputFormat({ fastStart: "in-memory" }),
-		target: new mediabunny.BufferTarget(),
+		target: stream?.target ?? new mediabunny.BufferTarget(),
 	});
 
 	let conversion: Awaited<
 		ReturnType<typeof mediabunny.Conversion.init>
 	> | null = null;
 	const cancel = () => {
-		void conversion?.cancel();
+		void conversion?.cancel().catch(() => {});
 	};
 
 	try {
 		signal.throwIfAborted();
-		// Use one origin for both tracks. AAC priming can precede the first picture.
-		const firstTimestamp = await input.getFirstTimestamp();
+		const trim = await getMp4Trim(file, input, signal);
 		signal.throwIfAborted();
+		const start = trim ? 0 : Math.min(await input.getFirstTimestamp(), 0);
+		signal.throwIfAborted();
+		const range = trim ?? { start };
 		conversion = await mediabunny.Conversion.init({
 			input,
 			output,
-			trim: { start: Math.min(firstTimestamp, 0) },
-			...(target === "webm" && {
-				video: { codec: "vp8" },
-				audio: { codec: "opus" },
-			}),
+			trim: range,
+			...(target === "mp4"
+				? {
+						tracks: "all",
+						video: async (track) => {
+							if (!trim && (await track.getCodec()) === "hevc") {
+								const { primaries, transfer, matrix } =
+									await track.getColorSpace();
+								const safari = /^((?!chrome|android).)*safari/i.test(
+									navigator.userAgent,
+								);
+								if (
+									!primaries ||
+									!transfer ||
+									!matrix ||
+									safari ||
+									!(await track.canDecode()) ||
+									!(await mediabunny.canEncodeVideo("avc", {
+										width: await track.getCodedWidth(),
+										height: await track.getCodedHeight(),
+									}))
+								)
+									return { codec: "hevc" };
+							}
+							return { codec: "avc", forceTranscode: !!trim };
+						},
+						audio: { codec: "aac", forceTranscode: !!trim },
+					}
+				: target === "webm"
+					? {
+							video: (track) => webmVideoOptions(track, file, signal),
+							audio: { codec: "opus" },
+						}
+					: trim && {
+							video: { forceTranscode: true },
+							audio: { forceTranscode: true },
+						}),
 			showWarnings: false,
 		});
-		signal.addEventListener("abort", cancel, { once: true });
 		if (signal.aborted) {
 			cancel();
 			signal.throwIfAborted();
@@ -188,30 +250,51 @@ const convertMp4 = async (
 			({ track }) => track.isVideoTrack() || track.isAudioTrack(),
 		);
 		if (!conversion.isValid || droppedMedia) {
+			if (target === "webm") {
+				throw new Error(
+					"Your browser can't convert this MP4 to WebM with all its video and audio tracks.",
+				);
+			}
 			throw new Error(
-				target === "webm"
-					? "Your browser can't convert this MP4 to WebM with all its video and audio tracks."
+				target === "mp4"
+					? "Your browser can't convert this video with all its tracks to MP4."
 					: "This MP4 file has video or audio that can't be copied into a MOV file.",
 			);
 		}
 
-		conversion.onProgress = (progress) => {
-			if (!signal.aborted) {
-				onProgress(progress);
-			}
-		};
-		signal.throwIfAborted();
-		await conversion.execute();
+		if (trim || stream || target === "webm") {
+			await runMediaConversion(
+				conversion,
+				output,
+				{ signal, onProgress },
+				target === "webm"
+					? "Your browser can't convert this MP4 to WebM. Try the latest Chrome or Edge on a computer."
+					: trim
+						? "Your browser can't convert this trimmed video. Try the latest Chrome or Edge on a computer."
+						: "Your browser can't convert this MOV to MP4. Try the latest Chrome or Edge on a computer.",
+			);
+		} else {
+			signal.addEventListener("abort", cancel, { once: true });
+			conversion.onProgress = (progress) => {
+				if (!signal.aborted) onProgress(progress);
+			};
+			await conversion.execute();
+		}
 		signal.throwIfAborted();
 
-		if (!output.target.buffer) {
-			throw new Error(`The ${target.toUpperCase()} file could not be created.`);
+		if (stream) {
+			const mp4 = stream.finish();
+			await checkMp4(input, mp4, range, signal);
+			signal.throwIfAborted();
+			return mp4;
 		}
+		if (!("buffer" in output.target) || !output.target.buffer)
+			throw new Error(`The ${target.toUpperCase()} file could not be created.`);
 		return new Blob([output.target.buffer], {
-			type: target === "webm" ? "video/webm" : "video/quicktime",
+			type: target === "mov" ? "video/quicktime" : "video/webm",
 		});
 	} finally {
 		signal.removeEventListener("abort", cancel);
 		input.dispose();
 	}
-};
+}

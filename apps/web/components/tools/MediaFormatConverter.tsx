@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
 import {
 	convertGifToMp4,
+	convertMovToMp4,
 	convertMp4ToMov,
 	convertMp4ToWebm,
 	isConversionCancelled,
@@ -425,6 +426,11 @@ export const MediaFormatConverter = ({
 				currentTargetFormat === "mov"
 			) {
 				await runInBrowserConversion(file, convertMp4ToMov, run);
+			} else if (
+				currentSourceFormat === "mov" &&
+				currentTargetFormat === "mp4"
+			) {
+				await runInBrowserConversion(file, convertMovToMp4, run);
 			} else if (
 				currentSourceFormat === "mp4" &&
 				currentTargetFormat === "webm"
