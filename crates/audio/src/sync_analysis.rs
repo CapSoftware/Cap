@@ -46,7 +46,7 @@ impl SyncAnalyzer {
     pub fn detect_audio_transients(&self) -> Vec<(f64, f64)> {
         let mut transients = Vec::new();
 
-        if self.audio_buffer.len() < 1024 {
+        if self.audio_buffer.len() < 1024 || self.sample_rate < 400 {
             return transients;
         }
 
@@ -303,6 +303,15 @@ mod tests {
         let frame2 = vec![255u8; 1920 * 1080 * 4];
         let score = calculate_frame_motion_score(&frame1, &frame2, 1920, 1080);
         assert!(score > 0.9);
+    }
+
+    #[test]
+    fn detect_audio_transients_handles_low_sample_rates_without_panicking() {
+        for sample_rate in [0, 1, 100, 399] {
+            let mut analyzer = SyncAnalyzer::new(sample_rate, 30.0);
+            analyzer.add_audio_samples(&vec![0.5; 2048], 0.0);
+            assert!(analyzer.detect_audio_transients().is_empty());
+        }
     }
 
     #[test]
