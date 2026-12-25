@@ -47,9 +47,19 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    fn ruler_bounds(&self) -> Option<annotations::Rect> {
+        let (w, h) = self.frame_size;
+        if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
+            return None;
+        }
+        let rect = self.annotation_image_rect();
+        (rect.width.is_finite() && rect.height.is_finite() && rect.width > 0. && rect.height > 0.)
+            .then_some(rect)
+    }
+
     fn ruler_point(&self, position: gpui::Point<gpui::Pixels>) -> Option<Point2> {
+        let r = self.ruler_bounds()?;
         let (x, y) = self.frame_point(position)?;
-        let r = self.annotation_image_rect();
         Some((x.clamp(r.x, r.x + r.width), y.clamp(r.y, r.y + r.height)))
     }
 
@@ -100,6 +110,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn detect_span(&self, p: Point2, vertical: bool) -> Option<Span> {
+        let r = self.ruler_bounds()?;
         let frame = self.frame.as_ref()?;
         let size = frame.size(0);
         let (w, h) = (size.width.0 as usize, size.height.0 as usize);
@@ -116,7 +127,6 @@ impl ScreenshotEditorWindow {
             let k = 4 * if vertical { i * w + x } else { y * w + i };
             [bytes[k], bytes[k + 1], bytes[k + 2], bytes[k + 3]]
         });
-        let r = self.annotation_image_rect();
         let (start, limit, scale) = if vertical {
             (r.y, r.y + r.height, sy)
         } else {
@@ -137,21 +147,24 @@ impl ScreenshotEditorWindow {
         })
     }
 
-    fn ruler_label(&self, s: Span) -> String {
-        let rect = self.annotation_image_rect();
-        let (w, h) = self.image_size.unwrap_or_default();
+    fn ruler_label(&self, s: Span) -> Option<String> {
+        let rect = self.ruler_bounds()?;
+        let (w, h) = self.image_size?;
         let (w, h) = self
             .project
             .background
             .crop
             .as_ref()
             .map_or((w as f64, h as f64), |c| (c.size.x as f64, c.size.y as f64));
+        if w <= 0. || h <= 0. || self.ruler.density <= 0. || !self.ruler.density.is_finite() {
+            return None;
+        }
         let pixels = (s.delta.0 * w / rect.width + s.delta.1 * h / rect.height).round();
-        format!(
+        Some(format!(
             "{pixels:.0} px · {:.1} pt @{}×",
             pixels / self.ruler.density,
             self.ruler.density
-        )
+        ))
     }
 
     pub(super) fn ruler_key(
@@ -183,8 +196,8 @@ impl ScreenshotEditorWindow {
             "enter" => {
                 if let Some(s) = self.ruler.span
                     && self.ruler.start.is_none()
+                    && let Some(label) = self.ruler_label(s)
                 {
-                    let label = self.ruler_label(s);
                     let settings = ToolSettings {
                         arrow_style: ArrowStyle::Double,
                         text_style: TextStyle::Box,
@@ -232,10 +245,14 @@ impl ScreenshotEditorWindow {
     }
 
     pub(super) fn ruler_layer(&self, size: (f32, f32)) -> Option<impl IntoElement> {
-        if !self.ruler.active {
+        if !self.ruler.active || size.0 <= 0. || size.1 <= 0. {
             return None;
         }
+        self.ruler_bounds()?;
         let scale = size.0 / self.frame_size.0;
+        if !scale.is_finite() || !size.1.is_finite() {
+            return None;
+        }
         let mut layer = div().absolute().top_0().left_0().size_full();
         let mut x = 8.;
         let mut y = 8.;
@@ -256,7 +273,7 @@ impl ScreenshotEditorWindow {
             );
             x = (left + w / 2. - 95.).clamp(0., (size.0 - 210.).max(0.));
             y = (top + h / 2. + 10.).clamp(0., (size.1 - 30.).max(0.));
-            label = format!("{}  ↵", self.ruler_label(s));
+            label = format!("{}  ↵", self.ruler_label(s)?);
         }
         Some(
             layer.child(
@@ -286,4 +303,45 @@ fn scan_stops_at_first_edge_without_drifting() {
     assert_eq!(run(5, 1, |i| [pixels[i]; 4]), (1, 3));
     assert_eq!(run(5, 4, |i| [pixels[i]; 4]), (4, 5));
     assert_eq!(run(5, 0, |_| [0; 4]), (0, 5));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn empty_ruler_bounds_neither_render_nor_commit(cx: &mut gpui::TestAppContext) {
+    let project = tempfile::tempdir().unwrap();
+    let bundle = project.path().to_path_buf();
+    let (editor, cx) = cx
+        .add_window_view(move |window, cx| ScreenshotEditorWindow::new(bundle.clone(), window, cx));
+    editor.update_in(cx, |editor, window, cx| {
+        let span = Span {
+            origin: (0., 0.),
+            delta: (1., 0.),
+        };
+        editor.frame = Some(Arc::new(RenderImage::new(smallvec::smallvec![
+            image::Frame::new(image::RgbaImage::new(2, 2))
+        ])));
+        editor.image_size = Some((2, 2));
+        editor.project.background.padding = 0.;
+        editor.ruler.active = true;
+        editor.ruler.density = 1.;
+        editor.ruler.span = Some(span);
+        for size in [(0., 2.), (2., 0.), (0., 0.)] {
+            editor.frame_size = size;
+            assert!(editor.ruler_label(span).is_none());
+            assert!(editor.ruler_layer((2., 2.)).is_none());
+            for vertical in [true, false] {
+                assert!(editor.detect_span((0., 0.), vertical).is_none());
+            }
+            assert!(editor.ruler_key("enter", Default::default(), window, cx));
+            assert!(editor.project.annotations.is_empty());
+        }
+        editor.frame_size = (2., 2.);
+        assert!(editor.ruler_layer((0., 2.)).is_none());
+        assert!(editor.ruler_layer((2., 0.)).is_none());
+        assert_eq!(
+            editor.ruler_label(span).as_deref(),
+            Some("1 px · 1.0 pt @1×")
+        );
+        assert!(editor.detect_span((0., 0.), false).is_some());
+    });
 }
