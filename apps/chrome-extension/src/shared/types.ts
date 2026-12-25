@@ -326,6 +326,7 @@ export type OffscreenResponse =
 			devices?: MediaDeviceList;
 			permissions?: MediaPermissionSnapshot;
 			micProbe?: MicrophoneProbeResult;
+			retryInProgress?: boolean;
 	  }
 	| {
 			ok: false;
@@ -530,6 +531,7 @@ export type ServiceWorkerResponse =
 			// Terminal failure of the most recent sign-in attempt; the popup
 			// shows it once the pending state clears.
 			authError?: string | null;
+			signOutWarning?: string;
 			bootstrap?: BootstrapData;
 			cameraDevices?: CameraDevice[];
 			microphoneDevices?: MicrophoneDevice[];

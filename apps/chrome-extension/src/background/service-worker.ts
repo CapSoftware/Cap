@@ -19,6 +19,7 @@ import {
 	clearAuthError,
 	clearCachedBootstrap,
 	clearPendingAuth,
+	effectiveApiBaseUrl,
 	isOverlayTokenRegistered,
 	loadAuth,
 	loadAuthError,
@@ -1145,6 +1146,7 @@ const requireBootstrapGeneration = (generation: number) => {
 	}
 };
 
+let retryInFlight = false;
 let authWrites: Promise<unknown> = Promise.resolve();
 const queueAuthWrite = <T>(write: () => Promise<T>) => {
 	const run = authWrites.then(write);
@@ -1182,13 +1184,20 @@ const signOutOfOtherServer = async (
 	auth: Awaited<ReturnType<typeof bindStoredAuth>>,
 ) => {
 	if (!auth || auth.apiBaseUrl === serverOrigin(settings.apiBaseUrl)) return;
+	let warning: string | undefined;
+	try {
+		await revokeAuth(auth, 5000);
+	} catch (error) {
+		if (!(error instanceof ApiRequestError && error.status === 401))
+			warning = `Saved. We couldn't sign you out of ${new URL(auth.apiBaseUrl).host}. If it's still running, sign out there too.`;
+	}
 	await saveAuthError(
 		`Signed out because the Cap URL changed. Sign in to ${new URL(settings.apiBaseUrl).host} to keep recording.`,
 	);
 	await clearAuth();
 	await resetBootstrapCache();
 	await clearPendingAuth();
-	void revokeAuth(auth).catch(() => undefined);
+	return warning;
 };
 
 const reconcileServer = () =>
@@ -2045,41 +2054,49 @@ const handleRequest = async (
 	}
 
 	if (message.type === "retry-upload") {
-		const [settings, auth, entries] = await Promise.all([
-			loadSettings(),
-			loadAuth(),
-			loadFailedRecordings(),
-		]);
-		if (!auth)
-			return { ok: false, error: "Sign in to Cap to retry this upload." };
-		const failed = entries.find((entry) => entry.videoId === message.videoId);
-		if (!failed?.videoId)
-			return {
-				ok: false,
-				error: "This recording is no longer available to retry.",
-			};
-		if (
-			failed.partial ||
-			failed.userId !== auth.userId ||
-			failed.apiOrigin !== new URL(settings.apiBaseUrl).origin
-		)
-			return {
-				ok: false,
-				error: "Sign in to the original Cap account to retry this upload.",
-			};
-		const response = await sendOffscreen({
-			target: "offscreen",
-			type: "retry-upload",
-			failed,
-			settings,
-			auth,
-		});
-		if (response.ok && response.status) {
-			setRecordingStatusAndBroadcast(response.status);
+		if (retryInFlight)
+			throw new Error("An upload retry is already in progress.");
+		retryInFlight = true;
+		try {
+			await authWrites;
+			const [settings, auth, entries] = await Promise.all([
+				loadSettings(),
+				loadAuth(),
+				loadFailedRecordings(),
+			]);
+			if (!auth)
+				return { ok: false, error: "Sign in to Cap to retry this upload." };
+			const failed = entries.find((entry) => entry.videoId === message.videoId);
+			if (!failed?.videoId)
+				return {
+					ok: false,
+					error: "This recording is no longer available to retry.",
+				};
+			if (
+				failed.partial ||
+				failed.userId !== auth.userId ||
+				failed.apiOrigin !== new URL(settings.apiBaseUrl).origin
+			)
+				return {
+					ok: false,
+					error: "Sign in to the original Cap account to retry this upload.",
+				};
+			const response = await sendOffscreen({
+				target: "offscreen",
+				type: "retry-upload",
+				failed,
+				settings,
+				auth,
+			});
+			if (response.ok && response.status) {
+				setRecordingStatusAndBroadcast(response.status);
+			}
+			return response.ok
+				? { ok: true, status: response.status }
+				: { ok: false, error: response.error };
+		} finally {
+			retryInFlight = false;
 		}
-		return response.ok
-			? { ok: true, status: response.status }
-			: { ok: false, error: response.error };
 	}
 
 	if (message.type === "get-recording-status") {
@@ -2161,21 +2178,35 @@ const handleRequest = async (
 			isRecorderHostSender(sender) &&
 			sender.url &&
 			new URL(sender.url).pathname === "/options.html";
+		let signOutWarning: string | undefined;
 		const settings = fromOptions
 			? await queueAuthWrite(async () => {
-					const origin = serverOrigin(message.settings.apiBaseUrl);
-					const saved = await loadSavedServer();
+					const next = {
+						...message.settings,
+						apiBaseUrl: effectiveApiBaseUrl(message.settings.apiBaseUrl),
+					};
+					const origin = serverOrigin(next.apiBaseUrl);
+					const saved = (await loadSettings()).apiBaseUrl;
 					let previousOrigin: string | null = null;
 					try {
 						previousOrigin = serverOrigin(saved);
 					} catch {}
 					const auth = await bindStoredAuth();
 					if (previousOrigin !== origin) {
-						const status = await syncRecordingStatus();
+						const current: OffscreenResponse = (await hasOffscreenDocument())
+							? await sendOffscreenRuntimeMessage({
+									target: "offscreen",
+									type: "get-recording-status",
+								})
+							: { ok: true, status: { phase: "idle" } };
 						if (
 							recordingStartInFlight ||
-							status.phase === "creating" ||
-							isActiveRecordingStatus(status)
+							retryInFlight ||
+							!current.ok ||
+							current.retryInProgress ||
+							!current.status ||
+							current.status.phase === "creating" ||
+							isActiveRecordingStatus(current.status)
 						)
 							throw new Error(
 								"Change the Cap URL after your recording finishes uploading.",
@@ -2187,9 +2218,9 @@ const handleRequest = async (
 							await saveAuthError("The Cap URL changed. Sign in again.");
 						else await clearAuthError();
 					}
-					await saveSettings(message.settings);
-					await signOutOfOtherServer(message.settings, auth);
-					return message.settings;
+					signOutWarning = await signOutOfOtherServer(next, auth);
+					await saveSettings(next);
+					return next;
 				})
 			: await savePreferences(message.settings);
 		if (isWebcamPreviewEnabled(settings)) {
@@ -2199,7 +2230,7 @@ const handleRequest = async (
 				isRecordingPreviewStatus(recordingStatus),
 			);
 		} else await broadcastOverlayHide();
-		return { ok: true, settings };
+		return { ok: true, settings, signOutWarning };
 	}
 
 	if (message.type === "close-webcam-preview") {

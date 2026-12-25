@@ -91,12 +91,14 @@ const requestJson = async <TResponse>({
 	path,
 	method,
 	body,
+	timeoutMs = API_REQUEST_TIMEOUT_MS,
 }: {
 	settings: Pick<ExtensionSettings, "apiBaseUrl">;
 	auth: ExtensionAuth;
 	path: string;
 	method: "GET" | "POST" | "DELETE";
 	body?: unknown;
+	timeoutMs?: number;
 }) => {
 	if (auth.apiBaseUrl !== serverOrigin(settings.apiBaseUrl))
 		throw new Error("Sign in to this Cap server.");
@@ -107,7 +109,7 @@ const requestJson = async <TResponse>({
 			"Content-Type": "application/json",
 		},
 		body: body === undefined ? undefined : JSON.stringify(body),
-		signal: AbortSignal.timeout(API_REQUEST_TIMEOUT_MS),
+		signal: AbortSignal.timeout(timeoutMs),
 	});
 
 	if (!response.ok) {
@@ -158,11 +160,15 @@ export const parseAuthResponse = (responseUrl: string, state: string) => {
 	return { authApiKey, userId };
 };
 
-export const revokeAuth = (auth: ExtensionAuth & { apiBaseUrl: string }) =>
+export const revokeAuth = (
+	auth: ExtensionAuth & { apiBaseUrl: string },
+	timeoutMs?: number,
+) =>
 	requestJson<{ success: boolean }>({
 		settings: { apiBaseUrl: auth.apiBaseUrl },
 		auth,
 		path: extensionApiPath(ExtensionApiPaths.revokeAuth),
+		timeoutMs,
 		method: "POST",
 	});
 

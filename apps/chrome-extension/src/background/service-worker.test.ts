@@ -1,6 +1,11 @@
 import type { VideoId } from "@cap/recorder-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTH_KEY, defaultSettings, SETTINGS_KEY } from "../shared/storage";
+import {
+	AUTH_KEY,
+	defaultSettings,
+	FAILED_RECORDINGS_KEY,
+	SETTINGS_KEY,
+} from "../shared/storage";
 import { RECORDING_STATE_KEY } from "../shared/storage-keys";
 import type {
 	BootstrapData,
@@ -359,6 +364,111 @@ describe("signed-in requests", () => {
 				);
 			});
 
+		it.each(["offline", "500", "timeout"])(
+			"saves the new address and reports an unconfirmed sign-out (%s)",
+			async (reason) => {
+				const timeout = vi.spyOn(AbortSignal, "timeout");
+				try {
+					requests.mockImplementationOnce(async (_url, init) => {
+						if (reason === "500") return new Response(null, { status: 500 });
+						if (reason === "timeout") {
+							expect(init?.signal).toBeDefined();
+							throw new DOMException("Timed out", "TimeoutError");
+						}
+						throw new TypeError("Offline");
+					});
+					expect(await updateSettings(otherServer)).toMatchObject({
+						ok: true,
+						settings: { apiBaseUrl: otherServer },
+						signOutWarning: `Saved. We couldn't sign you out of ${new URL(defaultOrigin).host}. If it's still running, sign out there too.`,
+					});
+					expect(timeout).toHaveBeenCalledWith(5000);
+					expect(stored[AUTH_KEY]).toBeUndefined();
+					expect(stored[cacheKey]).toBeUndefined();
+					expect(await updateSettings(defaultOrigin)).toMatchObject({
+						ok: true,
+					});
+					expect(await send("bootstrap")).toMatchObject({
+						ok: true,
+						auth: null,
+					});
+					expect(requests).toHaveBeenCalledTimes(1);
+				} finally {
+					timeout.mockRestore();
+				}
+			},
+		);
+		it("keeps the sign-in if explicit sign-out cannot reach Cap", async () => {
+			requests.mockRejectedValueOnce(new TypeError("Offline"));
+			expect(await send("auth-revoke")).toMatchObject({ ok: false });
+			expect(stored[AUTH_KEY]).toMatchObject(oldAuth);
+		});
+		it("allows a server change when the recorder closed during a recording", async () => {
+			offscreenPresent = true;
+			const probe = nextOffscreenRequest();
+			const reading = pollStatus();
+			(await probe)({ ok: true, status: liveStatus });
+			expect(await reading).toMatchObject({ ok: true, status: liveStatus });
+			offscreenPresent = false;
+
+			expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: liveStatus });
+			expect(await updateSettings(otherServer)).toMatchObject({
+				ok: true,
+				settings: { apiBaseUrl: otherServer },
+			});
+			expect(stored[AUTH_KEY]).toBeUndefined();
+		});
+		it("checks the offscreen retry after a worker restart", async () => {
+			offscreenPresent = true;
+			const probe = nextOffscreenRequest();
+			const saving = updateSettings(otherServer);
+			(await probe)({
+				ok: true,
+				status: { phase: "idle" },
+				retryInProgress: true,
+			});
+			expect(await saving).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("finishes uploading"),
+			});
+			expect(stored[AUTH_KEY]).toMatchObject(oldAuth);
+			expect(requests).not.toHaveBeenCalled();
+		});
+		it("keeps the server while a retry is preparing its upload", async () => {
+			offscreenPresent = true;
+			stored[FAILED_RECORDINGS_KEY] = [
+				{
+					sessionId: "retry",
+					videoId: "v",
+					userId: oldAuth.userId,
+					apiOrigin: defaultOrigin,
+					mimeType: "video/webm",
+					createdAt: 1,
+					totalBytes: 10,
+				},
+			];
+			const preparing = nextOffscreenRequest();
+			const retry = new Promise<ServiceWorkerResponse>((resolve) =>
+				onMessage(
+					{ target: "service-worker", type: "retry-upload", videoId: "v" },
+					{},
+					resolve,
+				),
+			);
+			const finish = await preparing;
+			const probe = nextOffscreenRequest();
+			const saving = updateSettings(otherServer);
+			(await probe)({ ok: true, status: { phase: "idle" } });
+			expect(await saving).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("finishes uploading"),
+			});
+			expect(requests).not.toHaveBeenCalled();
+			finish({ ok: true, status: { phase: "idle" } });
+			expect(await retry).toMatchObject({ ok: true });
+			offscreenPresent = false;
+			expect(await updateSettings(otherServer)).toMatchObject({ ok: true });
+		});
 		it("returns a signed-out state on the first read after a server change", async () => {
 			stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl: otherServer };
 			expect(await send("bootstrap")).toMatchObject({

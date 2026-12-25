@@ -168,13 +168,14 @@ const removeSession = (keys: string[] | string) =>
 		chrome.storage.session.remove(keys, storageCallback(resolve, reject));
 	});
 
+export const effectiveApiBaseUrl = (url: string) =>
+	import.meta.env.MODE === "development" && url === PRODUCTION_API_BASE_URL
+		? DEFAULT_API_BASE_URL
+		: url;
+
 const readSettings = (saved: unknown): ExtensionSettings => {
 	if (!isSettings(saved)) return defaultSettings;
-	const apiBaseUrl =
-		import.meta.env.MODE === "development" &&
-		saved.apiBaseUrl === PRODUCTION_API_BASE_URL
-			? DEFAULT_API_BASE_URL
-			: saved.apiBaseUrl;
+	const apiBaseUrl = effectiveApiBaseUrl(saved.apiBaseUrl);
 	return {
 		...defaultSettings,
 		...saved,

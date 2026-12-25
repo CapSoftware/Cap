@@ -354,6 +354,7 @@ const DoodleCheckbox = ({
 function App() {
 	const [settings, setSettings] = useState<ExtensionSettings>(defaultSettings);
 	const [auth, setAuth] = useState<ExtensionAuth | null>(null);
+	const [saving, setSaving] = useState(false);
 	const [saved, setSaved] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
@@ -376,6 +377,8 @@ function App() {
 	}, []);
 
 	const save = async () => {
+		if (saving) return;
+		setSaving(true);
 		setError(null);
 		setSaved(null);
 		try {
@@ -387,11 +390,25 @@ function App() {
 			if (!result.ok) throw new Error(result.error);
 			const current = await loadAuth();
 			setAuth(current);
+			if (result.settings) {
+				const { apiBaseUrl } = result.settings;
+				setSettings((current) =>
+					current.apiBaseUrl === settings.apiBaseUrl
+						? { ...current, apiBaseUrl }
+						: current,
+				);
+			}
+			if (result.signOutWarning) {
+				setError(result.signOutWarning);
+				return;
+			}
 			setSaved(
 				auth && !current ? "Saved. Sign in to the new Cap server." : "Saved",
 			);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setSaving(false);
 		}
 	};
 
@@ -665,13 +682,18 @@ function App() {
 					<RecoveredRecordingsSection />
 
 					<div className="actions">
-						<button type="submit" className="cta" aria-keyshortcuts="Enter">
+						<button
+							type="submit"
+							disabled={saving}
+							className="cta"
+							aria-keyshortcuts="Enter"
+						>
 							Save changes
 						</button>
 						<button
 							type="button"
 							className="cta ghost"
-							disabled={!auth}
+							disabled={saving || !auth}
 							onClick={() => void signOut()}
 						>
 							Sign out

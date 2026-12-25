@@ -1970,7 +1970,7 @@ const handleRequest = async (
 		return { ok: true, status };
 	}
 
-	return { ok: true, status };
+	return { ok: true, status, ...(retryInProgress ? { retryInProgress } : {}) };
 };
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
