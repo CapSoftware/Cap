@@ -3,17 +3,22 @@ import type { Input, InputTrack, StreamTargetChunk } from "mediabunny";
 const CHUNK_SIZE = 4 * 1024 * 1024;
 const INCOMPLETE = "The MP4 is incomplete. Try a different video.";
 
-export function createMp4Output(
+export function createMediaOutput(
 	StreamTarget: typeof import("mediabunny").StreamTarget,
+	format: "mp4" | "webm",
 ) {
+	const incomplete =
+		format === "mp4"
+			? INCOMPLETE
+			: "The WebM is incomplete. Try a different video.";
 	const chunks: Blob[] = [];
 	const sink = new WritableStream<StreamTargetChunk>({
 		write({ data, position }) {
-			// MP4 finalization rewrites sizes at the beginning of the file.
+			// Both muxers can rewrite headers in an earlier block when they finish.
 			const index = Math.floor(position / CHUNK_SIZE);
 			const at = position % CHUNK_SIZE;
 			const previous = chunks[index];
-			if (at + data.byteLength > CHUNK_SIZE) throw new Error(INCOMPLETE);
+			if (at + data.byteLength > CHUNK_SIZE) throw new Error(incomplete);
 			if (!at && (!previous || data.byteLength >= previous.size)) {
 				chunks[index] = new Blob([data]);
 				return;
@@ -31,11 +36,11 @@ export function createMp4Output(
 	return {
 		target: new StreamTarget(sink, { chunked: true, chunkSize: CHUNK_SIZE }),
 		finish() {
-			if (!chunks.length) throw new Error(INCOMPLETE);
+			if (!chunks.length) throw new Error(incomplete);
 			for (let i = 0; i < chunks.length - 1; i++) {
-				if (chunks[i]?.size !== CHUNK_SIZE) throw new Error(INCOMPLETE);
+				if (chunks[i]?.size !== CHUNK_SIZE) throw new Error(incomplete);
 			}
-			const blob = new Blob(chunks, { type: "video/mp4" });
+			const blob = new Blob(chunks, { type: `video/${format}` });
 			chunks.length = 0;
 			return blob;
 		},
