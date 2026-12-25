@@ -58,6 +58,8 @@ export const EmbedVideo = forwardRef<
 		};
 		branding: SharePageBranding | null;
 		posterUrl?: string | null;
+		initialPlaybackUrl?: Promise<string | null>;
+		serverPlaybackUrl?: string | null;
 		playerBrand?: PlayerBrand | null;
 		user: typeof userSelectProps | null;
 		chapters?: { title: string; start: number }[];
@@ -81,6 +83,8 @@ export const EmbedVideo = forwardRef<
 			data,
 			branding,
 			posterUrl = null,
+			initialPlaybackUrl,
+			serverPlaybackUrl = null,
 			playerBrand = null,
 			user: _user,
 			chapters = [],
@@ -294,6 +298,8 @@ export const EmbedVideo = forwardRef<
 							mediaPlayerClassName="w-full h-full"
 							videoSrc={videoSrc}
 							rawFallbackSrc={rawFallbackSrc}
+							initialPlaybackUrl={initialPlaybackUrl}
+							serverPlaybackUrl={serverPlaybackUrl}
 							duration={data.duration}
 							showPlaybackStatusBadge={showPlaybackStatusBadge}
 							disableCaptions={captionsDisabled}
