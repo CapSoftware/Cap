@@ -33,12 +33,14 @@ class MockChildProcess extends EventEmitter {
 }
 
 let spawnedProcesses: MockChildProcess[] = [];
+let firstSpawn: PromiseWithResolvers<MockChildProcess>;
 let spawnArgs: { command: string; args: string[] }[] = [];
 
 vi.mock("node:child_process", () => ({
 	spawn: (command: string, args: string[]) => {
 		const proc = new MockChildProcess();
 		spawnedProcesses.push(proc);
+		firstSpawn.resolve(proc);
 		spawnArgs.push({ command, args });
 		return proc;
 	},
@@ -48,6 +50,7 @@ describe("video-convert", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		spawnedProcesses = [];
+		firstSpawn = Promise.withResolvers<MockChildProcess>();
 		spawnArgs = [];
 		vi.stubGlobal(
 			"fetch",
@@ -123,7 +126,7 @@ describe("video-convert", () => {
 		const resultPromise = convertRemoteVideoToMp4Buffer(
 			"https://media.example/video.m3u8?Policy=secret&Signature=sig",
 		);
-		setTimeout(() => spawnedProcesses[0]?.emit("close", 0), 10);
+		(await firstSpawn.promise).emit("close", 0);
 		await resultPromise;
 		const playlist = mockWriteFile.mock.calls[0]?.[1];
 		expect(playlist).toContain(
@@ -136,6 +139,47 @@ describe("video-convert", () => {
 		);
 		expect(playlist).not.toContain("keys.example/key?Policy");
 		expect(playlist).not.toContain("external.ts?Policy");
+	});
+
+	it("keeps the query on same-origin DASH initialization and media files", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(
+						'<MPD><Period><AdaptationSet><SegmentTemplate initialization="init.mp4" media="https://media.example/clips/$Number$.m4s"/></AdaptationSet></Period></MPD>',
+					),
+			),
+		);
+		const { convertRemoteVideoToMp4Buffer } = await import(
+			"@/lib/video-convert"
+		);
+		const result = convertRemoteVideoToMp4Buffer(
+			"https://media.example/clips/video.mpd?Policy=test&Signature=sig",
+		);
+		(await firstSpawn.promise).emit("close", 0);
+		await result;
+		const manifest = mockWriteFile.mock.calls[0]?.[1];
+		expect(manifest).toContain(
+			'initialization="https://media.example/clips/init.mp4?Policy=test&amp;Signature=sig"',
+		);
+		expect(manifest).toContain(
+			'media="https://media.example/clips/$Number$.m4s?Policy=test&amp;Signature=sig"',
+		);
+	});
+
+	it("rejects non-HTTP media resources before conversion", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("#EXTM3U\n#EXTINF:1,\nfile:///clip.ts")),
+		);
+		const { convertRemoteVideoToMp4Buffer } = await import(
+			"@/lib/video-convert"
+		);
+		await expect(
+			convertRemoteVideoToMp4Buffer("https://media.example/video.m3u8"),
+		).rejects.toThrow("Unsupported media resource protocol");
+		expect(spawnedProcesses).toHaveLength(0);
 	});
 
 	it("falls back to transcoding when stream copy fails", async () => {
