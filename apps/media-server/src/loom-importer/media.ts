@@ -10,7 +10,17 @@ import {
 
 const STDERR_LIMIT_BYTES = 64 * 1024;
 
+// Loom video can start well after the audio, past ffmpeg's default 5 s probe
+// window. Probing stops once every stream is found, so most imports read less.
+const PLAYLIST_PROBE_ARGS = [
+	"-analyzeduration",
+	"60000000",
+	"-probesize",
+	"64000000",
+];
+
 export const PLAYLIST_INPUT_ARGS = (capabilities: FfmpegHlsCapabilities) => [
+	...PLAYLIST_PROBE_ARGS,
 	"-protocol_whitelist",
 	"file,crypto,data",
 	"-allowed_extensions",

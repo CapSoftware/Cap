@@ -50,7 +50,8 @@ import {
 	timeUtils,
 	useMediaDispatch,
 } from "media-chrome/react/media-store";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
+import * as motion from "motion/react-m";
 import * as React from "react";
 import { forwardRef, useEffect } from "react";
 import * as ReactDOM from "react-dom";
@@ -62,6 +63,7 @@ import {
 	PLAYBACK_SPEEDS,
 } from "@/lib/playback-speed";
 import { seekLength } from "../early-length";
+import { EnteringDiv, entering } from "../MotionFeatures";
 import { displayedMediaTime } from "../media-source-refresh";
 import { Badge } from "./badge";
 import { Button as PlayerButton } from "./button";
@@ -81,6 +83,13 @@ const SEEK_NAME = "MediaPlayerSeek";
 const SETTINGS_NAME = "MediaPlayerSettings";
 const VOLUME_NAME = "MediaPlayerVolume";
 const PLAYBACK_SPEED_NAME = "MediaPlayerPlaybackSpeed";
+
+// The dial's spring settles in about this time and shape.
+const DIAL_ENTRANCE = { opacity: 0, y: 6, scale: 0.94 };
+const DIAL_TIMING = {
+	duration: 220,
+	easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+};
 
 const FLOATING_MENU_SIDE_OFFSET = 10;
 const SPEEDS: number[] = [...PLAYBACK_SPEEDS];
@@ -2902,10 +2911,11 @@ function MediaPlayerPlaybackSpeedDial(
 			<div className="translate-y-[3.5rem] xs:translate-y-20 md:translate-y-28">
 				<AnimatePresence>
 					{show && (
-						<motion.div
+						<EnteringDiv
 							ref={dialRef}
 							data-slot="media-player-speed-dial"
-							initial={{ opacity: 0, y: 6, scale: 0.94 }}
+							from={DIAL_ENTRANCE}
+							timing={DIAL_TIMING}
 							animate={{ opacity: 1, y: 0, scale: 1 }}
 							exit={{ opacity: 0, y: 6, scale: 0.94 }}
 							transition={{
@@ -2914,8 +2924,11 @@ function MediaPlayerPlaybackSpeedDial(
 								damping: 34,
 								mass: 0.7,
 							}}
-							onHoverStart={() => setHovered(true)}
-							onHoverEnd={() => {
+							onPointerEnter={(event) => {
+								if (event.pointerType !== "touch") setHovered(true);
+							}}
+							onPointerLeave={(event) => {
+								if (event.pointerType === "touch") return;
 								setHovered(false);
 								setPreviewSpeed(null);
 							}}
@@ -2938,7 +2951,7 @@ function MediaPlayerPlaybackSpeedDial(
 											<motion.div
 												key="speeds"
 												layout="position"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: 0.13, ease: "easeOut" }}
@@ -2955,8 +2968,14 @@ function MediaPlayerPlaybackSpeedDial(
 																setPinned(false);
 																setPreviewSpeed(null);
 															}}
-															onHoverStart={() => setPreviewSpeed(speed)}
-															onHoverEnd={() => setPreviewSpeed(null)}
+															onPointerEnter={(event) => {
+																if (event.pointerType !== "touch")
+																	setPreviewSpeed(speed);
+															}}
+															onPointerLeave={(event) => {
+																if (event.pointerType !== "touch")
+																	setPreviewSpeed(null);
+															}}
 															whileHover={{ scale: 1.18 }}
 															whileTap={{ scale: 0.92 }}
 															transition={{
@@ -2981,7 +3000,7 @@ function MediaPlayerPlaybackSpeedDial(
 												key="current"
 												type="button"
 												layout="position"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: 0.13, ease: "easeOut" }}
@@ -3024,7 +3043,7 @@ function MediaPlayerPlaybackSpeedDial(
 									</motion.div>
 								)}
 							</motion.div>
-						</motion.div>
+						</EnteringDiv>
 					)}
 				</AnimatePresence>
 			</div>
