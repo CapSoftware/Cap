@@ -105,4 +105,15 @@ describe("arrow keys while the seek bar has focus", () => {
 		await pressOnSeekBar("ArrowLeft");
 		expect(currentTime).toBe(0);
 	});
+
+	it("keeps the thumb on the video when a source reload undoes a skip", async () => {
+		await pressOnSeekBar("ArrowRight");
+		await act(async () => {
+			const video = container.querySelector("video");
+			if (video) video.currentTime = 60;
+		});
+
+		const thumb = container.querySelector('[role="slider"]');
+		expect(thumb?.getAttribute("aria-valuenow")).toBe("60");
+	});
 });

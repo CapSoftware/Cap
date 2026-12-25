@@ -315,6 +315,7 @@ interface MediaPlayerContextValue {
 	disabled: boolean;
 	isVideo: boolean;
 	withoutTooltip: boolean;
+	onControlsShow: () => void;
 }
 
 const MediaPlayerContext = React.createContext<MediaPlayerContextValue | null>(
@@ -541,10 +542,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 
 			rootImplProps.onKeyDown?.(event);
 
-			if (event.defaultPrevented) {
-				if (autoHide) onControlsShow();
-				return;
-			}
+			if (event.defaultPrevented) return;
 
 			const mediaElement = mediaRef.current;
 			if (!mediaElement) return;
@@ -886,6 +884,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			disabled,
 			isVideo,
 			withoutTooltip,
+			onControlsShow,
 		}),
 		[
 			mediaId,
@@ -898,6 +897,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			disabled,
 			isVideo,
 			withoutTooltip,
+			onControlsShow,
 		],
 	);
 
@@ -2237,12 +2237,19 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 		if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
 		if (hasBrowserShortcutModifier(event)) return;
 
+		const mediaElement = context.mediaRef.current;
+		if (!mediaElement) return;
+
 		event.preventDefault();
-		onSeekCommit([
+		context.onControlsShow();
+		setSeekState((prev) => ({ ...prev, pendingSeekTime: null }));
+		const { currentTime } = mediaElement;
+		const time =
 			event.key === "ArrowLeft"
-				? Math.max(seekableStart, displayValue - SEEK_STEP_SHORT)
-				: Math.min(effectiveDuration, displayValue + SEEK_STEP_SHORT),
-		]);
+				? Math.max(seekableStart, currentTime - SEEK_STEP_SHORT)
+				: Math.min(effectiveDuration, currentTime + SEEK_STEP_SHORT);
+		if (time === currentTime) return;
+		dispatch({ type: MediaActionTypes.MEDIA_SEEK_REQUEST, detail: time });
 	};
 
 	React.useEffect(() => {
