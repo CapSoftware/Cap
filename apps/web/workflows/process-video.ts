@@ -129,7 +129,7 @@ export async function processVideoWorkflow(
 		};
 	} catch (error) {
 		const errorMessage = error instanceof Error ? error.message : String(error);
-		await setProcessingError(videoId, errorMessage);
+		await setProcessingError(videoId, errorMessage, rawFileKey, prefetchToken);
 		throw new FatalError(errorMessage);
 	}
 }
@@ -433,6 +433,7 @@ async function processVideoOnMediaServer(
 		...(prefetch ? { prefetch } : {}),
 		...(arm ? { progressiveArm: arm } : {}),
 	});
+	console.info("sample-media", videoId, "accepted", Boolean(prefetch));
 }
 
 function progressiveArmForSource(
@@ -492,6 +493,7 @@ async function cleanupRawUpload(
 			await Storage.getAccessForVideo(videoDomain).pipe(runWorkflowPromise);
 
 		await bucket.deleteObject(rawFileKey).pipe(runWorkflowPromise);
+		console.info("sample-media", videoId, "raw-removed");
 	} catch (error) {
 		console.error("[process-video] Failed to delete raw upload", error);
 	}
@@ -534,6 +536,7 @@ async function prefetchSettled(
 		const manifest = await storage.bucket
 			.getObject(storage.keys.manifest)
 			.pipe(runWorkflowPromise);
+		console.info("sample-media", videoId, "manifest", Option.isSome(manifest), isPrefetchSettled(Option.getOrNull(manifest)));
 		return isPrefetchSettled(Option.getOrNull(manifest));
 	} catch (error) {
 		console.error("[process-video] Failed to read prefetch manifest", error);
@@ -556,6 +559,7 @@ async function deletePrefetchFiles(
 				storage.bucket.deleteObject(key).pipe(runWorkflowPromise),
 			),
 		);
+		await checkSampleStorage(videoId, rawFileKey, prefetchToken, "cleaned");
 	} catch (error) {
 		console.error("[process-video] Failed to delete prefetch files", error);
 	}
@@ -600,9 +604,34 @@ async function queueProcessedVideoTranscription(
 	}
 }
 
+async function checkSampleStorage(
+	videoId: string,
+	rawFileKey: string,
+	token: string,
+	stage: string,
+) {
+	try {
+		const storage = await prefetchStorage(videoId, rawFileKey, token);
+		if (!storage) return;
+		const present = await Promise.all(
+			[rawFileKey, storage.keys.output, storage.keys.manifest].map((key) =>
+				storage.bucket.headObject(key).pipe(runWorkflowPromise).then(
+					(head) => Boolean(head.ContentLength),
+					() => false,
+				),
+			),
+		);
+		console.info("sample-media", videoId, stage, ...present);
+	} catch {
+		console.info("sample-media", videoId, "unknown");
+	}
+}
+
 async function setProcessingError(
 	videoId: string,
 	errorMessage: string,
+	rawFileKey: string,
+	token?: string,
 ): Promise<void> {
 	"use step";
 
@@ -618,6 +647,7 @@ async function setProcessingError(
 			updatedAt: new Date(),
 		})
 		.where(eq(videoUploads.videoId, videoId as Video.VideoId));
+	if (token) await checkSampleStorage(videoId, rawFileKey, token, "failed");
 }
 
 async function markVideoWaitingForCapacity(videoId: string): Promise<void> {

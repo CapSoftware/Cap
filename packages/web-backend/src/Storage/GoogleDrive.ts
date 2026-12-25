@@ -18,7 +18,6 @@ import type {
 const DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3";
-const MAX_DRIVE_FOLDER_PAGES = 100;
 export const GOOGLE_DRIVE_FOLDER_MIME_TYPE =
 	"application/vnd.google-apps.folder";
 const DRIVE_FOLDER_OBJECT_PREFIX = ".cap-folders";
@@ -37,7 +36,6 @@ export type GoogleDriveFile = {
 	sha256Checksum?: string;
 	headRevisionId?: string;
 	modifiedTime?: string;
-	driveId?: string;
 	parents?: string[];
 	trashed?: boolean;
 	appProperties?: Record<string, string>;
@@ -46,7 +44,6 @@ export type GoogleDriveFile = {
 
 type GoogleDriveListResponse = {
 	files?: GoogleDriveFile[];
-	nextPageToken?: string;
 };
 
 type GoogleDriveTokenResponse = {
@@ -836,93 +833,6 @@ export const ensureGoogleDriveFolder = (
 			);
 		}
 		return created.id;
-	});
-
-export const listGoogleDriveFolders = (
-	config: GoogleDriveIntegrationConfig,
-	parentId = "root",
-	tokenStore?: GoogleDriveTokenStore,
-) =>
-	Effect.gen(function* () {
-		const url = new URL(
-			appendSharedDriveListParams(`${DRIVE_API_BASE}/files`, config),
-		);
-		url.searchParams.set(
-			"q",
-			`'${escapeDriveQueryValue(parentId)}' in parents and mimeType='${GOOGLE_DRIVE_FOLDER_MIME_TYPE}' and trashed=false`,
-		);
-		url.searchParams.set("fields", "nextPageToken,files(id,name,driveId)");
-		url.searchParams.set("spaces", "drive");
-		url.searchParams.set("pageSize", "1000");
-		const folders: Array<Required<GoogleDriveFolderLocation>> = [];
-		const seenPageTokens = new Set<string>();
-		const seenFolderIds = new Set<string>();
-		const controller = new AbortController();
-		const readPage = Effect.gen(function* () {
-			const response = yield* driveFetch(
-				config,
-				url.toString(),
-				{ signal: controller.signal },
-				tokenStore,
-			);
-			return yield* Effect.tryPromise({
-				try: () => parseDriveJson<GoogleDriveListResponse>(response),
-				catch: (cause) => new Storage.StorageError({ cause }),
-			});
-		});
-		const firstPage = yield* readPage;
-		const remaining = Effect.gen(function* () {
-			let body = firstPage;
-			for (let page = 0; page < MAX_DRIVE_FOLDER_PAGES; page += 1) {
-				for (const folder of body.files ?? []) {
-					if (!folder.id || !folder.name || seenFolderIds.has(folder.id))
-						continue;
-					seenFolderIds.add(folder.id);
-					folders.push({
-						id: folder.id,
-						name: folder.name,
-						driveId: folder.driveId ?? null,
-						driveName: null,
-					});
-				}
-				const nextPageToken = body.nextPageToken;
-				if (!nextPageToken) return folders;
-				if (seenPageTokens.has(nextPageToken)) {
-					return yield* Effect.fail(
-						new Storage.StorageError({
-							cause: new Error(
-								"Google Drive returned a repeated folder page token",
-							),
-						}),
-					);
-				}
-				if (page + 1 === MAX_DRIVE_FOLDER_PAGES) break;
-				seenPageTokens.add(nextPageToken);
-				url.searchParams.set("pageToken", nextPageToken);
-				body = yield* readPage;
-			}
-			return yield* Effect.fail(
-				new Storage.StorageError({
-					cause: new Error(
-						`Google Drive folder listing exceeded ${MAX_DRIVE_FOLDER_PAGES} pages`,
-					),
-				}),
-			);
-		});
-		return yield* remaining.pipe(
-			Effect.timeoutFail({
-				duration: "10 seconds",
-				onTimeout: () =>
-					new Storage.StorageError({
-						cause: new Error("Google Drive folder listing timed out"),
-					}),
-			}),
-			Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
-			Effect.catchAll((error) => {
-				controller.abort();
-				return folders.length ? Effect.succeed(folders) : Effect.fail(error);
-			}),
-		);
 	});
 
 export const getGoogleDriveFolderLocation = (
