@@ -250,17 +250,19 @@ impl SegmentUploadManifest {
                     SegmentMediaType::Video => &mut self.video_segments,
                     SegmentMediaType::Audio => &mut self.audio_segments,
                 };
-                if let Some(segment) = segments
-                    .iter_mut()
-                    .find(|segment| segment.index == event.index)
-                {
-                    segment.duration = event.duration;
+                let entry = SegmentManifestEntry {
+                    index: event.index,
+                    duration: event.duration,
+                };
+                // Upload completions are usually ordered. Preserve that fast path while
+                // keeping retries and out-of-order completions in manifest order.
+                if segments.last().is_none_or(|last| last.index < entry.index) {
+                    segments.push(entry);
                 } else {
-                    segments.push(SegmentManifestEntry {
-                        index: event.index,
-                        duration: event.duration,
-                    });
-                    segments.sort_unstable_by_key(|segment| segment.index);
+                    match segments.binary_search_by_key(&entry.index, |segment| segment.index) {
+                        Ok(position) => segments[position] = entry,
+                        Err(position) => segments.insert(position, entry),
+                    }
                 }
             }
         }
@@ -4341,6 +4343,36 @@ mod tests {
                 duration: 2.5,
             }]
         );
+    }
+
+    #[test]
+    fn late_completions_and_retries_match_the_local_manifest_byte_for_byte() {
+        let mut uploaded = SegmentUploadManifest::default();
+        let mut local = SegmentUploadManifest::default();
+        for track in [SegmentMediaType::Video, SegmentMediaType::Audio] {
+            let event = |index, duration| segment_event(index, duration, index == 0, track);
+            let retry_duration = match track {
+                SegmentMediaType::Video => Duration::from_nanos(2_017_793_167).as_secs_f64(),
+                SegmentMediaType::Audio => Duration::from_nanos(3_041_125_829).as_secs_f64(),
+            };
+            for index in [3, 5, 0, 7, 4, 2, 1, 6, 8] {
+                uploaded.record(&event(index, f64::from(index)));
+            }
+            for index in [8, 1, 4, 4] {
+                uploaded.record(&event(index, retry_duration));
+            }
+            for index in 0..=8 {
+                let duration = if matches!(index, 1 | 4 | 8) {
+                    retry_duration
+                } else {
+                    f64::from(index)
+                };
+                local.record(&event(index, duration));
+            }
+        }
+        uploaded.is_complete = true;
+        local.is_complete = true;
+        assert_eq!(uploaded.encoded().unwrap(), local.encoded().unwrap());
     }
 
     #[test]
