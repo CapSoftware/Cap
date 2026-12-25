@@ -128,6 +128,7 @@ describe("organization invite delivery", () => {
 		expect(result).toMatchObject({
 			failedEmails: ["failed@example.com"],
 			skippedEmails: ["skipped@example.com"],
+			sentEmails: ["sent@example.com"],
 		});
 		const condition = mocks.delete.mock.calls[0]?.[0] as SQL;
 		expect(new MySqlDialect().sqlToQuery(condition).params).toEqual([
@@ -200,6 +201,7 @@ describe("organization invite delivery", () => {
 			skippedEmails: [],
 			pendingEmails: [],
 			addedEmails: ["teammate@acme.dev"],
+			sentEmails: [],
 		});
 		expect(provisionOrganizationInvitee).toHaveBeenCalledTimes(1);
 		expect(provisionOrganizationInvitee).toHaveBeenCalledWith({
@@ -229,6 +231,7 @@ describe("organization invite delivery", () => {
 			skippedEmails: [],
 			pendingEmails: ["someone@elsewhere.dev", "person@gmail.com"],
 			addedEmails: ["teammate@acme.dev"],
+			sentEmails: [],
 		});
 		expect(provisionOrganizationInvitee).toHaveBeenCalledTimes(1);
 		expect(provisionOrganizationInvitee).toHaveBeenCalledWith(
@@ -321,6 +324,7 @@ describe("organization invite delivery", () => {
 			skippedEmails: [],
 			pendingEmails: [],
 			addedEmails: [],
+			sentEmails: [],
 		});
 		expect(mocks.insert).not.toHaveBeenCalled();
 	});
@@ -338,10 +342,14 @@ describe("organization invite delivery", () => {
 		mocks.existingInviteEmails = ["pending@example.com"];
 		mocks.existingMemberEmails = ["member@example.com"];
 		mocks.sendEmail.mockResolvedValue({ data: { id: "sent" }, error: null });
-		await sendOrganizationInvites(
+		const result = await sendOrganizationInvites(
 			["Pending@example.com", "member@example.com", "new@example.com"],
 			Organisation.OrganisationId.make("org-1"),
 		);
+		expect(result).toMatchObject({
+			pendingEmails: ["pending@example.com"],
+			sentEmails: ["new@example.com"],
+		});
 		expect(mocks.insert).toHaveBeenCalledWith([
 			expect.objectContaining({ invitedEmail: "new@example.com" }),
 		]);
@@ -363,8 +371,9 @@ describe("organization invite delivery", () => {
 			success: true,
 			failedEmails: [],
 			skippedEmails: [],
-			pendingEmails: [],
+			pendingEmails: ["pending@example.com"],
 			addedEmails: [],
+			sentEmails: [],
 		});
 		expect(mocks.isRateLimited).not.toHaveBeenCalled();
 		expect(mocks.insert).not.toHaveBeenCalled();
