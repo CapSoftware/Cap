@@ -828,7 +828,6 @@ mod tests {
             "cap-desktop://settings/nowhere",
             "cap-desktop://settings/general?x=1",
             "cap-desktop://settings/general/more",
-            // Editor: only the exact `/new` route.
             "cap-desktop://editor",
             "cap-desktop://editor/",
             "cap-desktop://editor/new/",
