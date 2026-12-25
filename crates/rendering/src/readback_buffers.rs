@@ -5,6 +5,7 @@ const MAX_POOLED_READBACK_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_POOLED_READBACK_BYTES: usize = 32 * 1024 * 1024;
 
 struct Pool {
+    editors: usize,
     buffers: Vec<Vec<u8>>,
     retained_bytes: usize,
 }
@@ -12,6 +13,7 @@ struct Pool {
 impl Pool {
     const fn new() -> Self {
         Self {
+            editors: 0,
             buffers: Vec::new(),
             retained_bytes: 0,
         }
@@ -53,17 +55,57 @@ fn lock_pool() -> MutexGuard<'static, Pool> {
     POOL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+struct EditorSession<'a>(&'a Mutex<Pool>);
+
+impl<'a> EditorSession<'a> {
+    fn open(pool: &'a Mutex<Pool>) -> Self {
+        pool.lock().unwrap_or_else(PoisonError::into_inner).editors += 1;
+        Self(pool)
+    }
+}
+
+impl Drop for EditorSession<'_> {
+    fn drop(&mut self) {
+        let mut pool = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        pool.editors -= 1;
+        if pool.editors == 0 {
+            *pool = Pool::new();
+        }
+    }
+}
+
+pub fn retain_readback_buffers() -> impl Drop {
+    EditorSession::open(&POOL)
+}
+
 pub(crate) fn acquire(min_capacity: usize) -> Vec<u8> {
     lock_pool().acquire(min_capacity)
 }
 
 pub fn release_readback_buffer(buffer: Vec<u8>) {
-    lock_pool().release(buffer);
+    let mut pool = lock_pool();
+    if pool.editors > 0 {
+        pool.release(buffer);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_editor_releases_the_pool() {
+        let pool = Mutex::new(Pool::new());
+        let first = EditorSession::open(&pool);
+        let second = EditorSession::open(&pool);
+        pool.lock().unwrap().release(Vec::with_capacity(128));
+        drop(first);
+        assert_eq!(pool.lock().unwrap().retained_bytes, 128);
+        drop(second);
+        let pool = pool.lock().unwrap();
+        assert_eq!(pool.retained_bytes, 0);
+        assert!(pool.buffers.is_empty());
+    }
 
     #[test]
     fn acquire_from_an_empty_pool_returns_an_empty_vec() {

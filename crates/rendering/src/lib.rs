@@ -105,7 +105,7 @@ pub use managed_segment::{
 };
 use overlay_layers::{OverlayLayers, OverlayPlan};
 pub use project_recordings::{ProjectRecordingsMeta, SegmentRecordings, Video};
-pub use readback_buffers::release_readback_buffer;
+pub use readback_buffers::{release_readback_buffer, retain_readback_buffers};
 pub use recorded_cursor_assets::{FrozenCursorAssetError, FrozenRecordedCursorAssets};
 pub use screen_enhance::{RenderQuality, ScreenEnhanceFrame};
 pub use transition::{

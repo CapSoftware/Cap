@@ -2775,7 +2775,11 @@ struct OpenTextMenu {
 impl EditorWindow {
     pub fn new(project_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
-        cx.on_release(|this: &mut Self, cx| {
+        #[cfg(not(target_os = "macos"))]
+        let buffers = cap_rendering::retain_readback_buffers();
+        cx.on_release(move |this: &mut Self, cx| {
+            #[cfg(not(target_os = "macos"))]
+            drop(buffers);
             crate::screenshot_card::evict_images(this.camera_pictures_drawn.take(), cx);
         })
         .detach();
