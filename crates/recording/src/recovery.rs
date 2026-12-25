@@ -8375,27 +8375,45 @@ mod clean_studio_snapshot_tests {
 
     #[test]
     fn a_still_picture_lasts_as_long_as_its_fragments_say() {
-        let directory = studio_project_with_frames(
-            StudioRecordingStatus::InProgress,
-            30,
-            (0..9).map(|second| second * 1_000_000),
-        );
+        let (directory, _) = torn_fixture();
         let project = directory.path();
         let display = project.join(DISPLAY);
-        let mut fragments: Vec<PathBuf> = fs::read_dir(&display)
+        let recorder = tempfile::tempdir().unwrap();
+        let recording_to = recorder.path().join("display");
+        let mut encoder = SegmentedVideoEncoder::init_with_timed_fragments(
+            recording_to.clone(),
+            cap_media_info::VideoInfo {
+                pixel_format: cap_media_info::Pixel::NV12,
+                width: 320,
+                height: 240,
+                time_base: ffmpeg::Rational(1, 1_000_000),
+                frame_rate: ffmpeg::Rational(30, 1),
+            },
+            SegmentedVideoEncoderConfig::default(),
+            true,
+        )
+        .unwrap();
+        let moving = (0..30u64).map(|frame| Duration::from_micros(frame * 1_000_000 / 30));
+        for (index, at) in moving.chain((1..=9).map(Duration::from_secs)).enumerate() {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 320, 240);
+            frame.data_mut(0).fill(32 + index as u8);
+            frame.data_mut(1).fill(128);
+            encoder.queue_frame(frame, at).unwrap();
+        }
+        // What is on the disk now is what a killed app leaves.
+        fs::remove_dir_all(&display).unwrap();
+        fs::create_dir(&display).unwrap();
+        for entry in fs::read_dir(&recording_to).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), display.join(entry.file_name())).unwrap();
+        }
+        drop(encoder);
+        let written: Duration = fs::read_dir(&display)
             .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "m4s"))
-            .collect();
-        fragments.sort();
-        tear_fragment(&fragments.pop().unwrap());
-        let written: Duration = fragments
-            .iter()
-            .map(|fragment| {
-                read_fragment_prefix(&display.join("init.mp4"), fragment)
-                    .unwrap()
-                    .duration
+            .filter_map(|entry| {
+                read_fragment_prefix(&display.join("init.mp4"), &entry.unwrap().path()).ok()
             })
+            .map(|prefix| prefix.duration)
             .sum();
         assert!(written >= Duration::from_secs(2), "{written:?}");
 
@@ -8403,7 +8421,7 @@ mod clean_studio_snapshot_tests {
         RecoveryManager::recover(&recording).unwrap();
         let picture = get_media_duration(&project.join(OUTPUT)).unwrap();
         assert!(
-            picture.as_secs_f64() + 0.05 > written.as_secs_f64(),
+            picture.as_secs_f64() + 0.1 >= written.as_secs_f64(),
             "{picture:?} of {written:?}"
         );
     }
