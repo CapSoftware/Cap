@@ -9,7 +9,7 @@ import {
 	organizations,
 	users,
 } from "@cap/database/schema";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import { normalizeAssignableOrganizationRole } from "@/lib/permissions/roles";
 import {
@@ -154,7 +154,12 @@ export async function POST(request: NextRequest) {
 			await enqueueLoopsSync(tx, user.id, true);
 			await tx
 				.delete(organizationInvites)
-				.where(eq(organizationInvites.id, inviteId));
+				.where(
+					and(
+						eq(organizationInvites.organizationId, invite.organizationId),
+						sql`LOWER(TRIM(${organizationInvites.invitedEmail})) = ${invite.invitedEmail.trim().toLowerCase()}`,
+					),
+				);
 		});
 
 		return NextResponse.json({ success: true });
