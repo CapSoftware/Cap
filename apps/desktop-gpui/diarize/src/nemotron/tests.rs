@@ -142,7 +142,12 @@ fn after_stop_hears_nothing_while_recording_then_exactly_what_live_hears() {
         steps: 0,
         fail_after: None,
     });
-    let later = NemoRunner::start_with(Box::new(model), Schedule::AfterStop, stop, Some(roomy(dir.path())));
+    let later = NemoRunner::start_with(
+        Box::new(model),
+        Schedule::AfterStop,
+        stop,
+        Some(roomy(dir.path())),
+    );
     assert_eq!(later.schedule(), Schedule::AfterStop);
     let spool = later.spool_path().expect("a speech file").to_path_buf();
     assert_eq!(spool.parent(), Some(dir.path()));
@@ -159,7 +164,15 @@ fn after_stop_hears_nothing_while_recording_then_exactly_what_live_hears() {
 
 #[test]
 fn an_after_stop_runner_dropped_unfinished_leaves_no_file() {
-    let runner = NemoRunner::start_with(Box::new(Tones { steps: 0, fail_after: None }), Schedule::AfterStop, || {}, None);
+    let runner = NemoRunner::start_with(
+        Box::new(Tones {
+            steps: 0,
+            fail_after: None,
+        }),
+        Schedule::AfterStop,
+        || {},
+        None,
+    );
     let spool = runner.spool_path().expect("a speech file").to_path_buf();
     assert!(spool.exists());
     runner.push(Track::Mic, 0, &tone(300.0, 5.0));
@@ -176,7 +189,15 @@ fn an_after_stop_runner_dropped_unfinished_leaves_no_file() {
 
 #[test]
 fn an_after_stop_model_failure_is_an_answer_not_a_hang() {
-    let runner = NemoRunner::start_with(Box::new(Tones { steps: 0, fail_after: Some(1) }), Schedule::AfterStop, || {}, None);
+    let runner = NemoRunner::start_with(
+        Box::new(Tones {
+            steps: 0,
+            fail_after: Some(1),
+        }),
+        Schedule::AfterStop,
+        || {},
+        None,
+    );
     for k in 0..4 {
         runner.push(Track::System, k * 40_000, &tone(300.0, 35.0));
     }
@@ -267,7 +288,10 @@ fn the_temp_folder_leaves_the_same_room_free() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_that_can_be_made_but_not_written_is_noticed() {
-    let mut full = std::fs::File::options().write(true).open("/dev/full").unwrap();
+    let mut full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
     let error = check_writable(&mut full).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
 }

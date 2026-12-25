@@ -171,7 +171,8 @@ fn has_room(path: &std::path::Path) -> bool {
 /// there the speech takes up to half.
 #[cfg(target_os = "linux")]
 fn leaves_enough(free: u64, tmpfs_size: impl FnOnce() -> Option<u64>) -> bool {
-    free >= super::health::LOW_DISK_BYTES || tmpfs_size().is_some_and(|size| size > 0 && free > size / 2)
+    free >= super::health::LOW_DISK_BYTES
+        || tmpfs_size().is_some_and(|size| size > 0 && free > size / 2)
 }
 
 enum State {

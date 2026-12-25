@@ -49,11 +49,17 @@ pub fn on_disk(name: &str) -> io::Result<PathBuf> {
 pub fn temp_tmpfs_size(path: &Path, temp: &Path, audio: &[PathBuf]) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt as _;
     let device = |path: &Path| {
-        let mut made = path.ancestors().filter_map(|dir| std::fs::metadata(dir).ok());
+        let mut made = path
+            .ancestors()
+            .filter_map(|dir| std::fs::metadata(dir).ok());
         made.next().map(|meta| meta.dev())
     };
     let own = device(path)?;
-    if device(temp)? != own || audio.iter().any(|dir| device(dir).is_none_or(|dev| dev == own)) {
+    if device(temp)? != own
+        || audio
+            .iter()
+            .any(|dir| device(dir).is_none_or(|dev| dev == own))
+    {
         return None;
     }
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
