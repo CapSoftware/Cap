@@ -227,7 +227,6 @@ describe("meeting budgets", () => {
 
 	it("issues one firewall check per unit, all in one parallel round trip", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		const pending: Array<() => void> = [];
 		const allPending = Promise.withResolvers<void>();
 		mocks.checkRateLimit.mockImplementation(
@@ -257,7 +256,6 @@ describe("meeting budgets", () => {
 
 	it("rejects before the provider when any unit is limited", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		let call = 0;
 		mocks.checkRateLimit.mockImplementation(async () => {
 			call += 1;
@@ -278,7 +276,6 @@ describe("meeting budgets", () => {
 
 	it("treats a limited unit as final even when another check errors", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		mocks.checkRateLimit
 			.mockRejectedValueOnce(new Error("firewall unreachable"))
 			.mockResolvedValueOnce({ rateLimited: true });
@@ -296,7 +293,6 @@ describe("meeting budgets", () => {
 
 	it("degrades to the in-memory budget when a firewall check fails", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		const { budgets } = await load();
 		mocks.checkRateLimit.mockImplementation(async () => {
 			if (mocks.checkRateLimit.mock.calls.length % 12 === 3)
@@ -323,7 +319,6 @@ describe("meeting budgets", () => {
 
 	it("degrades to the in-memory budget when the firewall rule is missing", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		mocks.checkRateLimit.mockResolvedValue({
 			rateLimited: false,
 			error: "not-found",
@@ -341,7 +336,6 @@ describe("meeting budgets", () => {
 
 	it("keeps the daily cap in the database across instances", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		mocks.checkRateLimit.mockResolvedValue({ rateLimited: false });
 		mocks.daily.mockResolvedValue({ allowed: false, retryAfterSeconds: 900 });
 		const { budgets } = await load();
@@ -357,7 +351,6 @@ describe("meeting budgets", () => {
 
 	it("does not charge the day for a clip the hourly limit refused", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		mocks.checkRateLimit.mockResolvedValue({ rateLimited: true });
 		const { budgets } = await load();
 		expect(
@@ -374,7 +367,6 @@ describe("meeting budgets", () => {
 
 	it("falls back to the per-instance day when the database cannot answer", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		mocks.checkRateLimit.mockResolvedValue({ rateLimited: false });
 		mocks.daily.mockResolvedValue({ allowed: undefined });
 		const { budgets } = await load();
@@ -393,7 +385,6 @@ describe("meeting budgets", () => {
 
 	it("needs no fallback while the firewall and the database both answer", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		mocks.checkRateLimit.mockResolvedValue({ rateLimited: false });
 		const { budgets } = await load();
 		const headers = new Headers();
@@ -452,7 +443,6 @@ describe("meeting budgets", () => {
 
 	it("charges body units to the endpoint's firewall rule in one round trip", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		mocks.checkRateLimit.mockResolvedValue({ rateLimited: false });
 		const { budgets } = await load();
 		const headers = new Headers({ "x-real-ip": "203.0.113.1" });
@@ -486,7 +476,6 @@ describe("meeting budgets", () => {
 
 	it("honours a firewall decision in production", async () => {
 		vi.stubEnv("NODE_ENV", "production");
-		vi.stubEnv("VERCEL", "1");
 		mocks.checkRateLimit.mockResolvedValue({ rateLimited: true });
 		const { budgets } = await load();
 		expect(
