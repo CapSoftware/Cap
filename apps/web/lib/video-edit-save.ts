@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { db } from "@cap/database";
 import type { getCurrentUser } from "@cap/database/auth/session";
 import { videoEdits, videos, videoUploads } from "@cap/database/schema";
@@ -19,7 +19,11 @@ import {
 	clearPendingEdit,
 	type EditOperation,
 } from "@/lib/video-edit-operation";
-import { getEditSourceKey, isEditSourceKey } from "@/lib/video-edit-processing";
+import {
+	getEditSourceKey,
+	getShownFilmSourceKey,
+	isEditSourceKey,
+} from "@/lib/video-edit-processing";
 import {
 	areEditSpecsEquivalent,
 	composeEditSpecs,
@@ -86,6 +90,37 @@ async function getVideoBucket(video: typeof videos.$inferSelect) {
 		decodeStorageVideo(video),
 	).pipe(runPromise);
 	return bucket;
+}
+
+async function readFilm(
+	bucket: Awaited<ReturnType<typeof getVideoBucket>>,
+	key: string,
+) {
+	const head = await bucket.headObject(key).pipe(runPromise);
+	// A Google Drive ETag names the file, so two equal files are told by content.
+	const content = head.RecordingContentSHA256 ?? head.ETag;
+	return content && head.ContentLength !== undefined
+		? `${head.ContentLength}:${content}`
+		: undefined;
+}
+
+async function getFirstEditSourceKey(video: typeof videos.$inferSelect) {
+	const originalKey = getEditSourceKey(video.ownerId, video.id);
+	const bucket = await getVideoBucket(video);
+	if (!(await objectExists(bucket, originalKey))) return originalKey;
+	const [kept, shown] = await Promise.all([
+		readFilm(bucket, originalKey),
+		readFilm(bucket, getResultKey(video.ownerId, video.id)),
+	]);
+	if (shown && kept === shown) return originalKey;
+	return getShownFilmSourceKey(
+		video.ownerId,
+		video.id,
+		createHash("sha256")
+			.update(shown ?? randomUUID())
+			.digest("hex")
+			.slice(0, 32),
+	);
 }
 
 async function ensureOriginalSourceCopy(
@@ -326,7 +361,7 @@ export async function saveVideoEditsAsUser(
 
 	await assertEditBudget(user);
 	const sourceKey =
-		existingEdit?.sourceKey ?? getEditSourceKey(video.ownerId, video.id);
+		existingEdit?.sourceKey ?? (await getFirstEditSourceKey(video));
 	const aiGenerationEnabled = await isAiGenerationEnabled(user);
 	const operation = await markEditProcessing({
 		video,
@@ -384,7 +419,9 @@ export async function restoreVideoToOriginalAsUser(
 	}
 
 	const sourceKey =
-		existingEdit?.sourceKey ?? getEditSourceKey(video.ownerId, video.id);
+		existingEdit?.sourceKey ??
+		legacyUpload?.rawFileKey ??
+		getEditSourceKey(video.ownerId, video.id);
 	const bucket = await getVideoBucket(video);
 	if (!(await objectExists(bucket, sourceKey)))
 		throw new VideoEditError(
