@@ -342,6 +342,7 @@ pub fn tag_jpeg(jpeg: Vec<u8>, meta: &ImageMeta) -> Vec<u8> {
         segments.push(parts.len() as u8);
         segments.extend_from_slice(part);
     }
+    out.reserve_exact(segments.len());
     out.splice(app0_end..app0_end, segments);
     out
 }
