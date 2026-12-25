@@ -433,7 +433,7 @@ function App() {
 					if (!response.ok) return;
 					setAuth(response.auth ?? null);
 					setBootstrap(response.bootstrap ?? null);
-					if (response.authError) setError(response.authError);
+					setError(response.authError ?? null);
 				})
 				.catch(() => undefined);
 		};

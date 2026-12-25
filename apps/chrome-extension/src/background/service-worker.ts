@@ -1182,12 +1182,10 @@ const signOutLocally = (rejected: ExtensionAuth, reason: string) =>
 		await saveAuthError(reason);
 		await clearAuth();
 		await resetBootstrapCache();
-		await clearPendingAuth();
 	});
 
-// The saved sign-in stays with its own server when the Cap URL changes: a
-// recording that is still uploading there can finish, and changing the URL back
-// brings the sign-in back. The next sign-in replaces it.
+// The saved sign-in stays with its own server when the Cap URL changes, so
+// changing the URL back brings it back. The next sign-in replaces it.
 const loadOtherServerReason = async (settings: ExtensionSettings) => {
 	const saved = await loadSavedAuth();
 	if (!saved || saved.apiBaseUrl === serverOrigin(settings.apiBaseUrl)) {
@@ -1816,6 +1814,12 @@ const beginAuthFlow = async (settings: ExtensionSettings) => {
 				...parseAuthResponse(responseUrl, authStart.state),
 				apiBaseUrl: serverOrigin(settings.apiBaseUrl),
 			};
+			// The Cap URL can change while the sign-in window is open.
+			const { apiBaseUrl } = await loadSettings();
+			if (serverOrigin(apiBaseUrl) !== auth.apiBaseUrl) {
+				await revokeAuth(auth).catch(() => undefined);
+				return;
+			}
 			const previousAuth = await queueAuthWrite(async () => {
 				const previous = await loadSavedAuth().catch(() => null);
 				await saveAuth(auth);
@@ -1939,11 +1943,14 @@ const handleRequest = async (
 			}
 		}
 		await queueAuthWrite(async () => {
+			// A sign-in that finished in the meantime stays.
+			const current = await loadSavedAuth();
+			if (current && current.authApiKey !== auth?.authApiKey) return;
 			await clearAuth();
 			await resetBootstrapCache();
 			await clearPendingAuth();
 		});
-		return { ok: true, auth: null, settings };
+		return { ok: true, auth: await loadAuth(), settings };
 	}
 
 	if (message.type === "bootstrap") {

@@ -22,6 +22,7 @@ const sendRuntimeMessage =
 const cacheKey = "cap-extension-bootstrap-cache";
 let cacheSaved: ReturnType<typeof deferred<void>>;
 let tabOpened: ReturnType<typeof deferred<void>>;
+let authChanged: ReturnType<typeof deferred<void>>;
 let offscreenPresent: boolean;
 let closeOffscreenDocument: ReturnType<typeof vi.fn>;
 let onActionClicked: (tab: chrome.tabs.Tab) => void;
@@ -40,6 +41,7 @@ beforeEach(async () => {
 	sendRuntimeMessage.mockReset();
 	cacheSaved = deferred<void>();
 	tabOpened = deferred<void>();
+	authChanged = deferred<void>();
 	offscreenPresent = false;
 	const storage = {
 		get: (_keys: string[], callback: (items: object) => void) =>
@@ -48,12 +50,14 @@ beforeEach(async () => {
 			Object.assign(stored, items);
 			callback();
 			if (cacheKey in items) cacheSaved.resolve();
+			if (AUTH_KEY in items) authChanged.resolve();
 		},
 		remove: (keys: string | string[], callback: () => void) => {
 			for (const key of typeof keys === "string" ? [keys] : keys) {
 				delete stored[key];
 			}
 			callback();
+			if (keys.includes(AUTH_KEY)) authChanged.resolve();
 		},
 		setAccessLevel: vi.fn(),
 	};
@@ -162,7 +166,7 @@ describe("signed-in requests", () => {
 			onMessage({ target: "service-worker", type }, {}, resolve);
 		});
 
-	const signIn = async (auth: Omit<ExtensionAuth, "apiBaseUrl">) => {
+	const openSignIn = async (auth: Omit<ExtensionAuth, "apiBaseUrl">) => {
 		expect(await send("auth-start")).toMatchObject({ ok: true });
 		const call = vi.mocked(chrome.identity.launchWebAuthFlow).mock.calls[0];
 		if (!call?.[1]) throw new Error("No pending sign-in");
@@ -171,8 +175,16 @@ describe("signed-in requests", () => {
 			state: state ?? "",
 			...auth,
 		});
-		call[1](`https://test.chromiumapp.org/#${fragment}`);
-		await vi.waitFor(() => expect(stored[AUTH_KEY]).toMatchObject(auth));
+		const [, finish] = call;
+		return () => finish(`https://test.chromiumapp.org/#${fragment}`);
+	};
+
+	const signIn = async (auth: Omit<ExtensionAuth, "apiBaseUrl">) => {
+		const finish = await openSignIn(auth);
+		authChanged = deferred<void>();
+		finish();
+		await authChanged.promise;
+		expect(stored[AUTH_KEY]).toMatchObject(auth);
 	};
 
 	beforeEach(() => {
@@ -400,22 +412,23 @@ describe("signed-in requests", () => {
 					authApiKey: "new-fixture-key",
 					userId: "new-account",
 				};
-				requests.mockImplementation(async (url) =>
-					String(url).endsWith("/revoke")
-						? Response.json({ success: true }, { status })
-						: Response.json(oldBootstrap),
-				);
+				const revoked = deferred<void>();
+				requests.mockImplementation(async (url) => {
+					if (!String(url).endsWith("/revoke"))
+						return Response.json(oldBootstrap);
+					revoked.resolve();
+					return Response.json({ success: true }, { status });
+				});
 				await updateSettings(otherServer);
 				await signIn(newAuth);
-				await vi.waitFor(() =>
-					expect(sentTo(defaultOrigin)).toEqual([
-						{
-							path: "/api/extension/auth/revoke",
-							key: `Bearer ${oldAuth.authApiKey}`,
-						},
-					]),
-				);
+				await revoked.promise;
 
+				expect(sentTo(defaultOrigin)).toEqual([
+					{
+						path: "/api/extension/auth/revoke",
+						key: `Bearer ${oldAuth.authApiKey}`,
+					},
+				]);
 				expect(stored[AUTH_KEY]).toEqual({
 					...newAuth,
 					apiBaseUrl: otherServer,
@@ -427,6 +440,47 @@ describe("signed-in requests", () => {
 				).toEqual([]);
 			},
 		);
+
+		it("drops a sign-in that finishes after the Cap URL moved", async () => {
+			const revoked = deferred<string | null>();
+			requests.mockImplementation(async (url, options) => {
+				if (String(url).endsWith("/revoke"))
+					revoked.resolve(new Headers(options?.headers).get("Authorization"));
+				return Response.json({ success: true });
+			});
+			const finish = await openSignIn({
+				authApiKey: "late-fixture-key",
+				userId: "new-account",
+			});
+			await updateSettings(otherServer);
+			finish();
+
+			expect(await revoked.promise).toBe("Bearer late-fixture-key");
+			expect(stored[AUTH_KEY]).toEqual(oldAuth);
+			expect(sentTo(otherServer)).toEqual([]);
+		});
+
+		it("keeps a sign-in that finishes while the old one signs out", async () => {
+			const signOut = deferred<Response>();
+			const revoking = deferred<void>();
+			requests.mockImplementation(async (url) => {
+				if (!String(url).endsWith("/revoke"))
+					return Response.json(oldBootstrap);
+				revoking.resolve();
+				return signOut.promise;
+			});
+			const signedOut = send("auth-revoke");
+			await revoking.promise;
+			const newAuth = {
+				authApiKey: "new-fixture-key",
+				userId: "new-account",
+			};
+			await signIn(newAuth);
+			signOut.resolve(Response.json({ success: true }));
+
+			expect(await signedOut).toMatchObject({ ok: true, auth: newAuth });
+			expect(stored[AUTH_KEY]).toMatchObject(newAuth);
+		});
 
 		it("signs out on the server the sign-in came from", async () => {
 			await send("auth-revoke");
@@ -465,8 +519,10 @@ describe("signed-in requests", () => {
 			requests.mockImplementation(
 				async () => new Response("", { status: 401 }),
 			);
+			authChanged = deferred<void>();
 			expect(await send("bootstrap")).toMatchObject({ ok: true });
-			await vi.waitFor(() => expect(stored[AUTH_KEY]).toBeUndefined());
+			await authChanged.promise;
+			expect(stored[AUTH_KEY]).toBeUndefined();
 
 			const state = await send("bootstrap");
 			expect(state).toMatchObject({ ok: true, auth: null });

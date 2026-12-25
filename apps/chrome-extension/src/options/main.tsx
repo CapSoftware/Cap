@@ -12,19 +12,23 @@ import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
 	COMPLETED_SPOOLS_KEY,
-	clearAuth,
 	defaultSettings,
 	FAILED_RECORDINGS_KEY,
 	type FailedRecording,
-	loadAuth,
 	loadCompletedSpoolIds,
 	loadFailedRecordings,
+	loadSavedAuth,
 	loadSettings,
 	loadSharedRecordingState,
 	removeFailedRecording,
 	saveSettings,
+	serverOrigin,
 } from "../shared/storage";
-import type { ExtensionAuth, ExtensionSettings } from "../shared/types";
+import type {
+	ExtensionAuth,
+	ExtensionSettings,
+	RecordingStatus,
+} from "../shared/types";
 import "./styles.css";
 
 mountPageNav("options");
@@ -321,6 +325,12 @@ const DoodleCheckbox = ({
 	</label>
 );
 
+const isRecordingInProgress = (status: RecordingStatus | undefined) =>
+	status?.phase === "creating" ||
+	status?.phase === "recording" ||
+	status?.phase === "paused" ||
+	status?.phase === "uploading";
+
 function App() {
 	const [settings, setSettings] = useState<ExtensionSettings>(defaultSettings);
 	const [auth, setAuth] = useState<ExtensionAuth | null>(null);
@@ -329,7 +339,7 @@ function App() {
 
 	useEffect(() => {
 		let disposed = false;
-		Promise.all([loadSettings(), loadAuth()])
+		Promise.all([loadSettings(), loadSavedAuth()])
 			.then(([nextSettings, nextAuth]) => {
 				if (disposed) return;
 				setSettings(nextSettings);
@@ -350,13 +360,26 @@ function App() {
 		setSaved(false);
 		try {
 			new URL(settings.apiBaseUrl);
+			const saved = await loadSettings();
+			if (
+				serverOrigin(saved.apiBaseUrl) !== serverOrigin(settings.apiBaseUrl)
+			) {
+				const response = await sendServiceWorkerMessage({
+					target: "service-worker",
+					type: "get-recording-status",
+				});
+				if (response.ok && isRecordingInProgress(response.status)) {
+					throw new Error(
+						"Your recording is still in progress. Change the Cap URL when it has finished.",
+					);
+				}
+			}
 			await saveSettings(settings);
 			await sendServiceWorkerMessage({
 				target: "service-worker",
 				type: "settings-updated",
 				settings,
 			}).catch(() => undefined);
-			setAuth(await loadAuth());
 			setSaved(true);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
@@ -376,8 +399,7 @@ function App() {
 			setError(response.error);
 			return;
 		}
-		await clearAuth();
-		setAuth(null);
+		setAuth(await loadSavedAuth());
 	};
 
 	return (
