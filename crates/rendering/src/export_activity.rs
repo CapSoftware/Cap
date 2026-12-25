@@ -5,14 +5,18 @@ static EXPORTS_RUNNING: AtomicUsize = AtomicUsize::new(0);
 /// Held for as long as an export runs, so background work in the same
 /// process (hover analysis) can step aside instead of slowing the export.
 pub struct ExportActivity {
-    _user_activity: UserActivity,
+    _user_activity: Option<UserActivity>,
 }
 
 impl ExportActivity {
     pub fn begin() -> Self {
+        Self::begin_video(false)
+    }
+
+    pub fn begin_video(estimating: bool) -> Self {
         EXPORTS_RUNNING.fetch_add(1, Ordering::AcqRel);
         Self {
-            _user_activity: UserActivity::begin(),
+            _user_activity: (!estimating).then(UserActivity::begin),
         }
     }
 
@@ -31,21 +35,24 @@ impl Drop for ExportActivity {
 /// does not go to sleep while another app is in front.
 pub struct UserActivity {
     #[cfg(target_os = "macos")]
-    _app_nap: macos::AppNapDisabled,
+    _app_nap: std::sync::Arc<macos::AppNapDisabled>,
 }
 
 impl UserActivity {
     pub fn begin() -> Self {
         Self {
             #[cfg(target_os = "macos")]
-            _app_nap: macos::AppNapDisabled::new(),
+            _app_nap: macos::AppNapDisabled::shared(),
         }
     }
 }
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::ffi::CStr;
+    use std::{
+        ffi::CStr,
+        sync::{Arc, Mutex, PoisonError, Weak},
+    };
 
     use objc2::{
         class, msg_send,
@@ -63,7 +70,18 @@ mod macos {
     unsafe impl Sync for AppNapDisabled {}
 
     impl AppNapDisabled {
-        pub fn new() -> Self {
+        pub fn shared() -> Arc<Self> {
+            static CURRENT: Mutex<Weak<AppNapDisabled>> = Mutex::new(Weak::new());
+            let mut current = CURRENT.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(activity) = current.upgrade() {
+                return activity;
+            }
+            let activity = Arc::new(Self::new());
+            *current = Arc::downgrade(&activity);
+            activity
+        }
+
+        fn new() -> Self {
             autoreleasepool(|_| unsafe {
                 let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
                 let reason: Retained<AnyObject> =
@@ -94,21 +112,28 @@ mod tests {
     #[test]
     fn running_while_any_export_is_held() {
         let before = ExportActivity::any_running();
-        let preparing = UserActivity::begin();
-        assert_eq!(ExportActivity::any_running(), before);
+        let estimate = ExportActivity::begin_video(true);
+        assert!(ExportActivity::any_running());
+        #[cfg(target_os = "macos")]
+        assert_eq!(app_nap_holds(), 0);
+        let first = {
+            let _preparing = UserActivity::begin();
+            ExportActivity::begin_video(false)
+        };
         #[cfg(target_os = "macos")]
         assert_eq!(app_nap_holds(), 1);
-        drop(preparing);
-        let first = ExportActivity::begin();
         let second = ExportActivity::begin();
-        assert!(ExportActivity::any_running());
         #[cfg(target_os = "macos")]
-        assert_eq!(app_nap_holds(), 2);
+        assert_eq!(app_nap_holds(), 1);
         drop(first);
-        assert!(ExportActivity::any_running());
+
         #[cfg(target_os = "macos")]
         assert_eq!(app_nap_holds(), 1);
         drop(second);
+        assert!(ExportActivity::any_running());
+        #[cfg(target_os = "macos")]
+        assert_eq!(app_nap_holds(), 0);
+        drop(estimate);
         assert_eq!(ExportActivity::any_running(), before);
         #[cfg(target_os = "macos")]
         assert_eq!(app_nap_holds(), 0);
