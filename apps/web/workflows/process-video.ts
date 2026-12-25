@@ -113,12 +113,7 @@ export async function processVideoWorkflow(
 		await queueProcessedVideoTranscription(videoId);
 
 		if (prefetchToken)
-			await deletePrefetchFilesIfStopped(
-				videoId,
-				rawFileKey,
-				prefetchToken,
-				true,
-			);
+			await cleanupPrefetchFiles(videoId, rawFileKey, prefetchToken, true);
 
 		return {
 			success: true,
@@ -136,12 +131,7 @@ export async function processVideoWorkflow(
 			);
 		} finally {
 			if (prefetchToken)
-				await deletePrefetchFilesIfStopped(
-					videoId,
-					rawFileKey,
-					prefetchToken,
-					false,
-				);
+				await cleanupPrefetchFiles(videoId, rawFileKey, prefetchToken, false);
 		}
 		throw new FatalError(errorMessage);
 	}
@@ -535,15 +525,6 @@ async function prefetchStorage(
 	};
 }
 
-async function hasFinalManifest(
-	storage: NonNullable<Awaited<ReturnType<typeof prefetchStorage>>>,
-) {
-	const manifest = await storage.bucket
-		.getObject(storage.keys.manifest)
-		.pipe(runWorkflowPromise);
-	return isPrefetchSettled(Option.getOrNull(manifest));
-}
-
 async function prefetchSettled(
 	videoId: string,
 	rawFileKey: string,
@@ -553,14 +534,18 @@ async function prefetchSettled(
 
 	try {
 		const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
-		return !storage || (await hasFinalManifest(storage));
+		if (!storage) return true;
+		const manifest = await storage.bucket
+			.getObject(storage.keys.manifest)
+			.pipe(runWorkflowPromise);
+		return isPrefetchSettled(Option.getOrNull(manifest));
 	} catch (error) {
 		console.error("[process-video] Failed to read prefetch manifest", error);
 		return false;
 	}
 }
 
-async function deletePrefetchFilesIfStopped(
+async function cleanupPrefetchFiles(
 	videoId: string,
 	rawFileKey: string,
 	prefetchToken: string,
@@ -572,6 +557,8 @@ async function deletePrefetchFilesIfStopped(
 				if (await prefetchSettled(videoId, rawFileKey, prefetchToken)) break;
 				await sleep("30s");
 			}
+		} else if (!(await prefetchSettled(videoId, rawFileKey, prefetchToken))) {
+			return;
 		}
 		await deletePrefetchFiles(videoId, rawFileKey, prefetchToken);
 	} catch (error) {
@@ -588,8 +575,7 @@ async function deletePrefetchFiles(
 
 	try {
 		const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
-		// A replay can carry a successful check from when a stale heartbeat counted as final.
-		if (!storage || !(await hasFinalManifest(storage))) return;
+		if (!storage) return;
 		for (const key of [storage.keys.output, storage.keys.manifest]) {
 			await storage.bucket.deleteObject(key).pipe(runWorkflowPromise);
 		}
