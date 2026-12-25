@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { CapRecorder } from "../src/index";
 import { MultipartClient } from "../src/upload/multipart-client";
-import { createUpload, UPLOADS_URL } from "./create-upload";
+import { createUpload, UPLOAD_TOKEN, UPLOADS_URL } from "./create-upload";
 
 class Track {
 	readyState: MediaStreamTrackState = "live";
@@ -442,8 +444,9 @@ test("starts again after a failed upload without leaking the old capture", async
 	const successfulParts: string[] = [];
 	let uploads = 0;
 	let aborts = 0;
-	const globals = {
-		navigator: {
+	Object.defineProperty(globalThis, "navigator", {
+		configurable: true,
+		value: {
 			mediaDevices: {
 				getDisplayMedia: async () => {
 					const track = new Track("video");
@@ -452,47 +455,53 @@ test("starts again after a failed upload without leaking the old capture", async
 				},
 			},
 		},
-		fetch: async (input: string, init?: RequestInit) => {
-			if (input === UPLOADS_URL) {
-				uploads += 1;
-				return Response.json({
-					videoId: `test-video-${uploads}`,
-					shareUrl: "https://cap.so/s/test-video",
-					embedUrl: "https://cap.so/embed/test-video",
-				});
+	});
+	const server = createServer(async (req, res) => {
+		const chunks: Buffer[] = [];
+		for await (const chunk of req) chunks.push(chunk);
+		const body = Buffer.concat(chunks).toString();
+		if (req.url === "/part") {
+			if (failing) {
+				res.writeHead(500).end();
+				return;
 			}
-			if (input.endsWith("/upload/multipart/initiate"))
-				return Response.json({ uploadId: "test-upload" });
-			if (input.endsWith("/upload/multipart/presign-part")) {
-				const { partNumbers } = JSON.parse(String(init?.body)) as {
-					partNumbers: number[];
-				};
-				return Response.json({
-					parts: partNumbers.map((partNumber) => ({
-						partNumber,
-						presignedUrl: "https://upload.invalid/part",
-					})),
-				});
-			}
-			if (input === "https://upload.invalid/part") {
-				if (failing) return new Response("boom", { status: 500 });
-				successfulParts.push(await new Response(init?.body).text());
-				return new Response(null, { headers: { ETag: "test-etag" } });
-			}
-			if (input.endsWith("/upload/multipart/abort")) {
-				aborts += 1;
-				return Response.json({ success: true });
-			}
-			if (input.endsWith("/upload/multipart/complete"))
-				return Response.json({ success: true });
-			throw new Error(`Unexpected request: ${input}`);
-		},
-	};
-	for (const [name, value] of Object.entries(globals)) {
-		Object.defineProperty(globalThis, name, { configurable: true, value });
-	}
+			successfulParts.push(body);
+			res.writeHead(200, { ETag: "test-etag" }).end();
+			return;
+		}
+		res.setHeader("Content-Type", "application/json");
+		if (req.url?.endsWith("/upload/multipart/initiate")) {
+			res.end(JSON.stringify({ uploadId: "test-upload" }));
+		} else if (req.url?.endsWith("/upload/multipart/presign-part")) {
+			res.end(
+				JSON.stringify({
+					parts: [{ partNumber: 1, presignedUrl: `${apiBase}/part` }],
+				}),
+			);
+		} else if (req.url?.endsWith("/upload/multipart/abort")) {
+			aborts += 1;
+			res.end("{}");
+		} else if (req.url?.endsWith("/upload/multipart/complete")) {
+			res.end("{}");
+		} else {
+			res.writeHead(404).end();
+		}
+	});
+	const listening = once(server, "listening");
+	server.listen(0, "127.0.0.1");
+	await listening;
+	const address = server.address();
+	if (!address || typeof address === "string")
+		throw new Error("No upload port");
+	const apiBase = `http://127.0.0.1:${address.port}`;
 	const recorder = new CapRecorder({
-		createUpload,
+		apiBase,
+		createUpload: async () => ({
+			videoId: `test-video-${++uploads}`,
+			token: UPLOAD_TOKEN,
+			shareUrl: `${apiBase}/share`,
+			embedUrl: `${apiBase}/embed`,
+		}),
 		camera: { enabled: false },
 		microphone: { enabled: false },
 	});
@@ -512,8 +521,10 @@ test("starts again after a failed upload without leaking the old capture", async
 		const result = await recorder.stop();
 		expect(result.videoId).toBe("test-video-2");
 		expect(uploads).toBe(2);
+		expect(tracks[1]?.readyState).toBe("ended");
 		expect(successfulParts).toEqual(["recording bytesfinal recording bytes"]);
 	} finally {
 		recorder.destroy();
+		server.close();
 	}
 });
