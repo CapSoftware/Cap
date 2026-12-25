@@ -77,13 +77,17 @@ const start = (signal: AbortSignal) =>
 	});
 it("does not open the save picker when aborted during codec checks", async () => {
 	const gate = deferred<boolean>();
-	mocks.video.mockReturnValueOnce(gate.promise);
+	const checking = deferred<void>();
+	mocks.video.mockImplementationOnce(() => {
+		checking.resolve();
+		return gate.promise;
+	});
 	const picker = vi.fn();
 	vi.stubGlobal("showSaveFilePicker", picker);
 	const controller = new AbortController();
 	const result = start(controller.signal);
 	const rejected = expect(result).rejects.toMatchObject({ name: "AbortError" });
-	await vi.waitFor(() => expect(mocks.video).toHaveBeenCalled());
+	await checking.promise;
 	controller.abort();
 	gate.resolve(true);
 	await rejected;
@@ -92,11 +96,15 @@ it("does not open the save picker when aborted during codec checks", async () =>
 });
 it("does not execute when aborted while conversion initializes", async () => {
 	const gate = deferred<object>();
-	mocks.init.mockReturnValueOnce(gate.promise);
+	const initializing = deferred<void>();
+	mocks.init.mockImplementationOnce(() => {
+		initializing.resolve();
+		return gate.promise;
+	});
 	const controller = new AbortController();
 	const result = start(controller.signal);
 	const rejected = expect(result).rejects.toMatchObject({ name: "AbortError" });
-	await vi.waitFor(() => expect(mocks.init).toHaveBeenCalled());
+	await initializing.promise;
 	controller.abort();
 	gate.resolve({
 		isValid: true,
@@ -112,12 +120,16 @@ it("does not execute when aborted while conversion initializes", async () => {
 });
 it("aborts the writable when cancellation arrives while the picker is open", async () => {
 	const gate = deferred<object>();
-	const picker = vi.fn(() => gate.promise);
+	const opened = deferred<void>();
+	const picker = vi.fn(() => {
+		opened.resolve();
+		return gate.promise;
+	});
 	vi.stubGlobal("showSaveFilePicker", picker);
 	const controller = new AbortController();
 	const result = start(controller.signal);
 	const rejected = expect(result).rejects.toMatchObject({ name: "AbortError" });
-	await vi.waitFor(() => expect(picker).toHaveBeenCalled());
+	await opened.promise;
 	controller.abort();
 	gate.resolve({ createWritable: async () => ({ abort: mocks.abort }) });
 	await rejected;
