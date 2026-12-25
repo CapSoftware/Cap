@@ -546,7 +546,22 @@ jobs:
             sleep 20
           done
 
+      # One failed lookup here would throw away the whole app build.
       - name: Fetch the CLI and muxer
+        id: tools
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-tools-${{ matrix.settings.target }}
+          path: apps/desktop-gpui/binaries
+
+      - name: Pause before fetching again
+        if: ${{ steps.tools.outcome == 'failure' }}
+        shell: bash
+        run: sleep 30
+
+      - name: Fetch the CLI and muxer again
+        if: ${{ steps.tools.outcome == 'failure' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-tools-${{ matrix.settings.target }}
