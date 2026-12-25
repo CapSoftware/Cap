@@ -250,7 +250,11 @@ fn blurred_tile(image: &image::DynamicImage) -> image::RgbaImage {
     );
     if ratio > 1. / BLURRED_TILE_MIN_BOX_SHRINK {
         return image
-            .resize_to_fill(tile_width, tile_height, image::imageops::FilterType::Triangle)
+            .resize_to_fill(
+                tile_width,
+                tile_height,
+                image::imageops::FilterType::Triangle,
+            )
             .into_rgba8();
     }
     let width = ((f64::from(source_width) * ratio).round() as u32).max(tile_width);
