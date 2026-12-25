@@ -47,12 +47,15 @@ vi.mock("@cap/database", () => {
 	const tx = {
 		select: () => ({
 			from: () => ({
-				where: async (condition: SQL) => {
+				where: (condition: SQL) => {
 					const { params } = new MySqlDialect().sqlToQuery(condition);
-					return [
+					const invites = [
 						...mocks.existingInviteEmails,
 						...(params.includes("pending") ? [] : mocks.acceptedInviteEmails),
 					].map((invitedEmail) => ({ invitedEmail }));
+					return Object.assign(Promise.resolve(invites), {
+						for: async () => [],
+					});
 				},
 				innerJoin: () => ({
 					where: async () =>
@@ -64,9 +67,14 @@ vi.mock("@cap/database", () => {
 	};
 	return {
 		db: () => ({
-			select: () => ({
-				from: () => ({ where: async () => [{ id: "org-1", name: "Team" }] }),
-			}),
+			select: (fields?: unknown) =>
+				fields
+					? tx.select()
+					: {
+							from: () => ({
+								where: async () => [{ id: "org-1", name: "Team" }],
+							}),
+						},
 			transaction: async (callback: (value: typeof tx) => Promise<unknown>) =>
 				callback(tx),
 			delete: () => ({ where: mocks.delete }),

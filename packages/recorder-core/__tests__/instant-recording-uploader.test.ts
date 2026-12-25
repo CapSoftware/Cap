@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import { json } from "node:stream/consumers";
 import {
@@ -1285,6 +1285,64 @@ describe("InstantRecordingUploader", () => {
 			});
 		},
 	);
+
+	it("restarts while the discarded take is waiting for a part URL", async () => {
+		const lifecycle = new EventEmitter();
+		const presignArrived = once(lifecycle, "presign");
+		const presignClosed = once(lifecycle, "closed");
+		const requests: (string | undefined)[] = [];
+		const server = createServer(async (request, response) => {
+			await json(request);
+			requests.push(request.url);
+			response.setHeader("Content-Type", "application/json");
+			switch (request.url) {
+				case "/api/upload/multipart/presign-part":
+					response.once("close", () => lifecycle.emit("closed"));
+					lifecycle.emit("presign");
+					return;
+				case "/api/upload/multipart/abort":
+					response.end(JSON.stringify({ success: true }));
+					return;
+				case "/api/upload/multipart/initiate":
+					response.end(JSON.stringify({ uploadId: "new" }));
+					return;
+				default:
+					response.writeHead(404).end();
+			}
+		});
+		onTestFinished(() => {
+			server.close();
+			server.closeAllConnections();
+		});
+		server.listen(0, "127.0.0.1");
+		await once(server, "listening");
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("No port");
+
+		const uploader = new InstantRecordingUploader({
+			videoId,
+			uploadId: "old",
+			mimeType: "video/webm",
+			subpath: "raw-upload.webm",
+			api: { baseUrl: `http://127.0.0.1:${address.port}` },
+			setUploadStatus: () => {},
+			sendProgressUpdate: async () => {},
+		});
+		const chunk = makeBlob(STREAMED_PART_BYTES, "video/webm");
+		uploader.handleChunk(chunk, chunk.size);
+		await presignArrived;
+
+		expect(await uploader.restartSession()).toEqual({
+			uploadId: "new",
+			provider: "s3",
+		});
+		await presignClosed;
+		expect(requests).toEqual([
+			"/api/upload/multipart/presign-part",
+			"/api/upload/multipart/abort",
+			"/api/upload/multipart/initiate",
+		]);
+	});
 
 	it("aborts in-flight part uploads immediately on cancel", async () => {
 		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

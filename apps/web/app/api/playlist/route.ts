@@ -17,6 +17,8 @@ import {
 } from "@effect/platform";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Option, Schema } from "effect";
+import { hasCurrentCaptions } from "@/lib/current-captions";
+import { isEditedVideo } from "@/lib/edited-video-files";
 import { declaredPlaylistSeconds } from "@/lib/free-plan-declared-length";
 import { exceedsFreePlanMeasuredDuration } from "@/lib/free-plan-duration";
 import {
@@ -181,6 +183,23 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 	),
 );
 
+const PUBLISHED_VIDEO_TYPES: ReadonlySet<string> = new Set([
+	"video",
+	"audio",
+	"master",
+	"mp4",
+]);
+
+const isPublishedPlaylist = ({
+	videoType,
+	fileType,
+}: (typeof GetPlaylistParams)["Type"]) =>
+	PUBLISHED_VIDEO_TYPES.has(videoType) &&
+	Option.match(fileType, {
+		onNone: () => true,
+		onSome: (type) => type !== "enhanced-audio",
+	});
+
 const resolveRawPreviewKey = (video: Video.Video) =>
 	Effect.gen(function* () {
 		const db = yield* Database;
@@ -315,6 +334,14 @@ const getPlaylistResponse = (
 		const mp4Key = isMp4Source
 			? source.getFileKey()
 			: `${video.ownerId}/${video.id}/result.mp4`;
+
+		if (
+			!viewerIsOwner &&
+			!isPublishedPlaylist(urlParams) &&
+			(yield* isEditedVideo(video, bucket.headObject))
+		) {
+			return yield* Effect.fail(new HttpApiError.NotFound());
+		}
 
 		if (urlParams.videoType === "raw-preview") {
 			const rawFileKey = yield* resolveRawPreviewKey(video);
@@ -682,6 +709,15 @@ const getPlaylistResponse = (
 			Option.isSome(urlParams.fileType) &&
 			urlParams.fileType.value === "transcription"
 		) {
+			if (
+				!viewerIsOwner &&
+				!(yield* hasCurrentCaptions(
+					video,
+					`${video.ownerId}/${video.id}/transcription.vtt`,
+					bucket.headObject,
+				))
+			)
+				return yield* Effect.fail(new HttpApiError.NotFound());
 			return yield* bucket
 				.getObject(`${video.ownerId}/${video.id}/transcription.vtt`)
 				.pipe(

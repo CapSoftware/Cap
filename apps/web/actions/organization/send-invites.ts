@@ -150,10 +150,11 @@ export async function sendOrganizationInvites(
 
 	let alreadyInvitedEmails = new Set<string>();
 	let alreadyMemberEmails = new Set<string>();
-	const inviteRecords = await db().transaction(async (tx) => {
-		if (recordInvites.length === 0) return [];
+	const findNewInvites = async (
+		database: Pick<ReturnType<typeof db>, "select">,
+	) => {
 		const [existingInvites, existingMembers] = await Promise.all([
-			tx
+			database
 				.select({ invitedEmail: organizationInvites.invitedEmail })
 				.from(organizationInvites)
 				.where(
@@ -163,7 +164,7 @@ export async function sendOrganizationInvites(
 						eq(organizationInvites.status, "pending"),
 					),
 				),
-			tx
+			database
 				.select({ email: users.email })
 				.from(organizationMembers)
 				.innerJoin(users, eq(organizationMembers.userId, users.id))
@@ -185,16 +186,27 @@ export async function sendOrganizationInvites(
 		alreadyInvitedEmails = existingInviteEmails;
 		alreadyMemberEmails = existingMemberEmails;
 
-		const invitesToSend = recordInvites.filter(
+		return recordInvites.filter(
 			(invite) =>
 				!existingInviteEmails.has(invite.email) &&
 				!existingMemberEmails.has(invite.email),
 		);
-		if (invitesToSend.length === 0) return [];
+	};
 
-		if (sendEmailNotifications) await assertInviteLimit();
+	const hasNewInvites =
+		recordInvites.length > 0 && (await findNewInvites(db())).length > 0;
+	if (hasNewInvites && sendEmailNotifications) await assertInviteLimit();
 
-		const records = invitesToSend.map((invite) => ({
+	const inviteRecords = await db().transaction(async (tx) => {
+		if (!hasNewInvites) return [];
+		// One call at a time per organization, so the next one sees these invites.
+		await tx
+			.select({ id: organizations.id })
+			.from(organizations)
+			.where(eq(organizations.id, organizationId))
+			.for("update");
+
+		const records = (await findNewInvites(tx)).map((invite) => ({
 			id: nanoId(),
 			email: invite.email,
 			role: invite.role,

@@ -315,6 +315,7 @@ interface MediaPlayerContextValue {
 	disabled: boolean;
 	isVideo: boolean;
 	withoutTooltip: boolean;
+	onControlsShow: () => void;
 }
 
 const MediaPlayerContext = React.createContext<MediaPlayerContextValue | null>(
@@ -883,6 +884,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			disabled,
 			isVideo,
 			withoutTooltip,
+			onControlsShow,
 		}),
 		[
 			mediaId,
@@ -895,6 +897,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			disabled,
 			isVideo,
 			withoutTooltip,
+			onControlsShow,
 		],
 	);
 
@@ -2230,6 +2233,26 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 		[dispatch, store.getState, store.setState],
 	);
 
+	const onSeekKeyDown = (event: React.KeyboardEvent<HTMLSpanElement>) => {
+		if (isDisabled) return;
+		if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+		if (hasBrowserShortcutModifier(event)) return;
+
+		const mediaElement = context.mediaRef.current;
+		if (!mediaElement) return;
+
+		event.preventDefault();
+		context.onControlsShow();
+		setSeekState((prev) => ({ ...prev, pendingSeekTime: null }));
+		const { currentTime } = mediaElement;
+		const time =
+			event.key === "ArrowLeft"
+				? Math.max(seekableStart, currentTime - SEEK_STEP_SHORT)
+				: Math.min(effectiveDuration, currentTime + SEEK_STEP_SHORT);
+		if (time === currentTime && seekState.pendingSeekTime === null) return;
+		dispatch({ type: MediaActionTypes.MEDIA_SEEK_REQUEST, detail: time });
+	};
+
 	React.useEffect(() => {
 		return () => {
 			if (seekThrottleRef.current) {
@@ -2324,6 +2347,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 				value={[displayValue]}
 				onValueChange={onSeek}
 				onValueCommit={onSeekCommit}
+				onKeyDown={onSeekKeyDown}
 				onPointerEnter={onPointerEnter}
 				onPointerLeave={onPointerLeave}
 				onPointerMove={onPointerMove}
