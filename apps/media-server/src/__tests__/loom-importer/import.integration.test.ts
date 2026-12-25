@@ -1127,7 +1127,7 @@ describe("runLoomImport", () => {
 			expect(frames).toBe(270);
 			expect(job?.metadata?.duration).toBeLessThan(longest + 0.3);
 		}
-	}, 60_000);
+	});
 
 	test("refuses a file that is too long when its segments cannot be compared", async () => {
 		const source = `${base}/media/hls-one-track/both.m3u8?${SIGNATURE}`;
@@ -1142,7 +1142,7 @@ describe("runLoomImport", () => {
 			request("length-fine", source, { expectedDurationSeconds: 30 }),
 		);
 		expect(job?.phase).toBe("complete");
-	}, 60_000);
+	});
 
 	test("keeps an original WebM to the length of its picture", async () => {
 		const job = await run(
@@ -1156,7 +1156,7 @@ describe("runLoomImport", () => {
 		expect(job?.phase).toBe("complete");
 		expect(job?.metadata?.duration).toBeGreaterThan(8.9);
 		expect(job?.metadata?.duration).toBeLessThan(9.2);
-	}, 60_000);
+	});
 
 	test("does not trust the lengths in playlists it made itself", async () => {
 		const files: number[] = [];
@@ -1174,7 +1174,7 @@ describe("runLoomImport", () => {
 			files.push(uploads.get(`${videoId}/result.mp4`)?.byteLength ?? 0);
 		}
 		expect(files[0]).toBe(files[1] ?? -1);
-	}, 60_000);
+	});
 
 	test("changes nothing in an import that has the recording's length", async () => {
 		const packaged = join(root, "packaged.mp4");
@@ -1209,7 +1209,7 @@ describe("runLoomImport", () => {
 					true,
 				);
 		}
-	}, 60_000);
+	});
 
 	test("fails when Loom is missing more segments than can be skipped", async () => {
 		for (const fixture of ["hls-holes", "hls-504-holes"]) {

@@ -265,7 +265,6 @@ const parseClock = (value: string | undefined) => {
 	return (hours ?? Number.NaN) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
 };
 
-// Where the picture and the longest track of a file end.
 export async function probeEnds(
 	path: string,
 	signal: AbortSignal,
@@ -301,8 +300,8 @@ export async function probeEnds(
 	return { picture: Number.isFinite(picture) ? picture : null, last };
 }
 
-// How long the longest track of a file is without its gaps. A packet that lasts
-// far longer than most is one that stands before a gap.
+// Gaps do not count. A track that stands still for more than a second between
+// two packets has one there.
 export async function probeHeldSeconds(
 	path: string,
 	signal: AbortSignal,

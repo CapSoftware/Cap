@@ -32,11 +32,9 @@ const at = (bytes: Uint8Array, offset: number) => bytes[offset] ?? 0;
 
 interface Span {
 	first: number;
-	// Where the last packet starts, and where the last sound in it does.
 	last: number;
 }
 
-// The payload of a track from one of its packets on.
 function payloadFrom(bytes: Uint8Array, start: number, pid: number) {
 	const parts: Uint8Array[] = [];
 	for (const packet of packets(bytes)) {
@@ -50,7 +48,7 @@ function payloadFrom(bytes: Uint8Array, start: number, pid: number) {
 	return Buffer.concat(parts);
 }
 
-// How far the last AAC frame in a packet starts after the first one.
+// One packet can carry several seconds of AAC and only says when the first starts.
 function aacTicks(payload: Uint8Array): number {
 	let offset = 9 + at(payload, 8);
 	let frames = 0;
@@ -75,8 +73,6 @@ function aacTicks(payload: Uint8Array): number {
 		: 0;
 }
 
-// Reads where a segment with a single track starts and ends. Null when it has
-// more tracks or is not a plain transport stream.
 async function readSpan(path: string): Promise<Span | null> {
 	const handle = await open(path, "r");
 	try {
@@ -108,7 +104,7 @@ async function readSpan(path: string): Promise<Span | null> {
 				if (after(shown, span.first) < 0) span.first = shown;
 				if (after(shown, span.last) > 0) span.last = shown;
 			}
-			// No packet starts in the part that was read last, so the end is not known.
+			// A large last picture can start before the part that was read.
 			if (!whole && lastPacket < HEAD_BYTES)
 				return size <= MAX_SEGMENT_BYTES ? read(true) : null;
 			if (span && track[0] === AAC_STREAM)
@@ -160,10 +156,9 @@ async function shorten(path: string, seconds: number, signal: AbortSignal) {
 	await rename(shorter, path);
 }
 
-// Keeps every segment to the length the playlist gives it. A segment that is
-// longer ends there, and the ones after it move up when they started where it
-// ended. Segments that are not longer are never written. Says how many were
-// shortened, whether every one could be compared, and how much they hold.
+// The segments after a shortened one move up only when they started where it
+// ended, so a gap that was there before stays. A segment that has the listed
+// length is never written.
 export async function keepListedLength(
 	segments: ClipSegment[],
 	signal: AbortSignal,

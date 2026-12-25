@@ -295,11 +295,8 @@ async function prepareSource(
 	};
 }
 
-// Where a recording ends: at the length its playlists give or Loom reports,
-// whichever is later, unless the playlists are far off. The reported one is in
-// whole seconds. Segments that were each kept to their listed length can overlap
-// a little, which adds up. Without any length, a single file ends with its
-// picture.
+// The reported length is in whole seconds, and segments that were each kept to
+// their listed length can overlap a little, which adds up over a recording.
 function recordingEnd(
 	reported: number | undefined,
 	playlists: PreparedSource["playlists"],
@@ -314,13 +311,12 @@ function recordingEnd(
 		: reported + 0.5;
 }
 
-// Keeps a packaged import to the length of the recording. A file that only has a
-// gap in it is left alone. One whose segments could not be compared with their
-// playlist is refused, because the part that is too long can be anywhere in it.
+// A file whose segments could not be compared with their playlist is refused
+// instead of shortened, because the part that is too long can be anywhere in it.
 async function keepRecordingLength(
 	job: Job,
 	request: ImportRequest,
-	{ playlists }: PreparedSource,
+	{ input, playlists }: PreparedSource,
 	container: ImportContainer,
 	path: string,
 	workDir: string,
@@ -342,6 +338,11 @@ async function keepRecordingLength(
 		console.warn(`${label} longer than the recording`);
 		throw new Error("The import could not be kept to the recording's length");
 	}
+	// Three copies of a 10 GB recording would not fit in the space an import waits for.
+	await rm(playlists ? join(workDir, "segments") : input, {
+		recursive: true,
+		force: true,
+	});
 	const kept = join(workDir, `length.${container}`);
 	await runCommand(
 		buildLengthArgs(path, kept, container, limit),
