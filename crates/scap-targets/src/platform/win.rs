@@ -85,6 +85,7 @@ static IGNORED_EXES: &[&str] = &[
     "msedgewebview2",
     // Just make sure, lol
     "cap",
+    "cap-gpui",
 ];
 
 #[derive(Clone, Copy)]
@@ -523,11 +524,10 @@ impl WindowImpl {
 
     pub fn get_topmost_at_cursor() -> Option<Self> {
         let cursor = get_cursor_position()?;
-        Self::topmost_at(cursor.x() as i32, cursor.y() as i32)
-    }
-
-    pub fn topmost_at(x: i32, y: i32) -> Option<Self> {
-        let point = POINT { x, y };
+        let point = POINT {
+            x: cursor.x() as i32,
+            y: cursor.y() as i32,
+        };
 
         unsafe {
             // Use WindowFromPoint first as a quick check
@@ -1533,7 +1533,13 @@ mod tests {
 
     #[test]
     fn ignored_executables_match_stems_without_excluding_other_apps() {
-        for name in ["cap.exe", "CAP.EXE", "WebView2.exe", "msedgewebview2.exe"] {
+        for name in [
+            "cap.exe",
+            "CAP.EXE",
+            "Cap-GPUI.exe",
+            "WebView2.exe",
+            "msedgewebview2.exe",
+        ] {
             assert!(is_ignored_executable(&Path::new(r"C:\Apps").join(name)));
         }
         for name in ["camoufox.exe", "firefox.exe", "inkscape.exe", "capture.exe"] {
