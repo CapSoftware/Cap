@@ -11,6 +11,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.serializer
 import org.junit.After
@@ -127,8 +128,19 @@ class LocalDataTest {
             .toList()
 
     private fun filesNaming(person: String) =
-        files().filter { path ->
-            person in path || person in app.dataDir.resolve(path).readText(Charsets.ISO_8859_1)
+        files().filter { path -> person in path || app.dataDir.resolve(path).names(person) }
+
+    // A speech model another test left here is too big to read in one go.
+    private fun File.names(person: String) =
+        inputStream().use { input ->
+            val block = ByteArray(1 shl 20)
+            var before = ""
+            generateSequence { input.read(block).takeIf { it >= 0 } }
+                .any { read ->
+                    val text = before + String(block, 0, read, Charsets.ISO_8859_1)
+                    before = text.takeLast(person.length - 1)
+                    person in text
+                }
         }
 
     private companion object {

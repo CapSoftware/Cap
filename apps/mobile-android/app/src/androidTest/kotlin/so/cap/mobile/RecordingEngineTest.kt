@@ -31,11 +31,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -132,6 +135,30 @@ class RecordingEngineTest {
                     .executeShellCommand(command)
             )
             .use { it.readBytes() }
+    }
+
+    // Android clears caches to make room when a phone fills up, so whatever it frees is filled
+    // again.
+    private fun onAFullPhone(test: () -> Unit) = runBlocking {
+        val filling =
+            launch(Dispatchers.IO) {
+                var filled = 0L
+                while (true) {
+                    val free = StatFs(app.noBackupFilesDir.path).availableBytes
+                    val spare = free - RecordingSpace.RESERVE_BYTES / 2
+                    if (spare > 0) {
+                        filled += spare
+                        shell("fallocate -l $filled $FILLER")
+                    }
+                    delay(1_000)
+                }
+            }
+        try {
+            test()
+        } finally {
+            filling.cancelAndJoin()
+            shell("rm -f $FILLER")
+        }
     }
 
     private fun consent(): Intent {
@@ -316,16 +343,11 @@ class RecordingEngineTest {
         val live = within { LiveRecordings.current.filterNotNull().first() }
         within { live.reaches(RecordingStage.RECORDING) }
         within { snapshotFlow { live.transfer.recordedBytes }.first { it > A_FRAGMENT } }
-        val left = RecordingSpace.RESERVE_BYTES / 2
-        val filling = StatFs(app.noBackupFilesDir.path).availableBytes - left
-        try {
-            shell("fallocate -l $filling $FILLER")
+        onAFullPhone {
             val ended = within { LiveRecordings.ended.filterNotNull().first() }
             assertEquals(EndedRecording(RecordingKind.STUDIO, RecordingEnd.NO_SPACE, true), ended)
             startStudio()
             within { LiveRecordings.blocked.first { it == RecordingBlocker.NO_SPACE } }
-        } finally {
-            shell("rm -f $FILLER")
         }
         val project = app.services.studioProjects.all().single()
         assertTrue(project.recording.duration >= 1.0)
@@ -340,15 +362,10 @@ class RecordingEngineTest {
         within { snapshotFlow { live.transfer.recordedBytes }.first { it > A_FRAGMENT } }
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         device.pressHome()
-        val left = RecordingSpace.RESERVE_BYTES / 2
-        val filling = StatFs(app.noBackupFilesDir.path).availableBytes - left
-        try {
-            shell("fallocate -l $filling $FILLER")
+        onAFullPhone {
             val ended = within { LiveRecordings.ended.filterNotNull().first() }
             assertEquals(EndedRecording(RecordingKind.INSTANT, RecordingEnd.NO_SPACE, true), ended)
             within { relay.completed.await() }
-        } finally {
-            shell("rm -f $FILLER")
         }
         val coordinator = app.services.recordingCoordinator
         val item = within {
@@ -474,9 +491,11 @@ class RecordingEngineTest {
         }
         val left = app.cacheDir.resolve("killed").apply { deleteRecursively() }
         val folder = running.directory(id)
-        // The list of pieces first: a piece is always on the phone before it is on the list.
-        val list = folder.listFiles().orEmpty().filter { it.extension == "json" }
-        for (file in list + (folder.listFiles().orEmpty().toList() - list.toSet())) {
+        // The list of pieces first: a piece is always on the phone before it is on the list. A
+        // list still being written is gone a moment later, and Cap never reads one.
+        fun files() = folder.listFiles().orEmpty().filter { it.extension != "tmp" }
+        val list = files().filter { it.extension == "json" }
+        for (file in list + (files() - list.toSet())) {
             file.copyTo(left.resolve("$id/${file.name}"), overwrite = true)
         }
         runBlocking { ScreenRecordingService.discard(app) }
