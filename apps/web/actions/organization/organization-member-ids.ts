@@ -34,20 +34,3 @@ export async function filterUsersInOrganization(
 	]);
 	return uniqueUserIds.filter((id) => allowedUserIds.has(id));
 }
-
-export async function assertUsersBelongToOrganization(
-	organizationId: Organisation.OrganisationId,
-	organizationOwnerId: User.UserId,
-	userIds: User.UserId[],
-) {
-	const uniqueUserIds = Array.from(new Set(userIds));
-	const allowedUserIds = await filterUsersInOrganization(
-		organizationId,
-		organizationOwnerId,
-		uniqueUserIds,
-	);
-
-	if (allowedUserIds.length !== uniqueUserIds.length) {
-		throw new Error("All space members must belong to the organization");
-	}
-}
