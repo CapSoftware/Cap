@@ -36,7 +36,8 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 			handlers.handle("openLink", () =>
 				Effect.gen(function* () {
 					const request = yield* HttpServerRequest.HttpServerRequest;
-					const searchParams = new URLSearchParams(yield* request.text);
+					const link = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+					const searchParams = new URLSearchParams(link);
 					const email = searchParams.get("email") ?? "";
 					const token = searchParams.get("token") ?? "";
 					if (!isUnsubscribeToken(email, token)) {
