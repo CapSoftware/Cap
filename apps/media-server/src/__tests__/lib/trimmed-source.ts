@@ -167,6 +167,9 @@ export function endWithoutLength(source: string, output: string): void {
 		const count = table.readUInt32BE(8);
 		const step = table.readUInt32BE(12);
 		const length = (count - 1) * step;
+		const shown = Math.floor(
+			(length * timescale) / mediaHeader.readUInt32BE(12),
+		);
 		const rewrite = (data: Buffer): Buffer =>
 			Buffer.concat(
 				boxesIn(data).map(({ type, body }) => {
@@ -174,12 +177,10 @@ export function endWithoutLength(source: string, output: string): void {
 						return writeBox({ type, body: rewrite(body) });
 					if (type === "mdhd")
 						return writeBox({ type, body: withLength(body, 16, length) });
-					if (type === "elst") {
-						const shown = Math.floor(
-							(length * timescale) / mediaHeader.readUInt32BE(12),
-						);
+					if (type === "tkhd")
+						return writeBox({ type, body: withLength(body, 20, shown) });
+					if (type === "elst")
 						return writeBox({ type, body: withLength(body, 8, shown) });
-					}
 					if (type !== "stts") return writeBox({ type, body });
 					const steps = Buffer.alloc(24);
 					[2, count - 1, step, 1, 0].forEach((value, index) => {
