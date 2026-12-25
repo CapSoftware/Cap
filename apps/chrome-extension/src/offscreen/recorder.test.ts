@@ -155,6 +155,7 @@ beforeEach(async () => {
 		"fetch",
 		vi.fn(async (input: string | URL | Request) => {
 			const url = input.toString();
+			expect(new URL(url).origin).toBe("https://cap.test");
 			if (url.endsWith("/instant-recordings")) {
 				return Response.json({
 					id: "video-test",
@@ -204,12 +205,16 @@ const start = async (
 		tabStreamId: "tab-test",
 		settings: {
 			...defaultSettings,
-			apiBaseUrl: "https://cap.test",
+			apiBaseUrl: "https://another-server.test",
 			sounds: { enabled: false },
 			countdown: { enabled: false, seconds: 3 },
 			...settings,
 		},
-		auth: { authApiKey: "test", userId: "user-test" },
+		auth: {
+			authApiKey: "test",
+			userId: "user-test",
+			apiBaseUrl: "https://cap.test",
+		},
 		bootstrap: {
 			organization: { id: "org-test" },
 			plan: { isPro: true, maxRecordingSeconds: null },

@@ -44,6 +44,7 @@ import {
 } from "../shared/storage";
 import type {
 	ConnectCameraPreviewRequest,
+	ExtensionAuth,
 	ExtensionSettings,
 	MediaPermissionSnapshot,
 	MediaPermissionState,
@@ -95,7 +96,7 @@ type RecordingSound = "start-recording" | "stop-recording";
 
 type UploadSession = Awaited<ReturnType<typeof initiateMultipartUpload>>;
 
-type RecordingSession = Pick<StartRecordingRequest, "settings" | "auth"> & {
+type RecordingSession = Pick<StartRecordingRequest, "auth"> & {
 	streams: MediaStream[];
 	microphoneTracks: MediaStreamTrack[];
 	recordingStream: MediaStream;
@@ -946,11 +947,8 @@ const saveTakeManifest = (session: RecordingSession, spool: RecordingSpool) =>
 		startedAt: Date.now(),
 	}).catch(() => undefined);
 
-const uploadApi = ({
-	settings,
-	auth,
-}: Pick<RecordingSession, "settings" | "auth">) => ({
-	baseUrl: settings.apiBaseUrl,
+const uploadApi = (auth: ExtensionAuth) => ({
+	baseUrl: auth.apiBaseUrl,
 	authToken: auth.authApiKey,
 	requestTimeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS,
 });
@@ -960,7 +958,7 @@ const openSessionUpload = (session: RecordingSession) =>
 		videoId: session.videoId,
 		contentType: session.mimeType,
 		subpath: session.subpath,
-		api: uploadApi(session),
+		api: uploadApi(session.auth),
 	});
 
 const createTakeUploader = (
@@ -968,14 +966,14 @@ const createTakeUploader = (
 	recorder: MediaRecorder,
 	uploadSession: UploadSession,
 ) => {
-	const { videoId, settings, auth, mimeType, subpath } = session;
+	const { videoId, auth, mimeType, subpath } = session;
 	const ownsTake = () => activeRecording?.recorder === recorder;
 	return new InstantRecordingUploader({
 		videoId,
 		...uploadSession,
 		mimeType,
 		subpath,
-		api: uploadApi(session),
+		api: uploadApi(session.auth),
 		setUploadStatus: (uploadStatus) => {
 			if (!ownsTake()) return;
 			if (
@@ -989,7 +987,7 @@ const createTakeUploader = (
 		},
 		sendProgressUpdate: async (uploaded, total) => {
 			if (!ownsTake()) return;
-			await updateUploadProgress({ settings, auth, videoId, uploaded, total });
+			await updateUploadProgress({ auth, videoId, uploaded, total });
 		},
 		onChunkStateChange: (nextChunks) => {
 			if (!ownsTake()) return;
@@ -1259,7 +1257,6 @@ const startRecording = async (request: StartRecordingRequest) => {
 			hasAudio,
 		);
 		const creation = await createInstantRecording({
-			settings: request.settings,
 			auth: request.auth,
 			input: {
 				orgId: request.bootstrap.organization.id,
@@ -1277,7 +1274,6 @@ const startRecording = async (request: StartRecordingRequest) => {
 		const subpath = `raw-upload.${pipeline.fileExtension}`;
 		const plan = request.bootstrap.plan;
 		const session: RecordingSession = {
-			settings: request.settings,
 			auth: request.auth,
 			streams,
 			microphoneTracks: microphoneStream?.getAudioTracks() ?? [],
@@ -1339,11 +1335,9 @@ const startRecording = async (request: StartRecordingRequest) => {
 			stopTracks(stream);
 		}
 		if (ownedVideoId) {
-			await deleteInstantRecording(
-				request.settings,
-				request.auth,
-				ownedVideoId,
-			).catch(() => undefined);
+			await deleteInstantRecording(request.auth, ownedVideoId).catch(
+				() => undefined,
+			);
 		}
 		if (ownedRecording) {
 			if (activeRecording === ownedRecording) {
@@ -1712,7 +1706,7 @@ const runFailedUploadRetry = async (
 		throw new Error("The recorded data is no longer available.");
 	}
 
-	const [settings, auth] = await Promise.all([loadSettings(), loadAuth()]);
+	const auth = await loadAuth();
 	if (!auth) {
 		throw new Error("Sign in to Cap to retry this upload.");
 	}
@@ -1720,11 +1714,11 @@ const runFailedUploadRetry = async (
 	const typedVideoId = failed.videoId as VideoId;
 	const shareUrl =
 		failed.shareUrl ??
-		new URL(`/s/${failed.videoId}`, settings.apiBaseUrl).toString();
+		new URL(`/s/${failed.videoId}`, auth.apiBaseUrl).toString();
 	const subpath =
 		failed.subpath ??
 		`raw-upload.${failed.mimeType.includes("webm") ? "webm" : "mp4"}`;
-	const api = uploadApi({ settings, auth });
+	const api = uploadApi(auth);
 
 	status = {
 		phase: "uploading",
@@ -1769,7 +1763,6 @@ const runFailedUploadRetry = async (
 			},
 			sendProgressUpdate: (uploaded, total) =>
 				updateUploadProgress({
-					settings,
 					auth,
 					videoId: typedVideoId,
 					uploaded,

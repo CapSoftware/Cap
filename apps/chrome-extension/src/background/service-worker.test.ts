@@ -138,9 +138,11 @@ const nextOffscreenRequest = () => {
 };
 
 describe("signed-in requests", () => {
+	const defaultOrigin = new URL(defaultSettings.apiBaseUrl).origin;
 	const oldAuth: ExtensionAuth = {
 		authApiKey: "old-fixture-key",
 		userId: "old-account",
+		apiBaseUrl: defaultOrigin,
 	};
 	const oldBootstrap: BootstrapData = {
 		user: {
@@ -160,7 +162,7 @@ describe("signed-in requests", () => {
 			onMessage({ target: "service-worker", type }, {}, resolve);
 		});
 
-	const signIn = async (auth: ExtensionAuth) => {
+	const signIn = async (auth: Omit<ExtensionAuth, "apiBaseUrl">) => {
 		expect(await send("auth-start")).toMatchObject({ ok: true });
 		const call = vi.mocked(chrome.identity.launchWebAuthFlow).mock.calls[0];
 		if (!call?.[1]) throw new Error("No pending sign-in");
@@ -337,8 +339,14 @@ describe("signed-in requests", () => {
 	});
 
 	describe("server the sign-in belongs to", () => {
-		const defaultOrigin = new URL(defaultSettings.apiBaseUrl).origin;
 		const otherServer = "https://cap.example.invalid";
+		const sentTo = (origin: string) =>
+			requests.mock.calls
+				.filter(([url]) => new URL(String(url)).origin === origin)
+				.map(([url, options]) => ({
+					path: new URL(String(url)).pathname,
+					key: new Headers(options?.headers).get("Authorization"),
+				}));
 
 		const updateSettings = (apiBaseUrl: string) =>
 			new Promise<ServiceWorkerResponse>((resolve) => {
@@ -363,27 +371,93 @@ describe("signed-in requests", () => {
 		});
 
 		it("signs out when the Cap URL moves to another server", async () => {
-			stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl: defaultOrigin };
 			await updateSettings(otherServer);
 
-			expect(stored[AUTH_KEY]).toBeUndefined();
 			expect(stored[cacheKey]).toBeUndefined();
-			expect(requests).toHaveBeenCalledWith(
-				`${defaultOrigin}/api/extension/auth/revoke`,
-				expect.objectContaining({ method: "POST" }),
-			);
 			const state = await send("bootstrap");
 			expect(state).toMatchObject({ ok: true, auth: null });
 			expect(state.ok && state.authError).toContain("cap.example.invalid");
+			expect(sentTo(otherServer)).toEqual([]);
+		});
+
+		it("signs in again when the Cap URL moves back", async () => {
+			requests.mockImplementation(async () => Response.json(oldBootstrap));
+			await updateSettings(otherServer);
+			await updateSettings(defaultOrigin);
+
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: oldAuth,
+				bootstrap: oldBootstrap,
+			});
+			expect(sentTo(otherServer)).toEqual([]);
+		});
+
+		it.each([200, 503])(
+			"revokes a replaced sign-in on its own server, which answers %i",
+			async (status) => {
+				const newAuth = {
+					authApiKey: "new-fixture-key",
+					userId: "new-account",
+				};
+				requests.mockImplementation(async (url) =>
+					String(url).endsWith("/revoke")
+						? Response.json({ success: true }, { status })
+						: Response.json(oldBootstrap),
+				);
+				await updateSettings(otherServer);
+				await signIn(newAuth);
+				await vi.waitFor(() =>
+					expect(sentTo(defaultOrigin)).toEqual([
+						{
+							path: "/api/extension/auth/revoke",
+							key: `Bearer ${oldAuth.authApiKey}`,
+						},
+					]),
+				);
+
+				expect(stored[AUTH_KEY]).toEqual({
+					...newAuth,
+					apiBaseUrl: otherServer,
+				});
+				expect(
+					sentTo(otherServer).filter(
+						({ key }) => key !== null && key !== `Bearer ${newAuth.authApiKey}`,
+					),
+				).toEqual([]);
+			},
+		);
+
+		it("signs out on the server the sign-in came from", async () => {
+			await send("auth-revoke");
+			expect(stored[AUTH_KEY]).toBeUndefined();
+			expect(sentTo(defaultOrigin)).toEqual([
+				{
+					path: "/api/extension/auth/revoke",
+					key: `Bearer ${oldAuth.authApiKey}`,
+				},
+			]);
+		});
+
+		it("keeps a sign-in from an older version with the Cap URL it was saved under", async () => {
+			stored[AUTH_KEY] = {
+				authApiKey: oldAuth.authApiKey,
+				userId: oldAuth.userId,
+			};
+			await updateSettings(otherServer);
+
+			expect(stored[AUTH_KEY]).toEqual(oldAuth);
+			expect(await send("bootstrap")).toMatchObject({ ok: true, auth: null });
+			expect(sentTo(otherServer)).toEqual([]);
 		});
 
 		it("keeps the sign-in when the Cap URL still points at the same server", async () => {
-			stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl: defaultOrigin };
 			await updateSettings(`${defaultOrigin}/`);
 
-			expect(stored[AUTH_KEY]).toEqual({
-				...oldAuth,
-				apiBaseUrl: defaultOrigin,
+			expect(stored[AUTH_KEY]).toEqual(oldAuth);
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: oldAuth,
 			});
 		});
 

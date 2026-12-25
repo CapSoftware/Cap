@@ -356,6 +356,7 @@ function App() {
 				type: "settings-updated",
 				settings,
 			}).catch(() => undefined);
+			setAuth(await loadAuth());
 			setSaved(true);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));

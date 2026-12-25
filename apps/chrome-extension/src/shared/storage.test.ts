@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+	AUTH_KEY,
+	defaultSettings,
 	type FailedRecording,
+	loadAuth,
 	loadFailedRecordings,
 	loadOverlayTokens,
+	loadSavedAuth,
 	loadSharedRecordingState,
 	loadSharedUiState,
 	registerOverlayToken,
+	saveAuth,
+	saveAuthServer,
+	saveSettings,
 	saveSharedRecordingState,
 	updateSharedUiState,
 	upsertFailedRecording,
@@ -72,6 +79,72 @@ beforeEach(() => {
 			session: createAsyncStorageArea(),
 		},
 	};
+});
+
+describe("the server a saved sign-in belongs to", () => {
+	const first = "https://first.test";
+	const second = "https://second.test";
+	const settingsFor = (apiBaseUrl: string) => ({
+		...defaultSettings,
+		apiBaseUrl,
+	});
+	const saveOldSignIn = () =>
+		new Promise<void>((resolve) => {
+			chrome.storage.local.set(
+				{ [AUTH_KEY]: { authApiKey: "fixture-key", userId: "user" } },
+				resolve,
+			);
+		});
+
+	it("only counts while the Cap URL points at that server", async () => {
+		await saveSettings(settingsFor(first));
+		await saveAuth({
+			authApiKey: "fixture-key",
+			userId: "user",
+			apiBaseUrl: first,
+		});
+		for (const sameServer of [`${first}/`, `${first}:443/dashboard`]) {
+			await saveSettings(settingsFor(sameServer));
+			expect(await loadAuth()).toMatchObject({ apiBaseUrl: first });
+		}
+		for (const otherServer of [
+			second,
+			"http://first.test",
+			"https://www.first.test",
+			`${first}:8443`,
+		]) {
+			await saveSettings(settingsFor(otherServer));
+			expect(await loadAuth()).toBeNull();
+			expect(await loadSavedAuth()).toMatchObject({ apiBaseUrl: first });
+		}
+		await saveSettings(settingsFor(first));
+		expect(await loadAuth()).toMatchObject({ apiBaseUrl: first });
+	});
+
+	it("gives a sign-in from an older version the Cap URL saved before the change", async () => {
+		await saveSettings(settingsFor(first));
+		await saveOldSignIn();
+		expect(await loadAuth()).toMatchObject({ apiBaseUrl: first });
+
+		await saveSettings(settingsFor(second));
+
+		expect(await loadAuth()).toBeNull();
+		expect(await loadSavedAuth()).toEqual({
+			authApiKey: "fixture-key",
+			userId: "user",
+			apiBaseUrl: first,
+		});
+	});
+
+	it("does not move a sign-in that already has its server", async () => {
+		await saveOldSignIn();
+		await saveAuthServer();
+		await saveSettings(settingsFor(second));
+		await saveAuthServer();
+		expect(await loadSavedAuth()).toMatchObject({
+			apiBaseUrl: new URL(defaultSettings.apiBaseUrl).origin,
+		});
+	});
 });
 
 describe("storage read-modify-write serialization", () => {

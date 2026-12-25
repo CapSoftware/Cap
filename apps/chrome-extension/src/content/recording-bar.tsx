@@ -35,6 +35,7 @@ import {
 	loadSharedUiState,
 	OVERLAY_UI_STATE_KEY,
 	RECORDING_STATE_KEY,
+	SETTINGS_KEY,
 	SHARED_UI_STATE_KEY,
 	updateOverlayUiState,
 	updateSharedUiState,
@@ -248,7 +249,10 @@ export function RecordingBarOverlay({
 			if (areaName === "local" && changes[OVERLAY_UI_STATE_KEY]) {
 				syncOverlayUiState();
 			}
-			if (areaName === "local" && changes[AUTH_KEY]) {
+			if (
+				areaName === "local" &&
+				(changes[AUTH_KEY] || changes[SETTINGS_KEY])
+			) {
 				syncAuthState();
 			}
 			if (areaName === "session" && changes[RECORDING_STATE_KEY]) {

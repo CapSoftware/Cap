@@ -24,6 +24,7 @@ import {
 	loadAuthError,
 	loadCachedBootstrap,
 	loadPendingAuth,
+	loadSavedAuth,
 	loadSettings,
 	loadSharedRecordingState,
 	loadSharedUiState,
@@ -32,12 +33,14 @@ import {
 	registerOverlayToken,
 	saveAuth,
 	saveAuthError,
+	saveAuthServer,
 	saveCachedBootstrap,
 	savePendingAuth,
 	saveSettings,
 	saveSharedRecordingState,
 	saveUploadProgressTabId,
 	saveWebcamPreviewDismissed,
+	serverOrigin,
 	updateSharedUiState,
 } from "../shared/storage";
 import type {
@@ -1152,14 +1155,6 @@ const requireBootstrapGeneration = (generation: number) => {
 const SIGN_IN_REJECTED_MESSAGE =
 	"Your Cap sign-in is no longer valid. Sign in again to keep recording.";
 
-const serverOrigin = (apiBaseUrl: string) => {
-	try {
-		return new URL(apiBaseUrl).origin;
-	} catch {
-		return apiBaseUrl;
-	}
-};
-
 const serverHost = (apiBaseUrl: string) => {
 	try {
 		return new URL(apiBaseUrl).host;
@@ -1181,7 +1176,7 @@ const queueAuthWrite = <T>(write: () => Promise<T>) => {
 // that landed meanwhile keeps its key.
 const signOutLocally = (rejected: ExtensionAuth, reason: string) =>
 	queueAuthWrite(async () => {
-		const current = await loadAuth();
+		const current = await loadSavedAuth();
 		if (current?.authApiKey !== rejected.authApiKey) return;
 		// The reason goes first: the open panel reads it when the key disappears.
 		await saveAuthError(reason);
@@ -1190,28 +1185,21 @@ const signOutLocally = (rejected: ExtensionAuth, reason: string) =>
 		await clearPendingAuth();
 	});
 
-// A key only works on the server that minted it. Changing the Cap URL used to
-// keep the old key, so every request to the new server failed with a bare 401
-// while the panel still looked signed in.
-const signOutOfOtherServer = async () => {
-	const [settings, auth] = await Promise.all([loadSettings(), loadAuth()]);
-	if (!auth?.apiBaseUrl) return;
-	if (serverOrigin(auth.apiBaseUrl) === serverOrigin(settings.apiBaseUrl)) {
-		return;
+// The saved sign-in stays with its own server when the Cap URL changes: a
+// recording that is still uploading there can finish, and changing the URL back
+// brings the sign-in back. The next sign-in replaces it.
+const loadOtherServerReason = async (settings: ExtensionSettings) => {
+	const saved = await loadSavedAuth();
+	if (!saved || saved.apiBaseUrl === serverOrigin(settings.apiBaseUrl)) {
+		return null;
 	}
-	void revokeAuth({ ...settings, apiBaseUrl: auth.apiBaseUrl }, auth).catch(
-		() => undefined,
-	);
-	await signOutLocally(
-		auth,
-		`Signed out because the Cap URL changed. Sign in to ${serverHost(settings.apiBaseUrl)} to keep recording.`,
-	);
+	return `Signed out because the Cap URL changed. Sign in to ${serverHost(settings.apiBaseUrl)} to keep recording.`;
 };
 
-const refreshBootstrap = (settings: ExtensionSettings, auth: ExtensionAuth) => {
+const refreshBootstrap = (auth: ExtensionAuth) => {
 	if (bootstrapRefreshInFlight) return bootstrapRefreshInFlight;
 	const generation = bootstrapGeneration;
-	const refresh = fetchBootstrap(settings, auth)
+	const refresh = fetchBootstrap(auth)
 		.then(async (bootstrap) => {
 			requireBootstrapGeneration(generation);
 			bootstrapCache = bootstrap;
@@ -1251,7 +1239,6 @@ const START_PLAN_REFRESH_TIMEOUT_MS = 3000;
 // with, and a cached free plan can predate an upgrade, so a free-plan start
 // re-checks the plan. A slow or failed request falls back to the cache.
 const refreshFreePlanForStart = async (
-	settings: ExtensionSettings,
 	auth: ExtensionAuth,
 	cached: BootstrapData,
 ) => {
@@ -1259,7 +1246,7 @@ const refreshFreePlanForStart = async (
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const fresh = await Promise.race([
-			refreshBootstrap(settings, auth),
+			refreshBootstrap(auth),
 			new Promise<null>((resolve) => {
 				timer = setTimeout(() => resolve(null), START_PLAN_REFRESH_TIMEOUT_MS);
 			}),
@@ -1273,7 +1260,6 @@ const refreshFreePlanForStart = async (
 };
 
 const loadSignedInState = async () => {
-	await signOutOfOtherServer();
 	const generation = bootstrapGeneration;
 	const [settings, auth, pendingAuth, authError] = await Promise.all([
 		loadSettings(),
@@ -1288,7 +1274,15 @@ const loadSignedInState = async () => {
 	}
 	requireBootstrapGeneration(generation);
 	if (!auth) {
-		return { settings, auth: null, bootstrap: null, authPending, authError };
+		return {
+			settings,
+			auth: null,
+			bootstrap: null,
+			authPending,
+			authError:
+				authError ??
+				(authPending ? null : await loadOtherServerReason(settings)),
+		};
 	}
 
 	await loadBootstrapCache(auth);
@@ -1297,7 +1291,7 @@ const loadSignedInState = async () => {
 	// Serve the cached bootstrap immediately so the popup opens without waiting
 	// on the network, and refresh it in the background.
 	if (bootstrapCache) {
-		void refreshBootstrap(settings, auth).catch(() => undefined);
+		void refreshBootstrap(auth).catch(() => undefined);
 		return {
 			settings,
 			auth,
@@ -1307,7 +1301,7 @@ const loadSignedInState = async () => {
 		};
 	}
 
-	const bootstrap = await refreshBootstrap(settings, auth);
+	const bootstrap = await refreshBootstrap(auth);
 	return {
 		settings,
 		auth,
@@ -1326,7 +1320,7 @@ const explainStartFailure = async (error: string) => {
 	if (auth) {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		await Promise.race([
-			refreshBootstrap(settings, auth).catch(() => undefined),
+			refreshBootstrap(auth).catch(() => undefined),
 			new Promise<void>((resolve) => {
 				timer = setTimeout(resolve, START_PLAN_REFRESH_TIMEOUT_MS);
 			}),
@@ -1334,7 +1328,9 @@ const explainStartFailure = async (error: string) => {
 		clearTimeout(timer);
 		if (await loadAuth()) return error;
 	}
-	return (await loadAuthError()) ?? error;
+	return (
+		(await loadAuthError()) ?? (await loadOtherServerReason(settings)) ?? error
+	);
 };
 
 // Answers with the sign-in as it stands once the request finishes. A sign-in
@@ -1594,7 +1590,7 @@ const performRecordingStart = async (
 	sourceTab?: chrome.tabs.Tab,
 ) => {
 	const { settings, auth, bootstrap } = await requireSignedInState();
-	const startBootstrap = refreshFreePlanForStart(settings, auth, bootstrap);
+	const startBootstrap = refreshFreePlanForStart(auth, bootstrap);
 	externalCaptureAutoPipPending = false;
 	const recordingSettings =
 		settings.capture.recordingMode === mode
@@ -1820,18 +1816,19 @@ const beginAuthFlow = async (settings: ExtensionSettings) => {
 				...parseAuthResponse(responseUrl, authStart.state),
 				apiBaseUrl: serverOrigin(settings.apiBaseUrl),
 			};
-			// Server-minted keys never expire, so a re-auth would otherwise leave
-			// the previous key live in auth_api_keys forever; revoke it
-			// best-effort before it is forgotten locally.
-			const previousAuth = await loadAuth().catch(() => null);
-			if (previousAuth && previousAuth.authApiKey !== auth.authApiKey) {
-				await revokeAuth(settings, previousAuth).catch(() => undefined);
-			}
-			await queueAuthWrite(async () => {
+			const previousAuth = await queueAuthWrite(async () => {
+				const previous = await loadSavedAuth().catch(() => null);
 				await saveAuth(auth);
 				await resetBootstrapCache();
+				return previous;
 			});
-			void refreshBootstrap(settings, auth).catch(() => undefined);
+			// Server-minted keys never expire, so a re-auth would otherwise leave
+			// the previous key live in auth_api_keys forever; revoke it
+			// best-effort on its own server, without holding up the new sign-in.
+			if (previousAuth && previousAuth.authApiKey !== auth.authApiKey) {
+				void revokeAuth(previousAuth).catch(() => undefined);
+			}
+			void refreshBootstrap(auth).catch(() => undefined);
 		})
 		.catch(async (error: unknown) => {
 			// This rejection has no open message channel to land in; persist it
@@ -1923,15 +1920,10 @@ const handleRequest = async (
 
 	if (message.type === "auth-revoke") {
 		const settings = await loadSettings();
-		const auth = await loadAuth();
+		const auth = await loadSavedAuth();
 		if (auth) {
 			try {
-				await revokeAuth(
-					auth.apiBaseUrl
-						? { ...settings, apiBaseUrl: auth.apiBaseUrl }
-						: settings,
-					auth,
-				);
+				await revokeAuth(auth);
 			} catch (error) {
 				// A definitive 4xx means the server saw the request and the key
 				// is unusable or already gone, so clearing local state is right.
@@ -2140,7 +2132,7 @@ const handleRequest = async (
 
 	if (message.type === "settings-updated") {
 		await saveSettings(message.settings);
-		await signOutOfOtherServer();
+		if (!(await loadAuth())) await resetBootstrapCache();
 		if (isWebcamPreviewEnabled(message.settings)) {
 			await saveWebcamPreviewDismissed(false);
 			await showOverlayInActiveTab(
@@ -2300,6 +2292,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 	return true;
 });
+
+// Runs on every worker start, the first one after an update included.
+void saveAuthServer().catch(() => undefined);
 
 chrome.runtime.onInstalled.addListener((details) => {
 	void updateActionForStatus(recordingStatus);

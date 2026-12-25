@@ -164,9 +164,15 @@ const removeSession = (keys: string[] | string) =>
 		chrome.storage.session.remove(keys, storageCallback(resolve, reject));
 	});
 
-export const loadSettings = async () => {
-	const result = await getLocal([SETTINGS_KEY]);
-	const saved = result[SETTINGS_KEY];
+export const serverOrigin = (apiBaseUrl: string) => {
+	try {
+		return new URL(apiBaseUrl).origin;
+	} catch {
+		return apiBaseUrl;
+	}
+};
+
+const readSettings = (saved: unknown): ExtensionSettings => {
 	if (!isSettings(saved)) return defaultSettings;
 	const apiBaseUrl =
 		import.meta.env.MODE === "development" &&
@@ -192,13 +198,43 @@ export const loadSettings = async () => {
 	};
 };
 
-export const saveSettings = (settings: ExtensionSettings) =>
-	setLocal({ [SETTINGS_KEY]: settings });
+export const loadSettings = async () =>
+	readSettings((await getLocal([SETTINGS_KEY]))[SETTINGS_KEY]);
 
-export const loadAuth = async () => {
-	const result = await getLocal([AUTH_KEY]);
+// One read for both, so the sign-in is never compared with settings from
+// another moment.
+const readSignIn = async () => {
+	const result = await getLocal([AUTH_KEY, SETTINGS_KEY]);
 	const saved = result[AUTH_KEY];
-	return isAuth(saved) ? saved : null;
+	const server = serverOrigin(readSettings(result[SETTINGS_KEY]).apiBaseUrl);
+	return {
+		server,
+		auth: isSavedAuth(saved) ? { apiBaseUrl: server, ...saved } : null,
+		needsServer: isSavedAuth(saved) && saved.apiBaseUrl === undefined,
+	};
+};
+
+// Older versions saved a sign-in without its server. It belongs to the Cap URL
+// saved at that moment, so this runs before the Cap URL can change.
+export const saveAuthServer = () =>
+	withKeyLock(AUTH_KEY, async () => {
+		const { auth, needsServer } = await readSignIn();
+		if (auth && needsServer) await saveAuth(auth);
+	});
+
+export const saveSettings = async (settings: ExtensionSettings) => {
+	await saveAuthServer();
+	await setLocal({ [SETTINGS_KEY]: settings });
+};
+
+// The saved sign-in, whichever server it belongs to. Only for replacing it or
+// signing out; everything else uses loadAuth.
+export const loadSavedAuth = async () => (await readSignIn()).auth;
+
+// A sign-in only counts while the Cap URL points at the server it came from.
+export const loadAuth = async () => {
+	const { auth, server } = await readSignIn();
+	return auth?.apiBaseUrl === server ? auth : null;
 };
 
 export const saveAuth = (auth: ExtensionAuth) => setLocal({ [AUTH_KEY]: auth });
@@ -861,7 +897,9 @@ const normalizeOverlayUiState = (value: unknown): OverlayUiState => {
 	};
 };
 
-const isAuth = (value: unknown): value is ExtensionAuth => {
+type SavedAuth = Omit<ExtensionAuth, "apiBaseUrl"> & { apiBaseUrl?: string };
+
+const isSavedAuth = (value: unknown): value is SavedAuth => {
 	if (!value || typeof value !== "object") return false;
 	const candidate = value as Partial<ExtensionAuth>;
 	return (

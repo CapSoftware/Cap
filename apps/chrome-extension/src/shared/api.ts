@@ -40,8 +40,10 @@ const EXTENSION_API_PREFIX = `/api${EXTENSION_HTTP_PREFIX}`;
 
 const extensionApiPath = (path: string) => `${EXTENSION_API_PREFIX}${path}`;
 
-const apiUrl = (settings: ExtensionSettings, path: string) =>
-	new URL(path, settings.apiBaseUrl).toString();
+const apiUrl = (
+	{ apiBaseUrl }: Pick<ExtensionSettings, "apiBaseUrl">,
+	path: string,
+) => new URL(path, apiBaseUrl).toString();
 
 const isLocalApi = (url: URL) =>
 	["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
@@ -83,19 +85,17 @@ export class ApiRequestError extends Error {
 }
 
 const requestJson = async <TResponse>({
-	settings,
 	auth,
 	path,
 	method,
 	body,
 }: {
-	settings: ExtensionSettings;
 	auth: ExtensionAuth;
 	path: string;
 	method: "GET" | "POST" | "DELETE";
 	body?: unknown;
 }) => {
-	const response = await fetch(apiUrl(settings, path), {
+	const response = await fetch(apiUrl(auth, path), {
 		method,
 		headers: {
 			Authorization: `Bearer ${auth.authApiKey}`,
@@ -153,36 +153,28 @@ export const parseAuthResponse = (responseUrl: string, state: string) => {
 	return { authApiKey, userId };
 };
 
-export const revokeAuth = (settings: ExtensionSettings, auth: ExtensionAuth) =>
+export const revokeAuth = (auth: ExtensionAuth) =>
 	requestJson<{ success: boolean }>({
-		settings,
 		auth,
 		path: extensionApiPath(ExtensionApiPaths.revokeAuth),
 		method: "POST",
 	});
 
-export const fetchBootstrap = (
-	settings: ExtensionSettings,
-	auth: ExtensionAuth,
-) =>
+export const fetchBootstrap = (auth: ExtensionAuth) =>
 	requestJson<BootstrapData>({
-		settings,
 		auth,
 		path: extensionApiPath(ExtensionApiPaths.bootstrap),
 		method: "GET",
 	});
 
 export const createInstantRecording = ({
-	settings,
 	auth,
 	input,
 }: {
-	settings: ExtensionSettings;
 	auth: ExtensionAuth;
 	input: CreateInstantRecordingInput;
 }) =>
 	requestJson<InstantRecordingCreation>({
-		settings,
 		auth,
 		path: extensionApiPath(ExtensionApiPaths.createInstantRecording),
 		method: "POST",
@@ -190,20 +182,17 @@ export const createInstantRecording = ({
 	});
 
 export const updateUploadProgress = ({
-	settings,
 	auth,
 	videoId,
 	uploaded,
 	total,
 }: {
-	settings: ExtensionSettings;
 	auth: ExtensionAuth;
 	videoId: string;
 	uploaded: number;
 	total: number;
 }) =>
 	requestJson<{ success: boolean }>({
-		settings,
 		auth,
 		path: extensionApiPath(ExtensionApiPaths.updateInstantRecordingProgress),
 		method: "POST",
@@ -215,13 +204,8 @@ export const updateUploadProgress = ({
 		},
 	});
 
-export const deleteInstantRecording = (
-	settings: ExtensionSettings,
-	auth: ExtensionAuth,
-	videoId: string,
-) =>
+export const deleteInstantRecording = (auth: ExtensionAuth, videoId: string) =>
 	requestJson<{ success: boolean }>({
-		settings,
 		auth,
 		path: extensionApiPath(ExtensionApiPaths.deleteInstantRecording(videoId)),
 		method: "DELETE",

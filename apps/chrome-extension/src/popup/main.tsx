@@ -15,7 +15,6 @@ import {
 	defaultSettings,
 	FAILED_RECORDINGS_KEY,
 	loadAuth,
-	loadAuthError,
 	loadCachedBootstrap,
 	loadFailedRecordings,
 	loadMediaAccessState,
@@ -24,6 +23,7 @@ import {
 	type MediaAccessState,
 	SETTINGS_KEY,
 	saveSettings,
+	serverOrigin,
 	updateMediaAccessState,
 } from "../shared/storage";
 import type {
@@ -95,6 +95,12 @@ const isRecordingStatus = (
 	status.phase === "recording" ||
 	status.phase === "paused" ||
 	status.phase === "uploading";
+
+const savedServer = (settings: unknown) =>
+	serverOrigin(
+		(settings as ExtensionSettings | undefined)?.apiBaseUrl ??
+			defaultSettings.apiBaseUrl,
+	);
 
 function App() {
 	// This page is web accessible, so any site can put it in an iframe and
@@ -403,23 +409,31 @@ function App() {
 		};
 	}, []);
 
-	// The worker can sign out while the panel is open (a background refresh
-	// found the key rejected, or the Cap URL changed); follow it to the Sign in
-	// view with the reason it saved.
+	// The sign-in can change while the panel is open (a background refresh found
+	// the key rejected, or the Cap URL changed in Options); follow it, with the
+	// reason when it ended.
 	useEffect(() => {
 		const handleStorageChange = (
 			changes: Record<string, chrome.storage.StorageChange>,
 			areaName: string,
 		) => {
-			const change = changes[AUTH_KEY];
-			if (areaName !== "local" || !change || change.newValue !== undefined) {
-				return;
-			}
+			if (areaName !== "local") return;
+			const signIn = changes[AUTH_KEY];
+			const settingsChange = changes[SETTINGS_KEY];
+			const signedOut = !!signIn && signIn.newValue === undefined;
+			const serverChanged =
+				!!settingsChange &&
+				savedServer(settingsChange.oldValue) !==
+					savedServer(settingsChange.newValue);
+			if (!signedOut && !serverChanged) return;
 			setAuth(null);
 			setBootstrap(null);
-			loadAuthError()
-				.then((reason) => {
-					if (reason) setError(reason);
+			sendServiceWorkerMessage({ target: "service-worker", type: "bootstrap" })
+				.then((response) => {
+					if (!response.ok) return;
+					setAuth(response.auth ?? null);
+					setBootstrap(response.bootstrap ?? null);
+					if (response.authError) setError(response.authError);
 				})
 				.catch(() => undefined);
 		};
