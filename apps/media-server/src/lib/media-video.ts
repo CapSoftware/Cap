@@ -1478,6 +1478,21 @@ export function sourceHasAudio(
 	return Boolean(metadata.audioCodec) || metadata.audioChannels !== null;
 }
 
+function discardUndecodableAudioArgs(metadata: VideoMetadata): string[] {
+	return (metadata.undecodableAudioTracks ?? []).flatMap((track) => [
+		`-discard:a:${track}`,
+		"all",
+	]);
+}
+
+export function firstDecodableAudioTrack(
+	metadata: Pick<VideoMetadata, "undecodableAudioTracks">,
+): number {
+	let track = 0;
+	while (metadata.undecodableAudioTracks?.includes(track)) track++;
+	return track;
+}
+
 function needsAudioTranscode(metadata: VideoMetadata): boolean {
 	return sourceHasAudio(metadata) && metadata.audioCodec !== "aac";
 }
@@ -1776,20 +1791,21 @@ async function readVideoSourceTraits(
 const HLS_COPY_AUDIO_SAMPLE_RATES = new Set(["44100", "48000"]);
 const HLS_COPY_AUDIO_MAX_BITRATE = HLS_LADDER_COPIED_AUDIO_MAX_KBPS * 1000;
 
-// Whether the source's first audio track can go into an HLS audio rendition as
+// Whether the source's audio track can go into an HLS audio rendition as
 // it is. The playlists name that rendition AAC-LC with two channels, so only
 // stereo AAC-LC qualifies, at a common rate and no more than the bitrate the
 // playlists allow for. Anything else, or a probe that fails, is encoded.
 export async function sourceAudioCopiesToHls(
 	inputPath: string,
 	abortSignal?: AbortSignal,
+	audioTrack = 0,
 ): Promise<boolean> {
 	const stdout = await probeVideoStreamEntries(
 		inputPath,
 		"stream=codec_name,profile,channels,sample_rate,bit_rate",
 		abortSignal,
 		true,
-		"a:0",
+		`a:${audioTrack}`,
 	);
 	if (stdout === null) return false;
 	const value = (key: string) =>
@@ -1961,9 +1977,10 @@ async function decideProcessVideo(
 	const audioTranscode = remuxOnly
 		? sourceHasAudio(metadata) && !metadata.audioCodec
 		: needsAudioTranscode(metadata);
-	const extraInputArgs = resilientFlags
-		? buildExtraInputFlags(resilientFlags)
-		: [];
+	const extraInputArgs = [
+		...(resilientFlags ? buildExtraInputFlags(resilientFlags) : []),
+		...discardUndecodableAudioArgs(metadata),
+	];
 	const extraOutputArgs = resilientFlags
 		? buildExtraOutputFlags(resilientFlags)
 		: [];
@@ -2501,7 +2518,7 @@ async function processVideoWithCapcodec(
 				"-map",
 				"0:v:0",
 				"-map",
-				"1:a:0",
+				`1:a:${firstDecodableAudioTrack(metadata)}`,
 				"-c:v",
 				"copy",
 			);

@@ -424,6 +424,34 @@ async function measureDeclaredLength(
 		: null;
 }
 
+// iPhones save Apple's spatial audio (APAC) beside a stereo AAC track, in either
+// order and with either one, or both, marked default. FFmpeg has no decoder for
+// APAC (trac.ffmpeg.org/ticket/11480), so the other track is the one to read.
+async function chooseAudioTrack(input: ReturnType<typeof createMediaInput>) {
+	const tracks = await input.getAudioTracks();
+	const codecIds = await Promise.all(
+		tracks.map((track) => track.getInternalCodecId()),
+	);
+	const undecodableAudioTracks = codecIds.flatMap((codecId, index) =>
+		codecId === "apac" ? [index] : [],
+	);
+	if (
+		undecodableAudioTracks.length === 0 ||
+		undecodableAudioTracks.length === tracks.length
+	) {
+		return {
+			audioTrack: await input.getPrimaryAudioTrack(),
+			undecodableAudioTracks: [],
+		};
+	}
+	return {
+		audioTrack: await input.getPrimaryAudioTrack({
+			filter: async (track) => (await track.getInternalCodecId()) !== "apac",
+		}),
+		undecodableAudioTracks,
+	};
+}
+
 async function readMediaMetadata(
 	input: ReturnType<typeof createMediaInput>,
 	path: string,
@@ -450,7 +478,7 @@ async function readMediaMetadata(
 		throw new UnreadableMediaInputError(FRAME_TOO_LARGE_MESSAGE);
 	}
 
-	const audioTrack = await input.getPrimaryAudioTrack();
+	const { audioTrack, undecodableAudioTracks } = await chooseAudioTrack(input);
 	const declaredDuration = await input.getDurationFromMetadata(undefined, {
 		skipLiveWait: true,
 	});
@@ -489,6 +517,7 @@ async function readMediaMetadata(
 		bitrate: Math.round(videoBitrate + audioBitrate) || bitrateFromSize,
 		fileSize,
 		timestampSpan: declaredDuration === null ? duration : measuredDuration,
+		...(undecodableAudioTracks.length > 0 ? { undecodableAudioTracks } : {}),
 	};
 	const refusal = mediaInputRefusal(input);
 	if (refusal) throw new MediaInputPolicyError(refusal);
