@@ -535,14 +535,14 @@ async function EmbedContent({
 		brandingPromise,
 		posterUrlPromise,
 	]);
-	// Autoplay would show the beginning before the player can jump to the start
-	// time, so that film starts with the player.
+	// Autoplay waits for the player, which sets the speed and the start time and
+	// tells the page around the embed that the film plays.
 	const canUseServerPlayback =
 		buildEnv.NEXT_PUBLIC_IS_CAP === "true" &&
 		!video.bucket &&
 		!video.storageIntegrationId &&
 		canStartInHtml &&
-		!(options.autoplay && options.startTime !== null);
+		!options.autoplay;
 	const earlyPlaybackSourcePromise =
 		canUseServerPlayback && initialPlaybackSourcePromise
 			? resolveWithinAfter(

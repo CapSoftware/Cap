@@ -239,14 +239,14 @@ beforeEach(() => {
 describe("embed page server load", () => {
 	it.each([
 		[
-			{ autoplay: "true", muted: "true" },
+			{},
 			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
 		],
 		[
 			{ t: "83" },
 			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
 		],
-		[{ autoplay: "true", muted: "true", t: "83" }, null],
+		[{ autoplay: "true", muted: "true" }, null],
 	])("puts the film of %o into the HTML: %s", async (options, url) => {
 		const { props } = await loadContent(options);
 		expect(props.serverPlaybackUrl).toBe(url);
