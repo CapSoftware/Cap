@@ -1,4 +1,5 @@
 import type { ConversionVideoOptions, InputVideoTrack } from "mediabunny";
+import { avcOptions } from "./avc-encoder";
 import { checkMp4, createMp4Output } from "./mp4-output";
 import { getMp4Trim } from "./mp4-presentation";
 import { applyPlaybackColor } from "./playback-color";
@@ -197,9 +198,13 @@ async function convertMp4(
 		signal.throwIfAborted();
 		const trim = await getMp4Trim(file, input, signal);
 		signal.throwIfAborted();
+		let avc: Awaited<ReturnType<typeof avcOptions>>;
 		if (trim && target !== "webm") {
 			const track = await input.getPrimaryVideoTrack();
-			if (track) await applyPlaybackColor(track, file, signal);
+			if (track) {
+				await applyPlaybackColor(track, file, signal);
+				if (target === "mov") avc = await avcOptions(track);
+			}
 		}
 		const start = trim ? 0 : Math.min(await input.getFirstTimestamp(), 0);
 		signal.throwIfAborted();
@@ -231,7 +236,11 @@ async function convertMp4(
 								)
 									return { codec: "hevc" };
 							}
-							return { codec: "avc", forceTranscode: !!trim };
+							return {
+								codec: "avc",
+								...(trim ? await avcOptions(track) : undefined),
+								forceTranscode: !!trim,
+							};
 						},
 						audio: { codec: "aac", forceTranscode: !!trim },
 					}
@@ -241,7 +250,7 @@ async function convertMp4(
 							audio: { codec: "opus" },
 						}
 					: trim && {
-							video: { forceTranscode: true },
+							video: { ...avc, forceTranscode: true },
 							audio: { forceTranscode: true },
 						}),
 			showWarnings: false,

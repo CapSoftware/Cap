@@ -5,6 +5,7 @@ import type { Input } from "mediabunny";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
+import { avcOptions } from "@/lib/avc-encoder";
 import { getMp4Trim } from "@/lib/mp4-presentation";
 import { applyPlaybackColor } from "@/lib/playback-color";
 import { runMediaConversion } from "@/lib/run-media-conversion";
@@ -225,12 +226,15 @@ export const VideoCompressor = () => {
 			});
 
 			await applyPlaybackColor(videoTrack, file, controller.signal);
+			const avc = await avcOptions(videoTrack);
+			controller.signal.throwIfAborted();
 			const conversion = await Conversion.init({
 				input,
 				output,
 				trim,
 				video: {
 					codec: "avc",
+					...avc,
 					width,
 					height,
 					fit: "contain",
