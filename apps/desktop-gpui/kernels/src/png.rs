@@ -490,14 +490,14 @@ fn sum_abs(buf: &[u8]) -> u64 {
 
 #[inline(always)]
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let (a16, b16, c16) = (a as i16, b as i16, c as i16);
-    let pa = (b16 - c16).abs();
-    let pb = (a16 - c16).abs();
-    let pc = (a16 + b16 - 2 * c16).abs();
-    if pa <= pb && pa <= pc {
-        a
-    } else if pb <= pc {
-        b
+    // Compare 3c - a - b with the endpoints. Equality favors a or b over c.
+    let threshold = 3 * i16::from(c) - i16::from(a) - i16::from(b);
+    let lo = a.min(b);
+    let hi = a.max(b);
+    if threshold <= i16::from(lo) {
+        hi
+    } else if threshold >= i16::from(hi) {
+        lo
     } else {
         c
     }
@@ -506,6 +506,28 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paeth_matches_png_reference_for_all_byte_triples() {
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                for c in 0..=255u8 {
+                    let p = i16::from(a) + i16::from(b) - i16::from(c);
+                    let pa = p.abs_diff(i16::from(a));
+                    let pb = p.abs_diff(i16::from(b));
+                    let pc = p.abs_diff(i16::from(c));
+                    let expected = if pa <= pb && pa <= pc {
+                        a
+                    } else if pb <= pc {
+                        b
+                    } else {
+                        c
+                    };
+                    assert_eq!(paeth(a, b, c), expected, "{a}, {b}, {c}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn signed_filter_cost_matches_wide_reference_across_chunk_boundaries() {
