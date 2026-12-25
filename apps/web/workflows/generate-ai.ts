@@ -467,6 +467,9 @@ function parseVttWithTimestamps(vttContent: string): VttSegment[] {
 	return segments;
 }
 
+const formatTranscriptLine = ({ start, text }: VttSegment) =>
+	`[${Math.floor(start / 60)}:${String(start % 60).padStart(2, "0")}] ${text}`;
+
 function chunkTranscriptWithTimestamps(
 	segments: VttSegment[],
 ): { text: string; startTime: number; endTime: number }[] {
@@ -480,7 +483,7 @@ function chunkTranscriptWithTimestamps(
 			currentChunk.length > 0
 		) {
 			chunks.push({
-				text: currentChunk.map((s) => s.text).join(" "),
+				text: currentChunk.map(formatTranscriptLine).join("\n"),
 				startTime: currentChunk[0]?.start ?? 0,
 				endTime: currentChunk[currentChunk.length - 1]?.start ?? 0,
 			});
@@ -493,7 +496,7 @@ function chunkTranscriptWithTimestamps(
 
 	if (currentChunk.length > 0) {
 		chunks.push({
-			text: currentChunk.map((s) => s.text).join(" "),
+			text: currentChunk.map(formatTranscriptLine).join("\n"),
 			startTime: currentChunk[0]?.start ?? 0,
 			endTime: currentChunk[currentChunk.length - 1]?.start ?? 0,
 		});
@@ -597,10 +600,7 @@ async function generateSingleChunk(
 	languageInstruction: string,
 ): Promise<AiResult> {
 	const transcriptWithTimestamps = segments
-		.map(
-			(s) =>
-				`[${Math.floor(s.start / 60)}:${String(s.start % 60).padStart(2, "0")}] ${s.text}`,
-		)
+		.map(formatTranscriptLine)
 		.join("\n");
 	const contentGuidelines = getAiContentGuidelines(videoDuration);
 
