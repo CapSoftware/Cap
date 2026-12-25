@@ -10,6 +10,7 @@ import {
 	convertGifToMp4,
 	convertMovToMp4,
 	convertMp4ToMov,
+	convertMp4ToWebm,
 	isConversionCancelled,
 	type MediaConversionOptions,
 } from "@/lib/media-converters";
@@ -430,6 +431,11 @@ export const MediaFormatConverter = ({
 				currentTargetFormat === "mp4"
 			) {
 				await runInBrowserConversion(file, convertMovToMp4, run);
+			} else if (
+				currentSourceFormat === "mp4" &&
+				currentTargetFormat === "webm"
+			) {
+				await runInBrowserConversion(file, convertMp4ToWebm, run);
 			} else {
 				await convertVideoFormat(file, run);
 			}

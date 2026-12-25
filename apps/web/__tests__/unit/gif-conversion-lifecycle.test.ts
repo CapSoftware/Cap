@@ -54,7 +54,7 @@ vi.mock("@remotion/webcodecs", () => ({
 			return mocks.webcodecsConvertImpl();
 		}
 		return {
-			save: async () => new Blob(["webm"], { type: "video/webm" }),
+			save: async () => new Blob(["mp4"], { type: "video/mp4" }),
 		};
 	},
 }));
@@ -142,7 +142,8 @@ beforeEach(() => {
 	URL.createObjectURL = (blob: Blob | MediaSource) => {
 		const isOutput =
 			blob instanceof Blob &&
-			(blob.type === "image/gif" || blob.type === "video/webm");
+			!(blob instanceof File) &&
+			(blob.type === "image/gif" || blob.type === "video/mp4");
 		return isOutput ? `blob:output-${++urlIndex}` : `blob:input-${++urlIndex}`;
 	};
 	URL.revokeObjectURL = (url: string) => {
@@ -427,15 +428,15 @@ describe("MediaFormatConverter", () => {
 
 	it("aborts active work and revokes object URLs on unmount", async () => {
 		await mountAndSelectFile(
-			"mp4-to-webm",
-			new File(["mp4"], "clip.mp4", { type: "video/mp4" }),
+			"webm-to-mp4",
+			new File(["webm"], "clip.webm", { type: "video/webm" }),
 		);
 
 		await act(async () => {
-			findButton("Convert to WEBM")?.click();
+			findButton("Convert to MP4")?.click();
 			await flushMicrotasks(10);
 		});
-		expect(findButton("Download WEBM")).toBeDefined();
+		expect(findButton("Download MP4")).toBeDefined();
 		expect(revokedUrls).toEqual([]);
 
 		await act(async () => {
@@ -452,12 +453,12 @@ describe("MediaFormatConverter", () => {
 		};
 
 		await mountAndSelectFile(
-			"mp4-to-webm",
-			new File(["mp4"], "second.mp4", { type: "video/mp4" }),
+			"webm-to-mp4",
+			new File(["webm"], "second.webm", { type: "video/webm" }),
 		);
 
 		await act(async () => {
-			findButton("Convert to WEBM")?.click();
+			findButton("Convert to MP4")?.click();
 			await secondStarted.promise;
 		});
 

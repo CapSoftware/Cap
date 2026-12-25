@@ -1,5 +1,7 @@
+import type { ConversionVideoOptions, InputVideoTrack } from "mediabunny";
 import { checkMp4, createMp4Output } from "./mp4-output";
 import { getMp4Trim } from "./mp4-presentation";
+import { applyPlaybackColor } from "./playback-color";
 import { runMediaConversion } from "./run-media-conversion";
 
 export const GIF_TO_MP4_UNSUPPORTED_MESSAGE =
@@ -138,12 +140,32 @@ export const convertGifToMp4 = async (
 export const convertMp4ToMov = (file: Blob, options: MediaConversionOptions) =>
 	convertMp4(file, "mov", options);
 
+export const convertMp4ToWebm = (file: Blob, options: MediaConversionOptions) =>
+	convertMp4(file, "webm", options);
+
 export const convertMovToMp4 = (file: Blob, options: MediaConversionOptions) =>
 	convertMp4(file, "mp4", options);
 
+async function webmVideoOptions(
+	track: InputVideoTrack,
+	file: Blob,
+	signal: AbortSignal,
+): Promise<ConversionVideoOptions> {
+	const pixels = (await track.getCodedWidth()) * (await track.getCodedHeight());
+	await applyPlaybackColor(track, file, signal);
+	return {
+		codec: "vp8",
+		bitrate: Math.max(
+			280_000,
+			Math.round((4_500_000 * pixels) / (1920 * 1080)),
+		),
+		keyFrameInterval: 1.3333,
+	};
+}
+
 async function convertMp4(
 	file: Blob,
-	target: "mov" | "mp4",
+	target: "mov" | "webm" | "mp4",
 	{ signal, onProgress }: MediaConversionOptions,
 ): Promise<Blob> {
 	signal.throwIfAborted();
@@ -158,7 +180,9 @@ async function convertMp4(
 	const output = new mediabunny.Output({
 		format: stream
 			? new mediabunny.Mp4OutputFormat({ fastStart: false })
-			: new mediabunny.MovOutputFormat({ fastStart: "in-memory" }),
+			: target === "webm"
+				? new mediabunny.WebMOutputFormat()
+				: new mediabunny.MovOutputFormat({ fastStart: "in-memory" }),
 		target: stream?.target ?? new mediabunny.BufferTarget(),
 	});
 
@@ -207,10 +231,15 @@ async function convertMp4(
 						},
 						audio: { codec: "aac", forceTranscode: !!trim },
 					}
-				: trim && {
-						video: { forceTranscode: true },
-						audio: { forceTranscode: true },
-					}),
+				: target === "webm"
+					? {
+							video: (track) => webmVideoOptions(track, file, signal),
+							audio: { codec: "opus" },
+						}
+					: trim && {
+							video: { forceTranscode: true },
+							audio: { forceTranscode: true },
+						}),
 			showWarnings: false,
 		});
 		if (signal.aborted) {
@@ -221,6 +250,11 @@ async function convertMp4(
 			({ track }) => track.isVideoTrack() || track.isAudioTrack(),
 		);
 		if (!conversion.isValid || droppedMedia) {
+			if (target === "webm") {
+				throw new Error(
+					"Your browser can't convert this MP4 to WebM with all its video and audio tracks.",
+				);
+			}
 			throw new Error(
 				target === "mp4"
 					? "Your browser can't convert this video with all its tracks to MP4."
@@ -228,14 +262,16 @@ async function convertMp4(
 			);
 		}
 
-		if (trim || stream) {
+		if (trim || stream || target === "webm") {
 			await runMediaConversion(
 				conversion,
 				output,
 				{ signal, onProgress },
-				trim
-					? "Your browser can't convert this trimmed video. Try the latest Chrome or Edge on a computer."
-					: "Your browser can't convert this MOV to MP4. Try the latest Chrome or Edge on a computer.",
+				target === "webm"
+					? "Your browser can't convert this MP4 to WebM. Try the latest Chrome or Edge on a computer."
+					: trim
+						? "Your browser can't convert this trimmed video. Try the latest Chrome or Edge on a computer."
+						: "Your browser can't convert this MOV to MP4. Try the latest Chrome or Edge on a computer.",
 			);
 		} else {
 			signal.addEventListener("abort", cancel, { once: true });
@@ -253,8 +289,10 @@ async function convertMp4(
 			return mp4;
 		}
 		if (!("buffer" in output.target) || !output.target.buffer)
-			throw new Error("The MOV file could not be created.");
-		return new Blob([output.target.buffer], { type: "video/quicktime" });
+			throw new Error(`The ${target.toUpperCase()} file could not be created.`);
+		return new Blob([output.target.buffer], {
+			type: target === "mov" ? "video/quicktime" : "video/webm",
+		});
 	} finally {
 		signal.removeEventListener("abort", cancel);
 		input.dispose();
