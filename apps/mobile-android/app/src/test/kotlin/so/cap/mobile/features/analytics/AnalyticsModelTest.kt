@@ -1,11 +1,9 @@
 package so.cap.mobile.features.analytics
 
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.snapshots.Snapshot
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.After
@@ -310,13 +308,10 @@ class AnalyticsModelTest {
         assertEquals(1, requests.count { "range=30d" in it })
     }
 
+    // Asks again and again. A snapshotFlow now and then missed the write, which comes from another
+    // thread, and then waited for good.
     private suspend fun AnalyticsModel.waitFor(range: AnalyticsRange) {
-        val observer = Snapshot.registerGlobalWriteObserver { Snapshot.sendApplyNotifications() }
-        try {
-            snapshotFlow { loaded(range) }.first { it != null }
-        } finally {
-            observer.dispose()
-        }
+        while (loaded(range) == null) delay(1)
     }
 
     private suspend fun Job.outwait() {
