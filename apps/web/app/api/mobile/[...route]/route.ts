@@ -1623,9 +1623,10 @@ const updateProfileImage = Effect.fn("Mobile.updateProfileImage")(function* (
 
 const getBootstrap = Effect.fn("Mobile.getBootstrap")(function* () {
 	const user = yield* CurrentUser;
-	const mobileUser = yield* getMobileUser();
-
-	let organizations = yield* getAccessibleOrganizations(user.id);
+	let [mobileUser, organizations] = yield* Effect.all(
+		[getMobileUser(), getAccessibleOrganizations(user.id)],
+		{ concurrency: 2 },
+	);
 	let activeOrganization =
 		organizations.find((org) => org.id === mobileUser.activeOrganizationId) ??
 		null;
@@ -1649,10 +1650,13 @@ const getBootstrap = Effect.fn("Mobile.getBootstrap")(function* () {
 	}
 	const activeOrganizationId = activeOrganization?.id ?? null;
 	const [rootFolders, spaces] = activeOrganization
-		? yield* Effect.all([
-				getRootFolders(activeOrganization.id),
-				getAccessibleSpaces(activeOrganization),
-			])
+		? yield* Effect.all(
+				[
+					getRootFolders(activeOrganization.id),
+					getAccessibleSpaces(activeOrganization),
+				],
+				{ concurrency: 2 },
+			)
 		: [[], []];
 	return {
 		user: {

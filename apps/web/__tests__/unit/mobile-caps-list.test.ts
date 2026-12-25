@@ -60,6 +60,7 @@ let uploadRows = false;
 let latency = 0;
 let activeQueries = 0;
 let peakQueries = 0;
+let roundTrips = 0;
 let queries: string[] = [];
 let analyticsIds: readonly Video.VideoId[] = [];
 
@@ -84,10 +85,30 @@ function preferences(id: string) {
 
 const client = drizzle(async (sql, params) => {
 	queries.push(sql);
+	if (activeQueries === 0) roundTrips++;
 	peakQueries = Math.max(peakQueries, ++activeQueries);
 	try {
 		if (latency) await delay(latency);
 		if (failDatabase) throw new Error("database unavailable");
+		if (sql.includes("`activeOrganizationId` from `users`")) {
+			return {
+				rows: [["viewer", "Viewer", null, "viewer@example.com", null, "org"]],
+			};
+		}
+		if (
+			sql.includes(
+				"`iconUrl`, `organization_members`.`role` from `organizations`",
+			)
+		) {
+			return { rows: [["org", "Organization", "viewer", null, null]] };
+		}
+		if (
+			sql.includes(
+				"`iconUrl`, `organization_members`.`role` from `organization_members`",
+			)
+		) {
+			return { rows: [] };
+		}
 		if (sql.includes("from `organizations`")) {
 			return {
 				rows: denied ? [] : [["org", "Organization", "viewer", "owner"]],
@@ -265,6 +286,7 @@ beforeEach(() => {
 	latency = 0;
 	activeQueries = 0;
 	peakQueries = 0;
+	roundTrips = 0;
 	queries = [];
 	analyticsIds = [];
 });
@@ -406,4 +428,62 @@ describe("mobile Caps list", () => {
 			}
 		},
 	);
+});
+
+describe("mobile bootstrap", () => {
+	it("loads independent reads together and keeps the response", async () => {
+		latency = 20;
+		const response = await GET(
+			new Request("http://localhost/api/mobile/bootstrap"),
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			user: {
+				id: "viewer",
+				name: "Viewer",
+				lastName: null,
+				email: "viewer@example.com",
+				imageUrl: null,
+				activeOrganizationId: "org",
+			},
+			organizations: [
+				{ id: "org", name: "Organization", iconUrl: null, role: "owner" },
+			],
+			activeOrganizationId: "org",
+			rootFolders: [
+				{
+					id: "folder",
+					name: "Folder",
+					color: "normal",
+					parentId: null,
+					videoCount: 4,
+				},
+			],
+			spaces: [
+				{
+					id: "org",
+					name: "All Organization",
+					iconUrl: null,
+					kind: "organization",
+					privacy: "Public",
+					role: "owner",
+					canManage: true,
+					hasPassword: false,
+				},
+				{
+					id: "team",
+					name: "Team",
+					iconUrl: null,
+					kind: "space",
+					privacy: "Public",
+					role: "admin",
+					canManage: true,
+					hasPassword: false,
+				},
+			],
+		});
+		expect(queries).toHaveLength(5);
+		expect(roundTrips).toBe(2);
+		expect(peakQueries).toBe(3);
+	});
 });
