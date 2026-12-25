@@ -135,19 +135,40 @@ pub fn open_image(path: &Path) -> image::ImageResult<image::DynamicImage> {
 }
 
 pub fn decode_image_file(path: &Path) -> Result<image::DynamicImage, String> {
-    use image::ImageDecoder as _;
+    use image::{ImageDecoder as _, metadata::Orientation};
     let mut decoder = image::ImageReader::open(path)
         .map_err(|e| format!("Failed to open image: {e}"))?
         .with_guessed_format()
         .map_err(|e| format!("Failed to detect image format: {e}"))?
         .into_decoder()
         .map_err(|e| format!("Failed to decode image: {e}"))?;
-    image::Limits::default()
-        .reserve(decoder.total_bytes())
+    let image_bytes = decoder.total_bytes();
+    let mut limits = image::Limits::default();
+    limits
+        .reserve(image_bytes)
         .map_err(|e| format!("Failed to decode image: {e}"))?;
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let fits = |bytes: u64| limits.clone().reserve(bytes).is_ok();
+    let upright = Orientation::NoTransforms;
+    // Reading the orientation can load metadata as large as the file, and a
+    // quarter turn holds a second copy of the image.
+    let orientation = match path.metadata() {
+        Ok(file) if fits(file.len()) => decoder.orientation().unwrap_or(upright),
+        _ => upright,
+    };
+    let orientation = match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH
+            if !fits(image_bytes) =>
+        {
+            upright
+        }
+        orientation => orientation,
+    };
+    decoder
+        .set_limits(limits)
+        .map_err(|e| format!("Failed to decode image: {e}"))?;
     let mut decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(|e| format!("Failed to decode image: {e}"))?;
     decoded.apply_orientation(orientation);
