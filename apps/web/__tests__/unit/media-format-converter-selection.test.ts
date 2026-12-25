@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MediaFormatConverter } from "@/components/tools/MediaFormatConverter";
-import { convertMp4ToWebm } from "@/lib/media-converters";
+import { convertMp4ToWebm, convertVideoToMp4 } from "@/lib/media-converters";
 
 vi.mock("@cap/ui", () => ({
 	Button: ({ children, ...props }: React.ComponentProps<"button">) =>
@@ -22,6 +22,7 @@ vi.mock("@/app/utils/analytics", () => ({ trackEvent: vi.fn() }));
 vi.mock("@/lib/media-converters", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/media-converters")>()),
 	convertMp4ToWebm: vi.fn(),
+	convertVideoToMp4: vi.fn(),
 }));
 
 describe("media converter file selection", () => {
@@ -34,19 +35,23 @@ describe("media converter file selection", () => {
 		container = document.createElement("div");
 		document.body.append(container);
 		root = createRoot(container);
+	});
+
+	const render = async (initialConversionPath = "mp4-to-webm") => {
 		await act(async () =>
 			root.render(
 				createElement(MediaFormatConverter, {
-					initialConversionPath: "mp4-to-webm",
+					initialConversionPath,
 				}),
 			),
 		);
-	});
+	};
 
 	afterEach(async () => {
 		await act(async () => root.unmount());
 		container.remove();
 		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
 	});
 
 	const selectFile = async (container: HTMLElement, file: File) => {
@@ -61,6 +66,33 @@ describe("media converter file selection", () => {
 		);
 	};
 
+	it("offers a download when Firefox can copy H.264 from WebM", async () => {
+		vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Firefox/151.0");
+		vi.stubGlobal(
+			"URL",
+			class extends URL {
+				static createObjectURL = () => "blob:movie";
+				static revokeObjectURL = vi.fn();
+			},
+		);
+		vi.mocked(convertVideoToMp4).mockResolvedValueOnce(
+			new Blob(["movie"], { type: "video/mp4" }),
+		);
+		await render("webm-to-mp4");
+		const film = new File(["picture"], "silent.webm", { type: "video/webm" });
+		await selectFile(container, film);
+		const convert = [...container.querySelectorAll("button")].find((button) =>
+			button.textContent?.includes("Convert to MP4"),
+		);
+		await act(async () => convert?.click());
+		expect(convertVideoToMp4).toHaveBeenCalledWith(
+			film,
+			expect.objectContaining({ signal: expect.any(AbortSignal) }),
+		);
+		expect(container.textContent).toContain("Download MP4");
+		expect(container.textContent).not.toContain("Firefox Compatibility Notice");
+	});
+
 	it.each([
 		["invalid type", new File(["wrong"], "notes.txt", { type: "text/plain" })],
 		["oversized", new File(["x"], "huge.mp4", { type: "video/mp4" })],
@@ -72,6 +104,7 @@ describe("media converter file selection", () => {
 					value: 500 * 1024 * 1024 + 1,
 				});
 			}
+			await render();
 			await selectFile(
 				container,
 				new File(["video"], "first.mp4", { type: "video/mp4" }),
@@ -94,6 +127,7 @@ describe("media converter file selection", () => {
 			},
 		);
 
+		await render();
 		await selectFile(
 			container,
 			new File(["video"], "first.mp4", { type: "video/mp4" }),

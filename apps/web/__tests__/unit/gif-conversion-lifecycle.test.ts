@@ -3,7 +3,11 @@
 import { act, type ComponentProps, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MediaFormatConverter } from "@/components/tools/MediaFormatConverter";
+import {
+	getMimeType,
+	MediaFormatConverter,
+} from "@/components/tools/MediaFormatConverter";
+import { convertVideoToMp4 } from "@/lib/media-converters";
 
 vi.mock("@cap/ui", () => ({
 	Button: (props: ComponentProps<"button">) =>
@@ -18,6 +22,11 @@ vi.mock("next/navigation", () => ({
 	useRouter: () => ({ push: vi.fn() }),
 }));
 vi.mock("@/app/utils/analytics", () => ({ trackEvent: vi.fn() }));
+
+vi.mock("@/lib/media-converters", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/media-converters")>()),
+	convertVideoToMp4: vi.fn(),
+}));
 
 const mocks = vi.hoisted(() => ({
 	framesAdded: [] as { delay?: number }[],
@@ -139,13 +148,13 @@ beforeEach(() => {
 	originalCreateUrl = URL.createObjectURL;
 	originalRevokeUrl = URL.revokeObjectURL;
 	let urlIndex = 0;
-	URL.createObjectURL = (blob: Blob | MediaSource) => {
+	URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
 		const isOutput =
 			blob instanceof Blob &&
 			!(blob instanceof File) &&
 			(blob.type === "image/gif" || blob.type === "video/mp4");
 		return isOutput ? `blob:output-${++urlIndex}` : `blob:input-${++urlIndex}`;
-	};
+	});
 	URL.revokeObjectURL = (url: string) => {
 		revokedUrls.push(url);
 	};
@@ -426,46 +435,77 @@ describe("MediaFormatConverter", () => {
 		expect(container.textContent).not.toContain("Conversion complete!");
 	});
 
-	it("aborts active work and revokes object URLs on unmount", async () => {
-		await mountAndSelectFile(
-			"webm-to-mp4",
-			new File(["webm"], "clip.webm", { type: "video/webm" }),
-		);
+	it.each(["webm", "mkv"])(
+		"releases the completed %s export exactly once on unmount",
+		async (format) => {
+			if (format === "webm") {
+				vi.mocked(convertVideoToMp4).mockResolvedValueOnce(
+					new Blob(["mp4"], { type: "video/mp4" }),
+				);
+			}
+			await mountAndSelectFile(
+				`${format}-to-mp4`,
+				new File([format], `clip.${format}`, { type: getMimeType(format) }),
+			);
 
-		await act(async () => {
-			findButton("Convert to MP4")?.click();
-			await flushMicrotasks(10);
-		});
-		expect(findButton("Download MP4")).toBeDefined();
-		expect(revokedUrls).toEqual([]);
+			await act(async () => {
+				findButton("Convert to MP4")?.click();
+			});
+			expect(findButton("Download MP4")).toBeDefined();
+			expect(URL.createObjectURL).toHaveBeenCalledOnce();
+			expect(revokedUrls).toEqual([]);
 
-		await act(async () => {
-			root.unmount();
-			mounted = false;
-		});
-		expect(revokedUrls).toEqual(["blob:output-1"]);
+			await act(async () => {
+				root.unmount();
+				mounted = false;
+			});
+			expect(revokedUrls).toEqual(["blob:output-1"]);
+		},
+	);
 
-		root = createRoot(container);
-		const secondStarted = Promise.withResolvers<void>();
-		mocks.webcodecsConvertImpl = () => {
-			secondStarted.resolve();
-			return new Promise<{ save: () => Promise<Blob> }>(() => {});
-		};
+	it.each(["webm", "mkv"])(
+		"aborts the %s export on unmount and ignores a late result",
+		async (format) => {
+			const started = Promise.withResolvers<void>();
+			const result = Promise.withResolvers<Blob>();
+			const aborted = vi.fn();
+			if (format === "webm") {
+				vi.mocked(convertVideoToMp4).mockImplementationOnce((_, { signal }) => {
+					signal.addEventListener("abort", aborted);
+					started.resolve();
+					return result.promise;
+				});
+			} else {
+				mocks.webcodecsConvertImpl = async () => {
+					started.resolve();
+					return { save: () => result.promise };
+				};
+			}
 
-		await mountAndSelectFile(
-			"webm-to-mp4",
-			new File(["webm"], "second.webm", { type: "video/webm" }),
-		);
+			await mountAndSelectFile(
+				`${format}-to-mp4`,
+				new File([format], `clip.${format}`, { type: getMimeType(format) }),
+			);
+			await act(async () => {
+				findButton("Convert to MP4")?.click();
+				await started.promise;
+			});
+			if (format === "webm") expect(aborted).not.toHaveBeenCalled();
+			else expect(mocks.webcodecsAborted).toBe(false);
 
-		await act(async () => {
-			findButton("Convert to MP4")?.click();
-			await secondStarted.promise;
-		});
+			await act(async () => {
+				root.unmount();
+				mounted = false;
+			});
+			if (format === "webm") expect(aborted).toHaveBeenCalledOnce();
+			else expect(mocks.webcodecsAborted).toBe(true);
 
-		await act(async () => {
-			root.unmount();
-			mounted = false;
-		});
-		expect(mocks.webcodecsAborted).toBe(true);
-	});
+			await act(async () => {
+				result.resolve(new Blob(["late"], { type: "video/mp4" }));
+				await result.promise;
+			});
+			expect(URL.createObjectURL).not.toHaveBeenCalled();
+			expect(revokedUrls).toEqual([]);
+		},
+	);
 });

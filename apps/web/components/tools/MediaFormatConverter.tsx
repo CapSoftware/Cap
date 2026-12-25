@@ -8,9 +8,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
 import {
 	convertGifToMp4,
-	convertMovToMp4,
 	convertMp4ToMov,
 	convertMp4ToWebm,
+	convertVideoToMp4,
 	isConversionCancelled,
 	type MediaConversionOptions,
 } from "@/lib/media-converters";
@@ -170,7 +170,6 @@ export const MediaFormatConverter = ({
 		"webm",
 	]);
 	const [isSafari, setIsSafari] = useState(false);
-	const [isFirefox, setIsFirefox] = useState(false);
 
 	const [gifQuality, setGifQuality] = useState(18);
 	const [gifFps, setGifFps] = useState(15);
@@ -251,9 +250,6 @@ export const MediaFormatConverter = ({
 			navigator.userAgent,
 		);
 		setIsSafari(isSafariBrowser);
-
-		const isFirefoxBrowser = navigator.userAgent.indexOf("Firefox") !== -1;
-		setIsFirefox(isFirefoxBrowser);
 	}, []);
 
 	useEffect(() => {
@@ -427,10 +423,10 @@ export const MediaFormatConverter = ({
 			) {
 				await runInBrowserConversion(file, convertMp4ToMov, run);
 			} else if (
-				currentSourceFormat === "mov" &&
+				(currentSourceFormat === "mov" || currentSourceFormat === "webm") &&
 				currentTargetFormat === "mp4"
 			) {
-				await runInBrowserConversion(file, convertMovToMp4, run);
+				await runInBrowserConversion(file, convertVideoToMp4, run);
 			} else if (
 				currentSourceFormat === "mp4" &&
 				currentTargetFormat === "webm"
@@ -1346,21 +1342,10 @@ export const MediaFormatConverter = ({
 						<p>
 							<strong>Safari Compatibility Notice:</strong> Safari has limited
 							support for some media conversion features. For best results,
-							consider using Chrome or Firefox.
+							consider using Chrome or Edge.
 						</p>
 					</div>
 				)}
-				{isFirefox &&
-					currentSourceFormat === "webm" &&
-					currentTargetFormat === "mp4" && (
-						<div className="mt-3 p-3 bg-yellow-50 border border-yellow-200 rounded-md text-yellow-700">
-							<p>
-								<strong>Firefox Compatibility Notice:</strong> Firefox doesn't
-								fully support converting WebM to MP4. The file will be encoded
-								using WebM container format. For best results, try using Chrome.
-							</p>
-						</div>
-					)}
 				{currentTargetFormat === "gif" && (
 					<div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-md text-blue-700">
 						<p>
