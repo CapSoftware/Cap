@@ -19,15 +19,22 @@ def sign_in(email):
  js('window.result=null;fetch("/api/auth/csrf").then(r=>r.json()).then(({csrfToken})=>fetch("/api/auth/signin/email",{method:"POST",body:new URLSearchParams({email:arguments[0],csrfToken,callbackUrl:location.origin+"/dashboard",json:"true"})})).then(r=>window.result=r.status)',email)
  assert wait('return window.result!=null')
  print('RESULT email form',js('return window.result'))
- text=sp.check_output(['docker','logs','cap-web'],stderr=sp.STDOUT,text=True)
- codes=re.findall(r'Code: (\d{6})',text.split('Email: '+email)[-1]) if 'Email: '+email in text else []
+ if js('return window.result')!=200:return False
+ for _ in range(25):
+  text=sp.check_output(['docker','logs','cap-web'],stderr=sp.STDOUT,text=True)
+  codes=re.findall(r'Code: (\d{6})',text.split('Email: '+email)[-1]) if 'Email: '+email in text else []
+  if codes:break
+  time.sleep(.2)
+ print('RESULT delivered',bool(codes))
  if not codes:return False
  command(session+'/url',{'url':url+'/api/auth/callback/email?'+urlencode(dict(email=email,token=codes[-1],callbackUrl='/dashboard'))})
  js('window.valid=false;fetch("/api/auth/session").then(r=>r.json()).then(d=>window.valid=d.user?.email===arguments[0])',email)
- return wait('return window.valid')
+ valid=wait('return window.valid')
+ print('RESULT session',valid)
+ return valid
 def counts():
  return sp.check_output(['docker','exec','cap-mysql','sh','-c','MYSQL_PWD="$MYSQL_PASSWORD" mysql -N -u cap cap -e "select count(*) from agent_api_authorization_codes;select count(*) from agent_api_keys;"'],text=True).split()
-def approve():
+def approve(guest=False):
  with tempfile.TemporaryDirectory() as home:
   env={'SSL_CERT_FILE':cert+'/ca.crt','HOME':home,'PATH':os.environ['PATH'],'CAP_SERVER_URL':url,'XDG_CONFIG_HOME':home}
   cli=['/usr/bin/cap-cli','auth']
@@ -36,6 +43,8 @@ def approve():
    auth=next((l.strip() for l in p.stderr if l.startswith(url+'/cli/authorize?')),None)
    if not auth:raise ValueError('client')
    command(session+'/url',{'url':auth})
+   if guest:
+    return 'login' if wait('return location.pathname==="/login"') else 'other'
    if not wait('return document.querySelector("form button")?.innerText==="Authorize"'):return 'no form'
    js('document.querySelector("form button").click()')
    try:out,_=p.communicate(timeout=6)
@@ -59,11 +68,15 @@ try:
  info=command('/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':{'args':['--headless=new','--mute-audio']}}}})
  session='/session/'+info['sessionId']
  print('RESULT Chrome',info['capabilities']['browserVersion'])
- for email,tries in [('alex@example.test',11),('sam@example.test',1)]:
+ print('RESULT guest',approve(True),counts(),flush=True)
+ ready=False
+ for email in ['alex@example.test','sam@example.test']:
   requests.delete('http://127.0.0.1:9515'+session+'/cookie',timeout=10)
   if not sign_in(email):
    print('RESULT email sign-in unavailable',counts())
-   continue
+   if not sign_in(email):continue
+  tries=1 if ready else 11
+  ready=True
   for i in range(tries):
    status=approve()
    print('RESULT',email.split('@')[0],i+1,status,counts(),flush=True)
