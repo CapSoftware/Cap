@@ -92,3 +92,45 @@ it("clears canceled timers and ignores expired countdowns", () => {
 	expect(vi.getTimerCount()).toBe(0);
 	cancelExpired();
 });
+
+it.each([1096.1, 0.3, 1096.2])(
+	"keeps each second boundary with fractional clock offset %f",
+	(offset) => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const originalNow = performance.now.bind(performance);
+		vi.spyOn(performance, "now").mockImplementation(
+			() => originalNow() + offset,
+		);
+		const values: Array<number | null> = [];
+		const cancel = scheduleCountdown(
+			createCountdownClock(countdown),
+			(seconds) => values.push(seconds),
+		);
+		expect(values).toEqual([3]);
+		vi.advanceTimersByTime(999);
+		expect(values).toEqual([3]);
+		vi.advanceTimersByTime(1);
+		expect(values).toEqual([3, 2]);
+		vi.advanceTimersByTime(1000);
+		expect(values).toEqual([3, 2, 1]);
+		vi.advanceTimersByTime(999);
+		expect(values).toEqual([3, 2, 1]);
+		vi.advanceTimersByTime(1);
+		expect(values).toEqual([3, 2, 1, null]);
+		cancel();
+	},
+);
+
+it("keeps fractional milliseconds until the countdown actually expires", () => {
+	vi.useFakeTimers();
+	vi.setSystemTime(0);
+	let now = 1096.1;
+	vi.spyOn(performance, "now").mockImplementation(() => now);
+	const clock = createCountdownClock(countdown);
+	now += 2999.9;
+	expect(remainingCountdown(clock)?.seconds).toBe(1);
+	expect(remainingCountdown(clock)?.durationMs).toBeCloseTo(0.1, 6);
+	now = 4096.1;
+	expect(remainingCountdown(clock)).toBeNull();
+});

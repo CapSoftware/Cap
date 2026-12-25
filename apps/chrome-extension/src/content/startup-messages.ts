@@ -15,7 +15,8 @@ type Countdown = Extract<OverlayMessage, { type: "overlay-countdown" }>;
 
 export type CountdownClock = {
 	stepMs: number;
-	deadline: number;
+	startedAt: number;
+	initialDurationMs: number;
 };
 
 export const createCountdownClock = (message: Countdown): CountdownClock => {
@@ -23,12 +24,17 @@ export const createCountdownClock = (message: Countdown): CountdownClock => {
 	// The recorder waits on a relative timer; only relay latency needs the wall clock.
 	return {
 		stepMs: message.durationMs / message.seconds,
-		deadline: performance.now() + durationMs,
+		startedAt: performance.now(),
+		initialDurationMs: durationMs,
 	};
 };
 
 export const remainingCountdown = (clock: CountdownClock) => {
-	const durationMs = clock.deadline - performance.now();
+	// Exact second boundaries must not become longer because of sub-microsecond
+	// floating-point noise in the difference between fractional timestamps.
+	const elapsedMs =
+		Math.round((performance.now() - clock.startedAt) * 1000) / 1000;
+	const durationMs = clock.initialDurationMs - elapsedMs;
 	if (!(durationMs > 0)) return null;
 	return {
 		durationMs,

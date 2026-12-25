@@ -243,3 +243,58 @@ it.each([5000, -5000])(
 		expect(number()).toBeUndefined();
 	},
 );
+
+it("never renders a fourth second when the overlay receives a three-second countdown", () => {
+	vi.setSystemTime(0);
+	const originalNow = performance.now.bind(performance);
+	vi.spyOn(performance, "now").mockImplementation(() => originalNow() + 1096.1);
+	setStartupMessages([countdown]);
+	act(() => root.render(<CountdownOverlay />));
+	const number = () =>
+		host.querySelector(".cap-extension-countdown-number")?.textContent;
+	expect(number()).toBe("3");
+	act(() => {
+		vi.advanceTimersByTime(1000);
+	});
+	expect(number()).toBe("2");
+	act(() => {
+		vi.advanceTimersByTime(1000);
+	});
+	expect(number()).toBe("1");
+	act(() => {
+		vi.advanceTimersByTime(640);
+	});
+	expect(host.querySelector(".is-leaving")).not.toBeNull();
+	act(() => {
+		vi.advanceTimersByTime(220);
+	});
+	expect(number()).toBeUndefined();
+});
+
+it("changes the badge at subsequent fractional clock boundaries", async () => {
+	const { RecordingBarOverlay } = await import("./recording-bar");
+	vi.setSystemTime(0);
+	const originalNow = performance.now.bind(performance);
+	vi.spyOn(performance, "now").mockImplementation(() => originalNow() + 0.3);
+	await act(async () => {
+		root.render(<RecordingBarOverlay recorderPanelOpen={false} />);
+	});
+	act(() => {
+		onMessage(countdown, {}, vi.fn());
+	});
+	const number = () =>
+		host.querySelector(".cap-extension-badge-countdown-number")?.textContent;
+	expect(number()).toBe("3");
+	act(() => {
+		vi.advanceTimersByTime(1000);
+	});
+	expect(number()).toBe("2");
+	act(() => {
+		vi.advanceTimersByTime(1000);
+	});
+	expect(number()).toBe("1");
+	act(() => {
+		vi.advanceTimersByTime(1000);
+	});
+	expect(number()).toBeUndefined();
+});
