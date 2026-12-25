@@ -265,7 +265,7 @@ const VideoThumbnailView = memo(
 						className={clsx(
 							"w-full h-full rounded-t-xl",
 							imageClass,
-							imageStatus === "loading" && "opacity-0",
+							imageStatus !== "success" && "opacity-0",
 						)}
 						onLoad={() => setImageStatus("success")}
 						onError={() => setImageStatus("error")}

@@ -97,6 +97,23 @@ export const findScreenshotObjectKey = (
 
 	return candidates[0]?.key ?? null;
 };
+
+// Every desktopMP4 and webMP4 recording writer (desktop, web, mobile, imports,
+// reprocessing) puts its thumbnail at this key; edits publish theirs through
+// source.thumbnailKey, which is resolved first. The png, .jpeg and root-level
+// variants the listing also matches come from screenshot records and older
+// source types, and an upload in flight may not have written it yet.
+const getStandardThumbnailKey = (
+	video: Video.Video,
+	row: { isScreenshot: boolean; hasActiveUpload: boolean },
+) =>
+	!row.isScreenshot &&
+	!row.hasActiveUpload &&
+	Option.isNone(video.storageIntegrationId) &&
+	(video.source.type === "desktopMP4" || video.source.type === "webMP4")
+		? `${video.ownerId}/${video.id}/screenshot/screen-capture.jpg`
+		: undefined;
+
 const getFileExtensionFromKey = (fileKey: string) => {
 	const fileName = fileKey.split("/").at(-1) ?? "";
 	const extension = fileName.split(".").at(-1)?.toLowerCase();
@@ -296,7 +313,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 		);
 
 		const getThumbnailURLForVideo = Effect.fn("Videos.getThumbnailURLForVideo")(
-			function* (video: Video.Video) {
+			function* (video: Video.Video, standardThumbnail?: string) {
 				const [bucket] = yield* storage.getAccessForVideo(video);
 				const customThumbnail = getCustomThumbnailKey({
 					id: video.id,
@@ -306,11 +323,10 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				if (customThumbnail) {
 					return Option.some(yield* bucket.getSignedObjectUrl(customThumbnail));
 				}
-				const publishedThumbnail = getPublishedRecordingThumbnailKey(video);
-				if (publishedThumbnail) {
-					return Option.some(
-						yield* bucket.getSignedObjectUrl(publishedThumbnail),
-					);
+				const knownThumbnail =
+					getPublishedRecordingThumbnailKey(video) ?? standardThumbnail;
+				if (knownThumbnail) {
+					return Option.some(yield* bucket.getSignedObjectUrl(knownThumbnail));
 				}
 				const thumbnailKey = yield* findStoredScreenshotKey(
 					bucket,
@@ -989,13 +1005,26 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 			getThumbnailURLs: Effect.fn("Videos.getThumbnailURLs")(function* (
 				videoIds: ReadonlyArray<Video.VideoId>,
 			) {
-				const loaded = yield* repo.getByIds(videoIds);
-				const policyExits = yield* policy.canViewLoadedBulk(loaded);
+				const rows = yield* repo.getByIdsForThumbnails(videoIds);
+				const policyExits = yield* policy.canViewLoadedBulk(
+					rows.map(([video, password]) => [video, password] as const),
+				);
 				const viewableById = new Map(
 					Arr.zipWith(
-						loaded,
+						rows,
 						policyExits,
-						([video], exit) => [video.id, { video, exit }] as const,
+						([video, , thumbnailRow], exit) =>
+							[
+								video.id,
+								{
+									video,
+									standardThumbnail: getStandardThumbnailKey(
+										video,
+										thumbnailRow,
+									),
+									exit,
+								},
+							] as const,
 					),
 				);
 
@@ -1015,7 +1044,10 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 								return Effect.succeed(Exit.fail(failure.value));
 							},
 							onSuccess: () =>
-								getThumbnailURLForVideo(entry.video).pipe(
+								getThumbnailURLForVideo(
+									entry.video,
+									entry.standardThumbnail,
+								).pipe(
 									Effect.catchTag("StorageError", (error) =>
 										Effect.logWarning("Thumbnail lookup failed", {
 											videoId: entry.video.id,

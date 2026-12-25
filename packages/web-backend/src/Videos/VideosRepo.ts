@@ -47,17 +47,37 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 				return Option.fromNullable(video).pipe(Option.map(decodeRow));
 			});
 
-		const getByIds = (ids: ReadonlyArray<Video.VideoId>) =>
+		const getByIdsForThumbnails = (ids: ReadonlyArray<Video.VideoId>) =>
 			ids.length === 0
 				? Effect.succeed([])
 				: db
 						.use((db) =>
 							db
-								.select()
+								.select({
+									video: Db.videos,
+									uploadingVideoId: Db.videoUploads.videoId,
+								})
 								.from(Db.videos)
+								.leftJoin(
+									Db.videoUploads,
+									Dz.eq(Db.videoUploads.videoId, Db.videos.id),
+								)
 								.where(Dz.inArray(Db.videos.id, [...new Set(ids)])),
 						)
-						.pipe(Effect.map((rows) => rows.map(decodeRow)));
+						.pipe(
+							Effect.map((rows) =>
+								rows.map(
+									({ video, uploadingVideoId }) =>
+										[
+											...decodeRow(video),
+											{
+												isScreenshot: video.isScreenshot,
+												hasActiveUpload: uploadingVideoId !== null,
+											},
+										] as const,
+								),
+							),
+						);
 
 		const isLinkOpenToAnyone = (id: Video.VideoId) =>
 			db.use(async (database) => {
@@ -226,7 +246,7 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 
 		return {
 			getById,
-			getByIds,
+			getByIdsForThumbnails,
 			hasViewerGrant,
 			isLinkOpenToAnyone,
 			prepareDelete,
