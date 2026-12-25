@@ -71,7 +71,7 @@ const faqs = [
 	{
 		question: "Will converting MOV to MP4 reduce video quality?",
 		answer:
-			"Picture and sound that already fit in an MP4 are copied exactly as they are, so nothing is lost. If the picture has to be converted to H.264, your browser encodes it at high quality. For sharing, uploading or playing on other devices it will look almost identical to the original.",
+			"Picture and sound that already fit in an MP4 are copied exactly as they are, so nothing is lost. If the video was trimmed or the picture has to be converted to H.264, your browser encodes it again at high quality. For sharing, uploading or playing on other devices it will look almost identical to the original.",
 	},
 	{
 		question: "Is there a file size limit?",
