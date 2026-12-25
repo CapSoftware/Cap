@@ -38,6 +38,7 @@ export function useCapSelection({
 	const [isSelectingAll, setIsSelectingAll] = useState(false);
 	const anchorRef = useRef<Video.VideoId | null>(null);
 	const selectedRef = useRef(selected);
+	const selectAllRequestRef = useRef(0);
 	useEffect(() => {
 		selectedRef.current = selected;
 	}, [selected]);
@@ -88,6 +89,8 @@ export function useCapSelection({
 	const clear = useCallback(() => {
 		anchorRef.current = null;
 		selectedRef.current = [];
+		selectAllRequestRef.current++;
+		setIsSelectingAll(false);
 		setSelectedState([]);
 	}, []);
 
@@ -110,6 +113,7 @@ export function useCapSelection({
 		if (!view) return;
 		setIsSelectingAll(true);
 		const requestedFrom = selectedRef.current;
+		const request = ++selectAllRequestRef.current;
 		try {
 			const { ids, truncated } = await listCapIdsInView(view);
 			if (selectedRef.current !== requestedFrom) return;
@@ -117,9 +121,10 @@ export function useCapSelection({
 			setMatchingCount(ids.length);
 			setMatchingTruncated(truncated);
 		} catch {
+			if (request !== selectAllRequestRef.current) return;
 			toast.error("Couldn't select every Cap. Please try again.");
 		} finally {
-			setIsSelectingAll(false);
+			if (request === selectAllRequestRef.current) setIsSelectingAll(false);
 		}
 	}, [view]);
 

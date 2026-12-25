@@ -9,15 +9,18 @@ const mocks = vi.hoisted(() => ({
 	resolve: null as
 		| ((value: { ids: string[]; truncated: boolean }) => void)
 		| null,
+	reject: null as ((error: Error) => void) | null,
+	toastError: vi.fn(),
 }));
 
 vi.mock("@/actions/caps/list-view-ids", () => ({
 	listCapIdsInView: () =>
-		new Promise((resolve) => {
+		new Promise((resolve, reject) => {
 			mocks.resolve = resolve;
+			mocks.reject = reject;
 		}),
 }));
-vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }));
 
 import {
 	type CapSelection,
@@ -80,5 +83,14 @@ describe("page changes", () => {
 		);
 		expect(selection.selected).toEqual([]);
 		expect(selection.isSelectingAll).toBe(false);
+	});
+
+	it("stops waiting for select all when the page changes, and says nothing if it fails later", async () => {
+		act(() => void selection.selectAllMatching());
+		expect(selection.isSelectingAll).toBe(true);
+		render(2);
+		expect(selection.isSelectingAll).toBe(false);
+		await act(async () => mocks.reject?.(new Error("offline")));
+		expect(mocks.toastError).not.toHaveBeenCalled();
 	});
 });
