@@ -51,9 +51,9 @@ it("opens the camera again after an error", async () => {
 					onCancel: vi.fn(),
 				}),
 			);
-			vi.runAllTimers();
 		});
 	await render();
+	await act(async () => vi.runAllTimers());
 	expect(recorder.openCamera).toHaveBeenCalledTimes(1);
 	expect(button("Start")?.disabled).toBe(true);
 
