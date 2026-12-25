@@ -270,6 +270,7 @@ export const VideoCompressor = () => {
 					}, 1000);
 					let previous = 0;
 					conversion.onProgress = (value) => {
+						if (isStale()) return;
 						if (value <= previous) return;
 						previous = value;
 						idleSeconds = 0;
