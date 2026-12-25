@@ -156,7 +156,6 @@ fn decode_upright(
     Ok(decoded)
 }
 
-/// Turns a picture scaled down from `encoded` the way its file says it stands.
 pub fn turn_upright(scaled: image::RgbaImage, encoded: &[u8]) -> image::RgbaImage {
     use image::{ImageDecoder as _, metadata::Orientation};
     let orientation = image::ImageReader::new(std::io::Cursor::new(encoded))
