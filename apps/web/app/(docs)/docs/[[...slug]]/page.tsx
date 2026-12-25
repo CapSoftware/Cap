@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { CustomMDX } from "@/components/mdx";
 import { ogImageUrl } from "@/lib/og/url";
-import { extractHeadings, getDocBySlug } from "@/utils/docs";
+import { extractHeadings, getAllDocs, getDocBySlug } from "@/utils/docs";
 import { createBreadcrumbSchema } from "@/utils/web-schema";
 import { CopyablePrompt } from "../_components/CopyablePrompt";
 import { DocsAskCta } from "../_components/DocsAskCta";
@@ -14,6 +14,15 @@ import { DocsTableOfContents } from "../_components/DocsTableOfContents";
 
 interface DocPageProps {
 	params: Promise<{ slug?: string[] }>;
+}
+
+export const dynamicParams = false;
+
+export function generateStaticParams() {
+	return [
+		{ slug: [] },
+		...getAllDocs().map((doc) => ({ slug: doc.slug.split("/") })),
+	];
 }
 
 export async function generateMetadata(

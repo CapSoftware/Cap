@@ -86,15 +86,12 @@ function getMDXFiles(dir: string) {
 			} else if (path.extname(entry) === ".mdx") {
 				// Store paths relative to the base dir
 				const relativePath = path.relative(dir, fullPath);
-				console.log("Found MDX file:", { relativePath, fullPath });
 				files.push(relativePath);
 			}
 		});
 	}
 
-	console.log("Scanning directory:", dir);
 	scanDir(dir);
-	console.log("Found files:", files);
 	return files;
 }
 
@@ -104,18 +101,15 @@ function readMDXFile(filePath: string) {
 }
 
 function getMDXData(dir: string): BlogPost[] {
-	console.log("Getting MDX data from:", dir);
 	const mdxFiles = getMDXFiles(dir);
 	return mdxFiles.map((relativePath) => {
 		const fullPath = path.join(dir, relativePath);
-		console.log("Processing file:", { relativePath, fullPath });
 		const { metadata, content } = readMDXFile(fullPath);
 		const slug = relativePath
 			.replace(/\.mdx$/, "") // Remove .mdx extension
 			.split(path.sep) // Split on directory separator
 			.join("/"); // Join with forward slashes for URL
 
-		console.log("Generated slug:", { relativePath, slug });
 		return {
 			metadata,
 			slug,
