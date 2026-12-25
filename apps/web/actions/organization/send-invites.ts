@@ -160,6 +160,7 @@ export async function sendOrganizationInvites(
 					and(
 						eq(organizationInvites.organizationId, organizationId),
 						inArray(organizationInvites.invitedEmail, recordEmails),
+						eq(organizationInvites.status, "pending"),
 					),
 				),
 			tx

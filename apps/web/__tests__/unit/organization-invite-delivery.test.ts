@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 	delete: vi.fn(),
 	isRateLimited: vi.fn(),
 	existingInviteEmails: [] as string[],
+	acceptedInviteEmails: [] as string[],
 	existingMemberEmails: [] as string[],
 	sequence: 0,
 }));
@@ -46,8 +47,13 @@ vi.mock("@cap/database", () => {
 	const tx = {
 		select: () => ({
 			from: () => ({
-				where: async () =>
-					mocks.existingInviteEmails.map((invitedEmail) => ({ invitedEmail })),
+				where: async (condition: SQL) => {
+					const { params } = new MySqlDialect().sqlToQuery(condition);
+					return [
+						...mocks.existingInviteEmails,
+						...(params.includes("pending") ? [] : mocks.acceptedInviteEmails),
+					].map((invitedEmail) => ({ invitedEmail }));
+				},
 				innerJoin: () => ({
 					where: async () =>
 						mocks.existingMemberEmails.map((email) => ({ email })),
@@ -88,6 +94,7 @@ describe("organization invite delivery", () => {
 		mocks.isRateLimited.mockReset();
 		mocks.isRateLimited.mockResolvedValue(false);
 		mocks.existingInviteEmails = [];
+		mocks.acceptedInviteEmails = [];
 		mocks.existingMemberEmails = [];
 		vi.mocked(provisionOrganizationInvitee).mockReset();
 		vi.mocked(provisionOrganizationInvitee).mockResolvedValue(
@@ -357,6 +364,20 @@ describe("organization invite delivery", () => {
 		expect(mocks.sendEmail).toHaveBeenCalledWith(
 			expect.objectContaining({ email: "new@example.com" }),
 		);
+	});
+
+	it("invites an address again once its last invite was accepted", async () => {
+		mocks.acceptedInviteEmails = ["old-address@example.com"];
+		mocks.sendEmail.mockResolvedValue({ data: { id: "sent" }, error: null });
+		const result = await sendOrganizationInvites(
+			["old-address@example.com"],
+			Organisation.OrganisationId.make("org-1"),
+		);
+		expect(result).toMatchObject({
+			pendingEmails: [],
+			sentEmails: ["old-address@example.com"],
+		});
+		expect(mocks.sendEmail).toHaveBeenCalledOnce();
 	});
 
 	it("does not count a batch whose addresses are all invited or members", async () => {
