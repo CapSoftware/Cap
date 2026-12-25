@@ -85,7 +85,6 @@ function isPublishedVideoFile(video: StoredVideo, key: string) {
 	].includes(key);
 }
 
-// Viewers of an edited video get its published files and nothing else.
 export const canViewerReadVideoFile = <E, R>(
 	video: StoredVideo,
 	key: string,

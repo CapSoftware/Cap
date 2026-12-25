@@ -334,8 +334,6 @@ const getPlaylistResponse = (
 			? source.getFileKey()
 			: `${video.ownerId}/${video.id}/result.mp4`;
 
-		// Once a video is edited, viewers get the published film and captions. The
-		// owner and videos that are still uploading keep every other source.
 		if (
 			!viewerIsOwner &&
 			!isPublishedPlaylist(urlParams) &&
