@@ -119,6 +119,11 @@ fn configure_window_capture(settings: &mut sc::StreamCfg) {
             settings.set_preserves_aspect_ratio(true);
         }
     }
+    // Chrome's fullscreen toolbar is in child windows. Including them can
+    // shift the captured pixels even when ScreenCaptureKit reports the right bounds.
+    if cidre::api::macos_available("14.2") {
+        unsafe { settings.set_include_child_windows(false) };
+    }
 }
 
 fn stream_settings(
@@ -2581,6 +2586,16 @@ mod tests {
         let crop = window_crop(100., 50., 920., 436., 1.0);
         assert_eq!(rect(source_rect(true, crop)), (0., 0., 920., 436.));
         assert_eq!(rect(source_rect(false, crop)), (100., 50., 920., 436.));
+    }
+
+    #[test]
+    fn focus_excludes_native_child_windows() {
+        if cidre::api::macos_available("14.2") {
+            let mut settings = scap_screencapturekit::StreamCfgBuilder::default().build();
+            unsafe { settings.set_include_child_windows(true) };
+            configure_window_capture(&mut settings);
+            assert!(!unsafe { settings.include_child_windows() });
+        }
     }
 
     #[test]
