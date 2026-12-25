@@ -330,14 +330,19 @@ mod platform {
     fn deliver_audio(bytes: &[u8], pending: &mut Vec<f32>, sink: &mut impl FnMut(&[f32])) {
         pending.extend(
             bytes
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(f32::from_le_bytes),
         );
-        // Steady 20 ms chunks, as the monitor
-        // reader delivers.
-        while pending.len() >= CHUNK {
-            sink(&pending[..CHUNK]);
-            pending.drain(..CHUNK);
+        let (blocks, tail) = pending.as_chunks::<CHUNK>();
+        for block in blocks {
+            sink(block);
+        }
+        let consumed = pending.len() - tail.len();
+        if consumed != 0 {
+            pending.drain(..consumed);
         }
     }
 
