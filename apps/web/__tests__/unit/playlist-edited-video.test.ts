@@ -6,7 +6,8 @@ const mocks = vi.hoisted(() => ({
 	rawFileKey: null as string | null,
 	viewer: null as string | null,
 	edits: [] as { videoId: string }[],
-	jobs: [] as { errorCode: string | null }[],
+	jobs: [] as { errorCode?: string | null; updatedAt?: Date }[],
+	writtenAt: undefined as Date | undefined,
 	jobsFail: false,
 	editsFail: false,
 	original: false,
@@ -71,8 +72,12 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 						}),
 					)
 				: (mocks.original && key === "owner/recording/source/original.mp4") ||
-						(mocks.rawUpload && key === "owner/recording/raw-upload.mp4")
-					? Effect.succeed({ ContentLength: 10 })
+						(mocks.rawUpload && key === "owner/recording/raw-upload.mp4") ||
+						key.endsWith("/transcription.vtt")
+					? Effect.succeed({
+							ContentLength: 10,
+							LastModified: mocks.writtenAt,
+						})
 					: Effect.fail(
 							new StorageDomain.StorageError({
 								cause: { $metadata: { httpStatusCode: 404 } },
@@ -189,6 +194,10 @@ const edited = {
 	outputKey: "owner/recording/.recording/outputs/edit-token/result.mp4",
 };
 
+const UPLOADED = new Date("2026-12-01T10:00:00Z");
+const BEFORE = new Date("2026-12-01T09:59:00Z");
+const AFTER = new Date("2026-12-01T10:01:00Z");
+
 const RECORDING_SOURCES = [
 	"videoType=segments-master",
 	"videoType=segments-video",
@@ -204,6 +213,7 @@ describe("playlists of an edited video", () => {
 		mocks.viewer = null;
 		mocks.edits = [];
 		mocks.jobs = [];
+		mocks.writtenAt = AFTER;
 		mocks.jobsFail = false;
 		mocks.editsFail = false;
 		mocks.original = false;
@@ -231,7 +241,7 @@ describe("playlists of an edited video", () => {
 				type: "desktopMP4",
 				outputKey: "owner/recording/.recording/outputs/reupload-1/result.mp4",
 			},
-			{},
+			{ jobs: [{ errorCode: "output-replaced", updatedAt: UPLOADED }] },
 		],
 		[
 			"a recording with a replaced result.mp4",
@@ -285,6 +295,25 @@ describe("playlists of an edited video", () => {
 			expect((await get("videoType=segments-master")).status).toBe(200);
 			expect((await get("videoType=segments-video")).status).toBe(200);
 		});
+	});
+
+	it("gives viewers the captions of a new upload once they are new", async () => {
+		const query = "videoType=mp4&fileType=transcription";
+		mocks.customBucket = true;
+		mocks.source = {
+			type: "desktopMP4",
+			outputKey: "owner/recording/.recording/outputs/reupload-1/result.mp4",
+		};
+		mocks.jobs = [{ errorCode: "output-replaced", updatedAt: UPLOADED }];
+		mocks.writtenAt = BEFORE;
+		expect((await get(query)).status).toBe(404);
+		mocks.viewer = "somebody-else";
+		expect((await get(query)).status).toBe(404);
+		mocks.viewer = "owner";
+		expect((await get(query)).status).toBe(200);
+		mocks.viewer = null;
+		mocks.writtenAt = AFTER;
+		expect((await get(query)).status).toBe(200);
 	});
 
 	it("plays a recording to viewers while it uploads", async () => {

@@ -4,6 +4,7 @@ import { getCustomThumbnailKey } from "@cap/web-backend/src/Storage/custom-thumb
 import { Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import { Effect, Option } from "effect";
+import { hasCurrentCaptions } from "@/lib/current-captions";
 import {
 	DESKTOP_RECORDING_DELETING,
 	DESKTOP_RECORDING_OUTPUT_REPLACED,
@@ -11,7 +12,10 @@ import {
 import { isStorageObjectNotFound } from "@/lib/storage-not-found";
 import { getEditSourceKey } from "@/lib/video-edit-processing";
 
-type StoredVideo = Pick<Video.Video, "id" | "ownerId" | "source" | "metadata">;
+type StoredVideo = Pick<
+	Video.Video,
+	"id" | "ownerId" | "source" | "metadata" | "transcriptionStatus"
+>;
 
 // Storage resolves these names to the current film, thumbnail and preview.
 const PUBLISHED_NAMES = new Set([
@@ -24,7 +28,9 @@ const PUBLISHED_NAMES = new Set([
 const TRANSLATED_CAPTIONS =
 	/^transcription\.[a-z]{2,3}(-[a-z0-9]{2,8})?\.vtt$/i;
 
-type HeadObject<E, R> = (key: string) => Effect.Effect<unknown, E, R>;
+type HeadObject<E, R> = (
+	key: string,
+) => Effect.Effect<{ LastModified?: Date }, E, R>;
 
 const hasSavedEdit = async (videoId: Video.VideoId) => {
 	const [edit] = await db()
@@ -118,5 +124,5 @@ export const canViewerReadVideoFile = <E, R>(
 	headObject: HeadObject<E, R>,
 ) =>
 	isPublishedVideoFile(video, key)
-		? Effect.succeed(true)
+		? hasCurrentCaptions(video, key, headObject)
 		: isEditedVideo(video, headObject).pipe(Effect.map((edited) => !edited));
