@@ -318,6 +318,25 @@ fn restoring_a_cut_keeps_the_voice_eq_of_the_clip_after_it() {
 }
 
 #[test]
+fn restoring_a_cut_that_clipped_the_next_word_leaves_that_word_in_one_clip() {
+    let words = spoken(&["so", "um", "the", "export", "works"]);
+    let durations = [5.0];
+    let mut project = project(&borrowed(&words), &durations);
+    let the = words[2].1..words[2].2;
+    let cut = 1.4..the.start + 0.1;
+    apply_source_cuts(timeline_mut(&mut project), &durations, &[cut]);
+    timeline_mut(&mut project).segments[1].voice_eq = Some(cap_project::VoiceEq::default());
+
+    let doc = TranscriptDoc::build(project.captions.as_ref().unwrap());
+    restore_words(timeline_mut(&mut project), &durations, &[], &doc, 1..2).unwrap();
+
+    let bounds = bounds(&project);
+    assert_eq!(bounds.len(), 2);
+    assert!(close(bounds[0].1, bounds[1].0), "{bounds:?}");
+    assert!(close(bounds[1].0, the.start), "{bounds:?}");
+}
+
+#[test]
 fn restore_reaches_a_cut_at_the_start_and_end() {
     let words = spoken(&["um", "hello", "there", "uh"]);
     let durations = [4.0];
@@ -1938,6 +1957,36 @@ fn a_filler_cut_on_first_pass_timings_moves_to_where_the_filler_is_spoken() {
         assert!(close(moved.0, direct.0) && close(moved.1, direct.1));
     }
     assert_eq!(follow(&mut project, &durations), 0);
+}
+
+#[test]
+fn a_moved_filler_cut_resumes_on_the_refined_timing_between_clips_of_different_volume() {
+    let durations = [5.16];
+    let words = |uh_end: f64| [("we", 1.0, 1.2), ("uh", 1.5, uh_end), ("go", 2.2, 2.6)];
+    let (first_pass, refined) = (words(1.7), words(1.69));
+    let mut project = project(&first_pass, &durations);
+    cut_words(&mut project, &durations, &[(1, 2)]);
+    timeline_mut(&mut project).segments[1].volume = Some(0.5);
+
+    let doc = |words: &[(&str, f64, f64)]| TranscriptDoc::build(&captions(words));
+    let moved = follow_refined_words(
+        timeline_mut(&mut project),
+        &durations,
+        &[],
+        &doc(&first_pass),
+        &doc(&refined),
+        None,
+    );
+
+    let mut direct = self::project(&refined, &durations);
+    cut_words(&mut direct, &durations, &[(1, 2)]);
+    assert_eq!(moved, 1);
+    assert!(
+        close(bounds(&project)[1].0, bounds(&direct)[1].0),
+        "{:?} {:?}",
+        bounds(&project),
+        bounds(&direct)
+    );
 }
 
 #[test]
