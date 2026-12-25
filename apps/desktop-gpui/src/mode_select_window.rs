@@ -318,25 +318,31 @@ impl Render for ModeSelectWindow {
                     ),
             );
 
-        #[cfg(target_os = "windows")]
-        let shell = shell.child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(36.))
-                .flex()
-                .justify_end()
-                .window_control_area(gpui::WindowControlArea::Drag)
-                .child(crate::ui::windows_caption_controls(
-                    theme,
-                    window.is_window_active(),
-                    window.is_maximized(),
-                    true,
-                    false,
-                )),
-        );
+        let shell = shell.when(crate::ui::needs_client_caption_controls(window), |shell| {
+            shell.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(36.))
+                    .flex()
+                    .justify_end()
+                    .when(cfg!(target_os = "windows"), |bar| {
+                        bar.window_control_area(gpui::WindowControlArea::Drag)
+                    })
+                    .when(cfg!(target_os = "linux"), |bar| {
+                        crate::ui::attach_client_titlebar_drag(bar, false)
+                    })
+                    .child(crate::ui::windows_caption_controls(
+                        theme,
+                        window.is_window_active(),
+                        window.is_maximized(),
+                        true,
+                        false,
+                    )),
+            )
+        });
 
         shell
     }

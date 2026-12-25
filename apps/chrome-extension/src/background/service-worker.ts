@@ -23,11 +23,12 @@ import {
 	loadAuth,
 	loadAuthError,
 	loadCachedBootstrap,
+	loadFailedRecordings,
 	loadPendingAuth,
 	loadSettings,
 	loadSharedRecordingState,
 	loadSharedUiState,
-	loadUploadProgressTabId,
+	loadUploadProgressTab,
 	loadWebcamPreviewDismissed,
 	registerOverlayToken,
 	saveAuth,
@@ -36,8 +37,9 @@ import {
 	savePendingAuth,
 	saveSettings,
 	saveSharedRecordingState,
-	saveUploadProgressTabId,
+	saveUploadProgressTab,
 	saveWebcamPreviewDismissed,
+	type UploadProgressTab,
 	updateSharedUiState,
 } from "../shared/storage";
 import type {
@@ -61,6 +63,7 @@ import type {
 	ServiceWorkerResponse,
 	StartRecordingRequest,
 } from "../shared/types";
+import { runRecovery } from "./recovery";
 
 // popup.html is web-accessible with use_dynamic_url so sites cannot fingerprint
 // the extension via the overlay iframe's static URL; that same flag makes its
@@ -83,7 +86,8 @@ let mediaPermissionsCache: MediaPermissionSnapshot = {
 	camera: "unknown",
 	microphone: "unknown",
 };
-let uploadProgressTabId: number | null = null;
+let recoveryVideoId: string | undefined;
+let uploadProgressTab: UploadProgressTab | null = null;
 let activePreviewTabId: number | null = null;
 let pendingPreviewTabId: number | null = null;
 let overlaysHiddenForNonCapture = false;
@@ -705,6 +709,7 @@ const sendWebcamPreview = async (
 };
 
 const closeAllExtensionUi = async () => {
+	recoveryVideoId = undefined;
 	const currentStatus = await syncRecordingStatus().catch(
 		() => recordingStatus,
 	);
@@ -1148,25 +1153,23 @@ const getUploadProgressUrl = (videoId: string) => {
 	return url.toString();
 };
 
-// Module state dies whenever the MV3 service worker is recycled, so the
-// uploading-tab id is mirrored into session storage; a restarted worker
-// rehydrates it before deciding to open another tab.
-const setUploadProgressTabId = (tabId: number | null) => {
-	uploadProgressTabId = tabId;
-	void saveUploadProgressTabId(tabId).catch(() => undefined);
+// Keep the video id even after the tab closes. A delayed save must not
+// reopen a tab the user closed or navigated away from, even across worker restarts.
+const setUploadProgressTab = (tab: UploadProgressTab | null) => {
+	uploadProgressTab = tab;
+	void saveUploadProgressTab(tab).catch(() => undefined);
 };
 
-const getUploadProgressTabId = async () => {
-	if (uploadProgressTabId !== null) return uploadProgressTabId;
-	const persisted = await loadUploadProgressTabId().catch(() => null);
-	if (persisted === null) return null;
-	const tab = await getTab(persisted);
-	if (!tab) {
-		void saveUploadProgressTabId(null).catch(() => undefined);
+const getUploadProgressTab = async () =>
+	uploadProgressTab ?? (await loadUploadProgressTab().catch(() => null));
+
+const getUploadProgressTabId = async (videoId: string) => {
+	const progress = await getUploadProgressTab();
+	if (progress?.videoId !== videoId) return null;
+	const tab = await getTab(progress.tabId).catch(() => null);
+	if ((tab?.pendingUrl || tab?.url) !== getUploadProgressUrl(videoId))
 		return null;
-	}
-	uploadProgressTabId = persisted;
-	return persisted;
+	return progress.tabId;
 };
 
 const openRecordingDestinationInner = async (status: RecordingStatus) => {
@@ -1175,21 +1178,17 @@ const openRecordingDestinationInner = async (status: RecordingStatus) => {
 		return;
 	}
 
-	if (status.phase !== "uploading" || !status.videoId) return;
-
+	if (
+		(status.phase !== "uploading" && status.phase !== "error") ||
+		!status.videoId
+	)
+		return;
+	if ((await getUploadProgressTab())?.videoId === status.videoId) return;
+	if (status.phase === "error" && status.videoId !== recoveryVideoId) return;
 	const url = getUploadProgressUrl(status.videoId);
-	const existingTabId = await getUploadProgressTabId();
-	if (existingTabId !== null) {
-		const updated = await updateTab(existingTabId, url).then(
-			() => true,
-			() => false,
-		);
-		if (updated) return;
-		setUploadProgressTabId(null);
-	}
-
 	const tab = await createTab(url);
-	setUploadProgressTabId(tab.id ?? null);
+	if (tab.id !== undefined)
+		setUploadProgressTab({ tabId: tab.id, videoId: status.videoId });
 };
 
 // Serialised: concurrent callers (the free-plan auto-stop tick re-sends
@@ -1612,6 +1611,7 @@ const performRecordingStart = async (
 			: undefined;
 	await showOverlayInTab(tab ?? null, recordingSettings, true);
 
+	recoveryVideoId = undefined;
 	const creatingStatus = { phase: "creating" } satisfies RecordingStatus;
 	setRecordingStatusAndBroadcast(creatingStatus);
 	// The manifest injects the bootstrap content script into every page at
@@ -1666,6 +1666,7 @@ const syncRecordingStatus = async () => {
 			isActiveRecordingStatus(recordingStatus) ||
 			(recordingStatus.phase === "creating" && !recordingStartInFlight)
 		) {
+			void runRecovery({ kind: "sweep" }).catch(() => undefined);
 			setRecordingStatusAndBroadcast({ phase: "idle" });
 		} else {
 			// A restarted service worker boots as "idle" while session storage may
@@ -1881,6 +1882,28 @@ const handleRequest = async (
 	message: ServiceWorkerRequest,
 	sender: chrome.runtime.MessageSender,
 ): Promise<ServiceWorkerResponse> => {
+	if (message.type === "recording-sound-settings")
+		return { ok: true, settings: await loadSettings() };
+	if (message.type === "recording-recovery") {
+		if (sender.url !== chrome.runtime.getURL(OFFSCREEN_URL))
+			return { ok: false, error: "Expected the recorder." };
+		await runRecovery(message.action);
+		return { ok: true };
+	}
+	if (message.type === "refresh-recovery") {
+		await runRecovery({ kind: "sweep" });
+		return { ok: true };
+	}
+	if (message.type === "remove-recovery") {
+		if (
+			!isRecorderHostSender(sender) ||
+			!sender.url ||
+			new URL(sender.url).pathname !== "/options.html"
+		)
+			return { ok: false, error: "Expected Settings." };
+		await runRecovery({ kind: "remove", sessionId: message.sessionId });
+		return { ok: true };
+	}
 	if (message.type === "auth-start") {
 		const settings = await loadSettings();
 		await beginAuthFlow(settings);
@@ -2017,10 +2040,34 @@ const handleRequest = async (
 	}
 
 	if (message.type === "retry-upload") {
+		const [settings, auth, entries] = await Promise.all([
+			loadSettings(),
+			loadAuth(),
+			loadFailedRecordings(),
+		]);
+		if (!auth)
+			return { ok: false, error: "Sign in to Cap to retry this upload." };
+		const failed = entries.find((entry) => entry.videoId === message.videoId);
+		if (!failed?.videoId)
+			return {
+				ok: false,
+				error: "This recording is no longer available to retry.",
+			};
+		if (
+			failed.partial ||
+			failed.userId !== auth.userId ||
+			failed.apiOrigin !== new URL(settings.apiBaseUrl).origin
+		)
+			return {
+				ok: false,
+				error: "Sign in to the original Cap account to retry this upload.",
+			};
 		const response = await sendOffscreen({
 			target: "offscreen",
 			type: "retry-upload",
-			videoId: message.videoId,
+			failed,
+			settings,
+			auth,
 		});
 		if (response.ok && response.status) {
 			setRecordingStatusAndBroadcast(response.status);
@@ -2062,9 +2109,10 @@ const handleRequest = async (
 
 	if (
 		message.type === "pause-recording" ||
-		message.type === "resume-recording"
+		message.type === "resume-recording" ||
+		message.type === "restart-recording"
 	) {
-		const response = await forwardToOffscreen(message.type);
+		const response = await sendOffscreen({ ...message, target: "offscreen" });
 		if (response.ok && response.status) {
 			setRecordingStatusAndBroadcast(response.status);
 		}
@@ -2228,32 +2276,58 @@ const handleRequest = async (
 	return { ok: false, error: "Unknown request" };
 };
 
+const showLateRecovery = async (status: RecordingStatus) => {
+	while (recordingStartInFlight)
+		await recordingStartInFlight.catch(() => undefined);
+	if (
+		status.phase !== "error" ||
+		!status.videoId ||
+		status.videoId !== recoveryVideoId
+	)
+		return;
+	setRecordingStatus(status);
+	await openRecordingDestination(status);
+};
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 	if (isRecordingStatusBroadcast(message)) {
+		if (message.openRecovery === "late") {
+			void showLateRecovery(message.status).catch(() => undefined);
+			return false;
+		}
+		recoveryVideoId =
+			message.status.phase === "error" ? message.status.videoId : undefined;
 		setRecordingStatusAndBroadcast(message.status);
 		if (isCapturingRecordingStatus(message.status)) return false;
 
 		externalCaptureAutoPipPending = false;
-		const completedShareUrl =
-			message.status.phase === "completed" ? message.status.shareUrl : null;
+		const { status, openRecovery } = message;
+		const opensPage =
+			status.phase === "completed" ||
+			(status.phase === "error" && Boolean(openRecovery));
 		const shouldHide =
 			overlayHideInFlight !== null || needsNonCaptureOverlayHide();
-		if (!shouldHide && completedShareUrl === null) {
+		if (!shouldHide && !opensPage) {
 			sendResponse({ ok: true });
 			return false;
 		}
 		void (async () => {
-			if (completedShareUrl === null) {
+			if (!opensPage) {
 				await ensureNonCaptureOverlaysHidden();
 				return;
 			}
-			// This is the last broadcast, so a failed hide must not keep the share
-			// page from opening.
+			// Nothing may be broadcast after this, so a failed hide must not keep
+			// the page from opening.
 			await ensureNonCaptureOverlaysHidden().catch(() => undefined);
-			const tabId = await getUploadProgressTabId();
+			if (status.phase === "error") {
+				await openRecordingDestination(status);
+				return;
+			}
+			if (status.phase !== "completed" || !status.videoId) return;
+			const tabId = await getUploadProgressTabId(status.videoId);
 			if (tabId === null) return;
-			setUploadProgressTabId(null);
-			await updateTab(tabId, completedShareUrl);
+			setUploadProgressTab(null);
+			await updateTab(tabId, status.shareUrl);
 		})()
 			.then(() => sendResponse({ ok: true }))
 			.catch(() => sendResponse({ ok: false }));
@@ -2275,6 +2349,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 });
 
 chrome.runtime.onInstalled.addListener((details) => {
+	if (details.reason === "update")
+		void runRecovery({ kind: "sweep" }).catch(() => undefined);
 	void updateActionForStatus(recordingStatus);
 	void injectOverlayIntoOpenTabs();
 	if (details.reason === "install") {
@@ -2320,16 +2396,6 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-	if (uploadProgressTabId === tabId) {
-		setUploadProgressTabId(null);
-	} else if (uploadProgressTabId === null) {
-		// A restarted worker may only hold the id in session storage.
-		void loadUploadProgressTabId()
-			.then((persisted) =>
-				persisted === tabId ? saveUploadProgressTabId(null) : undefined,
-			)
-			.catch(() => undefined);
-	}
 	if (activePreviewTabId === tabId) {
 		activePreviewTabId = null;
 	}

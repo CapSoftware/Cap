@@ -1,6 +1,6 @@
-//! What kind of input a microphone is, from how it connects. macOS only: the
-//! audio system says it there (the transport type); elsewhere every input is
-//! [`InputKind::Other`].
+//! What kind of input a microphone is, from how it connects. The audio system
+//! says it on macOS (the transport type) and on Linux (the sound server's
+//! device properties); on Windows every input is [`InputKind::Other`].
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputKind {
@@ -36,7 +36,11 @@ pub fn of(name: &str) -> Option<InputKind> {
     {
         macos::of(name)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::of(name)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = name;
         Some(InputKind::Other)
@@ -316,6 +320,25 @@ pub fn lid_closed_pick(
     }
 }
 
+/// What macOS names the aggregate it makes for an app's own audio engine:
+/// it comes and goes with that engine and is no microphone of the person's.
+const SYSTEM_AGGREGATE: &str = "CADefaultDeviceAggregate-";
+
+/// Whether an input the computer lists is one a person can pick as their
+/// microphone. Not the device Cap reads a note's computer audio through
+/// (picked, it records the call as the person's voice), nor the audio
+/// system's own aggregates.
+pub fn pickable_input(name: &str) -> bool {
+    name != cap_meeting_platform::CAPTURE_DEVICE_NAME && !name.starts_with(SYSTEM_AGGREGATE)
+}
+
+pub fn pickable_inputs(names: Vec<String>) -> Vec<String> {
+    names
+        .into_iter()
+        .filter(|name| pickable_input(name))
+        .collect()
+}
+
 /// Each of `names` with its kind, and the ones on the same device as the
 /// default output (matched by the audio system's device, else by an
 /// identical name), from one look at the audio system's devices. Asks the
@@ -325,7 +348,11 @@ pub fn survey(names: Vec<String>) -> (Vec<(String, InputKind)>, Vec<String>) {
     {
         macos::survey(names)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::survey(names)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let inputs = names
             .into_iter()
@@ -338,8 +365,9 @@ pub fn survey(names: Vec<String>) -> (Vec<(String, InputKind)>, Vec<String>) {
     }
 }
 
-/// Whether the Mac's lid is closed (IOPMrootDomain's AppleClamshellState).
-/// `None` on a Mac without a lid, when it can't be read, and off macOS.
+/// Whether the Mac's lid is closed (IOPMrootDomain's AppleClamshellState),
+/// or on Linux logind's LidClosed. `None` on a Mac without a lid, when it
+/// can't be read, and on Windows.
 /// Debug builds: `CAP_GPUI_MEETING_LID=closed|open` says so instead, or
 /// `@<path>` for a file holding one of them, so a note can see it change.
 pub fn lid() -> Option<bool> {
@@ -354,9 +382,13 @@ pub fn lid() -> Option<bool> {
     }
     #[cfg(target_os = "macos")]
     {
-        macos::lid()
+        crate::platform::macos_lid_closed()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::lid()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
@@ -387,58 +419,13 @@ fn forced(name: &str) -> Option<InputKind> {
     })
 }
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::ffi::{c_char, c_void};
-
-    use cidre::core_audio::{Device, DeviceTransportType, System};
-    use core_foundation::{
-        base::{CFType, TCFType, kCFAllocatorDefault},
-        boolean::CFBoolean,
-        string::CFString,
-    };
-
     use super::InputKind;
-
-    #[link(name = "IOKit", kind = "framework")]
-    unsafe extern "C" {
-        fn IOServiceMatching(name: *const c_char) -> *mut c_void;
-        fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
-        fn IORegistryEntryCreateCFProperty(
-            entry: u32,
-            key: core_foundation::string::CFStringRef,
-            allocator: core_foundation::base::CFAllocatorRef,
-            options: u32,
-        ) -> core_foundation::base::CFTypeRef;
-        fn IOObjectRelease(object: u32) -> i32;
-    }
-
-    pub fn lid() -> Option<bool> {
-        // SAFETY: IOServiceGetMatchingService takes the matching dictionary
-        // (a null one finds nothing); the service and the property are
-        // released here.
-        unsafe {
-            let service =
-                IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()));
-            if service == 0 {
-                return None;
-            }
-            let key = CFString::from_static_string("AppleClamshellState");
-            let value = IORegistryEntryCreateCFProperty(
-                service,
-                key.as_concrete_TypeRef(),
-                kCFAllocatorDefault,
-                0,
-            );
-            IOObjectRelease(service);
-            if value.is_null() {
-                return None;
-            }
-            CFType::wrap_under_create_rule(value)
-                .downcast::<CFBoolean>()
-                .map(bool::from)
-        }
-    }
+    use cidre::core_audio::{Device, DeviceTransportType, System};
 
     pub fn of(name: &str) -> Option<InputKind> {
         input_device(&System::devices().ok()?, name)
@@ -535,7 +522,7 @@ mod macos {
         #[test]
         fn the_lid_reads_without_failing() {
             // A Mac without a lid (the CI runners) has no clamshell state.
-            let _ = lid();
+            let _ = crate::platform::macos_lid_closed();
         }
     }
 }
@@ -546,6 +533,24 @@ mod tests {
 
     fn input(name: &str, kind: InputKind) -> (String, InputKind) {
         (name.to_string(), kind)
+    }
+
+    #[test]
+    fn the_apps_own_capture_device_and_the_systems_aggregates_are_not_offered() {
+        let listed = [
+            "MacBook Pro Microphone",
+            cap_meeting_platform::CAPTURE_DEVICE_NAME,
+            "AirPods Pro",
+            "CADefaultDeviceAggregate-3862-0",
+            "BlackHole 2ch",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            pickable_inputs(listed),
+            ["MacBook Pro Microphone", "AirPods Pro", "BlackHole 2ch"]
+        );
+        assert!(pickable_input("Cap meeting audio interface"));
     }
 
     #[test]

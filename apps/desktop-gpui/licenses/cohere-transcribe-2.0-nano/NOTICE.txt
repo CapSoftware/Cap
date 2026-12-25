@@ -1,0 +1,10 @@
+Cohere Transcribe 2.0 Nano by Cohere Labs
+https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8
+
+Cap converted the original weights for local transcription on Apple silicon.
+This version uses an 8-bit encoder and a 4-bit decoder. It includes the word
+timestamp heads and tokenizers. The model is licensed under Apache 2.0.
+See LICENSE-Apache-2.0.txt in this folder.
+
+Cap used Bradley Farquharson's cohere-metal exporter at the following revision.
+https://github.com/BradleyFarquharson/cohere-metal/tree/57f856fe755ed1e3d35d3cf88006f57107d93221

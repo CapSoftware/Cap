@@ -510,6 +510,7 @@ pub fn input_sound_events(
         heard
     });
     let mut ordered_clicks: Vec<Option<Vec<&CursorClickEvent>>> = vec![None; takes.len()];
+    let visibility = std::cell::LazyCell::new(|| timeline.cursor_visibility());
     let mut held: Vec<&str> = Vec::new();
     // Where the last clip's keys left off, so a key held across a split is
     // still released on the far side of it.
@@ -608,7 +609,10 @@ pub fn input_sound_events(
                 let time = to_output(click.time_ms / 1000.0);
                 // So does a style segment that hides it, and one that shows
                 // it over a hidden global cursor brings them back.
-                let visible = timeline.cursor_visibility_at(time) as f32;
+                let visible = visibility
+                    .as_ref()
+                    .map_or(1.0, |cursor| cursor.at(time, &holds))
+                    as f32;
                 if visible <= 0.0 || project.cursor_at(time).hide {
                     continue;
                 }
@@ -633,7 +637,6 @@ pub fn input_sound_events(
     // text strikes them, each key down and back up, over whatever clip lies
     // beneath (silent where that clip is).
     if keys {
-        let windows = clip_windows(timeline);
         for (index, segment) in timeline
             .keyboard_segments
             .iter()

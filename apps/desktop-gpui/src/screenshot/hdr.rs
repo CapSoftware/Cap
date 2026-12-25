@@ -48,6 +48,10 @@ pub fn write_encoded(path: &Path, png: &[u8], heic: Option<&[u8]>) -> std::io::R
             false
         }
     };
+    // Never pair this PNG with an unrelated original that won a name collision.
+    if !saved_hdr && hdr_original_path(path).is_some() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
     // The library discovers a screenshot as soon as its PNG appears.
     if let Err(error) = standard.persist_noclobber(path) {
         if saved_hdr {
@@ -91,6 +95,23 @@ mod tests {
         assert_eq!(hdr_original_path(&png).as_ref(), Some(&heic));
         assert_eq!(hdr_original_path(&bundle.join("other.png")), None);
         assert_eq!(fs::read_dir(bundle).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_conflicting_original_cannot_be_paired_with_another_frame() {
+        let directory = tempfile::tempdir().unwrap();
+        let png = directory.path().join("original.png");
+        let heic = png.with_extension("heic");
+        fs::write(&heic, b"earlier frame").unwrap();
+        for data in [None, Some(b"new hdr".as_slice())] {
+            assert_eq!(
+                write_encoded(&png, b"new frame", data).unwrap_err().kind(),
+                std::io::ErrorKind::AlreadyExists,
+            );
+            assert!(!png.exists());
+            assert_eq!(fs::read(&heic).unwrap(), b"earlier frame");
+        }
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

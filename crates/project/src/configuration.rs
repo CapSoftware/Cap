@@ -31,6 +31,35 @@ pub enum AspectRatio {
     Square,
     Classic,
     Tall,
+    /// 5 : 4
+    FiveByFour,
+    /// 3 : 2
+    ThreeByTwo,
+    /// 4 : 5
+    FourByFive,
+}
+
+/// Where a project file keeps a ratio an older Cap does not know: `aspectRatio`
+/// holds the nearest one it does, so that version still opens the project.
+const EXACT_ASPECT_RATIO_KEY: &str = "aspectRatioExact";
+
+impl AspectRatio {
+    /// One of the five ratios every Cap version can read.
+    pub fn is_legacy(&self) -> bool {
+        matches!(
+            self,
+            Self::Wide | Self::Vertical | Self::Square | Self::Classic | Self::Tall
+        )
+    }
+
+    /// The nearest ratio an older Cap can read.
+    pub fn legacy(&self) -> Self {
+        match self {
+            Self::FiveByFour | Self::ThreeByTwo => Self::Classic,
+            Self::FourByFive => Self::Tall,
+            other => other.clone(),
+        }
+    }
 }
 
 pub type Color = [u16; 3];
@@ -1365,7 +1394,7 @@ pub enum ClipSpeedAudioMode {
 // Real clips end at or within rounding of their recording's end. One that
 // runs on far past it (a damaged project) would make export render billions
 // of frames and the editor precompute zoom for all of them.
-const MAX_CLIP_OVERRUN_SECS: f64 = 60.0;
+pub const MAX_CLIP_OVERRUN_SECS: f64 = 60.0;
 
 /// Pulls back the end of any timeline clip that runs more than a minute past
 /// its recording segment (`recording_durations[i]`, in seconds).
@@ -1472,9 +1501,138 @@ pub struct ZoomSegment {
     pub instant_animation: bool,
     #[serde(default = "ZoomSegment::default_edge_snap_ratio")]
     pub edge_snap_ratio: f64,
+    /// How fast the camera moves into this zoom, as a multiple of the
+    /// project's zoom spring: 0.5 takes twice as long, 2.0 half as long.
+    /// Written only when it differs from 1.0, so default segments save
+    /// exactly as before.
+    #[serde(
+        default = "ZoomSegment::default_transition_speed",
+        deserialize_with = "ZoomSegment::read_transition_speed",
+        skip_serializing_if = "ZoomSegment::is_default_transition_speed"
+    )]
+    pub in_speed: f64,
+    /// The same for the move back out to the full frame.
+    #[serde(
+        default = "ZoomSegment::default_transition_speed",
+        deserialize_with = "ZoomSegment::read_transition_speed",
+        skip_serializing_if = "ZoomSegment::is_default_transition_speed"
+    )]
+    pub out_speed: f64,
+    /// Cuts into the zoom with no transition. `instant_animation` is both
+    /// sides at once and is what released versions read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instant_in: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instant_out: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub separate_transition_speeds: bool,
+}
+
+/// The move into a zoom segment or the move back out of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomSide {
+    In,
+    Out,
 }
 
 impl ZoomSegment {
+    pub const TRANSITION_SPEED_SLOW: f64 = 0.5;
+    pub const TRANSITION_SPEED_NORMAL: f64 = 1.0;
+    pub const TRANSITION_SPEED_FAST: f64 = 2.0;
+    pub const TRANSITION_SPEED_MIN: f64 = 0.25;
+    pub const TRANSITION_SPEED_MAX: f64 = 4.0;
+    /// A stored speed this close to normal plays as normal. A file carrying
+    /// 1.0000001 is not asking for a speed, and one zoom with a speed changes
+    /// how every pair of zooms in the project meets.
+    const TRANSITION_SPEED_NORMAL_WITHIN: f64 = 1e-4;
+
+    pub fn default_transition_speed() -> f64 {
+        Self::TRANSITION_SPEED_NORMAL
+    }
+
+    // serde_json writes a non-finite number as `null`, which a plain f64
+    // field then refuses to read and the whole project fails to open. Such a
+    // speed plays as normal, so it is left out of the file instead.
+    fn is_default_transition_speed(speed: &f64) -> bool {
+        !speed.is_finite() || *speed == Self::TRANSITION_SPEED_NORMAL
+    }
+
+    fn read_transition_speed<'de, D>(deserializer: D) -> Result<f64, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(lenient_option(deserializer)?.unwrap_or(Self::TRANSITION_SPEED_NORMAL))
+    }
+
+    fn effective_transition_speed(speed: f64) -> f64 {
+        if !speed.is_finite()
+            || (speed - Self::TRANSITION_SPEED_NORMAL).abs() < Self::TRANSITION_SPEED_NORMAL_WITHIN
+        {
+            return Self::TRANSITION_SPEED_NORMAL;
+        }
+        speed.clamp(Self::TRANSITION_SPEED_MIN, Self::TRANSITION_SPEED_MAX)
+    }
+
+    pub fn transition_speed(&self, side: ZoomSide) -> f64 {
+        Self::effective_transition_speed(match side {
+            ZoomSide::In => self.in_speed,
+            ZoomSide::Out => self.out_speed,
+        })
+    }
+
+    /// Both sides cut, the way released versions play `instant_animation`.
+    pub fn cuts_both_sides(&self) -> bool {
+        self.instant_animation || (self.instant_in && self.instant_out)
+    }
+
+    pub fn cuts(&self, side: ZoomSide) -> bool {
+        self.instant_animation
+            || match side {
+                ZoomSide::In => self.instant_in,
+                ZoomSide::Out => self.instant_out,
+            }
+    }
+
+    /// Sets one side to cut or to ease. Both sides cutting is always stored
+    /// as `instant_animation` alone, so it plays the same in every version
+    /// and one choice never has two stored forms.
+    pub fn set_cut(&mut self, side: ZoomSide, cut: bool) {
+        let (cut_in, cut_out) = match side {
+            ZoomSide::In => (cut, self.cuts(ZoomSide::Out)),
+            ZoomSide::Out => (self.cuts(ZoomSide::In), cut),
+        };
+        self.instant_animation = cut_in && cut_out;
+        self.instant_in = cut_in && !cut_out;
+        self.instant_out = cut_out && !cut_in;
+    }
+
+    pub fn transition_speeds_separate(&self) -> bool {
+        self.separate_transition_speeds
+            || self.transition_speed(ZoomSide::In) != self.transition_speed(ZoomSide::Out)
+            || self.cuts(ZoomSide::In) != self.cuts(ZoomSide::Out)
+    }
+
+    pub fn set_transition_speeds_separate(&mut self, separate: bool) -> bool {
+        if self.separate_transition_speeds == separate
+            && self.transition_speeds_separate() == separate
+        {
+            return false;
+        }
+        self.separate_transition_speeds = separate;
+        if !separate {
+            self.set_transition_speed(ZoomSide::Out, self.transition_speed(ZoomSide::In));
+            self.set_cut(ZoomSide::Out, self.cuts(ZoomSide::In));
+        }
+        true
+    }
+
+    pub fn set_transition_speed(&mut self, side: ZoomSide, speed: f64) {
+        match side {
+            ZoomSide::In => self.in_speed = speed,
+            ZoomSide::Out => self.out_speed = speed,
+        }
+    }
+
     fn default_glide_speed() -> f64 {
         0.5
     }
@@ -2476,23 +2634,50 @@ pub struct CaptionTrackSegment {
 /// and still count as a closing title.
 pub(crate) const CLOSING_HOLD_TOLERANCE: f64 = 1e-9;
 
+fn valid_track_interval(start: f64, end: f64) -> bool {
+    start >= 0.0 && end > start && end * 1000.0 <= f64::from(u32::MAX)
+}
+
 impl TimelineConfiguration {
     pub fn effective_transition(&self, segment_index: usize) -> Option<ClipTransition> {
         if segment_index == 0 || segment_index >= self.segments.len() {
             return None;
         }
 
-        debug_assert!(
-            self.transitions.windows(2).all(|transitions| {
-                transitions[0].segment_index <= transitions[1].segment_index
-            })
-        );
-
-        let transition_position = self
-            .transitions
+        let transitions = self.sorted_transitions();
+        let transition_position = transitions
             .partition_point(|transition| transition.segment_index as usize <= segment_index);
-        let transition = self.transitions.get(transition_position.checked_sub(1)?)?;
-        if transition.segment_index as usize != segment_index {
+        let transition = transitions.get(transition_position.checked_sub(1)?)?;
+        self.validated_transition(segment_index, transition)
+    }
+
+    fn sorted_transitions(&self) -> &[ClipTransition] {
+        debug_assert!(self.transitions.is_sorted_by_key(|t| t.segment_index));
+        &self.transitions
+    }
+
+    fn outgoing_transitions(&self) -> impl Iterator<Item = Option<ClipTransition>> + '_ {
+        let mut remaining = self.sorted_transitions();
+        (0..self.segments.len()).map(move |index| {
+            let mut candidate = None;
+            while let Some((transition, rest)) = remaining.split_first()
+                && transition.segment_index as usize <= index + 1
+            {
+                candidate = Some(transition);
+                remaining = rest;
+            }
+            self.validated_transition(index + 1, candidate?)
+        })
+    }
+
+    fn validated_transition(
+        &self,
+        segment_index: usize,
+        transition: &ClipTransition,
+    ) -> Option<ClipTransition> {
+        if transition.segment_index as usize != segment_index
+            || segment_index >= self.segments.len()
+        {
             return None;
         }
         if !transition.duration.is_finite() || transition.duration <= 0.0 {
@@ -2515,19 +2700,40 @@ impl TimelineConfiguration {
         })
     }
 
+    pub fn has_invalid_fullscreen_holds(&self) -> bool {
+        self.text_segments.iter().any(|segment| {
+            segment.enabled
+                && segment.layout == TextLayout::Fullscreen
+                && !valid_track_interval(segment.start, segment.end)
+        })
+    }
+
     /// Output-time windows where a fullscreen text segment pauses the
     /// recording clock, sorted and merged. Empty for every project without
     /// fullscreen text — the mapping below then short-circuits to the exact
-    /// pre-hold arithmetic. A hold that starts after the clips have ended
-    /// (a text card left there by a clip trim or delete, which do not ripple
-    /// text) has no frame to hold and is never reached, so it is left out
-    /// and adds nothing to `duration()`; one starting exactly at the end is
-    /// a closing title and stays.
+    /// pre-hold arithmetic. A title after the clips runs over the empty
+    /// canvas without holding a frame. A title exactly at the end still holds.
     pub fn hold_windows(&self) -> Vec<(f64, f64)> {
+        if self.text_segments.is_empty() {
+            return Vec::new();
+        }
+        self.hold_windows_until(|| self.clips_duration())
+    }
+
+    fn hold_windows_until(&self, clips_end: impl FnOnce() -> f64) -> Vec<(f64, f64)> {
+        let is_hold = |s: &TextSegment| {
+            s.enabled && s.layout == TextLayout::Fullscreen && valid_track_interval(s.start, s.end)
+        };
+        if let [title] = self.text_segments.as_slice() {
+            if !is_hold(title) || title.start > clips_end() + CLOSING_HOLD_TOLERANCE {
+                return Vec::new();
+            }
+            return vec![(title.start, title.end)];
+        }
         let mut windows: Vec<(f64, f64)> = self
             .text_segments
             .iter()
-            .filter(|s| s.enabled && s.layout == TextLayout::Fullscreen && s.end > s.start)
+            .filter(|s| is_hold(s))
             .map(|s| (s.start, s.end))
             .collect();
         if windows.is_empty() {
@@ -2542,24 +2748,34 @@ impl TimelineConfiguration {
                 false
             }
         });
-        let clips_end = self.clips_duration();
+        let clips_end = clips_end();
         let mut held = 0.0;
-        windows.retain(|(start, end)| {
+        for (index, &(start, end)) in windows.iter().enumerate() {
             if start - held > clips_end + CLOSING_HOLD_TOLERANCE {
-                return false;
+                windows.truncate(index);
+                break;
             }
             held += end - start;
-            true
-        });
+        }
         windows
     }
 
     /// Total output seconds inserted by fullscreen text holds.
     pub fn held_duration(&self) -> f64 {
-        self.hold_windows().iter().map(|(s, e)| e - s).sum()
+        self.held_duration_until(|| self.clips_duration())
+    }
+
+    fn held_duration_until(&self, clips_end: impl FnOnce() -> f64) -> f64 {
+        self.hold_windows_until(clips_end)
+            .iter()
+            .map(|(start, end)| end - start)
+            .sum()
     }
 
     pub fn get_frame_mapping(&self, frame_time: f64) -> Option<TimelineFrameMapping<'_>> {
+        if self.text_segments.is_empty() {
+            return self.get_frame_mapping_unheld(frame_time);
+        }
         let holds = self.hold_windows();
         if holds.is_empty() {
             return self.get_frame_mapping_unheld(frame_time);
@@ -2652,7 +2868,12 @@ impl TimelineConfiguration {
         let mut segment_start = 0.0;
         let mut incoming: Option<ClipTransition> = None;
 
-        for (segment_index, segment) in self.segments.iter().enumerate() {
+        for (segment_index, (segment, next_transition)) in self
+            .segments
+            .iter()
+            .zip(self.outgoing_transitions())
+            .enumerate()
+        {
             let incoming_duration = incoming.as_ref().map_or(0.0, |value| value.duration);
 
             if let Some(transition) = incoming {
@@ -2684,7 +2905,6 @@ impl TimelineConfiguration {
                 }
             }
 
-            let next_transition = self.effective_transition(segment_index + 1);
             let next_duration = next_transition.as_ref().map_or(0.0, |value| value.duration);
             let single_start = segment_start + incoming_duration;
             let output_end = segment_start + (segment.duration() - next_duration);
@@ -2747,7 +2967,39 @@ impl TimelineConfiguration {
     }
 
     pub fn duration(&self) -> f64 {
-        self.clips_duration() + self.held_duration()
+        let mut end = self.video_duration();
+        let mut include = |start: f64, stop: f64| {
+            if valid_track_interval(start, stop) {
+                end = end.max(stop);
+            }
+        };
+        for segment in &self.audio_segments {
+            include(segment.start, segment.end);
+        }
+        for segment in &self.image_segments {
+            include(segment.start, segment.end);
+        }
+        for segment in &self.text_segments {
+            include(segment.start, segment.end);
+        }
+        for segment in &self.style_segments {
+            include(segment.start, segment.end);
+        }
+        for segment in &self.shape_segments {
+            include(segment.start, segment.end);
+        }
+        for segment in &self.mask_segments {
+            include(segment.start, segment.end);
+        }
+        end
+    }
+
+    pub fn video_duration(&self) -> f64 {
+        let clips_end = self.clips_duration();
+        if self.text_segments.is_empty() {
+            return clips_end;
+        }
+        clips_end + self.held_duration_until(|| clips_end)
     }
 
     /// Output seconds covered by the clips, without fullscreen text holds.
@@ -2757,8 +3009,9 @@ impl TimelineConfiguration {
             segment_duration
         } else {
             segment_duration
-                - (1..self.segments.len())
-                    .filter_map(|segment_index| self.effective_transition(segment_index))
+                - self
+                    .outgoing_transitions()
+                    .flatten()
                     .map(|transition| transition.duration)
                     .sum::<f64>()
         }
@@ -2772,10 +3025,8 @@ impl TimelineConfiguration {
     fn hidden_cursor_windows(&self) -> (Vec<(f64, f64)>, f64) {
         let mut windows: Vec<(f64, f64)> = Vec::new();
         let mut segment_start = 0.0;
-        for (index, segment) in self.segments.iter().enumerate() {
-            let next_duration = self
-                .effective_transition(index + 1)
-                .map_or(0.0, |transition| transition.duration);
+        for (segment, transition) in self.segments.iter().zip(self.outgoing_transitions()) {
+            let next_duration = transition.map_or(0.0, |transition| transition.duration);
             let end = segment_start + segment.duration() - next_duration;
             if segment.hides_cursor() {
                 match windows.last_mut() {
@@ -2794,13 +3045,31 @@ impl TimelineConfiguration {
     /// hidden run. The ramp is skipped at the timeline's own start and end so
     /// the cursor never blinks in for a hidden first or last clip.
     pub fn cursor_visibility_at(&self, output_time: f64) -> f64 {
-        if !self.segments.iter().any(TimelineSegment::hides_cursor) {
-            return 1.0;
-        }
-        let holds = self.hold_windows();
-        let time = output_time - held_time_before(&holds, output_time);
-        let (windows, total) = self.hidden_cursor_windows();
-        for (start, end) in windows {
+        self.cursor_visibility().map_or(1.0, |visibility| {
+            visibility.at(output_time, &self.hold_windows())
+        })
+    }
+
+    pub(crate) fn cursor_visibility(&self) -> Option<CursorVisibility> {
+        self.segments
+            .iter()
+            .any(TimelineSegment::hides_cursor)
+            .then(|| {
+                let (windows, total) = self.hidden_cursor_windows();
+                CursorVisibility { windows, total }
+            })
+    }
+}
+
+pub(crate) struct CursorVisibility {
+    windows: Vec<(f64, f64)>,
+    total: f64,
+}
+
+impl CursorVisibility {
+    pub(crate) fn at(&self, output_time: f64, holds: &[(f64, f64)]) -> f64 {
+        let time = output_time - held_time_before(holds, output_time);
+        for &(start, end) in &self.windows {
             if time < start || time >= end {
                 continue;
             }
@@ -2809,7 +3078,7 @@ impl TimelineConfiguration {
             } else {
                 time - start
             };
-            let from_end = if end >= total - 1e-9 {
+            let from_end = if end >= self.total - 1e-9 {
                 f64::INFINITY
             } else {
                 end - time
@@ -3353,6 +3622,140 @@ pub struct Annotation {
     pub mask_level: Option<f64>,
     #[serde(default)]
     pub points: Option<Vec<[f64; 2]>>,
+    // Older builds reject a whole project when an annotation `type` is
+    // unknown, so new tools keep one of the six original types and carry the
+    // rest here, where older builds ignore it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub style: Option<AnnotationStyle>,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AnnotationKind {
+    Line,
+    FilledRectangle,
+    Highlighter,
+    Spotlight,
+    Counter,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ArrowStyle {
+    Standard,
+    Fancy,
+    Curved,
+    Double,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TextStyle {
+    Standard,
+    Rounded,
+    Outlined,
+    Mono,
+    Box,
+    MonoBox,
+    RoundedBox,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RedactStyle {
+    Pixelate,
+    SecureBlur,
+    SmoothBlur,
+    BlackOut,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SpotlightShape {
+    Rectangle,
+    RoundedRectangle,
+    Ellipse,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CounterStyle {
+    Numbers,
+    UpperLetters,
+    Roman,
+    LowerLetters,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationStyle {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub kind: Option<AnnotationKind>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub arrow_style: Option<ArrowStyle>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub bend: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub text_style: Option<TextStyle>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub redact_style: Option<RedactStyle>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub spotlight_shape: Option<SpotlightShape>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub counter_style: Option<CounterStyle>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub counter_start: Option<i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub shadow: Option<bool>,
+}
+
+fn lenient_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 impl Annotation {
@@ -3534,6 +3937,8 @@ struct MigrationKeys {
     screen_motion_blur: bool,
     #[serde(default)]
     camera: Option<LegacyCameraKeys>,
+    #[serde(rename = "aspectRatioExact", default)]
+    aspect_ratio_exact: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -3935,10 +4340,22 @@ impl ProjectConfiguration {
     }
 
     pub fn load(project_path: impl AsRef<Path>) -> Result<Self, std::io::Error> {
-        let project_path = project_path.as_ref();
+        Self::read_file(project_path.as_ref(), true)
+    }
+
+    pub fn load_read_only(project_path: &Path) -> std::io::Result<Self> {
+        Self::read_file(project_path, false)
+    }
+
+    pub(crate) fn read_file(project_path: &Path, allow_writes: bool) -> std::io::Result<Self> {
         let config_path = project_path.join("project-config.json");
+        let keep_unreadable = |bytes: &[u8]| {
+            if allow_writes {
+                keep_unreadable_config(&config_path, bytes);
+            }
+        };
         let config_str = String::from_utf8(std::fs::read(&config_path)?).map_err(|error| {
-            keep_unreadable_config(&config_path, error.as_bytes());
+            keep_unreadable(error.as_bytes());
             std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error())
         })?;
         let migration_keys = serde_json::from_str::<MigrationKeys>(&config_str).ok();
@@ -3952,9 +4369,16 @@ impl ProjectConfiguration {
                 camera.zoom_size || camera.advanced_shadow || camera.rounding_type
             });
         let mut config: Self = serde_json::from_str(&config_str).map_err(|error| {
-            keep_unreadable_config(&config_path, config_str.as_bytes());
+            keep_unreadable(config_str.as_bytes());
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         })?;
+        if let Some(exact) = migration_keys
+            .as_ref()
+            .and_then(|keys| keys.aspect_ratio_exact.clone())
+            .and_then(|value| serde_json::from_value::<AspectRatio>(value).ok())
+        {
+            config.aspect_ratio = Some(exact);
+        }
         let cursor_motion_blur = config.cursor.motion_blur.clamp(0.0, 1.0);
         let screen_motion_blur = config.screen_motion_blur.clamp(0.0, 1.0);
         let needs_motion_blur_clamp = (config.cursor.motion_blur - cursor_motion_blur).abs()
@@ -4014,15 +4438,16 @@ impl ProjectConfiguration {
         }
 
         config.validate().map_err(|error| {
-            keep_unreadable_config(&config_path, config_str.as_bytes());
+            keep_unreadable(config_str.as_bytes());
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         })?;
 
-        if needs_camera_migration
-            || needs_motion_blur_clamp
-            || needs_screen_motion_blur_migration
-            || needs_text_size_migration
-            || needs_clip_offset_repair
+        if allow_writes
+            && (needs_camera_migration
+                || needs_motion_blur_clamp
+                || needs_screen_motion_blur_migration
+                || needs_text_size_migration
+                || needs_clip_offset_repair)
         {
             match config.write(project_path) {
                 Ok(_) => {
@@ -4037,6 +4462,22 @@ impl ProjectConfiguration {
         Ok(config)
     }
 
+    /// The project file's JSON. A ratio older versions do not know goes in
+    /// `aspectRatioExact`, with its nearest known ratio in `aspectRatio`.
+    pub fn to_file_json(&self) -> Result<String, serde_json::Error> {
+        match &self.aspect_ratio {
+            Some(ratio) if !ratio.is_legacy() => {
+                let mut value = serde_json::to_value(self)?;
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("aspectRatio".into(), serde_json::to_value(ratio.legacy())?);
+                    object.insert(EXACT_ASPECT_RATIO_KEY.into(), serde_json::to_value(ratio)?);
+                }
+                serde_json::to_string_pretty(&value)
+            }
+            _ => serde_json::to_string_pretty(self),
+        }
+    }
+
     pub fn write(&self, project_path: impl AsRef<Path>) -> Result<(), std::io::Error> {
         self.validate()
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
@@ -4046,7 +4487,7 @@ impl ProjectConfiguration {
         let temp_path = tempfile::TempPath::from_path(
             project_path.join(format!(".project-config-{}.json.tmp", uuid::Uuid::new_v4())),
         );
-        let config = serde_json::to_string_pretty(self)?;
+        let config = self.to_file_json()?;
         let mut file = std::fs::File::create(&temp_path)?;
         file.write_all(config.as_bytes())?;
         file.sync_all()?;
@@ -4230,6 +4671,79 @@ fn keep_unreadable_config(config_path: &Path, contents: &[u8]) {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn new_ratios_degrade_for_older_versions_and_come_back_for_new_ones() {
+        // The ratio enum as every earlier Cap version has it.
+        #[derive(Deserialize, Debug, PartialEq)]
+        #[serde(rename_all = "camelCase")]
+        enum OldAspectRatio {
+            Wide,
+            Vertical,
+            Square,
+            Classic,
+            Tall,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", default)]
+        #[derive(Default)]
+        struct OldConfig {
+            aspect_ratio: Option<OldAspectRatio>,
+        }
+
+        for (ratio, old) in [
+            (AspectRatio::FiveByFour, OldAspectRatio::Classic),
+            (AspectRatio::ThreeByTwo, OldAspectRatio::Classic),
+            (AspectRatio::FourByFive, OldAspectRatio::Tall),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = ProjectConfiguration::default();
+            config.aspect_ratio = Some(ratio.clone());
+            config.write(dir.path()).unwrap();
+            let file = std::fs::read_to_string(dir.path().join("project-config.json")).unwrap();
+            let older: OldConfig = serde_json::from_str(&file).unwrap();
+            assert_eq!(older.aspect_ratio, Some(old), "{ratio:?}");
+            let reloaded = ProjectConfiguration::load(dir.path()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&reloaded.aspect_ratio).unwrap(),
+                serde_json::to_value(Some(&ratio)).unwrap()
+            );
+        }
+
+        let mut classic = ProjectConfiguration::default();
+        classic.aspect_ratio = Some(AspectRatio::Classic);
+        assert_eq!(
+            classic.to_file_json().unwrap(),
+            serde_json::to_string_pretty(&classic).unwrap(),
+            "known ratios write exactly as before"
+        );
+        assert!(!classic.to_file_json().unwrap().contains("aspectRatioExact"));
+    }
+
+    #[test]
+    fn aspect_ratios_keep_their_names_and_add_three() {
+        let names = [
+            (AspectRatio::Wide, "wide"),
+            (AspectRatio::Vertical, "vertical"),
+            (AspectRatio::Square, "square"),
+            (AspectRatio::Classic, "classic"),
+            (AspectRatio::Tall, "tall"),
+            (AspectRatio::FiveByFour, "fiveByFour"),
+            (AspectRatio::ThreeByTwo, "threeByTwo"),
+            (AspectRatio::FourByFive, "fourByFive"),
+        ];
+        for (ratio, name) in names {
+            assert_eq!(
+                serde_json::to_value(&ratio).unwrap(),
+                Value::String(name.into())
+            );
+            let back: AspectRatio = serde_json::from_value(Value::String(name.into())).unwrap();
+            assert_eq!(
+                serde_json::to_value(&back).unwrap(),
+                Value::String(name.into())
+            );
+        }
+    }
 
     #[test]
     fn new_projects_use_the_newer_screen_motion_and_saved_ones_keep_theirs() {
@@ -5298,7 +5812,7 @@ mod tests {
     }
 
     #[test]
-    fn holds_left_past_the_end_of_the_clips_are_not_counted() {
+    fn titles_after_the_video_extend_the_canvas_without_holding_a_frame() {
         let mut timeline = timeline_with_transitions(Vec::new());
         timeline.segments.truncate(1);
         timeline.segments[0].end = 3.2;
@@ -5310,7 +5824,8 @@ mod tests {
         ];
 
         assert_eq!(timeline.hold_windows(), vec![(1.0, 2.0), (4.2, 5.0)]);
-        assert_eq!(timeline.duration(), 5.0);
+        assert_eq!(timeline.video_duration(), 5.0);
+        assert_eq!(timeline.duration(), 9.5);
         for frame in 0..150 {
             let time = f64::from(frame) / 30.0;
             assert!(
@@ -5322,7 +5837,47 @@ mod tests {
 
         timeline.segments[0].end = 2.0;
         assert_eq!(timeline.hold_windows(), vec![(1.0, 2.0)]);
-        assert_eq!(timeline.duration(), 3.0);
+        assert_eq!(timeline.video_duration(), 3.0);
+        assert_eq!(timeline.duration(), 9.5);
+    }
+
+    #[test]
+    fn independent_tracks_extend_the_project_without_stretching_video() {
+        let mut timeline = timeline_with_transitions(Vec::new());
+        timeline.audio_segments.push(
+            serde_json::from_value(serde_json::json!({
+                "start": 9.0, "end": 13.0, "path": "voice.wav"
+            }))
+            .unwrap(),
+        );
+        timeline.image_segments.push(ImageSegment {
+            start: 14.0,
+            end: 16.0,
+            ..Default::default()
+        });
+        timeline.style_segments.push(StyleSegment {
+            start: 12.0,
+            end: 18.0,
+            ..Default::default()
+        });
+        assert_eq!(timeline.video_duration(), 10.0);
+        assert_eq!(timeline.duration(), 18.0);
+        assert!(timeline.get_segment_time(10.0).is_none());
+        assert!(timeline.get_frame_mapping(15.0).is_none());
+        timeline.style_segments.clear();
+        assert_eq!(timeline.duration(), 16.0);
+        timeline.image_segments.clear();
+        assert_eq!(timeline.duration(), 13.0);
+        timeline.audio_segments[0].end = 1_000_000_000.0;
+        timeline
+            .text_segments
+            .push(fullscreen_text(1., 1_000_000_000.0));
+        assert_eq!(timeline.duration(), 10.0);
+        timeline.audio_segments[0].end = f64::INFINITY;
+        assert_eq!(timeline.duration(), 10.0);
+        timeline.audio_segments[0].end = 20.0;
+        timeline.audio_segments[0].start = 21.0;
+        assert_eq!(timeline.duration(), 10.0);
     }
 
     #[test]
@@ -5381,6 +5936,28 @@ mod tests {
         assert_eq!(timeline.held_duration(), 6.0);
         assert_eq!(timeline.text_segments[0].start, 8.0);
         assert_eq!(timeline.text_segments[3].end, 5.0);
+    }
+
+    #[test]
+    fn video_duration_counts_merged_and_closing_titles_after_transition_overlap() {
+        let mut timeline = timeline_with_transitions(vec![ClipTransition {
+            segment_index: 1,
+            kind: ClipTransitionType::CrossFade,
+            duration: 1.0,
+        }]);
+        timeline.text_segments = vec![fullscreen_text(10.0, 12.0)];
+        assert_eq!(timeline.held_duration().to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(timeline.video_duration(), 9.0);
+        timeline.text_segments = vec![
+            fullscreen_text(14.0, 16.0),
+            fullscreen_text(11.0, 12.5),
+            fullscreen_text(1.0, 2.0),
+            fullscreen_text(0.0, 1.5),
+        ];
+        assert_eq!(timeline.hold_windows(), vec![(0.0, 2.0), (11.0, 12.5)]);
+        assert_eq!(timeline.held_duration(), 3.5);
+        assert_eq!(timeline.video_duration(), 12.5);
+        assert_eq!(timeline.duration(), 16.0);
     }
 
     #[test]
@@ -5481,6 +6058,32 @@ mod tests {
             .filter(|frame| timeline.get_segment_time(*frame as f64 / 30.0).is_none())
             .collect::<Vec<_>>();
         assert_eq!(unmapped, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn outgoing_transitions_match_random_access_at_every_boundary() {
+        let mut timeline = timeline_with_transitions(Vec::new());
+        timeline.segments.resize(9, timeline.segments[0].clone());
+        for (segment_index, duration) in [
+            (0, 0.5),
+            (1, 0.75),
+            (1, 0.25),
+            (3, 0.5),
+            (3, f64::NAN),
+            (6, 99.0),
+            (8, 0.25),
+            (9, 1.0),
+            (u32::MAX, 0.5),
+        ] {
+            timeline.transitions.push(ClipTransition {
+                segment_index,
+                duration,
+                kind: ClipTransitionType::CrossFade,
+            });
+            assert!(timeline.outgoing_transitions().eq(
+                (1..=timeline.segments.len()).map(|index| timeline.effective_transition(index))
+            ));
+        }
     }
 
     #[test]
@@ -6622,6 +7225,131 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(segment.background_color.as_deref(), Some("#102030"));
+    }
+
+    #[test]
+    fn zoom_transition_fields_are_only_written_when_not_default() {
+        let legacy_json = serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto"
+        });
+        let legacy: ZoomSegment = serde_json::from_value(legacy_json).unwrap();
+        for side in [ZoomSide::In, ZoomSide::Out] {
+            assert_eq!(legacy.transition_speed(side), 1.0);
+            assert!(!legacy.cuts(side));
+        }
+        let saved = serde_json::to_value(&legacy).unwrap();
+        for key in ["inSpeed", "outSpeed", "instantIn", "instantOut"] {
+            assert!(saved.get(key).is_none(), "{key} in {saved}");
+        }
+
+        let mut shaped = legacy.clone();
+        shaped.set_transition_speed(ZoomSide::In, ZoomSegment::TRANSITION_SPEED_FAST);
+        shaped.set_transition_speed(ZoomSide::Out, ZoomSegment::TRANSITION_SPEED_SLOW);
+        let saved = serde_json::to_value(&shaped).unwrap();
+        assert_eq!(saved["inSpeed"], 2.0);
+        assert_eq!(saved["outSpeed"], 0.5);
+        let reloaded: ZoomSegment = serde_json::from_value(saved).unwrap();
+        assert_eq!(reloaded, shaped);
+
+        for (speed, effective) in [
+            (f64::NAN, 1.0),
+            (f64::INFINITY, 1.0),
+            (f64::NEG_INFINITY, 1.0),
+            (0.0, ZoomSegment::TRANSITION_SPEED_MIN),
+            (-3.0, ZoomSegment::TRANSITION_SPEED_MIN),
+            (100.0, ZoomSegment::TRANSITION_SPEED_MAX),
+            (2.0, 2.0),
+            (1.0000001, 1.0),
+            (0.99995, 1.0),
+            (1.0002, 1.0002),
+            (0.5000001, 0.5000001),
+        ] {
+            for side in [ZoomSide::In, ZoomSide::Out] {
+                let mut segment = legacy.clone();
+                segment.set_transition_speed(side, speed);
+                assert_eq!(segment.transition_speed(side), effective);
+                let saved = serde_json::to_string(&segment).unwrap();
+                let reloaded: ZoomSegment = serde_json::from_str(&saved).unwrap();
+                assert_eq!(reloaded.transition_speed(side), effective, "{saved}");
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_speeds_that_are_not_numbers_read_as_normal() {
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!("fast"),
+            serde_json::json!(true),
+            serde_json::json!({ "speed": 2.0 }),
+            serde_json::json!([2.0]),
+        ] {
+            let segment: ZoomSegment = serde_json::from_value(serde_json::json!({
+                "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto",
+                "inSpeed": value, "outSpeed": value,
+            }))
+            .unwrap();
+            assert_eq!(segment.transition_speed(ZoomSide::In), 1.0);
+            assert_eq!(segment.transition_speed(ZoomSide::Out), 1.0);
+        }
+        let whole: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto", "inSpeed": 2
+        }))
+        .unwrap();
+        assert_eq!(whole.transition_speed(ZoomSide::In), 2.0);
+    }
+
+    #[test]
+    fn zoom_cut_on_both_sides_is_stored_as_the_released_flag() {
+        let eased: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto"
+        }))
+        .unwrap();
+        let flags = |segment: &ZoomSegment| {
+            (
+                segment.instant_animation,
+                segment.instant_in,
+                segment.instant_out,
+            )
+        };
+
+        let mut segment = eased.clone();
+        segment.set_cut(ZoomSide::In, true);
+        assert_eq!(flags(&segment), (false, true, false));
+        assert!(segment.cuts(ZoomSide::In) && !segment.cuts(ZoomSide::Out));
+        assert!(!segment.cuts_both_sides());
+        let saved = serde_json::to_value(&segment).unwrap();
+        assert_eq!(saved["instantIn"], true);
+        assert_eq!(saved["instantAnimation"], false);
+        assert!(saved.get("instantOut").is_none());
+
+        segment.set_cut(ZoomSide::Out, true);
+        assert_eq!(flags(&segment), (true, false, false));
+        assert!(segment.cuts_both_sides());
+        let saved = serde_json::to_value(&segment).unwrap();
+        assert_eq!(saved["instantAnimation"], true);
+        assert!(saved.get("instantIn").is_none() && saved.get("instantOut").is_none());
+
+        segment.set_cut(ZoomSide::In, false);
+        assert_eq!(flags(&segment), (false, false, true));
+        segment.set_cut(ZoomSide::Out, false);
+        assert_eq!(segment, eased);
+
+        let released: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto", "instantAnimation": true
+        }))
+        .unwrap();
+        assert!(released.cuts(ZoomSide::In) && released.cuts(ZoomSide::Out));
+        let mut one_side = released.clone();
+        one_side.set_cut(ZoomSide::Out, false);
+        assert_eq!(flags(&one_side), (false, true, false));
+
+        let by_hand: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto",
+            "instantIn": true, "instantOut": true
+        }))
+        .unwrap();
+        assert!(by_hand.cuts_both_sides());
     }
 
     #[test]

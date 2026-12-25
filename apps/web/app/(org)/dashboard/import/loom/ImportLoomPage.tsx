@@ -54,6 +54,7 @@ import {
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { UpgradeModal } from "@/components/UpgradeModal";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import {
 	formatLoomCsvCell,
 	isLoomCsvResultsFile,
@@ -195,9 +196,10 @@ function retryableBatchRows(
 }
 
 function importErrorMessage(error: unknown) {
-	return error instanceof Error && error.message
-		? error.message
-		: "The import request failed for this batch.";
+	return getClientErrorMessage(
+		error,
+		"The import request failed for this batch.",
+	);
 }
 
 function buildResultsCsv(
@@ -543,9 +545,7 @@ export const ImportLoomPage = ({
 			setResult(null);
 			setCsvImportProgress(0);
 		} catch (error) {
-			toast.error(
-				error instanceof Error ? error.message : "Could not parse CSV.",
-			);
+			toast.error(getClientErrorMessage(error, "Could not parse CSV."));
 		}
 	};
 

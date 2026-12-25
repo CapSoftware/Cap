@@ -198,6 +198,24 @@ fn metadata(path: &Path, directory: bool) -> Result<fs::Metadata, String> {
     Ok(metadata)
 }
 
+fn require_uploadable(content: &Path) -> Result<(), String> {
+    crate::instant_video::ensure_finished(content)?;
+    crate::instant_audio::require_uploadable(content)?;
+    crate::instant_video::require_uploadable(content)
+}
+
+fn track_entries(
+    directory: &Path,
+) -> Result<impl Iterator<Item = io::Result<fs::DirEntry>>, String> {
+    let entries = fs::read_dir(directory).map_err(|error| error.to_string())?;
+    Ok(entries.filter(|result| {
+        !result.as_ref().is_ok_and(|entry| {
+            crate::recovery::is_apple_double(&entry.file_name())
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+        })
+    }))
+}
+
 pub fn collect_segment_events(
     recording_dir: &Path,
     required_audio: bool,
@@ -205,22 +223,20 @@ pub fn collect_segment_events(
     metadata(recording_dir, true)?;
     let content = recording_dir.join("content");
     metadata(&content, true)?;
+    require_uploadable(&content)?;
     let mut events = collect_track(&content.join("display"), SegmentMediaType::Video)?;
     let audio = content.join("audio");
     match fs::symlink_metadata(&audio) {
         Ok(_) => {
             metadata(&audio, true)?;
-            let empty = fs::read_dir(&audio)
-                .map_err(|error| error.to_string())?
-                .next()
-                .is_none();
-            if required_audio || !empty {
+            if required_audio || track_entries(&audio)?.next().is_some() {
                 events.extend(collect_track(&audio, SegmentMediaType::Audio)?);
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && !required_audio => {}
         Err(error) => return Err(format!("Required audio cannot be resumed: {error}")),
     }
+    require_uploadable(&content)?;
     Ok(events)
 }
 
@@ -310,7 +326,7 @@ fn collect_track(
             media_type,
         });
     }
-    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+    for entry in track_entries(directory)? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -351,6 +367,8 @@ pub fn seal_interrupted_track(
     media_type: SegmentMediaType,
 ) -> Result<usize, String> {
     metadata(directory, true)?;
+    let check_upload = || directory.parent().map_or(Ok(()), require_uploadable);
+    check_upload()?;
     let manifest_path = directory.join("manifest.json");
     metadata(&manifest_path, false)?;
     let bytes = fs::read(&manifest_path).map_err(|error| error.to_string())?;
@@ -367,6 +385,7 @@ pub fn seal_interrupted_track(
         ));
     }
     if manifest.is_complete {
+        check_upload()?;
         return Ok(manifest.segments.len());
     }
     let init = directory.join(&manifest.init_segment);
@@ -439,7 +458,7 @@ pub fn seal_interrupted_track(
 
     let listed: HashSet<&str> = kept.iter().map(|(path, _)| path.as_str()).collect();
     let mut set_aside = Vec::new();
-    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+    for entry in track_entries(directory)? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let media = name.ends_with(".m4s") || name.ends_with(".m4s.tmp");
@@ -461,6 +480,7 @@ pub fn seal_interrupted_track(
         }
         set_aside.push(entry.path());
     }
+    check_upload()?;
     for (temporary, path) in pending {
         fs::rename(&temporary, &path)
             .map_err(|error| format!("{}: {error}", temporary.display()))?;
@@ -483,6 +503,10 @@ pub fn seal_interrupted_track(
     let sealed = serde_json::to_vec(&raw).map_err(|error| error.to_string())?;
     let temporary = directory.join(format!(".manifest-{}.sealing", uuid::Uuid::new_v4()));
     fs::write(&temporary, sealed).map_err(|error| error.to_string())?;
+    if let Err(error) = check_upload() {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     if let Err(error) = fs::rename(&temporary, &manifest_path) {
         let _ = fs::remove_file(&temporary);
         return Err(format!("{}: {error}", manifest_path.display()));
@@ -903,6 +927,42 @@ mod tests {
     }
 
     #[test]
+    fn apple_double_files_are_neither_media_nor_unfinished_segments() {
+        let project = fixture();
+        let content = project.path().join("content");
+        let before = collect_segment_events(project.path(), true).unwrap();
+        for track in ["display", "audio"] {
+            let directory = content.join(track);
+            for name in ["._segment_001.m4s", "._segment_002.m4s.tmp"] {
+                fs::write(directory.join(name), b"\x00\x05\x16\x07").unwrap();
+            }
+        }
+        let after = collect_segment_events(project.path(), true).unwrap();
+        assert!(
+            before
+                .iter()
+                .map(|event| &event.path)
+                .eq(after.iter().map(|event| &event.path))
+        );
+
+        let audio = content.join("audio");
+        fs::rename(&audio, content.join("saved-audio")).unwrap();
+        fs::create_dir(&audio).unwrap();
+        fs::write(audio.join("._init.mp4"), b"\x00\x05\x16\x07").unwrap();
+        assert!(collect_segment_events(project.path(), false).is_ok());
+        assert!(collect_segment_events(project.path(), true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apple_double_names_do_not_exempt_links_from_validation() {
+        let project = fixture();
+        let display = project.path().join("content/display");
+        std::os::unix::fs::symlink("segment_001.m4s", display.join("._segment_001.m4s")).unwrap();
+        assert!(collect_segment_events(project.path(), true).is_err());
+    }
+
+    #[test]
     fn duplicate_indices_and_corrupt_init_are_withheld() {
         let project = fixture();
         edit_manifest(project.path(), |manifest| {
@@ -992,6 +1052,47 @@ mod tests {
     }
 
     #[test]
+    fn mixer_failure_blocks_replay_and_preserves_both_unsealed_tracks() {
+        check_incomplete_tracks(
+            crate::instant_audio::mark_incomplete,
+            crate::instant_audio::INCOMPLETE_MESSAGE,
+        );
+    }
+
+    #[test]
+    fn lost_video_blocks_replay_and_preserves_both_unsealed_tracks() {
+        check_incomplete_tracks(
+            crate::instant_video::mark_incomplete,
+            crate::instant_video::INCOMPLETE_MESSAGE,
+        );
+    }
+
+    fn check_incomplete_tracks(mark: fn(&Path) -> io::Result<()>, message: &str) {
+        let project = fixture();
+        let content = project.path().join("content");
+        mark(&content).unwrap();
+        for required in [true, false] {
+            assert_eq!(
+                collect_segment_events(project.path(), required).unwrap_err(),
+                message
+            );
+        }
+        for (track, media_type) in [
+            ("display", SegmentMediaType::Video),
+            ("audio", SegmentMediaType::Audio),
+        ] {
+            interrupt_track(project.path(), track);
+            let directory = content.join(track);
+            let before = snapshot(&directory);
+            assert_eq!(
+                seal_interrupted_track(&directory, media_type).unwrap_err(),
+                message
+            );
+            assert_eq!(snapshot(&directory), before);
+        }
+    }
+
+    #[test]
     fn an_interrupted_recording_resumes_from_its_saved_segments_once_sealed() {
         let project = fixture();
         let mut tracks = Vec::new();
@@ -1005,7 +1106,10 @@ mod tests {
         assert!(collect_segment_events(project.path(), true).is_err());
         for (track, media_type, (count, partial)) in &tracks {
             let directory = project.path().join("content").join(track);
+            let sibling = directory.join("._segment_001.m4s");
+            fs::write(&sibling, b"\x00\x05\x16\x07").unwrap();
             assert_eq!(seal_interrupted_track(&directory, *media_type), Ok(*count));
+            assert_eq!(fs::read(&sibling).unwrap(), b"\x00\x05\x16\x07");
             let next = count + 1;
             assert_eq!(
                 &fs::read(directory.join(format!("segment_{next:03}.m4s.tmp.unsealed"))).unwrap(),

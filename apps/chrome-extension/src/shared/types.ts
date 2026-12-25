@@ -6,6 +6,8 @@ import type {
 } from "@cap/recorder-core";
 import type { Extension, Video } from "@cap/web-domain";
 
+import type { FailedRecording, LiveRecordingManifest } from "./storage";
+
 export const DEFAULT_CAMERA_DEVICE_ID = "__cap_default_camera__";
 export const DEFAULT_MICROPHONE_DEVICE_ID = "__cap_default_microphone__";
 
@@ -202,6 +204,11 @@ export type StartRecordingRequest = {
 	tabStreamId?: string;
 };
 
+type RestartRecordingRequest = {
+	type: "restart-recording";
+	startedAt: number;
+};
+
 export type StopRecordingRequest = {
 	target: "offscreen";
 	type: "stop-recording";
@@ -249,7 +256,9 @@ export type AcknowledgeErrorRequest = {
 export type RetryUploadRequest = {
 	target: "offscreen";
 	type: "retry-upload";
-	videoId: string;
+	failed: FailedRecording;
+	settings: ExtensionSettings;
+	auth: ExtensionAuth;
 };
 
 export type EnumerateDevicesRequest = {
@@ -290,6 +299,7 @@ export type MediaPermissionSnapshot = {
 
 export type OffscreenRequest =
 	| StartRecordingRequest
+	| (RestartRecordingRequest & { target: "offscreen" })
 	| StopRecordingRequest
 	| PauseRecordingRequest
 	| ResumeRecordingRequest
@@ -324,7 +334,22 @@ export type OffscreenResponse =
 			canceled?: boolean;
 	  };
 
+export type RecoveryAction =
+	| { kind: "manifest"; manifest: LiveRecordingManifest }
+	| { kind: "failure"; entry: FailedRecording }
+	| { kind: "cleanup"; sessionId: string; pending: boolean }
+	| { kind: "sweep" };
+
 export type ServiceWorkerRequest =
+	| { target: "service-worker"; type: "recording-sound-settings" }
+	| {
+			target: "service-worker";
+			type: "recording-recovery";
+			action: RecoveryAction;
+	  }
+	| { target: "service-worker"; type: "refresh-recovery" }
+	| { target: "service-worker"; type: "remove-recovery"; sessionId: string }
+	| (RestartRecordingRequest & { target: "service-worker" })
 	| {
 			target: "service-worker";
 			type: "auth-start";
@@ -560,6 +585,7 @@ export type OverlayMessage =
 	  };
 
 export type RecordingStatusBroadcast = {
+	openRecovery?: boolean | "late";
 	target: "recording-status";
 	type: "recording-status-changed";
 	status: RecordingStatus;

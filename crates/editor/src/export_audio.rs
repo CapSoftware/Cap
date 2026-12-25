@@ -320,16 +320,10 @@ impl ExportAudioRenderer {
         let Some(timeline) = &project.timeline else {
             return true;
         };
-        if !timeline.audio_segments.is_empty() {
+        if !timeline.audio_segments.is_empty() || timeline.has_invalid_fullscreen_holds() {
             return false;
         }
         let holds = timeline.hold_windows();
-        if holds
-            .iter()
-            .any(|(start, end)| !start.is_finite() || !end.is_finite() || *start < 0.0)
-        {
-            return false;
-        }
         let mut ends = HashMap::new();
         let mut duration = holds.iter().map(|(start, end)| end - start).sum::<f64>();
         if !duration.is_finite() || duration * 48_000.0 >= isize::MAX as f64 / 2.0 {
@@ -2093,8 +2087,13 @@ mod tests {
         project.timeline.as_mut().unwrap().text_segments.push(hold);
         assert!(ExportAudioRenderer::eligible_sources(&project, 3));
         for (start, end) in [
+            (f64::NAN, 0.2),
             (f64::NEG_INFINITY, 0.2),
             (-1.0, 0.2),
+            (0.1, 0.1),
+            (0.2, 0.1),
+            (0.1, f64::NAN),
+            (0.1, 1e9),
             (0.1, f64::INFINITY),
             (0.1, f64::MAX),
         ] {
@@ -2106,6 +2105,56 @@ mod tests {
                 "{start}..{end}"
             );
         }
+        project.timeline.as_mut().unwrap().text_segments[0].enabled = false;
+        assert!(ExportAudioRenderer::eligible_sources(&project, 3));
+        let hold = &mut project.timeline.as_mut().unwrap().text_segments[0];
+        hold.enabled = true;
+        hold.start = 10.;
+        hold.end = 11.;
+        assert!(ExportAudioRenderer::eligible_sources(&project, 3));
+    }
+
+    #[test]
+    fn style_after_video_exports_bounded_silence_until_project_end() {
+        let mut project = project();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.style_segments.push(cap_project::StyleSegment {
+            start: 0.75,
+            end: 1.0,
+            ..Default::default()
+        });
+        let video_frames =
+            (timeline.video_duration() * f64::from(AudioRenderer::SAMPLE_RATE)).round() as usize;
+        let mut renderer = ExportAudioRenderer {
+            renderer: AudioRenderer::new(Vec::new()),
+            sources: ExportAudioSources {
+                tracks: Vec::new(),
+                cancellation: Arc::new(AtomicBool::new(false)),
+                abort: Arc::new(AtomicBool::new(false)),
+            },
+            failure: None,
+        };
+        renderer
+            .renderer
+            .set_playhead(timeline.video_duration(), &project);
+        let mut frames = 0;
+        let written = renderer
+            .render_chunks(48_000, &project, |offset, block| {
+                assert_eq!(offset, frames);
+                assert!(block.len() <= EXPORT_AUDIO_BLOCK_SAMPLES * 2);
+                assert!(block.iter().all(|sample| *sample == 0.0));
+                frames += block.len() / 2;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(written, Some(48_000 - video_frames));
+        assert_eq!(frames, 48_000 - video_frames);
+        assert!(
+            renderer
+                .render_chunks(1024, &project, |_, _| unreachable!())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
