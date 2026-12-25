@@ -239,12 +239,6 @@ jobs:
         with:
           targets: ${{ matrix.settings.target }}
 
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          target: ${{ matrix.settings.target }}
-          prefix-key: ${{ format('v1-rust-release-tools-{0}', matrix.settings.runner) }}
-          save-cache: true
-
       - name: Stamp build version
         shell: bash
         env:
@@ -302,7 +296,7 @@ jobs:
           name: release-tools-${{ matrix.settings.target }}
           path: apps/desktop-gpui/binaries/cap-*
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 30
           overwrite: true
 
   build:
@@ -534,24 +528,34 @@ jobs:
 
       # Not a job dependency: the app takes far longer to compile, so waiting
       # for the tools before starting it would add their whole build time.
-      - name: Fetch the CLI and muxer
+      - name: Wait for the CLI and muxer
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ matrix.settings.target }}
         run: |
           set -euo pipefail
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           deadline=$((SECONDS + 2400))
-          until gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "release-tools-$TARGET" --dir apps/desktop-gpui/binaries; do
-            state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-              --jq "[.jobs[] | select(.name | endswith(\"tools ($TARGET)\")) | .conclusion][0] // \"running\"" || echo unknown)"
+          until [[ -n "$(gh api "$run/artifacts?per_page=100" --jq ".artifacts[] | select(.name == \"release-tools-$TARGET\" and (.expired | not)) | .id" || true)" ]]; do
+            state="$(gh api "$run/jobs?per_page=100" --jq "[.jobs[] | select(.name | endswith(\"tools ($TARGET)\")) | .conclusion][0] // \"running\"" || echo unknown)"
             if [[ "$state" == failure || "$state" == cancelled || "$state" == timed_out || $SECONDS -ge $deadline ]]; then
               echo "::error::The CLI and muxer for $TARGET are not available (job $state)."
               exit 1
             fi
             sleep 20
           done
-          # Artifacts do not keep the executable bit.
+
+      - name: Fetch the CLI and muxer
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tools-${{ matrix.settings.target }}
+          path: apps/desktop-gpui/binaries
+
+      # Artifacts do not keep the executable bit.
+      - name: Make the CLI and muxer executable
+        shell: bash
+        run: |
           chmod +x apps/desktop-gpui/binaries/cap-*
           ls -la apps/desktop-gpui/binaries
 
