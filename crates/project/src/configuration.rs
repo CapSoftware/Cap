@@ -6536,6 +6536,17 @@ mod tests {
     }
 
     #[test]
+    fn closing_title_keeps_the_cursor_hidden_after_an_intro() {
+        let mut timeline = cursor_timeline(vec![clip(0.0, 0.6, false), clip(0.6, 1.2, true)]);
+        timeline.text_segments = vec![fullscreen_text(0.0, 3.0), fullscreen_text(4.2, 6.2)];
+        assert_eq!(timeline.cursor_visibility_at(1.5), 1.0);
+        for time in [4.19, 4.2, 5.0, 6.1] {
+            assert_eq!(timeline.cursor_visibility_at(time), 0.0, "{time}");
+        }
+        assert_eq!(timeline.cursor_visibility_at(6.2), 1.0);
+    }
+
+    #[test]
     fn cursor_visibility_follows_held_output_time() {
         let mut timeline = cursor_timeline(vec![clip(0.0, 4.0, false), clip(4.0, 8.0, true)]);
         timeline.text_segments = vec![fullscreen_text(1.0, 3.0)];
