@@ -57,9 +57,22 @@ export type FailedRecording = {
 	totalBytes: number;
 	createdAt: number;
 	partial?: boolean;
+	completionUncertain?: boolean;
 	userId?: string;
 	apiOrigin?: string;
 	message: string | null;
+};
+
+export const UNCERTAIN_COMPLETION_MESSAGE =
+	"Upload confirmation was interrupted. Open the video to verify it processed before retrying.";
+
+export const recoveryVerificationUrl = (entry: FailedRecording) => {
+	// Older entries have no marker; only the exact message emitted by the old recorder identifies uncertainty.
+	const uncertain =
+		entry.completionUncertain === true ||
+		(entry.completionUncertain === undefined &&
+			entry.message === UNCERTAIN_COMPLETION_MESSAGE);
+	return uncertain ? (entry.shareUrl ?? undefined) : undefined;
 };
 
 export const defaultSettings: ExtensionSettings = {

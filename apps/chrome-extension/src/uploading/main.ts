@@ -9,6 +9,7 @@ import {
 	loadFailedRecordings,
 	loadSharedRecordingState,
 	RECORDING_STATE_KEY,
+	recoveryVerificationUrl,
 } from "../shared/storage";
 import type { RecordingStatus } from "../shared/types";
 import "./styles.css";
@@ -70,6 +71,9 @@ let currentErrorVideoId: string | null = null;
 let currentErrorSessionId: string | undefined;
 let recoveryLookup = 0;
 let restoredFromStorage = false;
+let restoredRecoveryKey: string | null = null;
+let recoveryReadPending = false;
+let pendingLiveRecovery: (() => void) | null = null;
 let frameHandle: number | null = null;
 let lastPercentText: string | null = null;
 let lastDashOffset: string | null = null;
@@ -248,9 +252,7 @@ const findFailedRecording = async (
 	sessionId?: string,
 ): Promise<RecoveryMatch> => {
 	if (!videoId) return null;
-	const failed = await loadFailedRecordings().catch(
-		() => [] as FailedRecording[],
-	);
+	const failed = await loadFailedRecordings();
 	const matches = failed.filter(
 		(entry) =>
 			entry.videoId === videoId &&
@@ -282,25 +284,29 @@ const syncErrorActions = (
 	entry?: RecoveryMatch,
 ) => {
 	const lookup = ++recoveryLookup;
+	pendingLiveRecovery = null;
 	if (!status.recoverable || !videoId) {
 		hideErrorActions();
 		return;
 	}
-	if (currentErrorVideoId !== videoId) currentErrorSessionId = undefined;
+	if (currentErrorVideoId !== videoId) hideErrorActions();
 	currentErrorVideoId = videoId;
 	if (entry !== undefined) {
 		applyErrorActions(entry);
 		return;
 	}
-	void findFailedRecording(videoId, currentErrorSessionId).then((match) => {
-		if (
-			lookup !== recoveryLookup ||
-			mode !== "error" ||
-			currentErrorVideoId !== videoId
-		)
-			return;
-		applyErrorActions(match);
-	});
+	const isCurrent = () =>
+		lookup === recoveryLookup &&
+		mode === "error" &&
+		currentErrorVideoId === videoId;
+	void findFailedRecording(videoId, currentErrorSessionId)
+		.then((match) => {
+			if (isCurrent()) applyErrorActions(match);
+		})
+		.catch(() => {
+			if (isCurrent())
+				pendingLiveRecovery = () => syncErrorActions(status, videoId);
+		});
 };
 
 const renderError = (status: ErrorStatus, entry?: RecoveryMatch) => {
@@ -381,6 +387,9 @@ const renderStatus = (status: RecordingStatus) => {
 		}
 	}
 	restoredFromStorage = false;
+	restoredRecoveryKey = null;
+	recoveryReadPending = false;
+	pendingLiveRecovery = null;
 	recoveryLookup += 1;
 	if (status.phase === "completed") {
 		renderCompleted(status);
@@ -406,17 +415,46 @@ const canRestoreStoredFailure = () =>
 	(mode === "waiting" || (mode === "error" && restoredFromStorage));
 
 const restoreStoredFailure = async () => {
-	if (!urlVideoId || !canRestoreStoredFailure()) return;
-	const lookup = ++recoveryLookup;
-	if (restoredFromStorage) {
-		hideErrorActions();
-		shareLink.hidden = true;
-		shareLink.removeAttribute("href");
+	if (!urlVideoId) return;
+	if (!canRestoreStoredFailure()) {
+		if (restoredFromStorage && (retrying || retryPendingFreshStatus))
+			recoveryReadPending = true;
+		return;
 	}
-	const entry = await findFailedRecording(urlVideoId);
-	if (lookup !== recoveryLookup || !canRestoreStoredFailure()) return;
+	const lookup = ++recoveryLookup;
+	recoveryReadPending = false;
+	let entry: RecoveryMatch;
+	try {
+		entry = await findFailedRecording(urlVideoId);
+	} catch {
+		if (lookup === recoveryLookup) recoveryReadPending = true;
+		return;
+	}
+	if (lookup !== recoveryLookup) return;
+	if (!canRestoreStoredFailure()) {
+		if (restoredFromStorage && (retrying || retryPendingFreshStatus))
+			recoveryReadPending = true;
+		return;
+	}
 	if (!entry && !restoredFromStorage) return;
+	const shareUrl =
+		entry && entry !== "ambiguous" ? recoveryVerificationUrl(entry) : undefined;
+	const key =
+		entry === "ambiguous"
+			? "ambiguous"
+			: entry
+				? JSON.stringify([
+						entry.sessionId,
+						entry.message,
+						Boolean(entry.partial),
+						Boolean(entry.userId),
+						Boolean(entry.apiOrigin),
+						shareUrl,
+					])
+				: null;
+	if (restoredFromStorage && restoredRecoveryKey === key) return;
 	restoredFromStorage = true;
+	restoredRecoveryKey = key;
 	renderError(
 		{
 			phase: "error",
@@ -427,10 +465,7 @@ const restoreStoredFailure = async () => {
 						? (entry.message ??
 							"An interrupted upload is available to recover.")
 						: "This recording is no longer available to recover.",
-			shareUrl:
-				entry && entry !== "ambiguous"
-					? (entry.shareUrl ?? undefined)
-					: undefined,
+			shareUrl,
 			recoverable: Boolean(entry),
 		},
 		entry,
@@ -578,8 +613,14 @@ renderWaiting();
 syncTabTitle();
 ensureFrameLoop();
 void pollStatus().then(restoreStoredFailure);
-window.setInterval(() => {
-	if (shouldPoll()) {
-		void pollStatus();
+const retryRecoveryRead = () => {
+	if (pendingLiveRecovery) {
+		pendingLiveRecovery();
+	} else if (recoveryReadPending) {
+		void restoreStoredFailure();
 	}
+};
+window.setInterval(() => {
+	if (shouldPoll()) void pollStatus().then(retryRecoveryRead);
+	else retryRecoveryRead();
 }, POLL_INTERVAL_MS);

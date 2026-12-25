@@ -443,9 +443,86 @@ describe("streaming upload completion", () => {
 					sessionId: spool.sessionId,
 					videoId: "video-test",
 					totalBytes: 9,
+					completionUncertain: failure === "uncertain",
 				}),
 			});
 			expect(recovery.some((action) => action.kind === "cleanup")).toBe(false);
+		},
+	);
+
+	it.each([false, true])(
+		"updates the saved uncertainty marker on a failed retry (%s)",
+		async (uncertain) => {
+			const core = await import("@cap/recorder-core");
+			const { defaultSettings, UNCERTAIN_COMPLETION_MESSAGE } = await import(
+				"../shared/storage"
+			);
+			const blob = new Blob(["saved recording"], { type: "video/webm" });
+			vi.spyOn(core, "holdRecordingSpoolLock").mockResolvedValue(vi.fn());
+			vi.spyOn(core, "recoverRecordingSpoolSession").mockResolvedValue({
+				sessionId: "spool-retry",
+				mimeType: blob.type,
+				totalBytes: blob.size,
+				chunkCount: 1,
+				createdAt: 0,
+				updatedAt: 1,
+				blob,
+			});
+			vi.spyOn(
+				core.InstantRecordingUploader.prototype,
+				"finalize",
+			).mockRejectedValue(
+				uncertain
+					? new core.MultipartCompletionUncertainError()
+					: new Error("Retry failed"),
+			);
+			await import("./recorder");
+			const failed = {
+				sessionId: "spool-retry",
+				videoId: "video-test",
+				shareUrl: null,
+				mimeType: blob.type,
+				subpath: "raw-upload.webm",
+				durationMs: 1000,
+				width: 320,
+				height: 180,
+				fps: 30,
+				totalBytes: blob.size,
+				createdAt: 0,
+				message: "Earlier failure",
+				userId: "user-test",
+				apiOrigin: "https://cap.test",
+				completionUncertain: !uncertain,
+			};
+			const result = await send({
+				type: "retry-upload",
+				failed,
+				settings: { ...defaultSettings, apiBaseUrl: "https://cap.test" },
+				auth: {
+					authApiKey: "test",
+					userId: "user-test",
+					apiBaseUrl: "https://cap.test",
+				},
+			});
+			const message = uncertain ? UNCERTAIN_COMPLETION_MESSAGE : "Retry failed";
+			expect(result).toMatchObject({
+				status: { phase: "error", message, recoverable: true },
+			});
+			if (!result.ok) throw new Error(result.error);
+			if (uncertain)
+				expect(result.status).toMatchObject({
+					shareUrl: "https://cap.test/s/video-test",
+				});
+			else expect(result.status).not.toHaveProperty("shareUrl");
+			expect(recovery).toContainEqual({
+				kind: "failure",
+				entry: expect.objectContaining({
+					sessionId: failed.sessionId,
+					completionUncertain: uncertain,
+					message,
+					shareUrl: uncertain ? "https://cap.test/s/video-test" : null,
+				}),
+			});
 		},
 	);
 

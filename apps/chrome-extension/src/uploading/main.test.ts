@@ -20,6 +20,9 @@ let completedSpools: string[];
 let deferFailedLookup: boolean;
 let pendingFailedLookup: ((items: unknown) => void) | undefined;
 let sendMessage: ReturnType<typeof vi.fn>;
+let storageReadFailures: number;
+let localReads: number;
+let runtimeError: { lastError?: { message: string } };
 const videoA = "video-a" as VideoId;
 const videoB = "video-b" as VideoId;
 const failed = {
@@ -53,6 +56,9 @@ beforeEach(async () => {
 	completedSpools = [];
 	deferFailedLookup = false;
 	pendingFailedLookup = undefined;
+	storageReadFailures = 0;
+	localReads = 0;
+	runtimeError = {};
 	sendMessage = vi.fn(
 		(_message: unknown, callback: (response: unknown) => void) =>
 			callback({ ok: true, status: polledStatus }),
@@ -65,14 +71,14 @@ beforeEach(async () => {
 	vi.stubGlobal("document", dom.window.document);
 	dom.window.requestAnimationFrame = vi.fn(() => 1);
 	vi.stubGlobal("chrome", {
-		runtime: {
+		runtime: Object.assign(runtimeError, {
 			onMessage: {
 				addListener: (fn: MessageListener) => {
 					listener = fn;
 				},
 			},
 			sendMessage,
-		},
+		}),
 		storage: {
 			onChanged: {
 				addListener: (fn: StorageListener) => {
@@ -81,6 +87,19 @@ beforeEach(async () => {
 			},
 			local: {
 				get: (_keys: unknown, callback: (items: unknown) => void) => {
+					localReads += 1;
+					if (storageReadFailures > 0) {
+						storageReadFailures -= 1;
+						runtimeError.lastError = {
+							message: "Storage temporarily unavailable",
+						};
+						try {
+							callback({});
+						} finally {
+							delete runtimeError.lastError;
+						}
+						return;
+					}
 					if (deferFailedLookup) pendingFailedLookup = callback;
 					else
 						callback({
@@ -424,7 +443,9 @@ it.each([{ partial: true }, { userId: undefined }, { apiOrigin: undefined }])(
 const uncertain = {
 	...entry,
 	shareUrl: "https://cap.test/s/video-a",
-	message: "Open the video to verify it processed before retrying.",
+	completionUncertain: true,
+	message:
+		"Upload confirmation was interrupted. Open the video to verify it processed before retrying.",
 };
 
 const recoveryChanged = async (next: FailedRecording[]) => {
@@ -592,4 +613,144 @@ it("keeps a matching live error and its verification link over later recovery up
 	expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
 		live.shareUrl,
 	);
+});
+
+it.each(["download-recording", "share-link"])(
+	"keeps a focused %s visible while unrelated recovery metadata is refreshed",
+	async (id) => {
+		polledStatus = { phase: "idle" };
+		entries = [uncertain];
+		await mountPage();
+		const focused = document.getElementById(id);
+		focused?.focus();
+		expect(document.activeElement).toBe(focused);
+		deferFailedLookup = true;
+		await recoveryChanged([
+			uncertain,
+			{ ...entry, sessionId: "session-b", videoId: videoB },
+		]);
+		expect(pendingFailedLookup).toBeDefined();
+		expect(document.getElementById("error-actions")?.hidden).toBe(false);
+		expect(document.getElementById("share-link")?.hidden).toBe(false);
+		expect(document.activeElement).toBe(focused);
+		pendingFailedLookup?.({ "cap-extension-failed-recordings": entries });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(document.activeElement).toBe(focused);
+		expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+			uncertain.shareUrl,
+		);
+	},
+);
+
+it.each([false, undefined])(
+	"does not offer a verification link for an ordinary saved failure with completionUncertain=%s",
+	async (completionUncertain) => {
+		polledStatus = { phase: "idle" };
+		const ordinary = {
+			...entry,
+			shareUrl: "https://cap.test/s/video-a",
+			completionUncertain,
+		};
+		entries = [ordinary];
+		await mountPage();
+		expect(document.getElementById("error-actions")?.hidden).toBe(false);
+		expect(document.getElementById("share-link")?.hidden).toBe(true);
+		expect(
+			document.getElementById("share-link")?.getAttribute("href"),
+		).toBeNull();
+	},
+);
+
+it("retains the verification link for legacy entries using the exact confirmation-lost message", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [{ ...uncertain, completionUncertain: undefined }];
+	await mountPage();
+	expect(document.getElementById("share-link")?.hidden).toBe(false);
+	expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+		uncertain.shareUrl,
+	);
+});
+
+it("does not infer uncertainty from text when the newer marker is explicitly false", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [{ ...uncertain, completionUncertain: false }];
+	await mountPage();
+	expect(document.getElementById("share-link")?.hidden).toBe(true);
+});
+
+it("retries an initial recovery lookup after a transient local storage read failure", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [uncertain];
+	storageReadFailures = 1;
+	await mountPage();
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
+	expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+		uncertain.shareUrl,
+	);
+});
+
+it("retains the last good controls through a read error, then refreshes without polling the worker", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [uncertain];
+	await mountPage();
+	const priorRequests = sendMessage.mock.calls.length;
+	const previousReads = localReads;
+	storageReadFailures = 1;
+	await recoveryChanged([]);
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
+	expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+		uncertain.shareUrl,
+	);
+	expect(document.getElementById("upload-detail")?.textContent).toBe(
+		uncertain.message,
+	);
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(localReads).toBeGreaterThan(previousReads + 1);
+	expect(sendMessage).toHaveBeenCalledTimes(priorRequests);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	expect(document.getElementById("share-link")?.hidden).toBe(true);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"no longer available",
+	);
+});
+
+it("does not retry a failed storage lookup once matching live progress arrives", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [uncertain];
+	storageReadFailures = 1;
+	await mountPage();
+	const reads = localReads;
+	const live = {
+		phase: "uploading",
+		videoId: videoA,
+		startedAt: 0,
+		updatedAt: 1,
+		durationMs: 1,
+	} satisfies RecordingStatus;
+	polledStatus = live;
+	broadcast(live);
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(localReads).toBe(reads);
+	expect(document.getElementById("upload-title")?.textContent).toBe(
+		"Uploading your Cap",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+});
+
+it("retries the live error's failed recovery read without replacing its message or polling the worker", async () => {
+	storageReadFailures = 1;
+	await mountPage();
+	const requests = sendMessage.mock.calls.length;
+	expect(document.getElementById("upload-detail")?.textContent).toBe(
+		failed.message,
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(sendMessage).toHaveBeenCalledTimes(requests);
+	expect(document.getElementById("upload-detail")?.textContent).toBe(
+		failed.message,
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
 });
