@@ -290,22 +290,18 @@ describe("share comments rendering", () => {
 		);
 	});
 
-	it("preserves direct and legacy nested replies, order, emoji and multiline content", async () => {
+	it("shows replies of any depth under their top comment, and keeps order, emoji and multiline content", async () => {
 		comments = discussion(3);
 		comments.unshift(comment("orphan", "missing"));
-		comments.push(comment("too-deep", "nested-0"));
+		comments.push(comment("deeper", "nested-0"), comment("deepest", "deeper"));
 		await render();
-		const expected = comments
-			.filter((entry) => !entry.parentCommentId)
-			.flatMap((entry) => [
-				entry,
-				...comments.filter(
-					(reply) =>
-						reply.parentCommentId === entry.id ||
-						comments.find((parent) => parent.id === reply.parentCommentId)
-							?.parentCommentId === entry.id,
-				),
-			]);
+		const expected = [
+			["root-0", "reply-0", "nested-0", "deeper", "deepest"],
+			["root-1", "reply-1", "nested-1"],
+			["root-2", "reply-2", "nested-2"],
+		]
+			.flat()
+			.map((id) => comments.find((entry) => entry.id === id) as CommentType);
 		expect(contents()).toEqual(
 			expected.map((entry) => ({
 				id: `comment-${entry.id}`,

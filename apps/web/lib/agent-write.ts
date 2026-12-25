@@ -476,37 +476,21 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 						),
 					};
 				}
-				let parentCommentId = input.parentCommentId;
-				if (parentCommentId) {
-					const findComment = async (commentId: Comment.CommentId) => {
-						const [comment] = await tx
-							.select({
-								id: Db.comments.id,
-								type: Db.comments.type,
-								parentCommentId: Db.comments.parentCommentId,
-							})
-							.from(Db.comments)
-							.where(
-								and(
-									eq(Db.comments.id, commentId),
-									eq(Db.comments.videoId, input.videoId),
-								),
-							)
-							.limit(1);
-						return comment;
-					};
-					let comment = await findComment(parentCommentId);
-					if (comment?.type !== "text") {
+				if (input.parentCommentId) {
+					const [parent] = await tx
+						.select({ id: Db.comments.id })
+						.from(Db.comments)
+						.where(
+							and(
+								eq(Db.comments.id, input.parentCommentId),
+								eq(Db.comments.videoId, input.videoId),
+								eq(Db.comments.type, "text"),
+							),
+						)
+						.limit(1);
+					if (!parent) {
 						await releaseIdempotency(tx, idempotency.record.id);
 						return { state: "not_found" as const };
-					}
-					// Older agent replies can be nested several levels deep, and the
-					// share page only shows replies under a top-level comment.
-					while (comment) {
-						parentCommentId = comment.id;
-						comment = comment.parentCommentId
-							? await findComment(comment.parentCommentId)
-							: undefined;
 					}
 				}
 				const now = new Date();
@@ -519,7 +503,7 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 					videoId: input.videoId,
 					timestamp:
 						input.timestampMs === null ? null : input.timestampMs / 1_000,
-					parentCommentId,
+					parentCommentId: input.parentCommentId,
 					createdAt: now,
 					updatedAt: now,
 				});
@@ -529,7 +513,7 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 					type: input.type,
 					content,
 					timestampMs: input.timestampMs,
-					parentCommentId,
+					parentCommentId: input.parentCommentId,
 					createdAt: now.toISOString(),
 					updatedAt: now.toISOString(),
 					author: { id: input.principal.id, name: null },
@@ -564,7 +548,7 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 						id: result.response.id,
 						content: result.response.content,
 					},
-					parentCommentId: result.response.parentCommentId ?? undefined,
+					parentCommentId: input.parentCommentId ?? undefined,
 				}),
 			).pipe(Effect.catchAll(() => Effect.void));
 		}

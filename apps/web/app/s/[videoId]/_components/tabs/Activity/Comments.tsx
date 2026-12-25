@@ -22,6 +22,7 @@ import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { toast } from "@/components/lazy-toast";
 import type { CommentType } from "../../../Share";
+import { groupRepliesByRoot } from "../../comment-threads";
 import { ActivityComposer } from "./ActivityComposer";
 import CommentComponent from "./Comment";
 import EmptyState from "./EmptyState";
@@ -83,28 +84,15 @@ export const Comments = Object.assign(
 
 		useImperativeHandle(ref, () => ({ scrollToBottom }), [scrollToBottom]);
 
-		const { rootComments, repliesByRoot } = useMemo(() => {
-			const byId = new Map(
-				optimisticComments.map((comment) => [comment.id, comment]),
-			);
-			const rootComments = optimisticComments.filter(
-				(comment) => !comment.parentCommentId,
-			);
-			const rootIds = new Set(rootComments.map((comment) => comment.id));
-			const repliesByRoot = new Map<Comment.CommentId, CommentType[]>();
-			for (const comment of optimisticComments) {
-				const parentId = comment.parentCommentId;
-				if (!parentId) continue;
-				const rootId = rootIds.has(parentId)
-					? parentId
-					: byId.get(parentId)?.parentCommentId;
-				if (!rootId || !rootIds.has(rootId)) continue;
-				const replies = repliesByRoot.get(rootId);
-				if (replies) replies.push(comment);
-				else repliesByRoot.set(rootId, [comment]);
-			}
-			return { rootComments, repliesByRoot };
-		}, [optimisticComments]);
+		const { rootComments, repliesByRoot } = useMemo(
+			() => ({
+				rootComments: optimisticComments.filter(
+					(comment) => !comment.parentCommentId,
+				),
+				repliesByRoot: groupRepliesByRoot(optimisticComments),
+			}),
+			[optimisticComments],
+		);
 
 		const handleNewComment = async (content: string) => {
 			if (!user) return;
