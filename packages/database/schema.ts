@@ -38,6 +38,7 @@ import { relations } from "drizzle-orm/relations";
 
 import { nanoIdLength } from "./helpers.ts";
 import {
+	DEVELOPER_KEY_MODES,
 	DEVELOPER_VIDEO_RESOLUTION_TIERS,
 	DEVELOPER_VIDEO_STATUSES,
 	type DeveloperVideoProcessingState,
@@ -120,6 +121,11 @@ export const users = mysqlTable(
 				trackedEvents?: {
 					user_signed_up?: boolean;
 				};
+				adClick?: {
+					type: "gclid" | "gbraid" | "wbraid";
+					id: string;
+					at: number;
+				};
 				dashboard?: {
 					pageSize?: number;
 				};
@@ -176,6 +182,10 @@ export const loopsSyncJobs = mysqlTable(
 		teammateJoinedAt: datetime("teammateJoinedAt", { mode: "date" }),
 		syncedEmail: varchar("syncedEmail", { length: 255 }),
 		lastSyncedAt: datetime("lastSyncedAt", { mode: "date" }),
+		payerSubscriptionId: varchar("payerSubscriptionId", { length: 255 }),
+		payerPaidAt: datetime("payerPaidAt", { mode: "date" }),
+		payerRenewsAt: datetime("payerRenewsAt", { mode: "date" }),
+		payerRevision: int("payerRevision"),
 	},
 	(table) => ({
 		dueIndex: index("loops_sync_due_idx").on(table.nextAttemptAt),
@@ -187,6 +197,36 @@ export const checkoutRecoveryEmails = mysqlTable("checkout_recovery_emails", {
 	checkoutSessionId: varchar("checkoutSessionId", { length: 255 }).notNull(),
 	sentAt: datetime("sentAt", { mode: "date" }).notNull(),
 });
+
+export type PaymentRecoveryStep = "first" | "reminder" | "final";
+
+export const paymentRecoveries = mysqlTable(
+	"payment_recoveries",
+	{
+		invoiceId: varchar("invoiceId", { length: 255 }).notNull().primaryKey(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		customerId: varchar("customerId", { length: 255 }).notNull(),
+		subscriptionId: varchar("subscriptionId", { length: 255 }),
+		firstFailedAt: datetime("firstFailedAt", { mode: "date" }).notNull(),
+		nextStepAt: datetime("nextStepAt", { mode: "date" }),
+		firstSentAt: datetime("firstSentAt", { mode: "date" }),
+		reminderSentAt: datetime("reminderSentAt", { mode: "date" }),
+		finalSentAt: datetime("finalSentAt", { mode: "date" }),
+		leaseUntil: datetime("leaseUntil", { mode: "date" }),
+		clicks: int("clicks").notNull().default(0),
+		lastClickedAt: datetime("lastClickedAt", { mode: "date" }),
+		recoveredAt: datetime("recoveredAt", { mode: "date" }),
+		recoveredAfterStep: varchar("recoveredAfterStep", { length: 16 }).$type<
+			PaymentRecoveryStep | "none"
+		>(),
+		closedAt: datetime("closedAt", { mode: "date" }),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+	},
+	(table) => ({
+		nextStepIndex: index("payment_recovery_next_step_idx").on(table.nextStepAt),
+		userIndex: index("payment_recovery_user_idx").on(table.userId),
+	}),
+);
 
 export const accounts = mysqlTable(
 	"accounts",
@@ -474,6 +514,29 @@ export type OrganizationSeatRequestStatus =
 	| "approved"
 	| "declined"
 	| "cancelled";
+
+export const subscriptionRetention = mysqlTable(
+	"subscription_retention",
+	{
+		userId: nanoId("userId").notNull().primaryKey().$type<User.UserId>(),
+		discountOfferedAt: timestamp("discountOfferedAt"),
+		discountClaimedAt: timestamp("discountClaimedAt"),
+		discountRedeemedAt: timestamp("discountRedeemedAt"),
+		discountCouponId: varchar("discountCouponId", { length: 64 }),
+		pauseSubscriptionId: varchar("pauseSubscriptionId", { length: 255 }),
+		pauseStartsAt: timestamp("pauseStartsAt"),
+		pauseResumesAt: timestamp("pauseResumesAt"),
+		pauseReminderSentAt: timestamp("pauseReminderSentAt"),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => ({
+		pauseReminderIndex: index("subscription_retention_pause_reminder_idx").on(
+			table.pauseReminderSentAt,
+			table.pauseResumesAt,
+		),
+	}),
+);
 
 export const organizationSeatRequests = mysqlTable(
 	"organization_seat_requests",
@@ -1342,6 +1405,7 @@ export const mcpOAuthCodes = mysqlTable(
 		codeChallenge: varchar("codeChallenge", { length: 64 }).notNull(),
 		redirectUri: varchar("redirectUri", { length: 512 }).notNull(),
 		resource: varchar("resource", { length: 512 }).notNull(),
+		scope: varchar("scope", { length: 255 }).notNull().default("caps:read"),
 		expiresAt: timestamp("expiresAt").notNull(),
 		consumedAt: timestamp("consumedAt"),
 		createdAt: timestamp("createdAt").notNull().defaultNow(),
@@ -1361,6 +1425,7 @@ export const mcpOAuthTokens = mysqlTable(
 		clientId: varchar("clientId", { length: 128 }).notNull(),
 		familyId: nanoId("familyId").notNull(),
 		resource: varchar("resource", { length: 512 }).notNull(),
+		scope: varchar("scope", { length: 255 }).notNull().default("caps:read"),
 		accessHash: varchar("accessHash", { length: 64 }).notNull(),
 		refreshHash: varchar("refreshHash", { length: 64 }).notNull(),
 		accessExpiresAt: timestamp("accessExpiresAt").notNull(),
@@ -2038,6 +2103,9 @@ export const developerApiKeys = mysqlTable(
 			length: 8,
 			enum: ["public", "secret"],
 		}).notNull(),
+		mode: varchar("mode", { length: 8, enum: DEVELOPER_KEY_MODES })
+			.notNull()
+			.default("live"),
 		keyPrefix: varchar("keyPrefix", { length: 12 }).notNull(),
 		keyHash: varchar("keyHash", { length: 64 }).notNull(),
 		encryptedKey: encryptedText("encryptedKey").notNull(),
@@ -2088,6 +2156,7 @@ export const developerVideos = mysqlTable(
 		errorReason: varchar("errorReason", { length: 512 }),
 		processing: json("processing").$type<DeveloperVideoProcessingState>(),
 		storagePaidUntil: timestamp("storagePaidUntil"),
+		test: boolean("test").notNull().default(false),
 		deletedAt: timestamp("deletedAt"),
 		filesDeletedAt: timestamp("filesDeletedAt"),
 		createdAt: timestamp("createdAt").notNull().defaultNow(),
@@ -2095,6 +2164,7 @@ export const developerVideos = mysqlTable(
 	},
 	(table) => [
 		index("app_created_idx").on(table.appId, table.createdAt),
+		index("test_created_idx").on(table.test, table.createdAt),
 		index("app_user_idx").on(table.appId, table.externalUserId),
 		index("app_deleted_idx").on(table.appId, table.deletedAt),
 		uniqueIndex("playback_id_idx").on(table.playbackId),
@@ -2175,6 +2245,7 @@ export const developerTranscripts = mysqlTable(
 		errorMessage: varchar("errorMessage", { length: 512 }),
 		metadata: json("metadata"),
 		runId: varchar("runId", { length: 32 }),
+		test: boolean("test").notNull().default(false),
 		queuedAt: timestamp("queuedAt"),
 		startedAt: timestamp("startedAt"),
 		completedAt: timestamp("completedAt"),

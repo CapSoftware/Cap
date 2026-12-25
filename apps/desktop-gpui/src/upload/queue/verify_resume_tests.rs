@@ -347,6 +347,70 @@ fn last_success(mock: &MockCap, method: &str, fragment: &str) -> Duration {
         .unwrap_or_else(|| panic!("no successful {method} {fragment}:\n{}", mock.timeline()))
 }
 
+#[test]
+fn quit_after_saving_the_video_before_the_thumbnail_resumes_once() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_quit_before_thumbnail");
+    virtual_time(async {
+        let mock = MockCap::start(Vec::new()).await;
+        scratch.sign_in(&mock.url);
+        let (project, video, audio) = saved_instant_project(&scratch.0, &mock.url);
+        std::fs::remove_dir_all(project.join("screenshots")).unwrap();
+        let mut state = read_state(&project).unwrap().unwrap();
+        state.phase = UploadPhase::Recording;
+        write_state(&project, &state).unwrap();
+
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        launch(&manager, &project).await;
+        settle(&manager).await;
+        assert_verified(&mock, &project, &video, &audio);
+        image::open(crate::library::bundle_thumbnail_path(&project)).unwrap();
+        assert_eq!(mock.count("PUT", "screenshot/"), 1);
+        assert_eq!(mock.confirmations().len(), 1);
+        for event in video.iter().chain(&audio) {
+            assert_eq!(mock.count("PUT", &segment_subpath(event)), 1);
+        }
+    });
+}
+
+#[test]
+fn failed_thumbnail_repair_stays_local_without_replaying_segments() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_thumbnail_repair_failure");
+    virtual_time(async {
+        let mock = MockCap::start(Vec::new()).await;
+        scratch.sign_in(&mock.url);
+        let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+        std::fs::remove_file(crate::library::bundle_thumbnail_path(&project)).unwrap();
+        std::fs::write(project.join("content/output.mp4"), b"unreadable video").unwrap();
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        let ownership = UploadLock::acquire(&project).unwrap();
+        let state = read_state(&project).unwrap().unwrap();
+        let error = manager
+            .resume(project.clone(), state, ownership)
+            .await
+            .unwrap_err();
+        assert!(error.contains("restore the recording thumbnail"), "{error}");
+        assert_eq!(mock.stats().media_bytes, 0);
+        assert!(mock.confirmations().is_empty());
+        assert!(project.join("content/output.mp4").is_file());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn thumbnail_repair_refuses_a_linked_screenshot_directory() {
+    let scratch = Scratch::new("queue_thumbnail_link");
+    let (project, _, _) = saved_instant_project(&scratch.0, "https://example.invalid");
+    let original = project.join("screenshots");
+    let external = scratch.0.join("outside");
+    std::fs::remove_dir_all(&original).unwrap();
+    std::fs::create_dir(&external).unwrap();
+    std::os::unix::fs::symlink(&external, &original).unwrap();
+    assert!(ensure_resume_thumbnail(&project).is_err());
+    assert!(!external.join("display.jpg").exists());
+}
+
 /// A slow thumbnail no longer holds back the final manifest that makes the
 /// recording playable in full; the completion signal still waits for both.
 #[test]
@@ -378,8 +442,63 @@ fn saved_instant_upload_publishes_its_manifest_while_the_thumbnail_uploads() {
     });
 }
 
-/// A thumbnail that fails still fails the attempt and sends no completion
-/// signal, as before; the next attempt uploads it and verifies the same video.
+#[test]
+fn slow_thumbnail_keeps_the_first_put_and_confirms_without_resending_media() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_thumbnail_slow");
+    virtual_time(async {
+        let mock = MockCap::start(vec![
+            rule(
+                Route::Object("screenshot/"),
+                Fault::Delay(Duration::from_secs(220)),
+            )
+            .times(3),
+        ])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (project, video, audio) = saved_instant_project(&scratch.0, &mock.url);
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        launch(&manager, &project).await;
+        settle(&manager).await;
+        assert_verified(&mock, &project, &video, &audio);
+        assert_eq!(mock.count("PUT", "screenshot/"), 1);
+        assert_eq!(mock.confirmations().len(), 1);
+        for event in video.iter().chain(&audio) {
+            assert_eq!(mock.count("PUT", &segment_subpath(event)), 1);
+        }
+    });
+}
+
+#[test]
+fn transient_thumbnail_failure_retries_only_the_thumbnail() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_thumbnail_transient");
+    virtual_time(async {
+        let mock =
+            MockCap::start(vec![rule(Route::Object("screenshot/"), Fault::Status(503))]).await;
+        scratch.sign_in(&mock.url);
+        let (project, video, audio) = saved_instant_project(&scratch.0, &mock.url);
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        launch(&manager, &project).await;
+        settle(&manager).await;
+        assert_verified(&mock, &project, &video, &audio);
+        assert_eq!(mock.count("PUT", "screenshot/"), 2);
+        assert_eq!(mock.confirmations().len(), 1);
+        for event in video.iter().chain(&audio) {
+            assert_eq!(
+                mock.count("PUT", &segment_subpath(event)),
+                1,
+                "{}",
+                mock.timeline()
+            );
+        }
+        assert!(
+            last_success(&mock, "POST", "recording-complete")
+                >= last_success(&mock, "PUT", "screenshot/")
+        );
+    });
+}
+
 #[test]
 fn failed_thumbnail_fails_the_attempt_and_the_retry_verifies() {
     let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
@@ -1010,5 +1129,344 @@ fn camera_only_instant_upload_verifies_without_replacing_its_own_link() {
             Some(UploadMeta::Complete)
         ));
         mock.assert_clean();
+    });
+}
+
+struct SavedWarning {
+    path: PathBuf,
+    original: same_file::Handle,
+}
+
+impl SavedWarning {
+    const DATA: &[u8] = b"retained failure evidence";
+
+    fn create(project: &Path, marker: &str) -> Self {
+        let path = project.join("content").join(marker);
+        std::fs::write(&path, Self::DATA).unwrap();
+        let original = same_file::Handle::from_path(&path).unwrap();
+        Self { path, original }
+    }
+
+    fn assert_retained(&self, project: &Path, mock: &MockCap, confirmations: usize) {
+        let current = self.path.symlink_metadata().unwrap();
+        assert!(current.is_file());
+        assert_eq!(
+            self.original,
+            same_file::Handle::from_path(&self.path).unwrap()
+        );
+        assert_eq!(std::fs::read(&self.path).unwrap(), Self::DATA);
+        let state = read_state(project).unwrap().unwrap();
+        assert!(state.receipt.is_none());
+        assert_ne!(state.phase, UploadPhase::Verified);
+        assert!(!matches!(
+            RecordingMeta::load_for_project(project).unwrap().upload,
+            Some(UploadMeta::Complete)
+        ));
+        assert_eq!(
+            mock.count("POST", "recording-complete"),
+            confirmations,
+            "{}",
+            mock.timeline()
+        );
+        assert_eq!(mock.deletes(), 0);
+        assert_eq!(
+            std::fs::read(project.join("content/output.mp4")).unwrap(),
+            SAMPLE_MP4
+        );
+    }
+}
+
+#[test]
+fn recovered_video_loss_blocks_both_automatic_resume_and_direct_upload() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("recovered_video_loss");
+    virtual_time(async {
+        let mock = MockCap::start(Vec::new()).await;
+        scratch.sign_in(&mock.url);
+        let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+        let partials = crash_mid_recording(&project);
+        recover(&project);
+        let warning = SavedWarning::create(&project, ".instant-video-incomplete");
+        let state = read_state(&project).unwrap().unwrap();
+        assert_eq!(state.phase, UploadPhase::Recording);
+        assert!(state.pending(now(), false));
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        let ownership = UploadLock::acquire(&project).unwrap();
+        let error = manager
+            .resume(project.clone(), state, ownership)
+            .await
+            .unwrap_err();
+        assert_eq!(error, cap_recording::instant_video::INCOMPLETE_MESSAGE);
+        assert_eq!(
+            upload_exported_video(
+                project.clone(),
+                None,
+                |_| {},
+                Arc::new(AtomicBool::new(false))
+            )
+            .await
+            .unwrap_err(),
+            cap_recording::instant_video::INCOMPLETE_MESSAGE
+        );
+        let state = read_state(&project).unwrap().unwrap();
+        assert_eq!(state.phase, UploadPhase::Failed);
+        assert!(state.receipt.is_none() && !state.can_retry());
+        assert_eq!(mock.count("POST", ""), 0);
+        assert_eq!(mock.count("PUT", ""), 0);
+        warning.assert_retained(&project, &mock, 0);
+        for (path, bytes) in partials {
+            let aside = path.with_file_name(format!(
+                "{}.unsealed",
+                path.file_name().unwrap().to_string_lossy()
+            ));
+            assert_eq!(std::fs::read(aside).unwrap(), bytes);
+        }
+    });
+}
+
+#[test]
+fn live_video_loss_blocks_the_next_put_after_signing() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("live_video_loss");
+    virtual_time(async {
+        let mock = MockCap::start(vec![
+            rule(
+                Route::Api("/api/upload/signed"),
+                Fault::Delay(Duration::from_secs(5)),
+            )
+            .times(u32::MAX),
+        ])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (project, video, _) = saved_instant_project(&scratch.0, &mock.url);
+        let meta = RecordingMeta::load_for_project(&project).unwrap();
+        let mut state = read_state(&project).unwrap().unwrap();
+        state.phase = UploadPhase::Recording;
+        write_state(&project, &state).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut upload = start_instant_upload(
+            pending_video(&meta).unwrap(),
+            project.clone(),
+            Some(receiver),
+            Arc::new(Mutex::new(())),
+            Some(CompletionAuthorization::new()),
+        )
+        .unwrap();
+        sender.send(video[0].clone()).unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !mock.fault_injected() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("live signing did not start");
+        let warning = SavedWarning::create(&project, ".instant-video-incomplete");
+        drop(sender);
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !upload.segment_upload.as_ref().unwrap().is_finished() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("marked live upload did not halt");
+        upload.abort_segments().await;
+        mock.drain().await;
+        assert_eq!(mock.count("PUT", ""), 0);
+        assert!(mock.confirmations().is_empty());
+        warning.assert_retained(&project, &mock, 0);
+    });
+}
+
+#[test]
+fn resumed_audio_warning_stops_new_uploads_after_signing_or_retry() {
+    warning_after_signing_or_retry(
+        ".instant-audio-incomplete",
+        cap_recording::instant_audio::INCOMPLETE_MESSAGE,
+    );
+}
+
+#[test]
+fn resumed_video_warning_stops_new_uploads_after_signing_or_retry() {
+    warning_after_signing_or_retry(
+        ".instant-video-incomplete",
+        cap_recording::instant_video::INCOMPLETE_MESSAGE,
+    );
+}
+
+fn warning_after_signing_or_retry(marker: &str, expected: &str) {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    for retry in [
+        None,
+        Some("segments/video/segment_002"),
+        Some("screenshot/"),
+    ] {
+        let scratch = Scratch::new("queue_late_resume_warning");
+        virtual_time(async {
+            let blocked = match retry {
+                Some(path) => rule(Route::Object(path), Fault::Status(503)),
+                None => rule(
+                    Route::Api("/api/upload/signed"),
+                    Fault::Delay(Duration::from_secs(5)),
+                )
+                .times(u32::MAX),
+            };
+            let mock = MockCap::start(vec![blocked]).await;
+            scratch.sign_in(&mock.url);
+            let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+            let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+            launch(&manager, &project).await;
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while !mock.fault_injected() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("upload did not reach the chosen step");
+            if retry.is_none() {
+                assert_eq!(mock.count("PUT", ""), 0);
+            }
+            let warning = SavedWarning::create(&project, marker);
+            settle(&manager).await;
+            mock.drain().await;
+            match retry {
+                Some(path) => {
+                    assert_eq!(mock.count("PUT", path), 1, "{}", mock.timeline());
+                    assert_eq!(mock.responses("PUT", path)[0].0, 503);
+                }
+                None => assert_eq!(mock.count("PUT", ""), 0, "{}", mock.timeline()),
+            }
+            let state = read_state(&project).unwrap().unwrap();
+            assert!(
+                state
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains(expected)),
+                "{state:?}"
+            );
+            warning.assert_retained(&project, &mock, 0);
+        });
+    }
+}
+
+#[test]
+fn incomplete_audio_blocks_the_remaining_publish_steps() {
+    warning_blocks_remaining_publish_steps(
+        ".instant-audio-incomplete",
+        cap_recording::instant_audio::INCOMPLETE_MESSAGE,
+    );
+}
+
+#[test]
+fn incomplete_video_blocks_the_remaining_publish_steps() {
+    warning_blocks_remaining_publish_steps(
+        ".instant-video-incomplete",
+        cap_recording::instant_video::INCOMPLETE_MESSAGE,
+    );
+}
+
+fn warning_blocks_remaining_publish_steps(marker: &str, expected: &str) {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    for after_manifest in [false, true] {
+        let scratch = Scratch::new("queue_incomplete_audio");
+        virtual_time(async {
+            let delayed = if after_manifest {
+                "screenshot/"
+            } else {
+                "segments/video/segment_002"
+            };
+            let mock = MockCap::start(vec![rule(
+                Route::Object(delayed),
+                Fault::Delay(Duration::from_secs(20)),
+            )])
+            .await;
+            scratch.sign_in(&mock.url);
+            let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+            let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+            let published = || {
+                mock.object(&format!("{VIDEO_ID}/segments/manifest.json"))
+                    .is_some_and(|bytes| {
+                        serde_json::from_slice::<SegmentUploadManifest>(&bytes)
+                            .unwrap()
+                            .is_complete
+                    })
+            };
+            launch(&manager, &project).await;
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while if after_manifest {
+                    !published()
+                } else {
+                    mock.count("PUT", "segments/video/") == 0
+                        || mock.count("PUT", "screenshot/") == 0
+                } {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("expected upload step before injecting the warning");
+            assert_eq!(published(), after_manifest);
+            let warning = SavedWarning::create(&project, marker);
+            settle(&manager).await;
+            let state = read_state(&project).unwrap().unwrap();
+            assert_eq!(published(), after_manifest, "{}", mock.timeline());
+            assert!(
+                state
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains(expected)),
+                "{state:?}"
+            );
+            mock.drain().await;
+            warning.assert_retained(&project, &mock, 0);
+        });
+    }
+}
+
+#[test]
+fn audio_warning_during_confirmation_keeps_the_local_copy_and_discards_the_receipt() {
+    warning_during_confirmation(
+        ".instant-audio-incomplete",
+        cap_recording::instant_audio::INCOMPLETE_MESSAGE,
+    );
+}
+
+#[test]
+fn video_warning_during_confirmation_keeps_the_local_copy_and_discards_the_receipt() {
+    warning_during_confirmation(
+        ".instant-video-incomplete",
+        cap_recording::instant_video::INCOMPLETE_MESSAGE,
+    );
+}
+
+fn warning_during_confirmation(marker: &str, expected: &str) {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_confirmation_warning");
+    virtual_time(async {
+        let mock = MockCap::start(vec![rule(
+            Route::Api("recording-complete"),
+            Fault::Delay(Duration::from_secs(5)),
+        )])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        launch(&manager, &project).await;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !mock.fault_injected() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("confirmation did not start");
+        let warning = SavedWarning::create(&project, marker);
+        settle(&manager).await;
+        mock.drain().await;
+        let state = read_state(&project).unwrap().unwrap();
+        assert!(
+            state
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains(expected))
+        );
+        warning.assert_retained(&project, &mock, 1);
     });
 }

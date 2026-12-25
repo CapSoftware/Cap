@@ -39,6 +39,8 @@ interface ActiveConversation {
 type PanelView = "closed" | "loading" | "home" | "chat";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const SEND_UNCONFIRMED_MESSAGE =
+	"We couldn't confirm that your message was sent. Check the chat before you try again.";
 
 function relativeTime(dateStr: string | null) {
 	if (!dateStr) return "";
@@ -430,7 +432,16 @@ function ChatView({
 			const hasNewReply = newAgentCount > agentMsgCountRef.current;
 			agentMsgCountRef.current = newAgentCount;
 
-			setMessages(data.messages);
+			// When the refresh after a send failed, the local copy is still here and
+			// goes as soon as polling brings the saved message.
+			const saved = data.messages.filter(
+				(m) => !m.id.startsWith("optimistic-"),
+			);
+			const known = new Set(messages.map((m) => m.id));
+			const sentMessageArrived =
+				saved.length < data.messages.length &&
+				saved.some((m) => m.role === "user" && !known.has(m.id));
+			setMessages(sentMessageArrived ? saved : data.messages);
 			setConversation(data.conversation);
 
 			if (hasNewReply) {
@@ -465,20 +476,25 @@ function ChatView({
 			const result = await sendMessengerUserMessage({
 				conversationId: conversation.id,
 				content: text,
-			});
+			}).catch(() => ({ error: SEND_UNCONFIRMED_MESSAGE }));
 			if ("error" in result) {
 				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
 				setInput(text);
 				setSendError(result.error);
 				isSendingRef.current = false;
+				resetPollBackoff();
 				return;
 			}
-			const data = await fetchMessengerConversation(conversation.id);
-			agentMsgCountRef.current = data.messages.filter(
-				(m) => m.role === "agent" || m.role === "admin",
-			).length;
-			setMessages(data.messages);
-			setConversation(data.conversation);
+			const data = await fetchMessengerConversation(conversation.id).catch(
+				() => null,
+			);
+			if (data) {
+				agentMsgCountRef.current = data.messages.filter(
+					(m) => m.role === "agent" || m.role === "admin",
+				).length;
+				setMessages(data.messages);
+				setConversation(data.conversation);
+			}
 			isSendingRef.current = false;
 			resetPollBackoff();
 		});

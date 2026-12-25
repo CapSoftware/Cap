@@ -4,7 +4,7 @@ import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { sendEmail } from "@cap/database/emails/config";
 import { SeatRequest } from "@cap/database/emails/seat-request";
-import { nanoId } from "@cap/database/helpers";
+import { greetingFirstName, nanoId } from "@cap/database/helpers";
 import {
 	organizationMembers,
 	organizationSeatRequests,
@@ -253,7 +253,7 @@ async function emailAdmins({
 				react: SeatRequest({
 					email: admin.email,
 					url,
-					adminFirstName: admin.name?.trim().split(/\s+/)[0] ?? "",
+					adminFirstName: greetingFirstName(admin.name),
 					organizationName,
 					requesterName: requester.name ?? "",
 					requesterEmail: requester.email,
@@ -430,6 +430,7 @@ export type ApproveSeatRequestResult =
 			ok: false;
 			reason: "unavailable" | "needs_seat" | "quantity_changed" | "billing";
 			message?: string;
+			paymentUrl?: string;
 	  };
 
 class ApprovalStop extends Error {
@@ -645,16 +646,24 @@ async function buySeatForApproval(
 	if (confirmedQuantity !== currentQuantity + 1)
 		throw new ApprovalStop({ ok: false, reason: "quantity_changed" });
 
-	try {
-		await updateSeatQuantity(organizationId, confirmedQuantity);
-	} catch (error) {
+	const change = await updateSeatQuantity(
+		organizationId,
+		confirmedQuantity,
+	).catch((error: unknown) => {
+		console.error("Couldn't confirm the seat purchase during approval", error);
 		throw new ApprovalStop({
 			ok: false,
 			reason: "billing",
 			message:
-				error instanceof Error
-					? error.message
-					: "The seat couldn't be added. Try again.",
+				"We couldn't confirm the seat change. Refresh and check your seats before trying again.",
+		});
+	});
+	if (!change.success) {
+		throw new ApprovalStop({
+			ok: false,
+			reason: "billing",
+			message: change.message,
+			paymentUrl: change.paymentUrl,
 		});
 	}
 	trackServerEvent(actorId, "seat_request_seat_added", {
