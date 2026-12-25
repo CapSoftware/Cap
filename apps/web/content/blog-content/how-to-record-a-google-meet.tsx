@@ -2,7 +2,7 @@ export const howToRecordAGoogleMeetContent = {
 	slug: "how-to-record-a-google-meet",
 	title: "How to record a Google Meet",
 	description:
-		"In Google Meet, click Meeting tools, then Recording, then Start recording. To keep your own copy on a Mac or Windows PC, open Cap, pick the window your Meet call is in, choose your microphone, turn on System audio and click Start recording.",
+		"On a computer, in Google Meet, click Meeting tools, then Recording, then Start recording. To keep your own copy on a Mac or Windows PC, open Cap, pick the window your Meet call is in, choose your microphone, turn on System audio and click Start recording.",
 	seoTitle: "How to record a Google Meet | Cap",
 	seoDescription:
 		"Record a Google Meet call with the recorder built into Meet, or keep your own copy with Cap on a Mac or Windows PC, then export an MP4 or share a link.",
@@ -13,7 +13,7 @@ export const howToRecordAGoogleMeetContent = {
 	gradientColors: ["#dbeafe", "#bfdbfe", "#93c5fd"],
 
 	heroTLDR:
-		"To record a Google Meet call in Meet itself, click Meeting tools at the bottom right, choose Recording, click Start recording, then click Start in the pop-up. Google saves the recording to the meeting organizer's Google Drive. To keep your own copy on a Mac or Windows PC, open Cap, choose Window and pick the browser window your Meet call is in, choose your microphone, turn on System audio and click Start recording. You get one recording you can edit, export as an MP4 or share as a link.",
+		"To record a Google Meet call in Meet itself on a computer, click Meeting tools at the bottom right, choose Recording, click Start recording, then click Start in the pop-up. Google saves the recording to the meeting organizer's Google Drive. To keep your own copy on a Mac or Windows PC, open Cap, choose Window and pick the browser window your Meet call is in, choose your microphone, turn on System audio and click Start recording. You get one recording you can edit, export as an MP4 or share as a link.",
 
 	methods: [
 		{
@@ -24,13 +24,13 @@ export const howToRecordAGoogleMeetContent = {
 				{
 					content: `
             <ol>
-              <li>Start or join the meeting in Google Meet.</li>
+              <li>On your computer, start or join the meeting in Google Meet.</li>
               <li>At the bottom right, click <strong>Meeting tools</strong>, then <strong>Recording</strong>.</li>
               <li>Click <strong>Start recording</strong>, then click <strong>Start</strong> in the pop-up.</li>
               <li>To stop, go back to <strong>Meeting tools</strong> > <strong>Recording</strong>, click <strong>Stop recording</strong>, then click <strong>Stop recording</strong> in the pop-up.</li>
             </ol>
-            <p>Google says participants get a notification when the recording starts or stops, and a <strong>Capturing</strong> badge appears at the top right of the Meet window for everyone. Recordings include the active speaker and anything presented, and stop automatically after 8 hours in total. They are saved in the meeting organizer's Google Drive, in the "Google Meet" folder, and an email with the recording link goes to the organizer and to the person who started the recording.</p>
-            <p>On a Google Workspace account, an administrator must turn on recording for you, and participants can only record if the host has permission to record. The full list of plans and settings is in <a href="https://support.google.com/meet/answer/9308681">Google's Meet help article on recording a video meeting</a>.</p>
+            <p>Google says participants get a notification when the recording starts or stops, and a <strong>Capturing</strong> badge appears at the top right of the Meet window for everyone. Recordings include the active speaker and anything presented, and stop automatically after 8 hours in total. They are saved in the meeting organizer's Google Drive, and an email with the recording link goes to the organizer and to the person who started the recording.</p>
+            <p>On a Google Workspace account, an administrator must turn on recording for you, and participants can only record if the host has permission to record. Who can record also depends on whether Host Management is on and whether you are the host or a co-host. The full list of plans and settings is in <a href="https://support.google.com/meet/answer/9308681">Google's Meet help article on recording a video meeting</a>.</p>
           `,
 				},
 			],
@@ -44,7 +44,7 @@ export const howToRecordAGoogleMeetContent = {
 					title: "Step 1: Install Cap and allow access",
 					content: `
             <p>Download Cap from <a href="/download">cap.so/download</a>. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs, and on 64-bit Windows 10 version 1903 or later, including Windows 11. Recording system audio on a Mac needs macOS 13 or later.</p>
-            <p>To give Cap permission on a Mac, choose Apple menu > System Settings, click <strong>Privacy & Security</strong>, then click <strong>Screen & System Audio Recording</strong> and turn Cap on. Cap asks for microphone access the first time you pick a microphone.</p>
+            <p>On a Mac, Cap asks for microphone access the first time you pick a microphone.</p>
             <p>Studio Mode works on your computer without a Cap account. To record in Instant Mode or create a shareable link, sign in to your Cap account.</p>
           `,
 				},
@@ -52,8 +52,8 @@ export const howToRecordAGoogleMeetContent = {
 					title: "Step 2: Choose Studio or Instant",
 					content: `
             <ul>
-              <li><strong>Studio</strong> records to your computer and opens the editor when you stop. Pick it for a full meeting you want to trim, caption or export. The free plan includes Studio Mode with the full editor and 4K export at 60 fps.</li>
-              <li><strong>Instant</strong> uploads while you record, so the share link is ready the moment you stop. The free plan includes 25 shareable links a month, each up to 5 minutes long, recorded at up to 720p, which suits a short recap after the call. Cap Pro has no limit on the number or length of shareable links and records Instant Mode at up to 4K, so a whole meeting can have its link ready when the call ends.</li>
+              <li><strong>Studio</strong> records to your computer. Pick it for a full meeting you want to trim, caption or export. The free plan includes Studio Mode with the full editor and 4K export at 60 fps.</li>
+              <li><strong>Instant</strong> uploads while you record and gives you a share link. The free plan includes 25 shareable links a month, each up to 5 minutes long, recorded at up to 720p, which suits a short recap after the call. Cap Pro has no limit on the number or length of shareable links and records Instant Mode at up to 4K, so a whole meeting fits in one link.</li>
             </ul>
             <p>Studio Mode records at 60 fps by default, the recommended <strong>Frame rate</strong> setting.</p>
           `,
@@ -73,7 +73,7 @@ export const howToRecordAGoogleMeetContent = {
 				{
 					title: "Step 4: Edit, export or share",
 					content: `
-            <p>In Studio Mode, the editor opens when you stop.</p>
+            <p>In the Studio editor:</p>
             <ul>
               <li>Edit the meeting by editing its transcript, remove filler words and shorten pauses. You can also split, delete and speed up clips.</li>
               <li>Blur or black out private areas, such as the meeting chat or a document you did not mean to show.</li>
@@ -82,7 +82,7 @@ export const howToRecordAGoogleMeetContent = {
             </ul>
             <p>Then click <strong>Export</strong>, choose <strong>File</strong>, <strong>Clipboard</strong> or <strong>Shareable link</strong> under Destination, and click <strong>Export to file</strong>, <strong>Export to clipboard</strong> or <strong>Create shareable link</strong>.</p>
             <ul>
-              <li>Files export as MP4 at up to 4K and 60 frames per second.</li>
+              <li>Cap exports MP4 video at up to 4K and 60 frames per second.</li>
               <li>A shareable link can be public, private to signed-in viewers with access, or password protected. You can invite specific viewers by email without adding them to your organization or using a Pro seat.</li>
               <li>Viewers can leave timestamped comments, replies and reactions on the recording.</li>
               <li>Cap transcribes uploaded recordings automatically, so the share page has captions and a transcript. On Cap Pro, Cap AI writes a title, a summary and clickable chapters.</li>
@@ -111,17 +111,17 @@ export const howToRecordAGoogleMeetContent = {
 		{
 			question: "Can you record a Google Meet?",
 			answer:
-				"Yes. In Meet, click Meeting tools, then Recording, then Start recording. Google lists the Google Workspace editions and Google One plans that can record, and says you can only record a meeting on a computer or an Android device. To keep your own copy on a Mac or Windows PC, record the Meet window with Cap, with your microphone and System audio turned on.",
+				"Yes. On a computer, in Meet, click Meeting tools, then Recording, then Start recording. Google lists the Google Workspace editions and Google One plans that can record, and says you can only record a meeting on a computer or an Android device. To keep your own copy on a Mac or Windows PC, record the Meet window with Cap, with your microphone and System audio turned on.",
 		},
 		{
 			question: "Why can't I record in Google Meet?",
 			answer:
-				"Google says recording needs an eligible plan, and on a Google Workspace account an administrator must turn on recording for you. Participants can only record if the host has permission to record, and you can only record on a computer or an Android device. To keep your own copy on a Mac or Windows PC, record the Meet window with Cap and tell everyone on the call first.",
+				"Google says recording needs an eligible plan, and on a Google Workspace account an administrator must turn on recording for you. Participants can only record if the host has permission to record, and who can record also depends on whether Host Management is on and whether you are the host or a co-host. You can only record on a computer or an Android device. To keep your own copy on a Mac or Windows PC, record the Meet window with Cap and tell everyone on the call first.",
 		},
 		{
 			question: "Where do Google Meet recordings go?",
 			answer:
-				'Google says Meet recordings are saved in the meeting organizer\'s Google Drive, in the "Google Meet" folder, and an email with the recording link goes to the organizer and to the person who started the recording. A Cap recording made in Studio Mode is saved on your computer. Recordings can live in Cap Cloud, your own S3-compatible bucket, your Google Drive, or stay on your computer.',
+				"Google says Meet recordings are saved in the meeting organizer's Google Drive, and an email with the recording link goes to the organizer and to the person who started the recording. A Cap recording made in Studio Mode is saved on your computer. Recordings can live in Cap Cloud, your own S3-compatible bucket, your Google Drive, or stay on your computer.",
 		},
 		{
 			question: "How do I record my voice and the meeting audio?",
