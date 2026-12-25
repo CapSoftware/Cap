@@ -1,0 +1,84 @@
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index dc33c16..13f645d 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1918,6 +1918,11 @@ pub struct WindowOptions {
+     /// manager not to focus it when it maps. Off by default.
+     pub show_quietly: bool,
+ 
++    /// Create the window without mapping it (X11 only). The app maps it itself
++    /// when it first shows the window, so a window that starts hidden never
++    /// reaches the screen. Off by default; other platforms ignore it.
++    pub start_unmapped: bool,
++
+     /// The kind of window to create
+     pub kind: WindowKind,
+ 
+@@ -2024,6 +2029,9 @@ pub struct WindowParams {
+     )]
+     pub show_quietly: bool,
+ 
++    #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
++    pub start_unmapped: bool,
++
+     /// An image to set as the window icon (x11 only)
+     #[cfg_attr(feature = "wayland", allow(dead_code))]
+     pub icon: Option<Arc<image::RgbaImage>>,
+@@ -2087,6 +2095,7 @@ impl Default for WindowOptions {
+             focus: true,
+             show: true,
+             show_quietly: false,
++            start_unmapped: false,
+             kind: WindowKind::Normal,
+             is_movable: true,
+             app_owns_titlebar_drag: false,
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index e930148..f9d623f 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1472,6 +1472,7 @@ impl Window {
+             focus,
+             show,
+             show_quietly,
++            start_unmapped,
+             kind,
+             is_movable,
+             app_owns_titlebar_drag,
+@@ -1509,6 +1510,7 @@ impl Window {
+                 focus,
+                 show,
+                 show_quietly,
++                start_unmapped,
+                 display_id,
+                 window_min_size,
+                 app_id: app_id.clone(),
+diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
+index 8fef101..69c4bb4 100644
+--- a/crates/gpui_linux/src/linux/x11/window.rs
++++ b/crates/gpui_linux/src/linux/x11/window.rs
+@@ -257,6 +257,7 @@ pub struct Callbacks {
+ 
+ pub struct X11WindowState {
+     pub destroyed: bool,
++    start_unmapped: bool,
+     parent: Option<X11WindowStatePtr>,
+     children: FxHashSet<xproto::Window>,
+     client: X11ClientStatePtr,
+@@ -826,6 +827,7 @@ impl X11WindowState {
+                 handle,
+                 background_appearance: WindowBackgroundAppearance::Opaque,
+                 destroyed: false,
++                start_unmapped: params.start_unmapped,
+                 client_side_decorations_supported,
+                 decorations: WindowDecorations::Server,
+                 last_insets: [0, 0, 0, 0],
+@@ -1600,6 +1602,9 @@ impl PlatformWindow for X11Window {
+     }
+ 
+     fn map_window(&mut self) -> anyhow::Result<()> {
++        if self.0.state.borrow().start_unmapped {
++            return Ok(());
++        }
+         check_reply(
+             || "X11 MapWindow failed.",
+             self.0.xcb.map_window(self.0.x_window),

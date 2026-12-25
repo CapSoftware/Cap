@@ -79,6 +79,10 @@ pub fn nemotron_installed(dir: &Path) -> bool {
         .all(|(name, _, bytes)| std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() == *bytes))
 }
 
+pub(super) fn downloading() -> bool {
+    DOWNLOADING.load(Ordering::Acquire) || NEMOTRON_DOWNLOADING.load(Ordering::Acquire)
+}
+
 pub fn nemotron_state() -> NemotronState {
     if !supported() {
         NemotronState::Unsupported

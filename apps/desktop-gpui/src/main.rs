@@ -641,10 +641,19 @@ fn main() {
         // Opened by the login item: start in the background like a menu bar
         // app, so the screenshot keys work without a window in the way.
         // Linux keeps showing it for the same visibility reason as above.
-        let login_launch = cfg!(not(target_os = "linux")) && login_item::launched_at_login();
-        if login_launch {
-            tracing::info!("launched at login; main window starts hidden");
-        }
+        let updated_in_background = std::env::args_os()
+            .skip(1)
+            .any(|arg| arg == updates::BACKGROUND_ARG);
+        let start_hidden = cfg!(not(target_os = "linux"))
+            && (login_item::launched_at_login() || updated_in_background);
+        // X11 maps a window as it opens, so hiding the main window afterwards
+        // would flash it. A background restart creates it unmapped instead;
+        // the tray check below keeps it hidden or shows it the usual way.
+        #[cfg(target_os = "linux")]
+        let start_unmapped = updated_in_background
+            && !app_windows::uses_wayland()
+            && crate::store::has_completed_onboarding()
+            && !crate::store::GeneralSettings::load().hide_menu_bar_icon;
         let window_handle = cx
             .open_window(
                 WindowOptions {
@@ -693,8 +702,10 @@ fn main() {
                     },
                     is_resizable: false,
                     is_minimizable: cfg!(target_os = "windows"),
-                    focus: !first_run && !login_launch,
-                    show: !first_run && !login_launch,
+                    focus: !first_run && !start_hidden,
+                    show: !first_run && !start_hidden,
+                    #[cfg(target_os = "linux")]
+                    start_unmapped,
                     ..Default::default()
                 },
                 {
@@ -718,14 +729,20 @@ fn main() {
         .detach();
 
         app_windows::init(window_handle, session, cx);
+        #[cfg(target_os = "windows")]
+        if start_hidden {
+            app_windows::main_started_hidden(cx);
+        }
         // A login launch starts in the background when a tray can show Cap's
         // icon; the tray opens the window again if none does.
         #[cfg(target_os = "linux")]
-        if login_item::launched_at_login()
+        if (login_item::launched_at_login() || updated_in_background)
             && crate::store::has_completed_onboarding()
-            && tray::start_hidden_at_login(cx)
+            && tray::start_hidden_at_login(updated_in_background, cx)
         {
             app_windows::hide_main_window(cx);
+        } else if start_unmapped {
+            app_windows::show_main_window(cx);
         }
         power::install(cx);
         #[cfg(target_os = "linux")]
@@ -1130,7 +1147,7 @@ fn main() {
         // would yank focus from the code editor each time. The restored
         // windows come forward with `orderFrontRegardless` instead, and the
         // main window floats at panel level 100 regardless of activation.
-        if !dev_restore::enabled() {
+        if !dev_restore::enabled() && !updated_in_background {
             cx.activate(true);
         }
     });

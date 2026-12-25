@@ -1678,6 +1678,10 @@ checking = "अपडेट जाँच रहे हैं…"
 downloading = "अपडेट डाउनलोड हो रहा है…"
 restart = "अपडेट करने के लिए रीस्टार्ट करें…"
 
+[settings.general.updates.auto_install]
+description = "Cap अपडेट डाउनलोड करता है और सभी विंडो बंद होने और सभी काम पूरे होने पर बैकग्राउंड में फिर से शुरू होता है।"
+label = "अपडेट अपने आप इंस्टॉल करें"
+
 [settings.general.updates.download_policy]
 auto = "स्वचालित"
 description = "चुनें कि Cap अपडेट स्वचालित रूप से डाउनलोड करे या नहीं।"

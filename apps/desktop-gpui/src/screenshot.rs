@@ -25,13 +25,31 @@ pub use hdr::{hdr_capture_supported, hdr_original_path};
 mod capture;
 mod hdr;
 
+#[derive(Default)]
+pub(crate) struct CaptureActivity(std::rc::Rc<()>);
+
+impl gpui::Global for CaptureActivity {}
+
+impl CaptureActivity {
+    pub(crate) fn begin(cx: &mut App) -> Self {
+        Self(cx.default_global::<Self>().0.clone())
+    }
+
+    pub(crate) fn in_flight(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|activity| std::rc::Rc::strong_count(&activity.0) > 1)
+    }
+}
+
 pub fn save_original<V: 'static>(
     src: PathBuf,
     name: String,
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
+    let activity = CaptureActivity::begin(cx);
     cx.spawn_in(window, async move |this, cx| {
+        let _activity = activity;
         let extension = src
             .extension()
             .and_then(|ext| ext.to_str())
@@ -146,7 +164,9 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
             cx,
             cap_recording::screenshot::request_wayland_screenshot_permission(),
         );
+        let activity = CaptureActivity::begin(cx);
         cx.spawn(async move |cx| {
+            let _activity = activity;
             let answer = request.await;
             cx.update(|cx| {
                 turn.resume(cx, |cx| match answer {
@@ -257,7 +277,9 @@ pub(crate) fn permission_for_picker_with(
         cx,
         cap_recording::screenshot::request_wayland_screenshot_permission(),
     );
+    let activity = CaptureActivity::begin(cx);
     cx.spawn(async move |cx| {
+        let _activity = activity;
         let result = permission.await;
         cx.update(|cx| {
             turn.resume(cx, |cx| {
@@ -317,12 +339,18 @@ pub fn ask_for_wayland_screenshots_with_picker(cx: &mut App) {
         tokio::time::sleep(Duration::from_millis(300)).await;
         cap_recording::screenshot::request_wayland_screenshot_permission().await
     });
-    cx.spawn(async move |_| match request.await {
-        Ok(()) => {
-            wayland_screenshots_allowed();
-            tracing::info!("the desktop allows Cap's screenshots");
+    let activity = CaptureActivity::begin(cx);
+    cx.spawn(async move |_| {
+        let _activity = activity;
+        match request.await {
+            Ok(()) => {
+                wayland_screenshots_allowed();
+                tracing::info!("the desktop allows Cap's screenshots");
+            }
+            Err(error) => {
+                tracing::info!("the desktop has not allowed Cap's screenshots: {error:#}")
+            }
         }
-        Err(error) => tracing::info!("the desktop has not allowed Cap's screenshots: {error:#}"),
     })
     .detach();
 }
@@ -347,7 +375,9 @@ fn capture(
     {
         let turn = app_windows::CaptureTurn::begin_wait(cx);
         let hold = copies_on_landing(after, &options);
+        let activity = CaptureActivity::begin(cx);
         cx.spawn(async move |cx| {
+            let _activity = activity;
             emptied.await;
             cx.update(|cx| {
                 turn.resume(cx, |cx| {
@@ -616,7 +646,9 @@ fn deliver(
     let bar_hold = finish.bar_hold;
     #[cfg(target_os = "linux")]
     let says_failure = finish.says_failure;
+    let activity = CaptureActivity::begin(cx);
     cx.spawn(async move |cx| {
+        let _activity = activity;
         let captured = task.await;
         let failed = captured.is_err();
         cx.update(|cx| crate::controls_window::show_after_capture(bar_hold, cx));
