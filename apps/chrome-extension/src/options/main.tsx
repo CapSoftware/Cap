@@ -1,9 +1,9 @@
 import {
-	deleteRecoveredRecordingSpool,
+	listHeldRecordingSpoolLocks,
 	listRecordingSpoolSessions,
 	recoverRecordingSpoolSession,
 } from "@cap/recorder-core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CapBrand, DoodleBoilFilter } from "../shared/cap-brand";
 import { formatRecordedDuration } from "../shared/format-duration";
@@ -21,7 +21,6 @@ import {
 	loadFailedRecordings,
 	loadSettings,
 	loadSharedRecordingState,
-	removeFailedRecording,
 	saveSettings,
 } from "../shared/storage";
 import type { ExtensionAuth, ExtensionSettings } from "../shared/types";
@@ -58,9 +57,10 @@ const loadRecoveredRecordings = async (): Promise<FailedRecording[]> => {
 	const [failed, sessions, recordingState, completed] = await Promise.all([
 		loadFailedRecordings(),
 		listRecordingSpoolSessions(),
-		loadSharedRecordingState().catch(() => null),
+		loadSharedRecordingState().catch(() => undefined),
 		loadCompletedSpoolIds(),
 	]);
+	const held = await listHeldRecordingSpoolLocks();
 	const spools = sessions.filter(
 		(spool) =>
 			spool.chunkCount > 0 &&
@@ -73,10 +73,17 @@ const loadRecoveredRecordings = async (): Promise<FailedRecording[]> => {
 
 	// Skip unknown spools while a recording is live anywhere: an in-flight
 	// recording's spool is indistinguishable from a stranded one from here.
-	if (!isActiveRecordingPhase(recordingState?.status.phase)) {
+	if (
+		recordingState !== undefined &&
+		!isActiveRecordingPhase(recordingState?.status.phase)
+	) {
 		const now = Date.now();
 		for (const spool of spools) {
-			if (knownSessions.has(spool.sessionId)) continue;
+			if (
+				knownSessions.has(spool.sessionId) ||
+				(spool.lockGuarded && (!held || held.has(spool.sessionId)))
+			)
+				continue;
 			if (now - spool.updatedAt < SPOOL_MIN_IDLE_MS) continue;
 			entries.push({
 				sessionId: spool.sessionId,
@@ -110,14 +117,25 @@ function RecoveredRecordingsSection() {
 	const [retryingSession, setRetryingSession] = useState<string | null>(null);
 	const [notice, setNotice] = useState<RecoveryNotice | null>(null);
 
+	const latestRead = useRef(0);
+	const shownRead = useRef(0);
 	const refresh = useCallback(() => {
+		const read = ++latestRead.current;
 		loadRecoveredRecordings()
-			.then(setEntries)
-			.catch(() => setEntries([]));
+			.then((rows) => {
+				if (read < shownRead.current) return;
+				shownRead.current = read;
+				setEntries(rows);
+			})
+			.catch(() => undefined);
 	}, []);
 
 	useEffect(() => {
 		refresh();
+		void sendServiceWorkerMessage({
+			target: "service-worker",
+			type: "refresh-recovery",
+		}).catch(() => undefined);
 		const handleStorageChange = (
 			changes: Record<string, chrome.storage.StorageChange>,
 			areaName: string,
@@ -175,13 +193,24 @@ function RecoveredRecordingsSection() {
 			return null;
 		});
 
-	const remove = (entry: FailedRecording) =>
-		runAction(entry.sessionId, async () => {
-			await deleteRecoveredRecordingSpool(entry.sessionId);
-			await removeFailedRecording(entry.sessionId).catch(() => undefined);
+	const remove = (entry: FailedRecording) => {
+		if (
+			!window.confirm(
+				"Delete this recording from this device? This cannot be undone.",
+			)
+		)
+			return;
+		return runAction(entry.sessionId, async () => {
+			const response = await sendServiceWorkerMessage({
+				target: "service-worker",
+				type: "remove-recovery",
+				sessionId: entry.sessionId,
+			});
+			if (!response.ok) throw new Error(response.error);
 			refresh();
 			return null;
 		});
+	};
 
 	const retry = (entry: FailedRecording) => {
 		const videoId = entry.videoId;
@@ -217,8 +246,8 @@ function RecoveredRecordingsSection() {
 		<section className="card card-3">
 			<h2>Recovered recordings</h2>
 			<p className="recovery-lede">
-				These recordings never finished uploading. Their captured data is still
-				on this device, so you can download it or retry the upload.
+				These recordings stay on this device for 14 days. Download a copy or
+				retry the upload.
 			</p>
 			<ul className="recovery-list">
 				{entries.map((entry) => (
@@ -232,22 +261,31 @@ function RecoveredRecordingsSection() {
 								{entry.durationMs > 0
 									? ` · ${formatRecordedDuration(entry.durationMs)}`
 									: ""}
-								{entry.videoId ? "" : " · interrupted before upload"}
+								{entry.partial
+									? " · only part of this recording was saved"
+									: !entry.userId || !entry.apiOrigin
+										? " · download only"
+										: entry.videoId
+											? ""
+											: " · interrupted before upload"}
 							</span>
 						</div>
 						<div className="recovery-actions">
-							{entry.videoId && (
-								<button
-									type="button"
-									className="cta small"
-									disabled={busySession !== null}
-									onClick={() => retry(entry)}
-								>
-									{retryingSession === entry.sessionId
-										? "Uploading…"
-										: "Retry upload"}
-								</button>
-							)}
+							{entry.videoId &&
+								entry.userId &&
+								entry.apiOrigin &&
+								!entry.partial && (
+									<button
+										type="button"
+										className="cta small"
+										disabled={busySession !== null}
+										onClick={() => retry(entry)}
+									>
+										{retryingSession === entry.sessionId
+											? "Uploading…"
+											: "Retry upload"}
+									</button>
+								)}
 							<button
 								type="button"
 								className="cta small ghost"
