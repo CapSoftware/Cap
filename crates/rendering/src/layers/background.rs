@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use cap_project::{AnimatedGradientConfig, BackgroundSource};
-use image::GenericImageView;
+use image::{GenericImageView, ImageDecoder, metadata::Orientation};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
@@ -35,7 +35,13 @@ fn decode_background_rgba(
     path: &str,
     max_dimension: u32,
 ) -> Result<(Vec<u8>, u32, u32), image::ImageError> {
-    let img = image::open(path)?;
+    let mut decoder = image::ImageReader::open(path)?.into_decoder()?;
+    let mut limits = image::Limits::default();
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
     let (source_width, source_height) = img.dimensions();
 
     let img = if source_width > max_dimension || source_height > max_dimension {
@@ -888,6 +894,30 @@ mod tests {
             }
             _ => panic!("Expected Color variant"),
         }
+    }
+
+    #[test]
+    fn a_background_photo_stands_the_way_its_camera_recorded_it() {
+        use image::ImageEncoder as _;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("photo.png");
+        let turn_right = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let mut encoder =
+            image::codecs::png::PngEncoder::new(std::fs::File::create(&path).unwrap());
+        encoder.set_exif_metadata(turn_right.to_vec()).unwrap();
+        encoder
+            .write_image(
+                &[255, 0, 0, 255, 0, 0, 255, 255],
+                2,
+                1,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+
+        let (pixels, width, height) = decode_background_rgba(path.to_str().unwrap(), 64).unwrap();
+
+        assert_eq!((width, height), (1, 2));
+        assert_eq!(pixels, [255, 0, 0, 255, 0, 0, 255, 255]);
     }
 
     #[test]
