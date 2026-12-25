@@ -296,6 +296,8 @@ describe("renderEditedVideo integration tests", () => {
 			metadata: await probeVideo(`file://${source}`),
 		});
 
+		tempFiles.push(editedFile.path);
+
 		const edited = readPictureAndSound(editedFile.path);
 		expect(edited.brightnessAt(0.5)).toBeLessThan(30);
 		expect(edited.brightnessAt(1.5)).toBeGreaterThan(60);
@@ -303,6 +305,15 @@ describe("renderEditedVideo integration tests", () => {
 		expect(Math.abs(edited.flash - edited.beep)).toBeLessThan(0.1);
 
 		await editedFile.cleanup();
+	});
+
+	test("counts frames the same wherever the kept part starts", () => {
+		const filterFor = (start: number, end: number) =>
+			buildTranscodeEditArgs("in.mp4", [{ start, end }], "out.mp4", false, 30);
+
+		expect(filterFor(1, 1.15)).toEqual(
+			expect.arrayContaining([expect.stringContaining("trim=end_frame=5[")]),
+		);
 	});
 
 	test("keeps a picture for a cut shorter than one frame of the source", async () => {
@@ -318,6 +329,8 @@ describe("renderEditedVideo integration tests", () => {
 			keepRanges: [{ start: 3.2, end: 3.3 }],
 			metadata: await probeVideo(`file://${source}`),
 		});
+
+		tempFiles.push(editedFile.path);
 
 		const edited = await probeVideo(`file://${editedFile.path}`);
 		expect(edited.width).toBe(64);
