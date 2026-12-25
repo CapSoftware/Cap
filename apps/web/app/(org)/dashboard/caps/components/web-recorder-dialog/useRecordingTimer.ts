@@ -27,22 +27,25 @@ export const useRecordingTimer = () => {
 		pauseStartRef.current = null;
 	}, []);
 
-	const syncDurationFromClock = useCallback((timestamp?: number) => {
+	const readElapsedMs = useCallback((timestamp?: number) => {
 		const startTime = startTimeRef.current;
-		if (startTime === null) {
-			setDurationMs(0);
-			return 0;
-		}
+		if (startTime === null) return 0;
 
 		const now = timestamp ?? performance.now();
 		const pausedPending =
 			pauseStartRef.current !== null ? now - pauseStartRef.current : 0;
 		const totalPaused = pausedDurationRef.current + pausedPending;
-		const elapsed = Math.max(0, now - startTime - totalPaused);
-
-		setDurationMs(elapsed);
-		return elapsed;
+		return Math.max(0, now - startTime - totalPaused);
 	}, []);
+
+	const syncDurationFromClock = useCallback(
+		(timestamp?: number) => {
+			const elapsed = readElapsedMs(timestamp);
+			setDurationMs(elapsed);
+			return elapsed;
+		},
+		[readElapsedMs],
+	);
 
 	const startTimer = useCallback(() => {
 		const now = performance.now();
@@ -98,5 +101,6 @@ export const useRecordingTimer = () => {
 		resumeTimer,
 		commitPausedDuration,
 		syncDurationFromClock,
+		readElapsedMs,
 	};
 };

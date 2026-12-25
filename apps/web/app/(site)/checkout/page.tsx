@@ -53,6 +53,12 @@ export default async function CheckoutPage(props: {
 	const seats = parseCheckoutSeats(first(searchParams.seats));
 	const requestedPlan = first(searchParams.plan);
 
+	// A paused plan is resumed from billing settings; a new checkout would
+	// be refused because the paused subscription is still live in Stripe.
+	if (user?.stripeSubscriptionStatus === "paused") {
+		redirect("/dashboard/settings/organization/billing");
+	}
+
 	if (user && userIsPro(user)) {
 		const promo = parsePromotionCode(first(searchParams.promo));
 		const [plan, capFriday] = await Promise.all([

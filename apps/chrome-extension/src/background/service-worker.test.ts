@@ -1,6 +1,11 @@
 import type { VideoId } from "@cap/recorder-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTH_KEY } from "../shared/storage";
+import {
+	AUTH_KEY,
+	defaultSettings,
+	FAILED_RECORDINGS_KEY,
+	SETTINGS_KEY,
+} from "../shared/storage";
 import { RECORDING_STATE_KEY } from "../shared/storage-keys";
 import type {
 	BootstrapData,
@@ -16,12 +21,46 @@ type MessageListener = Parameters<
 
 let onMessage: MessageListener;
 let stored: Record<string, unknown>;
-let pollReplies: Array<(response: OffscreenResponse) => void>;
-let contextReplies: Array<(contexts: object[]) => void>;
+type OffscreenReply = (response?: OffscreenResponse) => void;
+const sendRuntimeMessage =
+	vi.fn<(_message: unknown, reply: OffscreenReply) => void>();
+const cacheKey = "cap-extension-bootstrap-cache";
+let cacheSaved: ReturnType<typeof deferred<void>>;
+let tabOpened: ReturnType<typeof deferred<void>>;
+let offscreenPresent: boolean;
 let closeOffscreenDocument: ReturnType<typeof vi.fn>;
 let onActionClicked: (tab: chrome.tabs.Tab) => void;
 let tabsApi: Record<string, ReturnType<typeof vi.fn>>;
 
+const failedStatus = {
+	phase: "error",
+	videoId: "previous" as VideoId,
+	message: "Upload failed",
+	recoverable: false,
+} satisfies RecordingStatus;
+const showFailedRecording = () =>
+	new Promise<void>((resolve) =>
+		onMessage(
+			{
+				target: "recording-status",
+				type: "recording-status-changed",
+				status: failedStatus,
+			},
+			{},
+			() => resolve(),
+		),
+	);
+const lateSave = () =>
+	onMessage(
+		{
+			target: "recording-status",
+			type: "recording-status-changed",
+			openRecovery: "late",
+			status: { ...failedStatus, recoverable: true },
+		},
+		{},
+		vi.fn(),
+	);
 const liveStatus: RecordingStatus = {
 	phase: "recording",
 	startedAt: 1,
@@ -32,14 +71,17 @@ const liveStatus: RecordingStatus = {
 beforeEach(async () => {
 	vi.resetModules();
 	stored = {};
-	pollReplies = [];
-	contextReplies = [];
+	sendRuntimeMessage.mockReset();
+	cacheSaved = deferred<void>();
+	tabOpened = deferred<void>();
+	offscreenPresent = false;
 	const storage = {
 		get: (_keys: string[], callback: (items: object) => void) =>
 			callback({ ...stored }),
 		set: (items: object, callback: () => void) => {
 			Object.assign(stored, items);
 			callback();
+			if (cacheKey in items) cacheSaved.resolve();
 		},
 		remove: (keys: string | string[], callback: () => void) => {
 			for (const key of typeof keys === "string" ? [keys] : keys) {
@@ -50,12 +92,14 @@ beforeEach(async () => {
 		setAccessLevel: vi.fn(),
 	};
 	tabsApi = {
-		update: vi.fn((tabId, properties, callback) =>
-			callback({ id: tabId, windowId: 1, ...properties }),
-		),
-		create: vi.fn((properties, callback) =>
-			callback({ id: 99, ...properties }),
-		),
+		update: vi.fn((tabId, properties, callback) => {
+			callback({ id: tabId, windowId: 1, ...properties });
+			tabOpened.resolve();
+		}),
+		create: vi.fn((properties, callback) => {
+			callback({ id: 99, ...properties });
+			tabOpened.resolve();
+		}),
 	};
 	closeOffscreenDocument = vi.fn((callback: () => void) => callback());
 	vi.stubGlobal("chrome", {
@@ -65,11 +109,13 @@ beforeEach(async () => {
 			getURL: (path: string) => `chrome-extension://test/${path}`,
 			ContextType: { OFFSCREEN_DOCUMENT: "OFFSCREEN_DOCUMENT" },
 			getContexts: vi.fn((_filter, callback) => {
-				contextReplies.push(callback);
+				callback(
+					offscreenPresent
+						? [{ documentUrl: chrome.runtime.getURL("offscreen.html") }]
+						: [],
+				);
 			}),
-			sendMessage: vi.fn((_message, callback) => {
-				pollReplies.push(callback);
-			}),
+			sendMessage: sendRuntimeMessage,
 			onMessage: {
 				addListener: (listener: MessageListener) => {
 					onMessage = listener;
@@ -117,8 +163,15 @@ const deferred = <T>() => {
 	return { promise, resolve };
 };
 
-describe("bootstrap account ownership", () => {
-	const cacheKey = "cap-extension-bootstrap-cache";
+const nextOffscreenRequest = () => {
+	const request = deferred<OffscreenReply>();
+	sendRuntimeMessage.mockImplementationOnce((_message, reply) =>
+		request.resolve(reply),
+	);
+	return request.promise;
+};
+
+describe("signed-in requests", () => {
 	const oldAuth: ExtensionAuth = {
 		authApiKey: "old-fixture-key",
 		userId: "old-account",
@@ -151,19 +204,229 @@ describe("bootstrap account ownership", () => {
 			...auth,
 		});
 		call[1](`https://test.chromiumapp.org/#${fragment}`);
-		await vi.waitFor(() => expect(stored[AUTH_KEY]).toEqual(auth));
 	};
 
 	beforeEach(() => {
 		stored[AUTH_KEY] = oldAuth;
 		stored[cacheKey] = { bootstrap: oldBootstrap, cachedAt: Date.now() };
-		vi.mocked(chrome.runtime.getContexts).mockImplementation(
-			(_filter, callback) => callback([]),
-		);
 		requests = vi.fn<typeof fetch>();
 		requests.mockImplementation(async () => Response.json({ success: true }));
 		vi.stubGlobal("fetch", requests);
 	});
+
+	it("keeps the upload tab when another start is refused", async () => {
+		requests.mockImplementation(async () => Response.json(oldBootstrap));
+		offscreenPresent = true;
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			microphoneWarning: { enabled: false },
+		};
+		const videoId = failedStatus.videoId;
+		const shareUrl = "https://example.test/share/previous";
+		stored["cap-extension-upload-progress-tab"] = { tabId: 99, videoId };
+		Object.assign(chrome.tabs, {
+			get: (id: number, callback: (tab: object) => void) =>
+				callback({
+					id,
+					url: chrome.runtime.getURL("uploading.html?videoId=previous"),
+				}),
+		});
+		sendRuntimeMessage.mockImplementation((_message, reply) =>
+			reply({ ok: false, error: "Recording is already active" }),
+		);
+		const started = await new Promise<ServiceWorkerResponse>((resolve) =>
+			onMessage(
+				{
+					target: "service-worker",
+					type: "start-recording",
+					mode: "fullscreen",
+				},
+				{},
+				resolve,
+			),
+		);
+		expect(started).toMatchObject({
+			ok: false,
+			error: "Recording is already active",
+		});
+		await new Promise<void>((resolve) =>
+			onMessage(
+				{
+					target: "recording-status",
+					type: "recording-status-changed",
+					status: { phase: "completed", videoId, shareUrl },
+				},
+				{},
+				() => resolve(),
+			),
+		);
+		expect(tabsApi.update).toHaveBeenCalledWith(
+			99,
+			{ url: shareUrl, active: true },
+			expect.any(Function),
+		);
+	});
+
+	const attemptStart = (mode = "fullscreen") =>
+		new Promise<ServiceWorkerResponse>((resolve) =>
+			onMessage(
+				{ target: "service-worker", type: "start-recording", mode },
+				{ tab: { id: 7, url: "https://example.test/" } as chrome.tabs.Tab },
+				resolve,
+			),
+		);
+	it("opens recovery after a start fails before camera selection", async () => {
+		requests.mockImplementation(async () => Response.json(oldBootstrap));
+		await showFailedRecording();
+		const started = attemptStart("camera");
+		lateSave();
+		expect(await started).toMatchObject({
+			ok: false,
+			error: "Select a camera before recording.",
+		});
+		await send("bootstrap");
+		expect(tabsApi.create).toHaveBeenCalledOnce();
+	});
+
+	it("waits for two consecutive declined starts before opening recovery", async () => {
+		requests.mockImplementation(async () => Response.json(oldBootstrap));
+		await showFailedRecording();
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			microphone: { enabled: false },
+			microphoneWarning: { enabled: true },
+		};
+		const prompts = [deferred<string>(), deferred<string>()];
+		let count = 0;
+		Object.assign(chrome.tabs, {
+			sendMessage: (
+				_id: number,
+				message: { requestId: string },
+				callback: () => void,
+			) => {
+				callback();
+				prompts[count++]?.resolve(message.requestId);
+			},
+		});
+		const decline = (requestId: string) =>
+			onMessage(
+				{
+					target: "service-worker",
+					type: "confirm-result",
+					requestId,
+					confirmed: false,
+				},
+				{},
+				vi.fn(),
+			);
+		const first = attemptStart();
+		const firstId = await prompts[0].promise;
+		lateSave();
+		let second: Promise<ServiceWorkerResponse> | undefined;
+		vi.mocked(chrome.action.setTitle).mockImplementationOnce(
+			(_details, callback) => {
+				callback?.();
+				second = attemptStart();
+			},
+		);
+		decline(firstId);
+		expect(await first).toMatchObject({ canceled: true });
+		const secondId = await prompts[1].promise;
+		expect(tabsApi.create).not.toHaveBeenCalled();
+		decline(secondId);
+		expect(await second).toMatchObject({ canceled: true });
+		await send("bootstrap");
+		expect(tabsApi.create).toHaveBeenCalledOnce();
+	});
+
+	it("keeps a successful new recording active when the previous save finishes", async () => {
+		requests.mockImplementation(async () => Response.json(oldBootstrap));
+		await showFailedRecording();
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			microphoneWarning: { enabled: false },
+		};
+		offscreenPresent = true;
+		sendRuntimeMessage.mockImplementation((message, reply) => {
+			if (
+				message &&
+				typeof message === "object" &&
+				"type" in message &&
+				message.type === "start-recording"
+			)
+				reply({ ok: true, status: liveStatus });
+			else reply({ ok: true });
+		});
+		const started = attemptStart();
+		lateSave();
+		expect(await started).toMatchObject({ ok: true, status: liveStatus });
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
+			expect.objectContaining({ type: "start-recording" }),
+			expect.any(Function),
+		);
+		expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: liveStatus });
+		expect(tabsApi.create).not.toHaveBeenCalled();
+	});
+
+	it.each(["during", "after"])(
+		"shows a save that finished %s a declined microphone prompt",
+		async (timing) => {
+			requests.mockImplementation(async () => Response.json(oldBootstrap));
+			await showFailedRecording();
+			offscreenPresent = true;
+			const probe = nextOffscreenRequest();
+			const confirmation = deferred<string>();
+			const sendMessage = vi.fn(
+				(_id: number, message: { requestId: string }, callback: () => void) => {
+					callback();
+					confirmation.resolve(message.requestId);
+				},
+			);
+			Object.assign(chrome.tabs, { sendMessage });
+			const started = attemptStart();
+			const reply = await probe;
+			expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
+			offscreenPresent = false;
+			reply({
+				ok: true,
+				micProbe: { available: false, hasSound: false },
+			});
+			const requestId = await confirmation.promise;
+			const before = stored[RECORDING_STATE_KEY];
+			if (timing === "during") lateSave();
+			expect(stored[RECORDING_STATE_KEY]).toBe(before);
+			expect(sendMessage).toHaveBeenCalledTimes(1);
+			expect(sendMessage).toHaveBeenCalledWith(
+				7,
+				expect.objectContaining({
+					type: "overlay-confirm",
+					variant: "unavailable",
+				}),
+				expect.any(Function),
+			);
+			onMessage(
+				{
+					target: "service-worker",
+					type: "confirm-result",
+					requestId,
+					confirmed: false,
+				},
+				{},
+				vi.fn(),
+			);
+			expect(await started).toMatchObject({ ok: false, canceled: true });
+			if (timing === "after") lateSave();
+			await tabOpened.promise;
+			expect(tabsApi.create).toHaveBeenCalledOnce();
+			expect(stored[RECORDING_STATE_KEY]).toMatchObject({
+				status: { ...failedStatus, recoverable: true },
+			});
+			expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(
+				expect.objectContaining({ type: "start-recording" }),
+				expect.any(Function),
+			);
+		},
+	);
 
 	it("does not restore a signed-out account when a background refresh finishes", async () => {
 		const stale = deferred<Response>();
@@ -191,6 +454,7 @@ describe("bootstrap account ownership", () => {
 		async (userId) => {
 			const stale = deferred<Response>();
 			const fresh = deferred<Response>();
+			const freshRequested = deferred<void>();
 			const newAuth = { authApiKey: "new-fixture-key", userId };
 			const newBootstrap: BootstrapData = {
 				user: {
@@ -207,28 +471,33 @@ describe("bootstrap account ownership", () => {
 				if (!String(url).endsWith("/bootstrap")) {
 					return Response.json({ success: true });
 				}
-				return new Headers(options?.headers).get("Authorization") ===
+				if (
+					new Headers(options?.headers).get("Authorization") ===
 					`Bearer ${oldAuth.authApiKey}`
-					? stale.promise
-					: fresh.promise;
+				)
+					return stale.promise;
+				freshRequested.resolve();
+				return fresh.promise;
 			});
 			await send("bootstrap");
 			await signIn(newAuth);
-			await vi.waitFor(() =>
-				expect(requests).toHaveBeenCalledWith(
-					expect.stringContaining("/bootstrap"),
-					expect.objectContaining({
-						headers: expect.objectContaining({
-							Authorization: `Bearer ${newAuth.authApiKey}`,
-						}),
+			await freshRequested.promise;
+			expect(stored[AUTH_KEY]).toEqual({
+				...newAuth,
+				apiBaseUrl: new URL(defaultSettings.apiBaseUrl).origin,
+			});
+			expect(requests).toHaveBeenCalledWith(
+				expect.stringContaining("/bootstrap"),
+				expect.objectContaining({
+					headers: expect.objectContaining({
+						Authorization: `Bearer ${newAuth.authApiKey}`,
 					}),
-				),
+				}),
 			);
 			expect(stored[cacheKey]).toBeUndefined();
 			fresh.resolve(Response.json(newBootstrap));
-			await vi.waitFor(() =>
-				expect(stored[cacheKey]).toMatchObject({ bootstrap: newBootstrap }),
-			);
+			await cacheSaved.promise;
+			expect(stored[cacheKey]).toMatchObject({ bootstrap: newBootstrap });
 			stale.resolve(Response.json(oldBootstrap));
 			await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -244,13 +513,16 @@ describe("bootstrap account ownership", () => {
 	it("discards an initial fetch that finishes after sign-out", async () => {
 		delete stored[cacheKey];
 		const stale = deferred<Response>();
-		requests.mockImplementation(async (url) =>
-			String(url).endsWith("/bootstrap")
-				? stale.promise
-				: Response.json({ success: true }),
-		);
+		const requested = deferred<void>();
+		requests.mockImplementation(async (url) => {
+			if (!String(url).endsWith("/bootstrap"))
+				return Response.json({ success: true });
+			requested.resolve();
+			return stale.promise;
+		});
 		const loading = send("bootstrap");
-		await vi.waitFor(() => expect(requests).toHaveBeenCalledTimes(1));
+		await requested.promise;
+		expect(requests).toHaveBeenCalledTimes(1);
 		await send("auth-revoke");
 		stale.resolve(Response.json(oldBootstrap));
 
@@ -258,6 +530,300 @@ describe("bootstrap account ownership", () => {
 		expect(stored[cacheKey]).toBeUndefined();
 	});
 
+	describe("server the sign-in belongs to", () => {
+		const defaultOrigin = new URL(defaultSettings.apiBaseUrl).origin;
+		const otherServer = "https://cap.example.invalid";
+
+		const updateSettings = (apiBaseUrl: string) =>
+			new Promise<ServiceWorkerResponse>((resolve) => {
+				onMessage(
+					{
+						target: "service-worker",
+						type: "save-options",
+						settings: { ...defaultSettings, apiBaseUrl },
+					},
+					{
+						tab: { id: 2 } as chrome.tabs.Tab,
+						frameId: 0,
+						url: chrome.runtime.getURL("options.html"),
+					},
+					resolve,
+				);
+			});
+
+		it.each(["offline", "500", "timeout"])(
+			"saves the new address and reports an unconfirmed sign-out (%s)",
+			async (reason) => {
+				const timeout = vi.spyOn(AbortSignal, "timeout");
+				try {
+					requests.mockImplementationOnce(async (_url, init) => {
+						if (reason === "500") return new Response(null, { status: 500 });
+						if (reason === "timeout") {
+							expect(init?.signal).toBeDefined();
+							throw new DOMException("Timed out", "TimeoutError");
+						}
+						throw new TypeError("Offline");
+					});
+					expect(await updateSettings(otherServer)).toMatchObject({
+						ok: true,
+						settings: { apiBaseUrl: otherServer },
+						signOutWarning: `Saved. We couldn't sign you out of ${new URL(defaultOrigin).host}. If it's still running, sign out there too.`,
+					});
+					expect(timeout).toHaveBeenCalledWith(5000);
+					expect(stored[AUTH_KEY]).toBeUndefined();
+					expect(stored[cacheKey]).toBeUndefined();
+					expect(await updateSettings(defaultOrigin)).toMatchObject({
+						ok: true,
+					});
+					expect(await send("bootstrap")).toMatchObject({
+						ok: true,
+						auth: null,
+					});
+					expect(requests).toHaveBeenCalledTimes(1);
+				} finally {
+					timeout.mockRestore();
+				}
+			},
+		);
+		it("keeps the sign-in if explicit sign-out cannot reach Cap", async () => {
+			requests.mockRejectedValueOnce(new TypeError("Offline"));
+			expect(await send("auth-revoke")).toMatchObject({ ok: false });
+			expect(stored[AUTH_KEY]).toMatchObject(oldAuth);
+		});
+		it("allows a server change when the recorder closed during a recording", async () => {
+			offscreenPresent = true;
+			const probe = nextOffscreenRequest();
+			const reading = pollStatus();
+			(await probe)({ ok: true, status: liveStatus });
+			expect(await reading).toMatchObject({ ok: true, status: liveStatus });
+			offscreenPresent = false;
+
+			expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: liveStatus });
+			expect(await updateSettings(otherServer)).toMatchObject({
+				ok: true,
+				settings: { apiBaseUrl: otherServer },
+			});
+			expect(stored[AUTH_KEY]).toBeUndefined();
+		});
+		it("checks the offscreen retry after a worker restart", async () => {
+			offscreenPresent = true;
+			const probe = nextOffscreenRequest();
+			const saving = updateSettings(otherServer);
+			(await probe)({
+				ok: true,
+				status: { phase: "idle" },
+				retryInProgress: true,
+			});
+			expect(await saving).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("finishes uploading"),
+			});
+			expect(stored[AUTH_KEY]).toMatchObject(oldAuth);
+			expect(requests).not.toHaveBeenCalled();
+		});
+		it("retries only the selected session when two servers share a video id", async () => {
+			offscreenPresent = true;
+			const original = {
+				sessionId: "older",
+				videoId: "same",
+				userId: oldAuth.userId,
+				apiOrigin: defaultOrigin,
+				mimeType: "video/webm",
+				createdAt: 1,
+				totalBytes: 10,
+			};
+			stored[FAILED_RECORDINGS_KEY] = [
+				{
+					...original,
+					sessionId: "newer",
+					apiOrigin: otherServer,
+					createdAt: 2,
+				},
+				original,
+			];
+			const retry = (sessionId?: string) =>
+				new Promise<ServiceWorkerResponse>((resolve) =>
+					onMessage(
+						{
+							target: "service-worker",
+							type: "retry-upload",
+							videoId: "same",
+							sessionId,
+						},
+						{},
+						resolve,
+					),
+				);
+			expect(await retry()).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("Settings"),
+			});
+			expect(await retry("gone")).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("no longer available"),
+			});
+			expect(await retry("newer")).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("original Cap account"),
+			});
+			expect(sendRuntimeMessage).not.toHaveBeenCalled();
+			sendRuntimeMessage.mockImplementation((_message, reply) =>
+				reply({ ok: true, status: { phase: "idle" } }),
+			);
+			expect(await retry("older")).toMatchObject({ ok: true });
+			expect(sendRuntimeMessage).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: "retry-upload",
+					failed: expect.objectContaining({ sessionId: "older" }),
+				}),
+				expect.any(Function),
+			);
+		});
+		it("keeps the server while a retry is preparing its upload", async () => {
+			offscreenPresent = true;
+			stored[FAILED_RECORDINGS_KEY] = [
+				{
+					sessionId: "retry",
+					videoId: "v",
+					userId: oldAuth.userId,
+					apiOrigin: defaultOrigin,
+					mimeType: "video/webm",
+					createdAt: 1,
+					totalBytes: 10,
+				},
+			];
+			const preparing = nextOffscreenRequest();
+			const retry = new Promise<ServiceWorkerResponse>((resolve) =>
+				onMessage(
+					{ target: "service-worker", type: "retry-upload", videoId: "v" },
+					{},
+					resolve,
+				),
+			);
+			const finish = await preparing;
+			const probe = nextOffscreenRequest();
+			const saving = updateSettings(otherServer);
+			(await probe)({ ok: true, status: { phase: "idle" } });
+			expect(await saving).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("finishes uploading"),
+			});
+			expect(requests).not.toHaveBeenCalled();
+			finish({ ok: true, status: { phase: "idle" } });
+			expect(await retry).toMatchObject({ ok: true });
+			offscreenPresent = false;
+			expect(await updateSettings(otherServer)).toMatchObject({ ok: true });
+		});
+		it("returns a signed-out state on the first read after a server change", async () => {
+			stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl: otherServer };
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: null,
+				bootstrap: undefined,
+				authError: expect.stringContaining("Cap URL changed"),
+			});
+			expect(requests).toHaveBeenCalledWith(
+				`${otherServer}/api/extension/auth/revoke`,
+				expect.objectContaining({ method: "POST" }),
+			);
+		});
+		it("allows an invalid saved URL to be corrected", async () => {
+			stored[SETTINGS_KEY] = {
+				...defaultSettings,
+				apiBaseUrl: "htps://cap.example.invalid",
+			};
+			expect(await updateSettings(defaultOrigin)).toMatchObject({ ok: true });
+			expect(stored[AUTH_KEY]).toBeUndefined();
+			expect(requests).not.toHaveBeenCalled();
+		});
+		it("rejects an unsupported URL before changing the account", async () => {
+			expect(await updateSettings("ftp://cap.example.invalid")).toMatchObject({
+				ok: false,
+			});
+			expect(stored[AUTH_KEY]).toEqual(oldAuth);
+		});
+		it("cancels pending sign-in when the server changes", async () => {
+			delete stored[AUTH_KEY];
+			expect(await send("auth-start")).toMatchObject({ ok: true });
+			expect(await updateSettings(otherServer)).toMatchObject({ ok: true });
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: null,
+				authPending: false,
+			});
+			expect(await send("auth-start")).toMatchObject({ ok: true });
+			expect(chrome.identity.launchWebAuthFlow).toHaveBeenCalledTimes(2);
+			const stale = vi.mocked(chrome.identity.launchWebAuthFlow).mock.calls[0];
+			if (!stale?.[1]) throw new Error("Expected the first sign-in");
+			const state = new URL(stale[0].url).searchParams.get("state");
+			const revoke = deferred<string>();
+			requests.mockImplementationOnce(async (url) => {
+				revoke.resolve(String(url));
+				return Response.json({ success: true });
+			});
+			stale[1](
+				`https://test.chromiumapp.org/#state=${state}&userId=user&authApiKey=fixture`,
+			);
+			expect(await revoke.promise).toBe(
+				`${defaultOrigin}/api/extension/auth/revoke`,
+			);
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: null,
+				authPending: true,
+			});
+		});
+		it.each([undefined, defaultOrigin])(
+			"signs out when changing server from %s",
+			async (apiBaseUrl) => {
+				stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl };
+				await updateSettings(otherServer);
+				expect(stored[AUTH_KEY]).toBeUndefined();
+				expect(stored[cacheKey]).toBeUndefined();
+				expect(requests).toHaveBeenCalledWith(
+					`${defaultOrigin}/api/extension/auth/revoke`,
+					expect.objectContaining({ method: "POST" }),
+				);
+				const state = await send("bootstrap");
+				expect(state).toMatchObject({ ok: true, auth: null });
+				expect(state.ok && state.authError).toContain("cap.example.invalid");
+			},
+		);
+		it.each(["popup.html", "options.html"])(
+			"keeps the current server when a stale overlay saves preferences from %s",
+			async (path) => {
+				await updateSettings(otherServer);
+				const response = await new Promise<ServiceWorkerResponse>((resolve) =>
+					onMessage(
+						{
+							target: "service-worker",
+							type: "settings-updated",
+							settings: defaultSettings,
+						},
+						{
+							tab: { id: 2 } as chrome.tabs.Tab,
+							frameId: 0,
+							url: chrome.runtime.getURL(path),
+						},
+						resolve,
+					),
+				);
+				expect(response).toMatchObject({
+					ok: true,
+					settings: { apiBaseUrl: otherServer },
+				});
+			},
+		);
+		it("keeps the sign-in when the Cap URL still points at the same server", async () => {
+			stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl: defaultOrigin };
+			await updateSettings(`${defaultOrigin}/`);
+
+			expect(stored[AUTH_KEY]).toEqual({
+				...oldAuth,
+				apiBaseUrl: defaultOrigin,
+			});
+		});
+	});
 	it("ignores another account's persisted cache after a worker restart", async () => {
 		stored[AUTH_KEY] = { ...oldAuth, userId: "new-account" };
 		const newBootstrap: BootstrapData = {
@@ -278,6 +844,7 @@ describe("bootstrap account ownership", () => {
 });
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
@@ -301,25 +868,85 @@ const pollStatus = () =>
 		);
 	});
 
-const answerContexts = (present: boolean) => {
-	const reply = contextReplies.shift();
-	if (!reply) throw new Error("No pending context query");
-	reply(
-		present ? [{ documentUrl: "chrome-extension://test/offscreen.html" }] : [],
-	);
-};
-
 describe("recording status synchronization", () => {
+	it("opens recovery for a late save without hiding the overlay again", async () => {
+		await showFailedRecording();
+		const hide = vi.fn((_id, _message, callback) => callback());
+		await pollStatus();
+		Object.assign(chrome.tabs, {
+			query: (_query: object, callback: (tabs: object[]) => void) =>
+				callback([{ id: 7, url: "https://example.test/" }]),
+			sendMessage: hide,
+		});
+		lateSave();
+		await tabOpened.promise;
+		expect(tabsApi.create).toHaveBeenCalledTimes(1);
+		expect(hide).not.toHaveBeenCalled();
+		expect(stored[RECORDING_STATE_KEY]).toMatchObject({
+			status: { ...failedStatus, recoverable: true },
+		});
+	});
+	it("keeps a closed progress tab closed after a late save", async () => {
+		stored["cap-extension-upload-progress-tab"] = {
+			tabId: 99,
+			videoId: failedStatus.videoId,
+		};
+		await showFailedRecording();
+		lateSave();
+		await new Promise<void>((resolve) =>
+			onMessage(
+				{
+					target: "recording-status",
+					type: "recording-status-changed",
+					openRecovery: true,
+					status: { ...failedStatus, recoverable: true },
+				},
+				{},
+				() => resolve(),
+			),
+		);
+		expect(stored[RECORDING_STATE_KEY]).toMatchObject({
+			status: { ...failedStatus, recoverable: true },
+		});
+		expect(tabsApi.create).not.toHaveBeenCalled();
+	});
+
+	it("ignores a late save while the offscreen error is being dismissed", async () => {
+		await showFailedRecording();
+		offscreenPresent = true;
+		const poll = nextOffscreenRequest();
+		const closing = new Promise<ServiceWorkerResponse>((resolve) =>
+			onMessage(
+				{ target: "service-worker", type: "close-extension-ui" },
+				{},
+				resolve,
+			),
+		);
+		const reply = await poll;
+		const ack = nextOffscreenRequest();
+		reply({ ok: true, status: failedStatus });
+		const finish = await ack;
+		offscreenPresent = false;
+		lateSave();
+		finish({ ok: true, status: { phase: "idle" } });
+		expect(await closing).toMatchObject({ ok: true });
+		expect(stored[RECORDING_STATE_KEY]).toMatchObject({
+			status: { phase: "idle" },
+		});
+		expect(tabsApi.create).not.toHaveBeenCalled();
+	});
+
 	it.each(["recording", "paused", "uploading"] as const)(
 		"restores %s from the offscreen document after a worker restart",
 		async (phase) => {
 			const currentStatus = { ...liveStatus, phase };
+			offscreenPresent = true;
+			const poll = nextOffscreenRequest();
 			const response = pollStatus();
-			answerContexts(true);
-			await vi.waitFor(() => expect(contextReplies).toHaveLength(1));
-			answerContexts(true);
-			await vi.waitFor(() => expect(pollReplies).toHaveLength(1));
-			pollReplies[0]({ ok: true, status: currentStatus });
+			const reply = await poll;
+			expect(chrome.runtime.getContexts).toHaveBeenCalledTimes(2);
+			expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
+			reply({ ok: true, status: currentStatus });
 
 			expect(await response).toMatchObject({ ok: true, status: currentStatus });
 			expect(stored[RECORDING_STATE_KEY]).toMatchObject({
@@ -338,14 +965,15 @@ describe("recording status synchronization", () => {
 	] satisfies RecordingStatus[])(
 		"preserves a newer $phase broadcast over an older poll response",
 		async (nextStatus) => {
+			offscreenPresent = true;
+			const poll = nextOffscreenRequest();
 			const response = pollStatus();
-			answerContexts(true);
-			await vi.waitFor(() => expect(contextReplies).toHaveLength(1));
-			answerContexts(true);
-			await vi.waitFor(() => expect(pollReplies).toHaveLength(1));
+			const reply = await poll;
+			expect(chrome.runtime.getContexts).toHaveBeenCalledTimes(2);
+			expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
 
 			broadcast(nextStatus);
-			pollReplies[0]({ ok: true, status: liveStatus });
+			reply({ ok: true, status: liveStatus });
 
 			expect(await response).toMatchObject({ ok: true, status: nextStatus });
 			expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: nextStatus });
@@ -357,9 +985,13 @@ describe("recording status synchronization", () => {
 	);
 
 	it("preserves a recording broadcast received while checking for the offscreen document", async () => {
+		vi.mocked(chrome.runtime.getContexts).mockImplementationOnce(
+			(_filter, callback) => {
+				broadcast(liveStatus);
+				callback([]);
+			},
+		);
 		const response = pollStatus();
-		broadcast(liveStatus);
-		answerContexts(false);
 
 		expect(await response).toMatchObject({ ok: true, status: liveStatus });
 		expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: liveStatus });
@@ -368,7 +1000,6 @@ describe("recording status synchronization", () => {
 	it("clears a phantom recording when its offscreen document is gone", async () => {
 		broadcast(liveStatus);
 		const response = pollStatus();
-		answerContexts(false);
 
 		expect(await response).toMatchObject({
 			ok: true,
@@ -382,6 +1013,10 @@ describe("recording status synchronization", () => {
 
 describe("offscreen messaging", () => {
 	it("retries a request that reached the extension before the offscreen listener", async () => {
+		vi.useFakeTimers();
+		offscreenPresent = true;
+		const first = nextOffscreenRequest();
+		const retry = nextOffscreenRequest();
 		const response = new Promise<ServiceWorkerResponse>((resolve) => {
 			onMessage(
 				{ target: "service-worker", type: "pause-recording" },
@@ -389,35 +1024,144 @@ describe("offscreen messaging", () => {
 				resolve,
 			);
 		});
-		answerContexts(true);
-		await vi.waitFor(() => expect(pollReplies).toHaveLength(1));
+		const firstReply = await first;
+		expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
 		const runtime = chrome.runtime as { lastError?: { message: string } };
 		runtime.lastError = {
 			message: "The message port closed before a response was received.",
 		};
-		pollReplies[0](undefined as unknown as OffscreenResponse);
+		firstReply();
 		runtime.lastError = undefined;
 
-		await vi.waitFor(() => expect(contextReplies).toHaveLength(1));
-		answerContexts(true);
-		await vi.waitFor(() => expect(pollReplies).toHaveLength(2));
+		await vi.runAllTimersAsync();
+		const retryReply = await retry;
+		expect(chrome.runtime.getContexts).toHaveBeenCalledTimes(2);
+		expect(sendRuntimeMessage).toHaveBeenCalledTimes(2);
 		const pausedStatus = { ...liveStatus, phase: "paused" as const };
-		pollReplies[1]({ ok: true, status: pausedStatus });
+		retryReply({ ok: true, status: pausedStatus });
 
 		expect(await response).toMatchObject({ ok: true, status: pausedStatus });
 	});
 });
 
 describe("recorder on browser pages", () => {
+	it("does not broadcast a stale hide while an idle tab gains focus", async () => {
+		const tab = { id: 7, active: true, url: "https://cap.test/" };
+		const sendMessage = vi.fn((_id, _message, callback) => callback());
+		Object.assign(chrome.tabs, {
+			get: (_id: number, callback: (value: object) => void) => callback(tab),
+			query: (_query: object, callback: (tabs: object[]) => void) =>
+				callback([tab]),
+			sendMessage,
+		});
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			webcam: { ...defaultSettings.webcam, enabled: true, deviceId: "camera" },
+		};
+		const result = await new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{
+					target: "service-worker",
+					type: "recording-capture-source",
+					source: {
+						requestedMode: "tab",
+						detectedMode: "tab",
+						displaySurface: "browser",
+						label: null,
+						tabId: tab.id,
+					},
+				},
+				{},
+				resolve,
+			);
+		});
+		expect(result.ok).toBe(true);
+		expect(tabsApi.update).toHaveBeenCalledOnce();
+		expect(sendMessage).not.toHaveBeenCalled();
+	});
+
+	it("only sends the countdown to active tabs and the captured tab", async () => {
+		const sendMessage = vi.fn((_id, _message, callback) => callback());
+		Object.assign(chrome.tabs, {
+			query: (_query: object, callback: (tabs: object[]) => void) =>
+				callback([
+					{ id: 1, active: true },
+					{ id: 2, active: false },
+					{ id: 3, active: false },
+				]),
+			sendMessage,
+		});
+		const endsAt = Date.now() + 3000;
+		const result = await new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{
+					target: "service-worker",
+					type: "show-countdown",
+					seconds: 3,
+					durationMs: 3000,
+					endsAt,
+					tabId: 3,
+				},
+				{},
+				resolve,
+			);
+		});
+		expect(result.ok).toBe(true);
+		expect(sendMessage.mock.calls.map(([id]) => id)).toEqual([1, 3]);
+		expect(sendMessage).toHaveBeenCalledWith(
+			3,
+			{ type: "overlay-countdown", seconds: 3, durationMs: 3000, endsAt },
+			expect.any(Function),
+		);
+	});
+
+	it("retries the preview while the welcome page switches overlay listeners", async () => {
+		const tab = {
+			id: 7,
+			url: chrome.runtime.getURL("welcome.html"),
+		} as chrome.tabs.Tab;
+		stored[AUTH_KEY] = { authApiKey: "fixture-key", userId: "test-user" };
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			webcam: { ...defaultSettings.webcam, enabled: true, deviceId: "camera" },
+		};
+		const runtime = chrome.runtime as { lastError?: { message: string } };
+		const sendMessage = vi
+			.fn((_tabId, _message, callback) => callback())
+			.mockImplementationOnce((_tabId, _message, callback) => {
+				runtime.lastError = { message: "Receiving end does not exist." };
+				callback();
+				runtime.lastError = undefined;
+			});
+		Object.assign(chrome.tabs, {
+			get: (_id: number, callback: (tab: chrome.tabs.Tab) => void) =>
+				callback(tab),
+			sendMessage,
+		});
+
+		const response = await new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{ target: "service-worker", type: "show-recorder-panel" },
+				{ tab, frameId: 0, url: tab.url },
+				resolve,
+			);
+		});
+
+		expect(response.ok).toBe(true);
+		expect(sendMessage).toHaveBeenCalledTimes(2);
+		expect(sendMessage).toHaveBeenLastCalledWith(
+			tab.id,
+			expect.objectContaining({ type: "overlay-settings" }),
+			expect.any(Function),
+		);
+	});
+
 	const clickOn = async (url: string) => {
 		onActionClicked({ id: 7, index: 2, windowId: 1, url } as chrome.tabs.Tab);
-		// No recorder document exists, however many times the worker asks.
-		await vi.waitFor(() => {
-			while (contextReplies.length > 0) answerContexts(false);
-			expect(
-				tabsApi.update.mock.calls.length + tabsApi.create.mock.calls.length,
-			).toBe(1);
-		});
+		await tabOpened.promise;
+		expect(
+			tabsApi.update.mock.calls.length + tabsApi.create.mock.calls.length,
+		).toBe(1);
 	};
 	const capPage = expect.stringMatching(
 		/^chrome-extension:\/\/test\/how-it-works\.html\?recorder=open$/,
@@ -461,34 +1205,23 @@ describe("canceling a start after a worker restart", () => {
 		status: RecordingStatus,
 		settledStatus: RecordingStatus = status,
 	) => {
-		let settled = false;
+		vi.useFakeTimers();
+		offscreenPresent = true;
 		let replies = 0;
+		sendRuntimeMessage.mockImplementation((_message, reply) => {
+			replies += 1;
+			// Sync, stop and the stage check see the pending start; later
+			// polls see it unwound.
+			reply({ ok: true, status: replies <= 3 ? status : settledStatus });
+		});
 		const response = new Promise<ServiceWorkerResponse>((resolve) => {
 			onMessage(
 				{ target: "service-worker", type: "cancel-recording-start" },
 				{},
-				(value: ServiceWorkerResponse) => {
-					settled = true;
-					resolve(value);
-				},
+				resolve,
 			);
 		});
-		await vi.waitFor(
-			() => {
-				while (contextReplies.length > 0) answerContexts(true);
-				while (pollReplies.length > 0) {
-					replies += 1;
-					// Sync, stop and the stage check see the pending start; later
-					// polls see it unwound.
-					pollReplies.shift()?.({
-						ok: true,
-						status: replies <= 3 ? status : settledStatus,
-					});
-				}
-				expect(settled).toBe(true);
-			},
-			{ timeout: 4_000 },
-		);
+		await vi.runAllTimersAsync();
 		return response;
 	};
 
@@ -510,5 +1243,230 @@ describe("canceling a start after a worker restart", () => {
 			{ target: "offscreen", type: "stop-recording" },
 			expect.any(Function),
 		);
+	});
+});
+
+describe("recording recovery", () => {
+	const sweep = () =>
+		new Promise<ServiceWorkerResponse>((resolve) =>
+			onMessage(
+				{
+					target: "service-worker",
+					type: "recording-recovery",
+					action: { kind: "sweep" },
+				},
+				{ url: chrome.runtime.getURL("offscreen.html") },
+				resolve,
+			),
+		);
+	const day = 86400000;
+	const session = (sessionId: string, updatedAt = Date.now() - 30 * day) => ({
+		sessionId,
+		updatedAt,
+		createdAt: updatedAt,
+		mimeType: "video/webm",
+		chunkCount: 2,
+		totalBytes: 9,
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+	it("gives every older recording fourteen days from the update", async () => {
+		vi.useFakeTimers();
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		vi.spyOn(core, "holdRecordingSpoolLock").mockResolvedValue(() => undefined);
+		const sessions = Array.from({ length: 7 }, (_, i) => session(String(i)));
+		await storage.saveFailedRecordings([
+			{
+				...sessions[0],
+				videoId: null,
+				shareUrl: null,
+				subpath: null,
+				durationMs: 0,
+				width: null,
+				height: null,
+				fps: null,
+				message: null,
+			},
+		]);
+		vi.spyOn(core, "listRecordingSpoolSessions")
+			.mockRejectedValueOnce(new Error("Busy"))
+			.mockResolvedValue(sessions);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockResolvedValue();
+		expect(await sweep()).toMatchObject({ ok: false });
+		expect(remove).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(3 * day);
+		expect(await sweep()).toEqual({ ok: true });
+		expect(await storage.loadFailedRecordings()).toHaveLength(7);
+		vi.advanceTimersByTime(11 * day);
+		await sweep();
+		expect(remove).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		await sweep();
+		expect(remove).toHaveBeenCalledTimes(7);
+		expect(await storage.loadFailedRecordings()).toHaveLength(0);
+	});
+	it("does not offer a live recording and only offers the saved part after a failed write", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		const interrupted = { ...session("partial"), lockGuarded: true };
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([
+			interrupted,
+		]);
+		const locks = vi
+			.spyOn(core, "listHeldRecordingSpoolLocks")
+			.mockResolvedValue(new Set(["partial"]));
+		await storage.saveLiveRecordingManifest({
+			sessionId: "partial",
+			videoId: "video",
+			userId: "user",
+			apiOrigin: "https://cap.test",
+			mimeType: "video/webm",
+			shareUrl: "https://cap.test/s/video",
+			width: 1280,
+			height: 720,
+			fps: 30,
+			startedAt: interrupted.createdAt,
+			subpath: "raw-upload.webm",
+			partial: true,
+		});
+		await sweep();
+		expect(await storage.loadFailedRecordings()).toEqual([]);
+		locks.mockResolvedValue(null);
+		await sweep();
+		expect(await storage.loadFailedRecordings()).toEqual([]);
+		locks.mockResolvedValue(new Set());
+		await sweep();
+		expect(await storage.loadFailedRecordings()).toMatchObject([
+			{ sessionId: "partial", videoId: null, partial: true },
+		]);
+	});
+	it("saves a new manifest while an older recording is being deleted", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		const { runRecovery } = await import("./recovery");
+		await storage.setSpoolCleanupPending("finished", true);
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([]);
+		const deleting = deferred<void>();
+		const finish = deferred<void>();
+		vi.spyOn(core, "deleteRecoveredRecordingSpool").mockImplementation(
+			async () => {
+				deleting.resolve();
+				await finish.promise;
+			},
+		);
+		const cleaning = sweep();
+		await deleting.promise;
+		const manifest = {
+			sessionId: "current",
+			userId: "user",
+			apiOrigin: "https://cap.test",
+			videoId: "video",
+			shareUrl: "https://cap.test/s/video",
+			mimeType: "video/webm",
+			subpath: "raw-upload.webm",
+			width: 1280,
+			height: 720,
+			fps: 30,
+			startedAt: Date.now(),
+		};
+		await runRecovery({ kind: "manifest", manifest });
+		expect(await storage.loadLiveRecordingManifests()).toEqual([manifest]);
+		finish.resolve();
+		expect(await cleaning).toEqual({ ok: true });
+		expect(await storage.loadLiveRecordingManifests()).toEqual([manifest]);
+	});
+	it("keeps a late discovery available when Settings refreshes the popup list", async () => {
+		vi.useFakeTimers();
+		const storage = await import("../shared/storage");
+		const core = await import("@cap/recorder-core");
+		await storage.recoveryStartedAt();
+		vi.advanceTimersByTime(20 * day);
+		const old = session("old");
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([old]);
+		vi.spyOn(core, "holdRecordingSpoolLock").mockResolvedValue(() => undefined);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockResolvedValue();
+		await sweep();
+		await sweep();
+		expect(remove).not.toHaveBeenCalled();
+		expect(await storage.loadFailedRecordings()).toMatchObject([
+			{ sessionId: "old", videoId: null },
+		]);
+		vi.advanceTimersByTime(14 * day + 1);
+		await sweep();
+		expect(remove).toHaveBeenCalledWith("old");
+	});
+	it("allows confirmed removal of an idle Settings fallback only with the lock", async () => {
+		const { runRecovery } = await import("./recovery");
+		const core = await import("@cap/recorder-core");
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([
+			session("fallback"),
+		]);
+		const lock = vi
+			.spyOn(core, "holdRecordingSpoolLock")
+			.mockResolvedValue(null);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockResolvedValue();
+		const action = { kind: "remove", sessionId: "fallback" } as const;
+		await expect(runRecovery(action)).rejects.toThrow("in use");
+		expect(remove).not.toHaveBeenCalled();
+		lock.mockResolvedValue(() => undefined);
+		await runRecovery(action);
+		expect(remove).toHaveBeenCalledWith("fallback");
+	});
+	it("does no cleanup if recovery metadata is unavailable", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([
+			session("interrupted"),
+		]);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockResolvedValue();
+		vi.spyOn(storage, "loadFailedRecordings").mockRejectedValue(
+			new Error("Unavailable"),
+		);
+		expect(await sweep()).toMatchObject({ ok: false });
+		expect(remove).not.toHaveBeenCalled();
+	});
+	it("keeps completed recordings out of recovery until cleanup succeeds", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		const sessions = [session("uploaded"), session("interrupted")];
+		await storage.saveFailedRecordings(
+			sessions.map((item) => ({
+				...item,
+				videoId: null,
+				shareUrl: null,
+				subpath: null,
+				durationMs: 0,
+				width: null,
+				height: null,
+				fps: null,
+				message: null,
+			})),
+		);
+		await storage.setSpoolCleanupPending("uploaded", true);
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue(sessions);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockRejectedValueOnce(new Error("Busy"))
+			.mockResolvedValue();
+		await sweep();
+		expect(await storage.loadCompletedSpoolIds()).toEqual(
+			new Set(["uploaded"]),
+		);
+		await sweep();
+		expect(remove.mock.calls).toEqual([["uploaded"], ["uploaded"]]);
+		expect(await storage.loadCompletedSpoolIds()).toEqual(new Set());
+		expect(await storage.loadFailedRecordings()).toMatchObject([
+			{ sessionId: "interrupted" },
+		]);
 	});
 });

@@ -183,6 +183,49 @@ fn every_kind_maps_the_same_overlap() {
 }
 
 #[test]
+fn frame_mapping_uses_last_transition_and_skips_invalid_boundaries() {
+    let mut timeline = two_clips(4.0, 4.0);
+    let mut third = timeline.segments[1].clone();
+    third.start = 8.0;
+    third.end = 12.0;
+    timeline.segments.push(third);
+    timeline.transitions = [
+        (0, 1.0),
+        (1, 0.25),
+        (1, f64::NAN),
+        (2, 0.25),
+        (2, 1.0),
+        (3, 1.0),
+    ]
+    .into_iter()
+    .map(|(segment_index, duration)| ClipTransition {
+        segment_index,
+        kind: ClipTransitionType::CrossFade,
+        duration,
+    })
+    .collect();
+
+    assert!(matches!(
+        timeline.get_frame_mapping(3.75),
+        Some(TimelineFrameMapping::Single { source, output_end })
+            if source.segment_index == 0 && output_end == 4.0
+    ));
+    assert!(matches!(
+        timeline.get_frame_mapping(7.5),
+        Some(TimelineFrameMapping::Transition { outgoing, incoming, duration, output_end, .. })
+            if outgoing.source_time == 7.5 && incoming.source_time == 8.5
+                && duration == 1.0 && output_end == 8.0
+    ));
+    assert!(matches!(
+        timeline.get_frame_mapping(8.0),
+        Some(TimelineFrameMapping::Single { source, output_end })
+            if source.segment_index == 2 && source.source_time == 9.0 && output_end == 11.0
+    ));
+    assert!(timeline.get_frame_mapping(11.0).is_none());
+    assert_eq!(timeline.duration(), 11.0);
+}
+
+#[test]
 fn transitions_hold_their_timing_two_hours_in() {
     let mut timeline = two_clips(7_200.0, 3_600.0);
     timeline.transitions = vec![ClipTransition {
