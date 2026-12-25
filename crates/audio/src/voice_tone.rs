@@ -421,9 +421,7 @@ impl VoiceTone {
         }
 
         let channels = self.channels;
-        let workers = std::thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(1);
+        let workers = available_workers();
         let batch_blocks = (workers * 2).max(2);
         let mut samples = Vec::with_capacity((end - start) * channels);
         let mut position = start;
@@ -559,7 +557,7 @@ impl VoiceTone {
         block_start: usize,
         block_end: usize,
     ) -> Vec<f32> {
-        if self.channels == 1 {
+        if self.channels == 1 || available_workers() <= 1 {
             let config = ToneConfig {
                 settings: self.settings,
                 sections: &self.sections,
@@ -802,6 +800,12 @@ fn run_workers<I: Send, T: Send>(
                 .collect(),
         )
     })
+}
+
+fn available_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
 }
 
 struct WindowSliceSource<'a> {
