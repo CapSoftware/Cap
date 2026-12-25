@@ -8525,7 +8525,7 @@ mod clean_studio_snapshot_tests {
         RecoveryManager::hold_picture_to_the_end(
             project,
             &recording.recoverable_segments[0],
-            Some(Duration::from_secs(60)),
+            Some(Duration::from_secs(12)),
         );
         assert_eq!(fs::read(&output).unwrap(), before);
 
@@ -8533,10 +8533,10 @@ mod clean_studio_snapshot_tests {
         RecoveryManager::hold_picture_to_the_end(
             project,
             &recording.recoverable_segments[0],
-            Some(Duration::from_secs(60)),
+            Some(Duration::from_secs(12)),
         );
         let held = get_media_duration(&output).unwrap().as_secs_f64();
-        assert!((held - 60.0).abs() < 0.05, "{held}");
+        assert!((held - 12.0).abs() < 0.05, "{held}");
         assert!(!blocked.exists());
     }
 
