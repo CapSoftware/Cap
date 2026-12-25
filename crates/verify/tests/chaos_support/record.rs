@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[cfg(target_os = "macos")]
 use anyhow::anyhow;
 use cap_media_info::{AudioInfo, Pixel, Sample, Type, VideoInfo};
 use cap_recording::{

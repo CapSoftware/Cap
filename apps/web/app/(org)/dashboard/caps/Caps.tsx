@@ -10,7 +10,7 @@ import { Effect, Exit } from "effect";
 import { AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import {
@@ -94,6 +94,7 @@ export const Caps = ({
 	pageSize = DEFAULT_DASHBOARD_PAGE_SIZE,
 	archivedCount = 0,
 	view = "library",
+	teamPath,
 }: {
 	data: VideoData;
 	count: number;
@@ -103,6 +104,7 @@ export const Caps = ({
 	pageSize?: number;
 	archivedCount?: number;
 	view?: "library" | "archived";
+	teamPath?: ReactNode;
 }) => {
 	const router = useRouter();
 	const params = useSearchParams();
@@ -237,16 +239,27 @@ export const Caps = ({
 		},
 	});
 
-	const { mutate: deleteCap, isPending: isDeletingCap } = useEffectMutation({
+	const {
+		mutate: deleteCap,
+		isPending: isDeletingCap,
+		variables: lastDeletedCap,
+	} = useEffectMutation({
 		mutationFn: Effect.fn(function* (id: Video.VideoId) {
 			yield* rpc.VideoDelete(id);
 		}),
-		onSuccess: () => {
+		onSuccess: (_data: unknown, id: Video.VideoId) => {
+			setSelectedCaps((current) => current.filter((cap) => cap !== id));
 			toast.success("Cap deleted successfully");
 			router.refresh();
 		},
 		onError: (_error: unknown) => toast.error("Failed to delete cap"),
 	});
+
+	const isDeletingSelection =
+		isDeletingCaps ||
+		(isDeletingCap &&
+			lastDeletedCap !== undefined &&
+			selectedCaps.includes(lastDeletedCap));
 
 	useEffect(() => {
 		const handleKeyDown = (e: KeyboardEvent) => {
@@ -264,7 +277,7 @@ export const Caps = ({
 				const pageIdSet = new Set<string>(pageIds);
 				if (
 					!e.repeat &&
-					!isDeletingCaps &&
+					!isDeletingSelection &&
 					selectedCaps.every((id) => pageIdSet.has(id)) &&
 					!["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName || "") &&
 					!(active instanceof HTMLElement && active.isContentEditable) &&
@@ -284,7 +297,7 @@ export const Caps = ({
 		return () => {
 			window.removeEventListener("keydown", handleKeyDown);
 		};
-	}, [selectedCaps, deleteCaps, isDeletingCaps, pageIds]);
+	}, [selectedCaps, deleteCaps, isDeletingSelection, pageIds]);
 
 	if (
 		!isArchivedView &&
@@ -292,7 +305,14 @@ export const Caps = ({
 		folders.length === 0 &&
 		shownArchivedCount === 0
 	)
-		return <EmptyCapState />;
+		return teamPath ? (
+			<div className="flex flex-col w-full h-full">
+				{teamPath}
+				<EmptyCapState />
+			</div>
+		) : (
+			<EmptyCapState />
+		);
 
 	const archivedLink =
 		!isArchivedView && shownArchivedCount > 0 ? (
@@ -323,6 +343,7 @@ export const Caps = ({
 						open={openNewFolderDialog}
 						onOpenChange={setOpenNewFolderDialog}
 					/>
+					{teamPath}
 					<QuickActions onNewFolder={() => setOpenNewFolderDialog(true)} />
 					<FoldersSection
 						title="Folders"
@@ -399,13 +420,7 @@ export const Caps = ({
 												key={video.id}
 												cap={video}
 												analytics={videoAnalytics ?? 0}
-												onDelete={() => {
-													if (selectedCaps.length > 0) {
-														deleteCaps(selectedCaps);
-													} else {
-														deleteCap(video.id);
-													}
-												}}
+												onDelete={() => deleteCap(video.id)}
 												userId={user?.id}
 												isLoadingAnalytics={isLoadingAnalytics}
 												isSelected={selectedCaps.includes(video.id)}

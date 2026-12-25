@@ -260,20 +260,11 @@ fn open_input_with_format(
     }
 }
 
-/// Where the video track should end, counted from its first packet. The
-/// last frame is only ever held longer to reach it, never cut shorter.
-#[derive(Clone, Copy)]
-struct VideoEnd(Duration);
-
 struct StreamRemuxer {
     stream_mapping: Vec<Option<usize>>,
     last_dts: Vec<i64>,
     dts_offset: Vec<i64>,
     video_frame_rate: Vec<Option<ffmpeg::Rational>>,
-    is_video: Vec<bool>,
-    video_end: Option<VideoEnd>,
-    first_video_dts: Option<i64>,
-    held_video: Option<ffmpeg::Packet>,
 }
 
 impl StreamRemuxer {
@@ -283,7 +274,6 @@ impl StreamRemuxer {
     ) -> Result<Self, RemuxError> {
         let mut stream_mapping = Vec::new();
         let mut video_frame_rate = Vec::new();
-        let mut is_video = Vec::new();
         let mut output_stream_index = 0usize;
 
         for input_stream in ictx.streams() {
@@ -293,7 +283,6 @@ impl StreamRemuxer {
             if medium == ffmpeg::media::Type::Video || medium == ffmpeg::media::Type::Audio {
                 stream_mapping.push(Some(output_stream_index));
                 output_stream_index += 1;
-                is_video.push(medium == ffmpeg::media::Type::Video);
                 video_frame_rate.push(
                     (medium == ffmpeg::media::Type::Video)
                         .then(|| input_stream.avg_frame_rate())
@@ -317,40 +306,7 @@ impl StreamRemuxer {
             last_dts: vec![i64::MIN; output_stream_index],
             dts_offset: vec![0; output_stream_index],
             video_frame_rate,
-            is_video,
-            video_end: None,
-            first_video_dts: None,
-            held_video: None,
         })
-    }
-
-    fn with_video_end(mut self, video_end: Option<VideoEnd>) -> Self {
-        self.video_end = video_end;
-        self
-    }
-
-    /// Writes the video packet held back for [`VideoEnd`], ending the track
-    /// where it should. Call before the trailer.
-    fn finish(&mut self, octx: &mut avformat::context::Output) -> Result<(), RemuxError> {
-        let Some(mut packet) = self.held_video.take() else {
-            return Ok(());
-        };
-        if let (Some(end), Some(first), Some(dts)) =
-            (self.video_end, self.first_video_dts, packet.dts())
-        {
-            let time_base = octx.stream(packet.stream()).unwrap().time_base();
-            let span = ffmpeg::Rescale::rescale(
-                &i64::try_from(end.0.as_nanos()).unwrap_or(i64::MAX),
-                ffmpeg::Rational(1, 1_000_000_000),
-                time_base,
-            );
-            let duration = first.saturating_add(span).saturating_sub(dts);
-            if duration > packet.duration() {
-                packet.set_duration(duration);
-            }
-        }
-        packet.write_interleaved(octx)?;
-        Ok(())
     }
 
     fn write_packet(
@@ -386,10 +342,6 @@ impl StreamRemuxer {
                 self.dts_offset[output_index] = self.last_dts[output_index] - current_dts + 1;
             }
 
-            if self.is_video[output_index] && self.first_video_dts.is_none() {
-                self.first_video_dts = Some(current_dts);
-            }
-
             let adjusted_dts = current_dts + self.dts_offset[output_index];
             let adjusted_pts = packet.pts().map(|pts| pts + self.dts_offset[output_index]);
 
@@ -405,45 +357,93 @@ impl StreamRemuxer {
             packet.set_stream(output_index);
             packet.set_position(-1);
 
-            if self.video_end.is_some() && self.is_video[output_index] {
-                if let Some(previous) = self.held_video.replace(packet) {
-                    previous.write_interleaved(octx)?;
-                }
-            } else {
-                packet.write_interleaved(octx)?;
-            }
+            packet.write_interleaved(octx)?;
         }
         Ok(())
+    }
+}
+
+/// More reads than that do not fail one after the other in a damaged file. A list of files
+/// answers for ever with the error of one that it cannot read.
+const MAX_FAILED_READS: usize = 1_000_000;
+
+/// Reads every packet up to the end, or up to a read that the system refused. FFmpeg answers
+/// that with the end of the file, or with the same error for every packet after it, so whoever
+/// needs all of them asks [`Self::finish`] behind the last one.
+struct Packets<'a> {
+    input: &'a mut avformat::context::Input,
+    failed: usize,
+    /// How many came whole, how many cut, and how long all of them last.
+    read: [usize; 3],
+}
+
+impl<'a> Packets<'a> {
+    fn of(input: &'a mut avformat::context::Input) -> Self {
+        Self {
+            input,
+            failed: 0,
+            read: [0; 3],
+        }
+    }
+
+    fn refused(&self) -> i32 {
+        unsafe { (*self.input.as_ptr()).pb.as_ref() }.map_or(0, |io| io.error)
+    }
+
+    fn finish(self) -> Result<[usize; 3], ffmpeg::Error> {
+        if self.refused() < 0 {
+            return Err(self.refused().into());
+        }
+        if self.failed > MAX_FAILED_READS {
+            return Err(ffmpeg::ffi::AVERROR(ffmpeg::ffi::EIO).into());
+        }
+        Ok(self.read)
+    }
+}
+
+impl Iterator for Packets<'_> {
+    type Item = (usize, ffmpeg::Rational, ffmpeg::Packet);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.failed <= MAX_FAILED_READS {
+            let mut packet = ffmpeg::Packet::empty();
+            match packet.read(self.input) {
+                Ok(()) => {
+                    self.failed = 0;
+                    self.read[usize::from(packet.is_corrupt())] += 1;
+                    let length = packet.duration().max(0) as usize;
+                    self.read[2] = self.read[2].wrapping_add(length);
+                    let index = packet.stream();
+                    return Some((index, self.input.stream(index)?.time_base(), packet));
+                }
+                Err(ffmpeg::Error::Eof) => break,
+                Err(_) if self.refused() < 0 => break,
+                Err(_) => self.failed += 1,
+            }
+        }
+        None
     }
 }
 
 fn remux_streams(
     ictx: &mut avformat::context::Input,
     octx: &mut avformat::context::Output,
-) -> Result<(), RemuxError> {
-    remux_streams_ending_at(ictx, octx, None)
-}
-
-fn remux_streams_ending_at(
-    ictx: &mut avformat::context::Input,
-    octx: &mut avformat::context::Output,
-    video_end: Option<VideoEnd>,
-) -> Result<(), RemuxError> {
-    let mut remuxer = StreamRemuxer::new(ictx, octx)?.with_video_end(video_end);
-    for (input_stream, packet) in ictx.packets() {
-        remuxer.write_packet(packet, input_stream.time_base(), octx)?;
+) -> Result<[usize; 3], RemuxError> {
+    let mut remuxer = StreamRemuxer::new(ictx, octx)?;
+    let mut packets = Packets::of(ictx);
+    for (_, time_base, packet) in packets.by_ref() {
+        remuxer.write_packet(packet, time_base, octx)?;
     }
-    remuxer.finish(octx)?;
+    let read = packets.finish()?;
 
     octx.write_trailer()?;
 
-    Ok(())
+    Ok(read)
 }
 
 fn remux_streams_validated_with_reader(
     ictx: &mut avformat::context::Input,
     octx: &mut avformat::context::Output,
-    video_end: Option<VideoEnd>,
     mut read_packet: impl FnMut(
         &mut ffmpeg::Packet,
         &mut avformat::context::Input,
@@ -462,7 +462,7 @@ fn remux_streams_validated_with_reader(
     let mut decoder = decoder.open_as(codec)?;
     let mut frame = unsafe { ffmpeg::Frame::empty() };
     let mut decoded = false;
-    let mut remuxer = StreamRemuxer::new(ictx, octx)?.with_video_end(video_end);
+    let mut remuxer = StreamRemuxer::new(ictx, octx)?;
 
     loop {
         let mut packet = ffmpeg::Packet::empty();
@@ -515,7 +515,6 @@ fn remux_streams_validated_with_reader(
         ));
     }
 
-    remuxer.finish(octx)?;
     octx.write_trailer()?;
     Ok(())
 }
@@ -530,7 +529,24 @@ fn concatenate_with_concat_demuxer(
     let mut ictx = open_input_with_format(concat_list_path, "concat", options)?;
     let mut octx = avformat::output(output)?;
 
-    remux_streams(&mut ictx, &mut octx)
+    let read = remux_streams(&mut ictx, &mut octx)?;
+    require_whole_list(concat_list_path, read)
+}
+
+/// FFmpeg's list keeps to itself that a read of one of its files was refused, and goes on behind
+/// it. So the list is read a second time, and has to give the same packets.
+fn require_whole_list(concat_list_path: &Path, read: [usize; 3]) -> Result<(), RemuxError> {
+    let mut options = ffmpeg::Dictionary::new();
+    options.set("safe", "0");
+    let mut input = open_input_with_format(concat_list_path, "concat", options)?;
+    let mut packets = Packets::of(&mut input);
+    packets.by_ref().for_each(drop);
+    if packets.finish()? != read {
+        return Err(RemuxError::Io(std::io::Error::other(
+            "A fragment could not be read to its end",
+        )));
+    }
+    Ok(())
 }
 
 pub fn concatenate_audio_to_ogg(fragments: &[PathBuf], output: &Path) -> Result<(), RemuxError> {
@@ -586,8 +602,9 @@ fn transcode_audio_to_ogg(concat_list_path: &Path, output: &Path) -> Result<(), 
 
     let mut decoded_frame = ffmpeg::frame::Audio::empty();
 
-    for (stream, packet) in ictx.packets() {
-        if stream.index() == input_stream_index {
+    let mut packets = Packets::of(&mut ictx);
+    for (index, _, packet) in packets.by_ref() {
+        if index == input_stream_index {
             decoder.send_packet(&packet)?;
 
             while decoder.receive_frame(&mut decoded_frame).is_ok() {
@@ -595,6 +612,7 @@ fn transcode_audio_to_ogg(concat_list_path: &Path, output: &Path) -> Result<(), 
             }
         }
     }
+    let read = packets.finish()?;
 
     decoder.send_eof()?;
 
@@ -606,11 +624,26 @@ fn transcode_audio_to_ogg(concat_list_path: &Path, output: &Path) -> Result<(), 
 
     octx.write_trailer()?;
 
-    Ok(())
+    require_whole_list(concat_list_path, read)
 }
 
 pub fn stream_copy_fragments(fragments: &[PathBuf], output: &Path) -> Result<(), RemuxError> {
     concatenate_video_fragments(fragments, output)
+}
+
+/// A probe that fails says the same of a damaged file and of one that FFmpeg could not open. It can
+/// be refused where `File::open` is not: on Windows it does not share a file for deleting.
+pub fn require_opens_in_ffmpeg(path: &str) -> Result<(), ffmpeg::Error> {
+    let path = std::ffi::CString::new(path).map_err(|_| ffmpeg::Error::InvalidData)?;
+    let mut io = std::ptr::null_mut();
+    unsafe {
+        let opened = ffmpeg::ffi::avio_open(&mut io, path.as_ptr(), ffmpeg::ffi::AVIO_FLAG_READ);
+        if opened < 0 {
+            return Err(opened.into());
+        }
+        ffmpeg::ffi::avio_closep(&mut io);
+    }
+    Ok(())
 }
 
 pub fn probe_media_valid(path: &Path) -> bool {
@@ -673,8 +706,8 @@ fn probe_video_can_decode_inner(path: &Path) -> Result<bool, String> {
     let mut packets_tried = 0;
     const MAX_PACKETS: usize = 100;
 
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index {
+    for (index, _, packet) in Packets::of(&mut input) {
+        if index != stream_index {
             continue;
         }
 
@@ -849,8 +882,8 @@ fn probe_video_seek_point_with(
 
     let mut packets_tried = 0usize;
 
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index {
+    for (index, _, packet) in Packets::of(input) {
+        if index != stream_index {
             continue;
         }
 
@@ -942,6 +975,69 @@ fn build_seek_probe_positions(duration_us: i64, sample_count: usize) -> Vec<i64>
     positions
 }
 
+/// Opens an MP4 without `avformat_find_stream_info`, which reads and decodes
+/// packets. The MP4 header already holds every stream's duration and average
+/// rate, so probes that only need those skip the stream analysis.
+fn open_mp4_headers(path: &Path) -> Option<avformat::context::Input> {
+    let path = CString::new(path.to_str()?).ok()?;
+    let mut context = ptr::null_mut();
+    let result = unsafe {
+        ffmpeg::ffi::avformat_open_input(&mut context, path.as_ptr(), ptr::null(), ptr::null_mut())
+    };
+    if result < 0 {
+        return None;
+    }
+    let input = unsafe { avformat::context::Input::wrap(context) };
+    input.format().name().starts_with("mov,").then_some(input)
+}
+
+/// The container duration `avformat_find_stream_info` derives from the
+/// stream timings: the longer of the widest start-to-end span and the longest
+/// stream. Files with other tracks, or a stream missing its start or duration,
+/// are left to the full probe, whose estimate can run longer.
+fn header_media_duration(path: &Path) -> Option<Duration> {
+    let input = open_mp4_headers(path)?;
+    let mut start = i64::MAX;
+    let mut end = i64::MIN;
+    let mut longest = 0_i64;
+    for stream in input.streams() {
+        if !matches!(
+            stream.parameters().medium(),
+            ffmpeg::media::Type::Audio | ffmpeg::media::Type::Video
+        ) || stream.start_time() == ffmpeg::ffi::AV_NOPTS_VALUE
+            || stream.duration() == ffmpeg::ffi::AV_NOPTS_VALUE
+        {
+            return None;
+        }
+        let time_base = stream.time_base();
+        let duration = unsafe {
+            ffmpeg::ffi::av_rescale_q_rnd(
+                stream.duration(),
+                time_base.into(),
+                ffmpeg::ffi::AV_TIME_BASE_Q,
+                ffmpeg::ffi::AVRounding::AV_ROUND_NEAR_INF,
+            )
+        };
+        let stream_start =
+            ffmpeg::Rescale::rescale(&stream.start_time(), time_base, ffmpeg::rescale::TIME_BASE);
+        longest = longest.max(duration);
+        start = start.min(stream_start);
+        end = end.max(stream_start + duration);
+    }
+    let duration = end.saturating_sub(start).max(longest);
+    (duration > 0).then(|| Duration::from_micros(duration as u64))
+}
+
+fn header_video_fps(path: &Path) -> Option<u32> {
+    let input = open_mp4_headers(path)?;
+    let rate = input
+        .streams()
+        .best(ffmpeg::media::Type::Video)?
+        .avg_frame_rate();
+    (rate.numerator() > 0 && rate.denominator() > 0)
+        .then(|| (rate.numerator() as f64 / rate.denominator() as f64).round() as u32)
+}
+
 pub fn get_media_duration(path: &Path) -> Option<Duration> {
     suppress_ffmpeg_logs();
     let result = get_media_duration_inner(path);
@@ -950,6 +1046,9 @@ pub fn get_media_duration(path: &Path) -> Option<Duration> {
 }
 
 fn get_media_duration_inner(path: &Path) -> Option<Duration> {
+    if let Some(duration) = header_media_duration(path) {
+        return Some(duration);
+    }
     let input = open_input_without_rate_analysis(path).ok()?;
     let duration_ts = input.duration();
     if duration_ts <= 0 {
@@ -985,6 +1084,9 @@ pub fn get_video_fps(path: &Path) -> Option<u32> {
 }
 
 fn get_video_fps_inner(path: &Path) -> Option<u32> {
+    if let Some(fps) = header_video_fps(path) {
+        return Some(fps);
+    }
     let input = avformat::input(path).ok()?;
     let stream = input.streams().best(ffmpeg::media::Type::Video)?;
     let rate = stream.avg_frame_rate();
@@ -1262,18 +1364,16 @@ pub fn concatenate_m4s_segments_with_init(
         let mut combined_file = std::fs::File::create(&combined_path)?;
         combined_file.write_all(&init_data)?;
 
+        let progress = crate::read_progress::counter_for(init_path);
         for segment in segments {
             let segment_data = std::fs::read(segment)?;
             combined_file.write_all(&segment_data)?;
+            crate::read_progress::add(progress.as_ref(), segment_data.len() as u64);
         }
         combined_file.sync_all()?;
     }
 
-    let result = (|| {
-        let mut ictx = avformat::input(&combined_path)?;
-        let mut octx = avformat::output(output)?;
-        remux_streams_ending_at(&mut ictx, &mut octx, fragments_end(init_path, segments))
-    })();
+    let result = remux_to_regular_mp4(&combined_path, output);
 
     if let Err(e) = std::fs::remove_file(&combined_path) {
         tracing::warn!(
@@ -1284,6 +1384,23 @@ pub fn concatenate_m4s_segments_with_init(
     }
 
     result
+}
+
+pub fn concatenate_reserved_video(
+    init: &Path,
+    segments: &[PathBuf],
+    reserved: &Path,
+) -> Result<(), RemuxError> {
+    if segments.is_empty() {
+        return Err(RemuxError::NoFragments);
+    }
+    crate::segmented_input::with_input(
+        std::iter::once(init).chain(segments.iter().map(PathBuf::as_path)),
+        |input| {
+            let mut output = avformat::output_as(reserved, "mp4")?;
+            remux_streams_validated_with_reader(input, &mut output, ffmpeg::Packet::read)
+        },
+    )
 }
 
 pub fn concatenate_m4s_segments_with_init_validated(
@@ -1317,15 +1434,13 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
         }
     }
 
-    let video_end = fragments_end(init_path, segments);
-
     // Existing destinations can alias an input, which must be copied before opening the output.
     if !output.try_exists()? {
         return crate::segmented_input::with_input(
             std::iter::once(init_path).chain(segments.iter().map(PathBuf::as_path)),
             |input| {
                 let mut output = avformat::output(output)?;
-                remux_streams_validated_with_reader(input, &mut output, video_end, read_packet)
+                remux_streams_validated_with_reader(input, &mut output, read_packet)
             },
         );
     }
@@ -1352,7 +1467,7 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
 
         let mut ictx = avformat::input(&combined_path)?;
         let mut octx = avformat::output(output)?;
-        remux_streams_validated_with_reader(&mut ictx, &mut octx, video_end, read_packet)
+        remux_streams_validated_with_reader(&mut ictx, &mut octx, read_packet)
     })();
     if let Err(cleanup_error) = std::fs::remove_file(&combined_path) {
         tracing::warn!(
@@ -1364,53 +1479,79 @@ fn concatenate_m4s_segments_with_init_validated_with_reader(
     result
 }
 
-/// Where the fragments' samples end, from their own sample durations. For
-/// the last sample of a fragment that does not end a finished recording,
-/// which a crash leaves, the demuxer reports no duration or a nominal frame,
-/// so the remux cut that sample's real time from the track: on a still
-/// screen, everything after the last change.
-fn fragments_end(init_path: &Path, segments: &[PathBuf]) -> Option<VideoEnd> {
-    let mut span = Duration::ZERO;
-    for segment in segments {
-        span += crate::fragmented_mp4::read_fragment_prefix(init_path, segment)
-            .ok()?
-            .duration;
-    }
-    (!span.is_zero()).then_some(VideoEnd(span))
-}
-
-/// Holds the last video frame on screen until `span` after the first one,
-/// when the track ends before that. Recovery uses it to keep a still screen
-/// as long as the audio recorded with it.
-pub fn extend_video_to(path: &Path, span: Duration) -> Result<(), RemuxError> {
-    let sequence = VALIDATED_AGGREGATE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let extended = path.with_extension(format!("extended-{}-{sequence}.mp4", std::process::id()));
-    let result = (|| {
-        let mut ictx = avformat::input(path)?;
-        let mut octx = avformat::output(&extended)?;
-        remux_streams_ending_at(&mut ictx, &mut octx, Some(VideoEnd(span)))
-    })();
-    match result {
-        Ok(()) => {
-            std::fs::rename(&extended, path)?;
-            Ok(())
-        }
-        Err(error) => {
-            let _ = std::fs::remove_file(&extended);
-            Err(error)
-        }
-    }
-}
-
 fn remux_to_regular_mp4(input_path: &Path, output_path: &Path) -> Result<(), RemuxError> {
     let mut ictx = avformat::input(input_path)?;
     let mut octx = avformat::output(output_path)?;
 
-    remux_streams(&mut ictx, &mut octx)
+    let copied = remux_streams(&mut ictx, &mut octx)?;
+    drop((ictx, octx));
+    require_as_many(input_path, copied).inspect_err(|_| {
+        let _ = std::fs::remove_file(output_path);
+    })
+}
+
+/// FFmpeg looks for the parts of a file when it opens it. So the file is opened again, and has to
+/// give as many packets as were copied, and as long ones.
+fn require_as_many(input_path: &Path, copied: [usize; 3]) -> Result<(), RemuxError> {
+    let mut input = avformat::input(input_path)?;
+    let mut packets = Packets::of(&mut input);
+    packets.by_ref().for_each(drop);
+    if packets.finish()? != copied {
+        return Err(ffmpeg::Error::from(ffmpeg::ffi::AVERROR(ffmpeg::ffi::EIO)).into());
+    }
+    Ok(())
 }
 
 pub fn remux_file(input_path: &Path, output_path: &Path) -> Result<(), RemuxError> {
     remux_to_regular_mp4(input_path, output_path)
+}
+
+/// Copies `input_path` to a new `output_path` with its last picture lasting until `span` after the
+/// first one. A picture that lasts longer already keeps its length.
+pub fn hold_last_picture(
+    input_path: &Path,
+    output_path: &Path,
+    span: Duration,
+) -> Result<(), RemuxError> {
+    let mut ictx = avformat::input(input_path)?;
+    let video = ictx
+        .streams()
+        .best(ffmpeg::media::Type::Video)
+        .ok_or(RemuxError::VideoValidation("No video stream found"))?
+        .index();
+    let mut octx = avformat::output(output_path)?;
+    let mut remuxer = StreamRemuxer::new(&ictx, &mut octx)?;
+    let mut packets = Packets::of(&mut ictx);
+    let mut first = None;
+    let mut held: Option<(ffmpeg::Rational, ffmpeg::Packet)> = None;
+    for (index, time_base, packet) in packets.by_ref() {
+        if index != video {
+            remuxer.write_packet(packet, time_base, &mut octx)?;
+            continue;
+        }
+        first = first.or(packet.dts());
+        if let Some((time_base, previous)) = held.replace((time_base, packet)) {
+            remuxer.write_packet(previous, time_base, &mut octx)?;
+        }
+    }
+    let copied = packets.finish()?;
+    let (time_base, mut last) =
+        held.ok_or(RemuxError::VideoValidation("Video contains no packets"))?;
+    if let (Some(first), Some(dts)) = (first, last.dts()) {
+        let span = ffmpeg::Rescale::rescale(
+            &i64::try_from(span.as_nanos()).unwrap_or(i64::MAX),
+            ffmpeg::Rational(1, 1_000_000_000),
+            time_base,
+        );
+        let duration = first.saturating_add(span).saturating_sub(dts);
+        if duration > last.duration() {
+            last.set_duration(duration);
+        }
+    }
+    remuxer.write_packet(last, time_base, &mut octx)?;
+    octx.write_trailer()?;
+    drop((ictx, octx));
+    require_as_many(input_path, copied)
 }
 
 /// Stream-copies the video track of `input_path` to `output_path` with every
@@ -1467,13 +1608,11 @@ fn rescale_video_timestamps_inner(
 
     let mut last_dts: Vec<i64> = vec![i64::MIN; output_stream_index];
 
-    for (input_stream, packet) in ictx.packets() {
-        let input_stream_index = input_stream.index();
-
+    let mut packets = Packets::of(&mut ictx);
+    for (input_stream_index, input_time_base, packet) in packets.by_ref() {
         if let Some(Some(output_index)) = stream_mapping.get(input_stream_index) {
             let output_index = *output_index;
             let mut packet = packet;
-            let input_time_base = input_stream.time_base();
             let output_time_base = octx.stream(output_index).unwrap().time_base();
 
             let tick_scale = scale * f64::from(input_time_base) / f64::from(output_time_base);
@@ -1501,6 +1640,7 @@ fn rescale_video_timestamps_inner(
             packet.write_interleaved(&mut octx)?;
         }
     }
+    packets.finish()?;
 
     octx.write_trailer()?;
 
@@ -1563,11 +1703,12 @@ fn merge_video_audio_inner(
 
     let mut last_dts: Vec<i64> = vec![i64::MIN; out_idx];
 
-    for (stream, packet) in video_ctx.packets() {
-        if let Some(Some(oidx)) = video_stream_map.get(stream.index()) {
+    let mut packets = Packets::of(&mut video_ctx);
+    for (index, time_base, packet) in packets.by_ref() {
+        if let Some(Some(oidx)) = video_stream_map.get(index) {
             let oidx = *oidx;
             let mut packet = packet;
-            packet.rescale_ts(stream.time_base(), octx.stream(oidx).unwrap().time_base());
+            packet.rescale_ts(time_base, octx.stream(oidx).unwrap().time_base());
 
             let dts = packet.dts().unwrap_or(0);
             if last_dts[oidx] != i64::MIN && dts <= last_dts[oidx] {
@@ -1588,12 +1729,14 @@ fn merge_video_audio_inner(
             packet.write_interleaved(&mut octx)?;
         }
     }
+    packets.finish()?;
 
-    for (stream, packet) in audio_ctx.packets() {
-        if let Some(Some(oidx)) = audio_stream_map.get(stream.index()) {
+    let mut packets = Packets::of(&mut audio_ctx);
+    for (index, time_base, packet) in packets.by_ref() {
+        if let Some(Some(oidx)) = audio_stream_map.get(index) {
             let oidx = *oidx;
             let mut packet = packet;
-            packet.rescale_ts(stream.time_base(), octx.stream(oidx).unwrap().time_base());
+            packet.rescale_ts(time_base, octx.stream(oidx).unwrap().time_base());
 
             let dts = packet.dts().unwrap_or(0);
             if last_dts[oidx] != i64::MIN && dts <= last_dts[oidx] {
@@ -1614,6 +1757,7 @@ fn merge_video_audio_inner(
             packet.write_interleaved(&mut octx)?;
         }
     }
+    packets.finish()?;
 
     octx.write_trailer()?;
     Ok(())
@@ -1864,190 +2008,30 @@ mod tests {
         assert_eq!(decoded_video_frame_count(&output), 3);
     }
 
-    fn video_track_end(path: &Path) -> i64 {
-        let (_, packets) = video_packet_contents(path);
-        let last = packets.last().unwrap();
-        last.dts.unwrap() + last.duration
-    }
-
-    fn ticks(span: Duration, time_base: ffmpeg::Rational) -> i64 {
-        ffmpeg::Rescale::rescale(
-            &(span.as_nanos() as i64),
-            ffmpeg::Rational(1, 1_000_000_000),
-            time_base,
-        )
-    }
-
-    /// What a crash leaves of a recording with timed fragments: the init
-    /// segment, every finished segment and the complete fragments of the open
-    /// one. The frames come once a second after the first second, as on a
-    /// still screen.
-    fn crash_fragments(directory: &Path) -> (PathBuf, Vec<PathBuf>) {
-        use crate::segmented_stream::{SegmentedVideoEncoder, SegmentedVideoEncoderConfig};
-
-        ffmpeg::init().unwrap();
-        let source = directory.join("source");
-        let mut encoder = SegmentedVideoEncoder::init_with_timed_fragments(
-            source.clone(),
-            cap_media_info::VideoInfo {
-                pixel_format: cap_media_info::Pixel::NV12,
-                width: 320,
-                height: 240,
-                time_base: ffmpeg::Rational(1, 1_000_000),
-                frame_rate: ffmpeg::Rational(30, 1),
-            },
-            SegmentedVideoEncoderConfig::default(),
-            true,
-        )
-        .unwrap();
-        let stamps = (0..30u64)
-            .map(|index| Duration::from_micros(index * 1_000_000 / 30))
-            .chain((1..=9u64).map(Duration::from_secs));
-        for (index, stamp) in stamps.enumerate() {
-            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 320, 240);
-            frame.data_mut(0).fill(32 + (index % 192) as u8);
-            frame.data_mut(1).fill(128);
-            encoder.queue_frame(frame, stamp).unwrap();
-        }
-
-        let crashed = directory.join("crashed");
-        std::fs::create_dir_all(&crashed).unwrap();
-        let init = crashed.join("init.mp4");
-        std::fs::copy(source.join("init.mp4"), &init).unwrap();
-        let mut names: Vec<String> = std::fs::read_dir(&source)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with("segment_") && name.contains(".m4s"))
-            .collect();
-        names.sort();
-        let mut segments = Vec::new();
-        for name in names {
-            let from = source.join(&name);
-            let to = crashed.join(name.trim_end_matches(".tmp"));
-            let Ok(prefix) = crate::fragmented_mp4::read_fragment_prefix(&init, &from) else {
-                continue;
-            };
-            let bytes = std::fs::read(&from).unwrap();
-            std::fs::write(&to, &bytes[..prefix.length as usize]).unwrap();
-            segments.push(to);
-        }
-        drop(encoder);
-        assert!(!segments.is_empty());
-        (init, segments)
-    }
-
-    /// A crash leaves fragments whose last sample is followed by nothing on
-    /// disk. The remux used to drop that sample's time, so a still screen
-    /// lost everything after its last change; the track now ends where the
-    /// fragments do.
     #[test]
-    fn crash_truncated_fragments_keep_their_last_sample_time() {
-        let directory = tempfile::tempdir().unwrap();
-        let (init, segments) = crash_fragments(directory.path());
-        let expected: Duration = segments
-            .iter()
-            .map(|segment| {
-                crate::fragmented_mp4::read_fragment_prefix(&init, segment)
-                    .unwrap()
-                    .duration
-            })
-            .sum();
-        assert!(expected > Duration::from_secs(1), "{expected:?}");
-        for validated in [false, true] {
-            let output = directory.path().join(format!("crash-{validated}.mp4"));
-            if validated {
-                concatenate_m4s_segments_with_init_validated(&init, &segments, &output).unwrap();
-            } else {
-                concatenate_m4s_segments_with_init(&init, &segments, &output).unwrap();
-            }
-            let (time_base, packets) = video_packet_contents(&output);
-            let first = packets[0].dts.unwrap();
-            assert_eq!(
-                video_track_end(&output) - first,
-                ticks(expected, time_base),
-                "validated {validated}"
-            );
-        }
-    }
-
-    /// With a segment missing, the fragments' durations add up to less than
-    /// the track spans. The remux only ever lengthens the last frame, so the
-    /// output is the plain remux of the same bytes.
-    #[test]
-    fn missing_segment_never_shortens_the_last_frame() {
-        let directory = tempfile::tempdir().unwrap();
-        let (init, segments) = encode_test_segments(&directory.path().join("source"));
-        assert!(segments.len() >= 3, "{segments:?}");
-        let kept = vec![segments[0].clone(), segments[2].clone()];
-        let combined = directory.path().join("combined.mp4");
-        {
-            let mut file = std::fs::File::create(&combined).unwrap();
-            for path in std::iter::once(&init).chain(kept.iter()) {
-                std::io::copy(&mut std::fs::File::open(path).unwrap(), &mut file).unwrap();
-            }
-        }
-        let plain = directory.path().join("plain.mp4");
-        super::remux_file(&combined, &plain).unwrap();
-        for validated in [false, true] {
-            let output = directory.path().join(format!("gap-{validated}.mp4"));
-            if validated {
-                concatenate_m4s_segments_with_init_validated(&init, &kept, &output).unwrap();
-            } else {
-                concatenate_m4s_segments_with_init(&init, &kept, &output).unwrap();
-            }
-            assert_eq!(
-                video_packet_contents(&output),
-                video_packet_contents(&plain),
-                "validated {validated}"
-            );
-        }
-    }
-
-    /// A finished recording's last sample already has its duration, so its
-    /// remux is unchanged packet for packet.
-    #[test]
-    fn finished_fragments_remux_as_before() {
-        let directory = tempfile::tempdir().unwrap();
-        let (init, segments) = encode_test_segments(&directory.path().join("source"));
-        let combined = directory.path().join("combined.mp4");
-        {
-            let mut file = std::fs::File::create(&combined).unwrap();
-            for path in std::iter::once(&init).chain(segments.iter()) {
-                std::io::copy(&mut std::fs::File::open(path).unwrap(), &mut file).unwrap();
-            }
-        }
-        let before = directory.path().join("before.mp4");
-        super::remux_file(&combined, &before).unwrap();
-        let output = directory.path().join("output.mp4");
-        concatenate_m4s_segments_with_init(&init, &segments, &output).unwrap();
-        assert_eq!(
-            video_packet_contents(&output),
-            video_packet_contents(&before)
-        );
-    }
-
-    #[test]
-    fn extending_a_video_holds_its_last_frame_and_keeps_every_other_packet() {
+    fn holding_the_last_picture_keeps_every_other_packet_and_never_shortens() {
         let directory = tempfile::tempdir().unwrap();
         let (init, segments) = encode_test_frames(&directory.path().join("source"), 30);
-        let path = directory.path().join("display.mp4");
-        concatenate_m4s_segments_with_init(&init, &segments, &path).unwrap();
-        let (time_base, before) = video_packet_contents(&path);
+        let source = directory.path().join("display.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &source).unwrap();
+        let (time_base, before) = video_packet_contents(&source);
 
-        super::extend_video_to(&path, Duration::from_secs(3)).unwrap();
-
-        let (extended_time_base, after) = video_packet_contents(&path);
-        assert_eq!(extended_time_base, time_base);
+        let held = directory.path().join("held.mp4");
+        super::hold_last_picture(&source, &held, Duration::from_secs(3)).unwrap();
+        let (held_time_base, after) = video_packet_contents(&held);
+        assert_eq!(held_time_base, time_base);
         assert_eq!(after.len(), before.len());
         assert_eq!(after[..after.len() - 1], before[..before.len() - 1]);
+        let last = after.last().unwrap();
         assert_eq!(
-            video_track_end(&path) - after[0].dts.unwrap(),
-            ticks(Duration::from_secs(3), time_base)
+            last.dts.unwrap() + last.duration - after[0].dts.unwrap(),
+            3 * i64::from(time_base.denominator()) / i64::from(time_base.numerator())
         );
-        assert_eq!(decoded_video_frame_count(&path), 30);
+        assert_eq!(decoded_video_frame_count(&held), 30);
 
-        super::extend_video_to(&path, Duration::from_millis(500)).unwrap();
-        assert_eq!(video_packet_contents(&path).1, after);
+        let same = directory.path().join("same.mp4");
+        super::hold_last_picture(&held, &same, Duration::from_millis(500)).unwrap();
+        assert_eq!(video_packet_contents(&same).1, after);
     }
 
     #[test]
@@ -2314,6 +2298,91 @@ mod tests {
         path
     }
 
+    #[test]
+    fn a_copy_does_not_take_a_refused_read_for_the_end_of_the_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sound.m4a");
+        encode_test_m4a(&path, 48);
+        let mut input = ffmpeg::format::input(&path).unwrap();
+        let mut output = ffmpeg::format::output(&directory.path().join("copy.mp4")).unwrap();
+        // What FFmpeg notes when the system refuses a read.
+        unsafe {
+            (*(*input.as_mut_ptr()).pb).error = ffmpeg::ffi::AVERROR(ffmpeg::ffi::EIO);
+        }
+        assert!(super::remux_streams(&mut input, &mut output).is_err());
+    }
+
+    #[test]
+    fn a_sound_in_parts_is_copied_wherever_it_ends() {
+        let directory = tempfile::tempdir().unwrap();
+        let at = |name: &str| directory.path().join(name);
+        encode_test_m4a(&at("sound.m4a"), 48);
+        let mut input = ffmpeg::format::input(&at("sound.m4a")).unwrap();
+        let mut output = ffmpeg::format::output(&at("parts.m4a")).unwrap();
+        let mut stream = output
+            .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+            .unwrap();
+        stream.set_parameters(input.stream(0).unwrap().parameters());
+        unsafe { (*stream.parameters().as_mut_ptr()).codec_tag = 0 };
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("movflags", "frag_every_frame+empty_moov+skip_trailer");
+        output.write_header_with(options).unwrap();
+        for (_, mut packet) in input.packets() {
+            packet.set_position(-1);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+        drop(output);
+
+        let plain = |from: &Path, to: &Path| {
+            let mut input = ffmpeg::format::input(from)?;
+            super::remux_streams(&mut input, &mut ffmpeg::format::output(to)?)
+        };
+        let whole = std::fs::read(at("parts.m4a")).unwrap();
+        let mut copies = 0;
+        for cut in 0..=16 {
+            std::fs::write(at("cut.m4a"), &whole[..whole.len() * cut / 16]).unwrap();
+            let copied = plain(&at("cut.m4a"), &at("plain.m4a")).is_ok();
+            let twice = super::remux_file(&at("cut.m4a"), &at("copy.m4a")).is_ok();
+            assert_eq!(copied, twice, "{cut} of 16");
+            if copied {
+                let [plain, copy] = ["plain.m4a", "copy.m4a"].map(|name| std::fs::read(at(name)));
+                assert_eq!(plain.unwrap(), copy.unwrap(), "{cut} of 16");
+                copies += 1;
+            }
+        }
+        assert!(copies > 10, "{copies} of 17");
+
+        let mut input = ffmpeg::format::input(&at("parts.m4a")).unwrap();
+        let mut packets = super::Packets::of(&mut input);
+        packets.by_ref().for_each(drop);
+        let [whole, cut, long] = packets.finish().unwrap();
+        super::require_as_many(&at("parts.m4a"), [whole, cut, long]).unwrap();
+        assert!(super::require_as_many(&at("parts.m4a"), [whole - 1, cut, long]).is_err());
+        assert!(super::require_as_many(&at("parts.m4a"), [whole, cut, long - 1]).is_err());
+    }
+
+    #[test]
+    fn a_list_with_a_file_that_cannot_be_read_is_not_taken_for_whole() {
+        let directory = tempfile::tempdir().unwrap();
+        let files = [0, 1].map(|index| directory.path().join(format!("{index}.m4a")));
+        files.iter().for_each(|file| encode_test_m4a(file, 48));
+        let list = directory.path().join("list.txt");
+        write_concat_list(&files, &list).unwrap();
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("safe", "0");
+        let mut input = super::open_input_with_format(&list, "concat", options).unwrap();
+        let mut packets = super::Packets::of(&mut input);
+        packets.by_ref().for_each(drop);
+        let read = packets.finish().unwrap();
+        // Windows deletes no file that is open.
+        drop(input);
+
+        super::require_whole_list(&list, read).unwrap();
+        std::fs::remove_file(&files[1]).unwrap();
+        assert!(super::require_whole_list(&list, read).is_err());
+    }
+
     fn assert_concat_roundtrip(parent_name: &str) {
         let directory = tempfile::tempdir().unwrap();
         let parent = directory.path().join(parent_name);
@@ -2457,6 +2526,162 @@ mod tests {
     #[test]
     fn concat_audio_and_video_with_newline_parent_directories() {
         assert_concat_roundtrip("recording\n");
+    }
+
+    fn test_audio_frame(pts: i64) -> ffmpeg::frame::Audio {
+        let mut frame = ffmpeg::frame::Audio::new(
+            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed),
+            1024,
+            ffmpeg::ChannelLayout::MONO,
+        );
+        frame.set_rate(48_000);
+        frame.set_pts(Some(pts));
+        for (index, sample) in frame.plane_mut::<f32>(0).iter_mut().enumerate() {
+            *sample = 0.25 * (index as f32 / 8.0).sin();
+        }
+        frame
+    }
+
+    fn test_audio_info() -> cap_media_info::AudioInfo {
+        cap_media_info::AudioInfo::new_raw(
+            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed),
+            48_000,
+            1,
+        )
+    }
+
+    /// An AAC track of `frames` 1024-sample frames alone in an m4a, like a
+    /// recorded mic track.
+    fn encode_test_m4a(path: &Path, frames: i64) {
+        ffmpeg::init().ok();
+        let mut output = ffmpeg::format::output(path).unwrap();
+        let mut encoder = crate::aac::AACEncoder::init(test_audio_info(), &mut output).unwrap();
+        output.write_header().unwrap();
+        for index in 0..frames {
+            encoder
+                .send_frame(test_audio_frame(index * 1024), Duration::MAX, &mut output)
+                .unwrap();
+        }
+        encoder.flush(&mut output).unwrap();
+        output.write_trailer().unwrap();
+    }
+
+    /// Copies `source` with the packets of `shifted` stream delayed by
+    /// `delay_us`, so the streams start at different times.
+    fn remux_with_delayed_stream(source: &Path, destination: &Path, shifted: usize, delay_us: i64) {
+        let mut input = ffmpeg::format::input(source).unwrap();
+        let mut output = ffmpeg::format::output(destination).unwrap();
+        let time_bases: Vec<_> = input.streams().map(|stream| stream.time_base()).collect();
+        for stream in input.streams() {
+            let mut out = output
+                .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+                .unwrap();
+            out.set_parameters(stream.parameters());
+            unsafe {
+                (*out.parameters().as_mut_ptr()).codec_tag = 0;
+            }
+        }
+        output.write_header().unwrap();
+        for (stream, mut packet) in input.packets() {
+            let index = stream.index();
+            let out_base = output.stream(index).unwrap().time_base();
+            packet.rescale_ts(time_bases[index], out_base);
+            if index == shifted {
+                let delay = ffmpeg::Rescale::rescale(&delay_us, (1, 1_000_000), out_base);
+                packet.set_pts(packet.pts().map(|pts| pts + delay));
+                packet.set_dts(packet.dts().map(|dts| dts + delay));
+            }
+            packet.set_position(-1);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    /// Copies `source` and adds a text track that runs five seconds, past
+    /// the end of its audio and video.
+    fn remux_with_long_text_track(source: &Path, destination: &Path) {
+        let mut input = ffmpeg::format::input(source).unwrap();
+        let mut output = ffmpeg::format::output(destination).unwrap();
+        let time_bases: Vec<_> = input.streams().map(|stream| stream.time_base()).collect();
+        for stream in input.streams() {
+            let mut out = output
+                .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+                .unwrap();
+            out.set_parameters(stream.parameters());
+            unsafe {
+                (*out.parameters().as_mut_ptr()).codec_tag = 0;
+            }
+        }
+        let text_index = {
+            let mut text = output
+                .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+                .unwrap();
+            text.set_time_base((1, 1000));
+            unsafe {
+                let parameters = &mut *text.parameters().as_mut_ptr();
+                parameters.codec_type = ffmpeg::ffi::AVMediaType::AVMEDIA_TYPE_SUBTITLE;
+                parameters.codec_id = ffmpeg::ffi::AVCodecID::AV_CODEC_ID_MOV_TEXT;
+            }
+            text.index()
+        };
+        output.write_header().unwrap();
+        for (stream, mut packet) in input.packets() {
+            let index = stream.index();
+            packet.rescale_ts(time_bases[index], output.stream(index).unwrap().time_base());
+            packet.set_position(-1);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        let text_base = output.stream(text_index).unwrap().time_base();
+        let mut cue = ffmpeg::Packet::copy(b"\x00\x04text");
+        cue.set_stream(text_index);
+        cue.set_pts(Some(0));
+        cue.set_dts(Some(0));
+        cue.set_duration(ffmpeg::Rescale::rescale(&5_000_i64, (1, 1000), text_base));
+        cue.write_interleaved(&mut output).unwrap();
+        output.write_trailer().unwrap();
+    }
+
+    /// Two seconds of 30 fps video with an AAC track.
+    fn encode_test_av_mp4(path: &Path) {
+        use crate::h264::H264Encoder;
+        use crate::mp4::MP4File;
+
+        ffmpeg::init().ok();
+        let video_info = cap_media_info::VideoInfo {
+            pixel_format: cap_media_info::Pixel::NV12,
+            width: 320,
+            height: 240,
+            time_base: ffmpeg::Rational(1, 1_000_000),
+            frame_rate: ffmpeg::Rational(30, 1),
+        };
+        let mut file = MP4File::init(
+            "header-probe-test",
+            path.to_path_buf(),
+            false,
+            |o| H264Encoder::builder(video_info).build(o),
+            |o| {
+                Some(
+                    crate::aac::AACEncoder::init(test_audio_info(), o)
+                        .map(|encoder| {
+                            Box::new(encoder) as Box<dyn crate::audio::AudioEncoder + Send>
+                        })
+                        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>),
+                )
+            },
+        )
+        .unwrap();
+        for index in 0..60u64 {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 320, 240);
+            for plane in 0..frame.planes() {
+                frame.data_mut(plane).fill(128);
+            }
+            file.queue_video_frame(frame, Duration::from_secs_f64(index as f64 / 30.0))
+                .unwrap();
+        }
+        for index in 0..60 {
+            file.queue_audio_frame(test_audio_frame(index * 1024));
+        }
+        file.finish().unwrap();
     }
 
     /// Encodes a small mp4 whose frames are stamped with the given
@@ -2644,6 +2869,76 @@ mod tests {
         assert_eq!(
             super::get_media_duration(&path),
             Some(Duration::from_micros(default.duration() as u64))
+        );
+    }
+
+    #[test]
+    fn header_probes_match_the_full_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let timestamps: Vec<Duration> = (0..240u64)
+            .map(|i| {
+                let gap = if i % 37 == 3 { 0.012 } else { 0.0 };
+                Duration::from_secs_f64(i as f64 / 60.0 + gap + jitter(i, 0.003).abs())
+            })
+            .collect();
+        let variable_rate = encode_test_mp4(dir.path(), &timestamps);
+        let bursty_dir = dir.path().join("bursty");
+        std::fs::create_dir(&bursty_dir).unwrap();
+        let bursty = encode_test_mp4(&bursty_dir, &bursty_timestamps(20, 6, 30));
+        let (init, segments) = encode_test_segments(&dir.path().join("source"));
+        let concatenated = dir.path().join("concatenated.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &concatenated).unwrap();
+
+        for path in [&variable_rate, &bursty, &concatenated] {
+            let full = ffmpeg::format::input(path).unwrap();
+            let rate = full
+                .streams()
+                .best(ffmpeg::media::Type::Video)
+                .unwrap()
+                .avg_frame_rate();
+            assert_eq!(
+                super::header_media_duration(path),
+                Some(Duration::from_micros(full.duration() as u64)),
+                "{path:?}"
+            );
+            assert_eq!(
+                super::header_video_fps(path),
+                Some((rate.numerator() as f64 / rate.denominator() as f64).round() as u32),
+                "{path:?}"
+            );
+        }
+
+        let mic = dir.path().join("mic.m4a");
+        encode_test_m4a(&mic, 90);
+        let av = dir.path().join("av.mp4");
+        encode_test_av_mp4(&av);
+        let late_video = dir.path().join("late-video.mp4");
+        remux_with_delayed_stream(&av, &late_video, 0, 700_000);
+        let late_audio = dir.path().join("late-audio.mp4");
+        remux_with_delayed_stream(&av, &late_audio, 1, 700_000);
+        let long_text = dir.path().join("long-text.mp4");
+        remux_with_long_text_track(&av, &long_text);
+
+        for path in [&mic, &av, &late_video, &late_audio] {
+            let full = ffmpeg::format::input(path).unwrap();
+            let starts: Vec<_> = full.streams().map(|stream| stream.start_time()).collect();
+            assert_eq!(
+                starts.windows(2).all(|pair| pair[0] == pair[1]),
+                path != &late_video && path != &late_audio,
+                "{path:?} {starts:?}"
+            );
+            assert_eq!(
+                super::header_media_duration(path),
+                Some(Duration::from_micros(full.duration() as u64)),
+                "{path:?}"
+            );
+        }
+
+        let full = ffmpeg::format::input(&long_text).unwrap();
+        assert_eq!(super::header_media_duration(&long_text), None);
+        assert_eq!(
+            super::get_media_duration(&long_text),
+            Some(Duration::from_micros(full.duration() as u64))
         );
     }
 

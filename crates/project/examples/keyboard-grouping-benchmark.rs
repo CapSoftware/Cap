@@ -73,7 +73,10 @@ fn main() {
                 "zoomSegments": []
             }))
             .unwrap();
-            let settings = KeyboardSettings::default();
+            let settings = KeyboardSettings {
+                show_typing: true,
+                ..KeyboardSettings::default()
+            };
             let group = || {
                 group_key_events(
                     black_box(&events),

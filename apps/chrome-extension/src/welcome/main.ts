@@ -1,8 +1,10 @@
 import { mountPageNav } from "../shared/page-nav";
+import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import { loadAuth } from "../shared/storage";
 import "./styles.css";
 
+enablePrimaryAction();
 mountPageNav("welcome");
 
 const byId = <T extends HTMLElement>(id: string): T => {
@@ -34,6 +36,7 @@ const checkAuth = async () => {
 	if (auth) showSignedIn();
 };
 
+signInButton.setAttribute("aria-keyshortcuts", "Enter");
 signInButton.addEventListener("click", () => {
 	ctaNote.hidden = false;
 	void sendServiceWorkerMessage({
