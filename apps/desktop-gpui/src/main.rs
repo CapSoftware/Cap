@@ -141,6 +141,8 @@ mod power;
 mod print_screen;
 mod presets;
 mod project_save;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod quit_signals;
 mod recording;
 mod recording_options;
 mod recordings_overlay;
@@ -746,6 +748,8 @@ fn main() {
                 return;
             }
         }
+        #[cfg(target_os = "macos")]
+        quit_signals::install_macos(cx);
         #[cfg(target_os = "linux")]
         single_instance::init_linux_reopen(cx);
         #[cfg(target_os = "linux")]
