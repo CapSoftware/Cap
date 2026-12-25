@@ -1564,7 +1564,7 @@ pub fn hold_last_picture(
             remuxer.write_packet(previous, time_base, &mut octx)?;
         }
     }
-    let copied = packets.finish()?;
+    packets.finish()?;
     let (time_base, mut last) =
         held.ok_or(RemuxError::VideoValidation("Video contains no packets"))?;
     if last.pts() < shown {
@@ -1586,7 +1586,48 @@ pub fn hold_last_picture(
     remuxer.write_packet(last, time_base, &mut octx)?;
     octx.write_trailer()?;
     drop((ictx, octx));
-    require_as_many(input_path, copied)
+    require_same_pictures(input_path, output_path)
+}
+
+/// Reads both files and fails unless they hold the same pictures at the same times. How long each
+/// one lasts is not compared.
+fn require_same_pictures(input_path: &Path, output_path: &Path) -> Result<(), RemuxError> {
+    const CHANGED: RemuxError = RemuxError::VideoValidation("The copy changed a picture");
+    let (mut input, mut output) = (avformat::input(input_path)?, avformat::input(output_path)?);
+    let video = |file: &avformat::context::Input| {
+        file.streams()
+            .best(ffmpeg::media::Type::Video)
+            .map(|stream| stream.index())
+            .ok_or(CHANGED)
+    };
+    let (source, copy) = (video(&input)?, video(&output)?);
+    let (mut sources, mut copies) = (Packets::of(&mut input), Packets::of(&mut output));
+    let mut starts = None;
+    loop {
+        let (from, before, to, after) = match (
+            sources.by_ref().find(|(index, ..)| *index == source),
+            copies.by_ref().find(|(index, ..)| *index == copy),
+        ) {
+            (Some((_, from, before)), Some((_, to, after))) => (from, before, to, after),
+            (None, None) => break,
+            _ => return Err(CHANGED),
+        };
+        let times = |packet: &ffmpeg::Packet, time_base: ffmpeg::Rational| {
+            [packet.dts(), packet.pts()]
+                .map(|time| time.map(|time| ffmpeg::Rescale::rescale(&time, time_base, from)))
+        };
+        let (old, new) = (times(&before, from), times(&after, to));
+        let (old_start, new_start) = *starts.get_or_insert((old[0], new[0]));
+        let since = |times: [Option<i64>; 2], start: Option<i64>| {
+            times.map(|time| time.zip(start).map(|(time, start)| time - start))
+        };
+        if since(old, old_start) != since(new, new_start) || before.data() != after.data() {
+            return Err(CHANGED);
+        }
+    }
+    sources.finish()?;
+    copies.finish()?;
+    Ok(())
 }
 
 /// Stream-copies the video track of `input_path` to `output_path` with every
@@ -2143,6 +2184,13 @@ mod tests {
             packet.write_interleaved(&mut output).unwrap();
         }
         output.write_trailer().unwrap();
+        super::require_same_pictures(&source, &held).unwrap();
+        super::require_same_pictures(&source, &reordered).unwrap_err();
+        let (init, segments) = encode_test_frames(&directory.path().join("shorter"), 29);
+        let shorter = directory.path().join("shorter.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &shorter).unwrap();
+        super::require_same_pictures(&source, &shorter).unwrap_err();
+
         let refused = directory.path().join("refused.mp4");
         super::hold_last_picture(&reordered, &refused, Duration::from_secs(3)).unwrap_err();
     }
