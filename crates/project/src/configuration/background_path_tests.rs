@@ -62,7 +62,7 @@ fn moving_a_project_keeps_its_desktop_backgrounds() {
 }
 
 #[test]
-fn background_assets_resolve_from_copied_relative_and_foreign_project_paths() {
+fn background_assets_resolve_from_relative_and_foreign_project_paths() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("copied.cap");
     let assets = project.join("assets");
@@ -70,14 +70,11 @@ fn background_assets_resolve_from_copied_relative_and_foreign_project_paths() {
     let name = "current-desktop-background-1.jpg";
     let local = assets.join(name);
     std::fs::write(&local, b"local").unwrap();
-    let original = root.path().join("original.cap").join("assets").join(name);
-    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
-    std::fs::write(&original, b"original").unwrap();
-
     for path in [
-        original.to_string_lossy().into_owned(),
+        format!("./assets/{name}"),
         format!("assets/{name}"),
         format!("C:\\Recordings\\original.cap\\assets\\{name}"),
+        format!("C:\\Recordings\\original.cap\\.\\assets\\{name}"),
         format!("C:\\Recordings\\original.CAP\\assets\\{name}"),
     ] {
         let mut config = ProjectConfiguration::default();
@@ -117,4 +114,96 @@ fn unrelated_or_missing_background_images_keep_their_saved_path() {
 
         assert_eq!(background_path(&loaded.background.source), path);
     }
+}
+
+fn load_background(project: &Path, path: &str) -> String {
+    let mut config = ProjectConfiguration::default();
+    config.background.source = BackgroundSource::Image {
+        path: Some(path.to_owned()),
+    };
+    config.write(project).unwrap();
+    let loaded = ProjectConfiguration::load_read_only(project).unwrap();
+    background_path(&loaded.background.source).to_owned()
+}
+
+#[test]
+fn a_relative_project_protects_the_same_background_the_renderer_opens() {
+    let root = tempfile::tempdir_in(".").unwrap();
+    let project = Path::new(root.path().file_name().unwrap()).join("moved.cap");
+    std::fs::create_dir_all(project.join("assets")).unwrap();
+    let image = project.join("assets/background.gif");
+    std::fs::write(&image, b"image").unwrap();
+
+    let loaded = load_background(&project, "original.cap/assets/background.gif");
+    assert!(Path::new(&loaded).is_absolute());
+    assert_eq!(std::fs::read(&loaded).unwrap(), b"image");
+    assert_eq!(
+        project.join(&loaded).canonicalize().unwrap(),
+        image.canonicalize().unwrap()
+    );
+}
+
+#[test]
+fn an_existing_background_in_another_recording_wins_over_a_local_namesake() {
+    let root = tempfile::tempdir().unwrap();
+    let original = root.path().join("original.cap/assets/background.jpg");
+    let moved = root.path().join("moved.cap");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(moved.join("assets")).unwrap();
+    std::fs::write(&original, b"external").unwrap();
+    std::fs::write(moved.join("assets/background.jpg"), b"local").unwrap();
+
+    let selected = original.to_str().unwrap();
+    assert_eq!(load_background(&moved, selected), selected);
+    std::fs::remove_file(&original).unwrap();
+    let recovered = load_background(&moved, selected);
+    assert_eq!(std::fs::read(recovered).unwrap(), b"local");
+}
+
+#[test]
+fn a_dot_between_the_bundle_and_assets_still_resolves() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("moved.cap");
+    std::fs::create_dir_all(project.join("assets")).unwrap();
+    let local = project.join("assets/background.jpg");
+    std::fs::write(&local, b"image").unwrap();
+
+    let saved = root.path().join("original.cap/./assets/background.jpg");
+    assert_eq!(
+        Path::new(&load_background(&project, saved.to_str().unwrap())),
+        local
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_unix_filename_is_not_a_separator() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("moved.cap");
+    std::fs::create_dir_all(project.join("assets")).unwrap();
+    let name = r"assets/background\image.jpg";
+    let local = project.join(name);
+    std::fs::write(&local, b"image").unwrap();
+
+    let saved = root.path().join("original.cap").join(name);
+    assert_eq!(
+        Path::new(&load_background(&project, saved.to_str().unwrap())),
+        local
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unrepresentable_local_path_never_replaces_the_saved_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    let project = root
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"moved-\xff.cap"));
+    std::fs::create_dir_all(project.join("assets")).unwrap();
+    std::fs::write(project.join("assets/background.jpg"), b"image").unwrap();
+
+    let saved = root.path().join("original.cap/assets/background.jpg");
+    let saved = saved.to_str().unwrap();
+    assert_eq!(load_background(&project, saved), saved);
 }

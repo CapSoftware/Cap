@@ -117,25 +117,43 @@ impl Default for BackgroundSource {
     }
 }
 
+fn bundled_background(project: &Path, saved: &Path) -> Option<std::path::PathBuf> {
+    let assets = saved.parent()?;
+    let bundle = assets.parent()?;
+    let in_bundle = bundle.as_os_str().is_empty()
+        || bundle == Path::new(".")
+        || bundle
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cap"));
+    if assets.file_name()? != "assets" || !in_bundle {
+        return None;
+    }
+    Some(project.join("assets").join(saved.file_name()?))
+}
+
 impl BackgroundSource {
     fn resolve_project_asset(&mut self, project_path: &Path) {
         let (Self::Wallpaper { path: Some(path) } | Self::Image { path: Some(path) }) = self else {
             return;
         };
-        let mut components = path.rsplit(['/', '\\']);
-        let (Some(name), Some("assets")) = (components.next(), components.next()) else {
+        let saved = Path::new(path);
+        let candidate = bundled_background(project_path, saved).or_else(|| {
+            if cfg!(windows) || saved.is_absolute() || !path.contains('\\') {
+                return None;
+            }
+            bundled_background(project_path, Path::new(&path.replace('\\', "/")))
+        });
+        let Some(candidate) = candidate else {
             return;
         };
-        if components.next().is_some_and(|directory| {
-            directory
-                .rsplit_once('.')
-                .is_none_or(|(_, extension)| !extension.eq_ignore_ascii_case("cap"))
-        }) {
+        if saved.is_absolute() && !matches!(saved.try_exists(), Ok(false)) {
             return;
         }
-        let local = project_path.join("assets").join(name);
-        if local.is_file() {
-            *path = local.to_string_lossy().into_owned();
+        if let Ok(local) = std::path::absolute(candidate)
+            && local.is_file()
+            && let Ok(local) = local.into_os_string().into_string()
+        {
+            *path = local;
         }
     }
 }
