@@ -22,8 +22,8 @@ const failureMessage = async (
 	if (response.status === 403) {
 		return "This invite was sent to a different email address. Sign out, then sign in with that address.";
 	}
-	const { error } = await response.json();
-	return `Failed to ${action} invite: ${error}`;
+	const body = await response.json().catch(() => null);
+	return `Failed to ${action} invite${body?.error ? `: ${body.error}` : ". Please try again."}`;
 };
 
 export function InviteAccept({
@@ -117,7 +117,9 @@ export function InviteAccept({
 			{user && (
 				<Button
 					onClick={() =>
-						signOut({ callbackUrl: `/login?next=/invite/${inviteId}` })
+						signOut({ callbackUrl: `/login?next=/invite/${inviteId}` }).catch(
+							() => toast.error("Couldn't sign you out. Please try again."),
+						)
 					}
 					size="sm"
 					variant="white"
