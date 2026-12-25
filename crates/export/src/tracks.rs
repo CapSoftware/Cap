@@ -17,14 +17,17 @@ use std::{
     time::Duration,
 };
 
-use cap_editor::{AudioRenderer, SegmentMedia, audio_segment_from_decoded};
+use cap_editor::{AudioRenderer, ExportAudioRenderer, SegmentMedia, audio_segment_from_decoded};
 use cap_enc_ffmpeg::{h264::H264Encoder, mp4::MP4File};
 use cap_media_info::VideoInfo;
-use cap_project::{ProjectConfiguration, RecordingMeta};
+use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 use cap_rendering::{DecodedFrame, PixelFormat, ProjectRecordingsMeta, cpu_yuv::YuvMatrix};
 use ffmpeg::{format::Pixel, frame, software::scaling};
 
-use crate::mp4::{ExportCompression, audio_frame_budget};
+use crate::{
+    audio::{AudioSource, PcmSink},
+    mp4::{ExportCompression, audio_frame_budget},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TrackKind {
@@ -256,7 +259,14 @@ pub async fn export_tracks(
             &cancel,
             &mut reporter,
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            if cancel.load(Ordering::Relaxed) {
+                TrackExportError::Cancelled
+            } else {
+                error
+            }
+        })?;
     }
 
     if cancel.load(Ordering::Relaxed) {
@@ -377,6 +387,8 @@ pub fn total_frames(duration: f64, fps: u32) -> u32 {
 }
 
 struct Prepared {
+    recording_meta: RecordingMeta,
+    audio_decoded: bool,
     project: ProjectConfiguration,
     recordings: Arc<ProjectRecordingsMeta>,
     segments: Vec<SegmentMedia>,
@@ -489,8 +501,11 @@ async fn prepare(
     // read back; the FFmpeg decoders give CPU frames on every platform.
     let force_ffmpeg_decoder = force_ffmpeg_decoder || !cfg!(target_os = "macos");
     cap_editor::release_playback_audio_caches();
-    let needs_audio = tracks.iter().any(|kind| !kind.is_video());
-    let segments = if needs_audio {
+    let audio_project = track_audio_project(&project);
+    let audio_decoded = tracks.iter().filter(|kind| !kind.is_video()).any(|kind| {
+        !ExportAudioRenderer::eligible(&audio_project, &single_audio_track(studio_meta, *kind))
+    });
+    let segments = if audio_decoded {
         cap_editor::create_segments(&recording_meta, studio_meta, force_ffmpeg_decoder).await
     } else {
         cap_editor::create_segments_without_audio(
@@ -508,6 +523,8 @@ async fn prepare(
     }
 
     Ok(Prepared {
+        recording_meta,
+        audio_decoded,
         project,
         recordings,
         segments,
@@ -1064,15 +1081,53 @@ pub fn track_audio_project(project: &ProjectConfiguration) -> ProjectConfigurati
     project
 }
 
-async fn export_audio_track<F: FnMut(TrackProgress)>(
+/// The recording with `kind` as its only audio, so streaming opens and counts
+/// just the files that track is written from.
+fn single_audio_track(meta: &StudioRecordingMeta, kind: TrackKind) -> StudioRecordingMeta {
+    let mut meta = meta.clone();
+    match &mut meta {
+        StudioRecordingMeta::SingleSegment { segment } => {
+            if kind != TrackKind::Microphone {
+                segment.audio = None;
+            }
+        }
+        StudioRecordingMeta::MultipleSegments { inner } => {
+            for segment in &mut inner.segments {
+                if kind == TrackKind::Microphone {
+                    segment.system_audio = None;
+                } else {
+                    segment.mic = None;
+                }
+            }
+        }
+    }
+    meta
+}
+
+async fn audio_track_source(
     prepared: &Prepared,
     kind: TrackKind,
-    path: &Path,
-    fps: u32,
-    total_frames: u32,
-    cancel: &AtomicBool,
-    reporter: &mut ProgressReporter<'_, F>,
-) -> Result<(), TrackExportError> {
+    project: &ProjectConfiguration,
+    cancel: &Arc<AtomicBool>,
+) -> Result<AudioSource, TrackExportError> {
+    if !prepared.audio_decoded {
+        let studio_meta = prepared
+            .recording_meta
+            .studio_meta()
+            .ok_or(TrackExportError::NotStudio)?;
+        let renderer = run_blocking(|| {
+            ExportAudioRenderer::open(
+                &prepared.recording_meta,
+                &single_audio_track(studio_meta, kind),
+                &prepared.segments,
+                cancel.clone(),
+                Arc::default(),
+            )
+        })
+        .map_err(|error| format!("Could not read the {} audio: {error}", kind.slug()))?;
+        return Ok(AudioSource::Streaming(Box::new(renderer)));
+    }
+
     let mut audio_segments = Vec::with_capacity(prepared.segments.len());
     for segment in &prepared.segments {
         let loader = match kind {
@@ -1094,9 +1149,22 @@ async fn export_audio_track<F: FnMut(TrackProgress)>(
         ));
     }
 
-    let project = track_audio_project(&prepared.project);
     let mut renderer = AudioRenderer::new(audio_segments);
-    renderer.set_playhead(0.0, &project);
+    renderer.set_playhead(0.0, project);
+    Ok(AudioSource::Renderer(Box::new(renderer)))
+}
+
+async fn export_audio_track<F: FnMut(TrackProgress)>(
+    prepared: &Prepared,
+    kind: TrackKind,
+    path: &Path,
+    fps: u32,
+    total_frames: u32,
+    cancel: &Arc<AtomicBool>,
+    reporter: &mut ProgressReporter<'_, F>,
+) -> Result<(), TrackExportError> {
+    let project = track_audio_project(&prepared.project);
+    let mut source = audio_track_source(prepared, kind, &project, cancel).await?;
 
     run_blocking(|| {
         let mut wav = WavWriter::create(path)?;
@@ -1110,18 +1178,12 @@ async fn export_audio_track<F: FnMut(TrackProgress)>(
             if let Some((pts, samples)) = audio_frame_budget(frame_number, sample_rate, fps, cursor)
             {
                 cursor = pts as u64 + samples as u64;
-                let written = match renderer.render_frame_raw(samples, &project) {
-                    Some((count, data)) => {
-                        let count = count.min(samples).min(data.len() / 2);
-                        wav.write(&data[..count * 2])?;
-                        count
-                    }
-                    None => 0,
-                };
+                let written = source.render(samples, &project, &mut wav)?;
                 wav.write_silence(samples - written)?;
             }
             reporter.advance();
         }
+        source.finish()?;
         wav.finish()?;
         Ok(())
     })
@@ -1198,6 +1260,16 @@ impl WavWriter {
             .into_inner()
             .map_err(|error| io_error(error.into_error()))?;
         file.sync_all().map_err(io_error)
+    }
+}
+
+impl PcmSink for WavWriter {
+    fn write(&mut self, interleaved: &[f32]) -> Result<(), TrackExportError> {
+        Ok(WavWriter::write(self, interleaved)?)
+    }
+
+    fn write_silence(&mut self, frames: usize) -> Result<(), TrackExportError> {
+        Ok(WavWriter::write_silence(self, frames)?)
     }
 }
 
@@ -1428,6 +1500,143 @@ mod tests {
         assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 30);
         assert_eq!(&bytes[44..47], &pcm24(0.5));
         assert!(bytes[44 + 12..].iter().all(|byte| *byte == 0));
+    }
+
+    fn audio_recording(directory: &Path, takes: usize) {
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../video-decode/tests/fixtures/h264-no-reordering.mp4"),
+            directory.join("display.mp4"),
+        )
+        .unwrap();
+        for (name, step) in [("mic.wav", 0.013f32), ("system.wav", 0.031)] {
+            let samples = (0..48_000 * 3)
+                .flat_map(|index| {
+                    let phase = index as f32 * step;
+                    [phase.sin() * 0.6, phase.cos() * 0.3]
+                })
+                .collect::<Vec<_>>();
+            let mut wav = WavWriter::create(&directory.join(name)).unwrap();
+            wav.write(&samples).unwrap();
+            wav.finish().unwrap();
+        }
+        let take = serde_json::json!({
+            "display": { "path": "display.mp4" },
+            "mic": { "path": "mic.wav" },
+            "system_audio": { "path": "system.wav" },
+        });
+        std::fs::write(
+            directory.join("recording-meta.json"),
+            serde_json::json!({ "pretty_name": "Tracks", "segments": vec![take; takes] })
+                .to_string(),
+        )
+        .unwrap();
+    }
+
+    async fn audio_track_bytes(prepared: &Prepared, kind: TrackKind, path: &Path) -> Vec<u8> {
+        let frames = total_frames(prepared.duration, 30);
+        let mut reporter = ProgressReporter {
+            done: 0,
+            total: u64::from(frames),
+            on_progress: &mut |_| {},
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        export_audio_track(prepared, kind, path, 30, frames, &cancel, &mut reporter)
+            .await
+            .unwrap();
+        std::fs::read(path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn audio_tracks_stream_the_bytes_the_decoded_recording_gives() {
+        let dir = tempfile::tempdir().unwrap();
+        audio_recording(dir.path(), 4);
+        let tracks = [TrackKind::Microphone, TrackKind::SystemAudio];
+        let mut project = project(timeline(vec![
+            clip(2, 0.21, 1.7, 1.0),
+            clip(0, 0.0, 0.913, 1.0),
+            clip(0, 1.1, 2.9, 1.0),
+            clip(3, 0.5, 3.0, 1.0),
+        ]));
+        project.audio.mute = true;
+        let mut prepared = prepare(dir.path(), Some(project), &tracks, true)
+            .await
+            .unwrap();
+        for segment in &prepared.segments {
+            assert!(segment.audio.get().await.unwrap().is_none());
+            assert!(segment.system_audio.get().await.unwrap().is_none());
+        }
+        let mut streamed = Vec::new();
+        for kind in tracks {
+            streamed.push(audio_track_bytes(&prepared, kind, &dir.path().join("a.wav")).await);
+        }
+        assert!(streamed[0][44..].iter().any(|byte| *byte != 0));
+        assert_ne!(streamed[0], streamed[1]);
+
+        prepared.segments = cap_editor::create_segments(
+            &prepared.recording_meta,
+            prepared.recording_meta.studio_meta().unwrap(),
+            true,
+        )
+        .await
+        .unwrap();
+        prepared.audio_decoded = true;
+        for (kind, streamed) in tracks.into_iter().zip(streamed) {
+            let decoded = audio_track_bytes(&prepared, kind, &dir.path().join("b.wav")).await;
+            assert!(streamed == decoded, "{} differs", kind.slug());
+        }
+    }
+
+    #[tokio::test]
+    async fn audio_tracks_that_cannot_stream_are_decoded_first() {
+        let dir = tempfile::tempdir().unwrap();
+        audio_recording(dir.path(), 1);
+        for clips in [
+            vec![clip(0, 0.0, 3.0, 1.5)],
+            vec![clip(0, 2.0, 3.0, 1.0), clip(0, 0.0, 1.0, 1.0)],
+        ] {
+            let prepared = prepare(
+                dir.path(),
+                Some(project(timeline(clips))),
+                &[TrackKind::Microphone],
+                true,
+            )
+            .await
+            .unwrap();
+            assert!(prepared.audio_decoded);
+            assert!(prepared.segments[0].audio.get().await.unwrap().is_some());
+            let bytes = audio_track_bytes(
+                &prepared,
+                TrackKind::Microphone,
+                &dir.path().join("track.wav"),
+            )
+            .await;
+            assert_eq!(bytes.len(), 44 + 48_000 * 2 * 6);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_streamed_track_reports_cancelled_and_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        audio_recording(dir.path(), 1);
+        let output = dir.path().join("tracks");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let result = export_tracks(
+            dir.path().to_path_buf(),
+            Some(project(timeline(vec![clip(0, 0.0, 3.0, 1.0)]))),
+            TrackExportSettings {
+                tracks: vec![TrackKind::Microphone],
+                fps: 30,
+                force_ffmpeg_decoder: true,
+            },
+            output.clone(),
+            cancel,
+            move |_| stop.store(true, Ordering::Relaxed),
+        )
+        .await;
+        assert_eq!(result, Err(TrackExportError::Cancelled));
+        assert_eq!(std::fs::read_dir(output).unwrap().count(), 0);
     }
 
     #[test]
