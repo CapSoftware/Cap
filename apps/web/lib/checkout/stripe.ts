@@ -15,3 +15,4 @@ export const checkoutStripe = () => {
 };
 
 export type CheckoutSession = Stripe.Checkout.Session;
+export type CheckoutSessionParams = Stripe.Checkout.SessionCreateParams;

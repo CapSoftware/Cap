@@ -22,6 +22,16 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/windows-cli-studio.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "apps/cli/Cargo.toml"
+      - "crates/**/Cargo.toml"
+      - "rust-toolchain.toml"
+      - ".github/actions/setup-rust-cache/**"
+      - ".github/workflows/windows-cli-studio.yml"
   workflow_dispatch:
 
 permissions:
@@ -29,7 +39,7 @@ permissions:
 
 concurrency:
   group: windows-cli-studio-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   studio:
@@ -50,7 +60,7 @@ jobs:
         with:
           target: x86_64-pc-windows-msvc
           prefix-key: v1-windows-cli-studio
-          save-cache: "true"
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: "true"
       - name: Prepare native libraries
         shell: pwsh

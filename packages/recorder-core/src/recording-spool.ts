@@ -1,3 +1,12 @@
+export type RecordingSpoolUploadTarget = {
+	videoId: string;
+	shareUrl: string;
+	subpath: string;
+	width?: number;
+	height?: number;
+	fps?: number;
+};
+
 export type RecordingSpoolSessionRecord = {
 	sessionId: string;
 	mimeType: string;
@@ -5,6 +14,12 @@ export type RecordingSpoolSessionRecord = {
 	chunkCount: number;
 	createdAt: number;
 	updatedAt: number;
+	upload?: RecordingSpoolUploadTarget;
+	durationMs?: number;
+	lockGuarded?: boolean;
+	partial?: boolean;
+	uploaded?: boolean;
+	completionUncertain?: boolean;
 };
 
 type RecordingSpoolChunk = {
@@ -26,6 +41,7 @@ export interface RecordingSpoolBackend {
 	deleteSession(sessionId: string): Promise<void>;
 	/** Keyed lookup; backends without it fall back to listSessions(). */
 	getSession?(sessionId: string): Promise<RecordingSpoolSessionRecord | null>;
+	assertBlobStorage?(): Promise<void>;
 }
 
 export type RecoveredRecordingSpool = RecordingSpoolSessionRecord & {
@@ -37,6 +53,11 @@ const DATABASE_VERSION = 1;
 const SESSIONS_STORE = "sessions";
 const CHUNKS_STORE = "chunks";
 const DEFAULT_MAX_PENDING_CHUNK_BYTES = 32 * 1024 * 1024;
+const BLOB_PROBE_SESSION_ID = "__cap-blob-probe__";
+// WebKit private sessions reject Blob writes with a null error, and every
+// IndexedDB request on that database then never settles. Without a deadline
+// a stuck request would hold Stop on "Finishing up" forever.
+const INDEXED_DB_OPERATION_TIMEOUT_MS = 20_000;
 
 // Liveness contract between live recorders and recovery sweeps: a spool whose
 // session was updated within this window must be treated as live and never
@@ -50,21 +71,135 @@ const DEFAULT_MAX_PENDING_CHUNK_BYTES = 32 * 1024 * 1024;
 export const RECORDING_SPOOL_LIVE_MIN_IDLE_MS = 3 * 60 * 1000;
 export const RECORDING_SPOOL_HEARTBEAT_INTERVAL_MS = 15 * 1000;
 
+// Sessions created with `lock: true` hold a Web Lock for as long as their
+// recorder owns them. The browser releases it when the tab closes, reloads or
+// crashes, so a lock-guarded session whose lock is free is orphaned at once
+// and recovery does not have to wait out the idle window above.
+const RECORDING_SPOOL_LOCK_PREFIX = "cap-recording-spool:";
+
+export const recordingSpoolLockName = (sessionId: string) =>
+	`${RECORDING_SPOOL_LOCK_PREFIX}${sessionId}`;
+
+type RecordingSpoolLockManager = {
+	request(
+		name: string,
+		options: { ifAvailable: true },
+		callback: (lock: unknown) => Promise<void> | void,
+	): Promise<unknown>;
+	query(): Promise<{ held?: Array<{ name?: string }> }>;
+};
+
+const getLockManager = (): RecordingSpoolLockManager | null => {
+	if (typeof navigator === "undefined") return null;
+	const locks = (navigator as Navigator & { locks?: RecordingSpoolLockManager })
+		.locks;
+	if (
+		!locks ||
+		typeof locks.request !== "function" ||
+		typeof locks.query !== "function"
+	) {
+		return null;
+	}
+	return locks;
+};
+
+export const canUseRecordingSpoolLocks = () => getLockManager() !== null;
+
+export const holdRecordingSpoolLock = (
+	sessionId: string,
+): Promise<(() => void) | null> => {
+	const locks = getLockManager();
+	if (!locks) return Promise.resolve(null);
+
+	return new Promise((resolve) => {
+		locks
+			.request(
+				recordingSpoolLockName(sessionId),
+				{ ifAvailable: true },
+				(lock) => {
+					if (!lock) {
+						resolve(null);
+						return;
+					}
+					return new Promise<void>((release) => {
+						resolve(() => release());
+					});
+				},
+			)
+			.catch(() => resolve(null));
+	});
+};
+
+export const listHeldRecordingSpoolLocks =
+	async (): Promise<Set<string> | null> => {
+		const locks = getLockManager();
+		if (!locks) return null;
+		try {
+			const snapshot = await locks.query();
+			const held = new Set<string>();
+			for (const lock of snapshot.held ?? []) {
+				if (lock.name?.startsWith(RECORDING_SPOOL_LOCK_PREFIX)) {
+					held.add(lock.name.slice(RECORDING_SPOOL_LOCK_PREFIX.length));
+				}
+			}
+			return held;
+		} catch {
+			return null;
+		}
+	};
+
 const normalizeError = (error: unknown) =>
 	error instanceof Error ? error : new Error(String(error));
 
-const requestToPromise = <T>(request: IDBRequest<T>) =>
+const withDeadline = <T>(
+	promise: Promise<T>,
+	onTimeout: () => void = () => {},
+): Promise<T> =>
 	new Promise<T>((resolve, reject) => {
-		request.onsuccess = () => resolve(request.result);
-		request.onerror = () => reject(normalizeError(request.error));
+		const timeoutId = setTimeout(() => {
+			onTimeout();
+			reject(new Error("IndexedDB did not respond in time"));
+		}, INDEXED_DB_OPERATION_TIMEOUT_MS);
+		promise.then(
+			(value) => {
+				clearTimeout(timeoutId);
+				resolve(value);
+			},
+			(error: unknown) => {
+				clearTimeout(timeoutId);
+				reject(error);
+			},
+		);
 	});
 
+const requestToPromise = <T>(request: IDBRequest<T>) =>
+	withDeadline(
+		new Promise<T>((resolve, reject) => {
+			request.onsuccess = () => resolve(request.result);
+			request.onerror = () =>
+				reject(normalizeError(request.error ?? "IndexedDB request failed"));
+		}),
+	);
+
 const transactionToPromise = (transaction: IDBTransaction) =>
-	new Promise<void>((resolve, reject) => {
-		transaction.oncomplete = () => resolve();
-		transaction.onabort = () => reject(normalizeError(transaction.error));
-		transaction.onerror = () => reject(normalizeError(transaction.error));
-	});
+	withDeadline(
+		new Promise<void>((resolve, reject) => {
+			transaction.oncomplete = () => resolve();
+			transaction.onabort = () =>
+				reject(
+					normalizeError(transaction.error ?? "IndexedDB transaction aborted"),
+				);
+			transaction.onerror = () =>
+				reject(
+					normalizeError(transaction.error ?? "IndexedDB transaction failed"),
+				);
+		}),
+		() => {
+			try {
+				transaction.abort();
+			} catch {}
+		},
+	);
 
 const createSessionId = () => {
 	if (
@@ -74,7 +209,11 @@ const createSessionId = () => {
 		return crypto.randomUUID();
 	}
 
-	return `recording-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+	const bytes = new Uint8Array(16);
+	crypto.getRandomValues(bytes);
+	return `recording-${Array.from(bytes, (byte) =>
+		byte.toString(16).padStart(2, "0"),
+	).join("")}`;
 };
 
 export class RecordingSpoolBackpressureError extends Error {
@@ -89,6 +228,18 @@ class IndexedDbRecordingSpoolBackend implements RecordingSpoolBackend {
 
 	async initialize() {
 		await this.openDatabase();
+	}
+
+	async assertBlobStorage() {
+		const database = await this.openDatabase();
+		const transaction = database.transaction(SESSIONS_STORE, "readwrite");
+		const store = transaction.objectStore(SESSIONS_STORE);
+		store.put({
+			sessionId: BLOB_PROBE_SESSION_ID,
+			blob: new Blob([new Uint8Array(1)]),
+		});
+		store.delete(BLOB_PROBE_SESSION_ID);
+		await transactionToPromise(transaction);
 	}
 
 	async createSession(session: RecordingSpoolSessionRecord) {
@@ -135,7 +286,9 @@ class IndexedDbRecordingSpoolBackend implements RecordingSpoolBackend {
 			transaction.objectStore(SESSIONS_STORE).getAll(),
 		);
 		await transactionToPromise(transaction);
-		return records as RecordingSpoolSessionRecord[];
+		return (records as RecordingSpoolSessionRecord[]).filter(
+			(record) => record.sessionId !== BLOB_PROBE_SESSION_ID,
+		);
 	}
 
 	async getSession(sessionId: string) {
@@ -165,31 +318,37 @@ class IndexedDbRecordingSpoolBackend implements RecordingSpoolBackend {
 
 	private openDatabase() {
 		if (!this.databasePromise) {
-			this.databasePromise = new Promise<IDBDatabase>((resolve, reject) => {
-				if (typeof indexedDB === "undefined") {
-					reject(new Error("IndexedDB is not available"));
-					return;
-				}
+			const opening = withDeadline(
+				new Promise<IDBDatabase>((resolve, reject) => {
+					if (typeof indexedDB === "undefined") {
+						reject(new Error("IndexedDB is not available"));
+						return;
+					}
 
-				const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
-				request.onupgradeneeded = () => {
-					const database = request.result;
-					if (!database.objectStoreNames.contains(SESSIONS_STORE)) {
-						database.createObjectStore(SESSIONS_STORE, {
-							keyPath: "sessionId",
-						});
-					}
-					if (!database.objectStoreNames.contains(CHUNKS_STORE)) {
-						const chunksStore = database.createObjectStore(CHUNKS_STORE, {
-							keyPath: ["sessionId", "index"],
-						});
-						chunksStore.createIndex("by-session", "sessionId", {
-							unique: false,
-						});
-					}
-				};
-				request.onsuccess = () => resolve(request.result);
-				request.onerror = () => reject(normalizeError(request.error));
+					const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+					request.onupgradeneeded = () => {
+						const database = request.result;
+						if (!database.objectStoreNames.contains(SESSIONS_STORE)) {
+							database.createObjectStore(SESSIONS_STORE, {
+								keyPath: "sessionId",
+							});
+						}
+						if (!database.objectStoreNames.contains(CHUNKS_STORE)) {
+							const chunksStore = database.createObjectStore(CHUNKS_STORE, {
+								keyPath: ["sessionId", "index"],
+							});
+							chunksStore.createIndex("by-session", "sessionId", {
+								unique: false,
+							});
+						}
+					};
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(normalizeError(request.error));
+				}),
+			);
+			this.databasePromise = opening;
+			opening.catch(() => {
+				if (this.databasePromise === opening) this.databasePromise = null;
 			});
 		}
 
@@ -216,13 +375,17 @@ export class RecordingSpool {
 	private pendingChunkBytes = 0;
 	private writeError: Error | null = null;
 	private disposed = false;
+	private durationMs: number | undefined;
+	private releaseLockHandle: (() => void) | null;
 
 	private constructor(
 		private readonly backend: RecordingSpoolBackend,
 		session: RecordingSpoolSessionRecord,
 		private readonly maxPendingChunkBytes: number,
+		releaseLock: (() => void) | null,
 	) {
 		this.session = session;
+		this.releaseLockHandle = releaseLock;
 	}
 
 	static async create(
@@ -230,31 +393,72 @@ export class RecordingSpool {
 			mimeType: string;
 			sessionId?: string;
 			maxPendingChunkBytes?: number;
+			lock?: boolean;
 		},
 		backend: RecordingSpoolBackend = new IndexedDbRecordingSpoolBackend(),
 	) {
 		const now = Date.now();
-		const session = {
-			sessionId: options.sessionId ?? createSessionId(),
+		const sessionId = options.sessionId ?? createSessionId();
+		const releaseLock = options.lock
+			? await holdRecordingSpoolLock(sessionId)
+			: null;
+		const session: RecordingSpoolSessionRecord = {
+			sessionId,
 			mimeType: options.mimeType,
 			totalBytes: 0,
 			chunkCount: 0,
 			createdAt: now,
 			updatedAt: now,
-		} satisfies RecordingSpoolSessionRecord;
+			...(releaseLock ? { lockGuarded: true } : {}),
+		};
 
-		await backend.initialize();
-		await backend.createSession(session);
+		try {
+			await backend.initialize();
+			await backend.assertBlobStorage?.();
+			await backend.createSession(session);
+		} catch (error) {
+			releaseLock?.();
+			throw error;
+		}
 
 		return new RecordingSpool(
 			backend,
 			session,
 			options.maxPendingChunkBytes ?? DEFAULT_MAX_PENDING_CHUNK_BYTES,
+			releaseLock,
 		);
 	}
 
 	get sessionId() {
 		return this.session.sessionId;
+	}
+
+	setUploadTarget(upload: RecordingSpoolUploadTarget) {
+		return this.writeSession({ upload });
+	}
+
+	markPartial() {
+		return this.writeSession({ partial: true });
+	}
+
+	markUploaded() {
+		return this.writeSession({ uploaded: true });
+	}
+
+	setCompletionUncertain(completionUncertain: boolean) {
+		return this.writeSession({ completionUncertain });
+	}
+
+	setDurationMs(durationMs: number) {
+		if (Number.isFinite(durationMs) && durationMs >= 0) {
+			this.durationMs = Math.round(durationMs);
+		}
+	}
+
+	releaseLock() {
+		const release = this.releaseLockHandle;
+		this.releaseLockHandle = null;
+		release?.();
 	}
 
 	get totalBytes() {
@@ -283,12 +487,13 @@ export class RecordingSpool {
 
 		return this.enqueue(async () => {
 			const index = this.nextChunkIndex;
-			const updatedSession = {
+			const updatedSession: RecordingSpoolSessionRecord = {
 				...this.session,
+				...this.durationFields(),
 				totalBytes: this.session.totalBytes + chunk.size,
 				chunkCount: this.session.chunkCount + 1,
 				updatedAt: Date.now(),
-			} satisfies RecordingSpoolSessionRecord;
+			};
 
 			await this.backend.appendChunk(updatedSession, index, chunk);
 			const persistedChunk = this.pendingChunks.shift();
@@ -309,16 +514,33 @@ export class RecordingSpool {
 	// poison the write queue — a missed heartbeat must never degrade an
 	// otherwise healthy spool.
 	touch(): Promise<void> {
+		return this.writeSession({}).catch(() => undefined);
+	}
+
+	private durationFields() {
+		return this.durationMs === undefined ? {} : { durationMs: this.durationMs };
+	}
+
+	private writeSession(
+		fields: Partial<
+			Pick<
+				RecordingSpoolSessionRecord,
+				"upload" | "partial" | "uploaded" | "completionUncertain"
+			>
+		>,
+	): Promise<void> {
 		if (this.disposed || this.writeError) {
 			return Promise.resolve();
 		}
 
 		const operation = this.pendingWrite.then(async () => {
 			if (this.disposed || this.writeError) return;
-			const updatedSession = {
+			const updatedSession: RecordingSpoolSessionRecord = {
 				...this.session,
+				...this.durationFields(),
+				...fields,
 				updatedAt: Date.now(),
-			} satisfies RecordingSpoolSessionRecord;
+			};
 			await this.backend.createSession(updatedSession);
 			this.session = updatedSession;
 		});
@@ -327,7 +549,7 @@ export class RecordingSpool {
 			() => undefined,
 		);
 
-		return operation.catch(() => undefined);
+		return operation;
 	}
 
 	async flush() {
@@ -377,7 +599,11 @@ export class RecordingSpool {
 		try {
 			await this.pendingWrite;
 		} catch {}
-		await this.backend.deleteSession(this.session.sessionId);
+		try {
+			await this.backend.deleteSession(this.session.sessionId);
+		} finally {
+			this.releaseLock();
+		}
 	}
 
 	private enqueue(task: () => Promise<void>) {
@@ -405,20 +631,36 @@ export const canUseRecordingSpool = () =>
 
 export const recoverOrphanedRecordingSpools = async (
 	backend: RecordingSpoolBackend = new IndexedDbRecordingSpoolBackend(),
-	options: { minIdleMs?: number } = {},
+	options: {
+		minIdleMs?: number;
+		listHeldLocks?: () => Promise<ReadonlySet<string> | null>;
+	} = {},
 ) => {
 	await backend.initialize();
 	const sessions = await backend.listSessions();
 	const recovered: RecoveredRecordingSpool[] = [];
 	const minIdleMs = options.minIdleMs ?? 0;
+	// Read held locks only after listing: a recorder takes its lock before it
+	// writes its session, so every listed session that is still live shows up.
+	const heldLocks = options.listHeldLocks
+		? await options.listHeldLocks()
+		: null;
 	const now = Date.now();
 
 	for (const session of sessions) {
+		if (heldLocks?.has(session.sessionId)) {
+			continue;
+		}
 		// A session updated this recently may belong to a recording that is
 		// live in another tab (or just starting in this one). Recovering it
 		// would offer the user a "recovered" copy whose dismissal deletes the
 		// live session's crash backup out from under it.
-		if (minIdleMs > 0 && now - session.updatedAt < minIdleMs) {
+		const ownerKnownGone = heldLocks !== null && session.lockGuarded === true;
+		if (
+			!ownerKnownGone &&
+			minIdleMs > 0 &&
+			now - session.updatedAt < minIdleMs
+		) {
 			continue;
 		}
 
@@ -483,6 +725,23 @@ export const recoverRecordingSpoolSession = async (
 		...session,
 		blob: new Blob(chunks, { type: session.mimeType }),
 	};
+};
+
+export const updateRecoveredRecordingSpool = async (
+	sessionId: string,
+	fields: Partial<
+		Pick<RecordingSpoolSessionRecord, "uploaded" | "completionUncertain">
+	>,
+	backend: RecordingSpoolBackend = new IndexedDbRecordingSpoolBackend(),
+) => {
+	await backend.initialize();
+	const session = backend.getSession
+		? await backend.getSession(sessionId)
+		: ((await backend.listSessions()).find(
+				(entry) => entry.sessionId === sessionId,
+			) ?? null);
+	if (!session) return;
+	await backend.createSession({ ...session, ...fields });
 };
 
 export const deleteRecoveredRecordingSpool = async (

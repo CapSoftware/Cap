@@ -321,12 +321,14 @@ pub fn unique_path(dir: &Path, name: &str, extension: &str) -> PathBuf {
 }
 
 fn flatten_onto_white(image: &RgbaImage) -> image::RgbImage {
-    image::RgbImage::from_fn(image.width(), image.height(), |x, y| {
-        let [r, g, b, a] = image.get_pixel(x, y).0;
+    let mut rgb = image::RgbImage::new(image.width(), image.height());
+    for (src, dst) in image.pixels().zip(rgb.pixels_mut()) {
+        let [r, g, b, a] = src.0;
         let a = u16::from(a);
         let over = |c: u8| ((u16::from(c) * a + 255 * (255 - a)) / 255) as u8;
-        image::Rgb([over(r), over(g), over(b)])
-    })
+        *dst = image::Rgb([over(r), over(g), over(b)]);
+    }
+    rgb
 }
 
 /// The resolution and colour profile of the capture in `bundle`, for a file
@@ -497,9 +499,13 @@ fn encode_image(
         }
         SaveFormat::Jpeg => {
             let mut bytes = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92)
-                .encode_image(&flatten_onto_white(image))
-                .map_err(|error| error.to_string())?;
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92);
+            if cap_gpui_kernels::screenshot::is_opaque(image) {
+                encoder.encode_image(image)
+            } else {
+                encoder.encode_image(&flatten_onto_white(image))
+            }
+            .map_err(|error| error.to_string())?;
             image_meta::tag_jpeg(bytes, meta)
         }
         SaveFormat::WebP => {
@@ -4656,6 +4662,56 @@ mod tests {
         let after = dest.metadata().unwrap();
         assert_eq!(after.ino(), inode);
         assert_eq!(after.mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn edited_jpeg_matches_white_compositing_for_every_alpha() {
+        for opaque in [false, true] {
+            let image = RgbaImage::from_fn(257, 19, |x, y| {
+                let alpha = if opaque { 255 } else { x as u8 };
+                image::Rgba([x as u8, (y * 13) as u8, (x ^ y) as u8, alpha])
+            });
+            let reference = image::RgbImage::from_fn(image.width(), image.height(), |x, y| {
+                let [r, g, b, a] = image.get_pixel(x, y).0;
+                let a = u32::from(a);
+                image::Rgb([r, g, b].map(|v| ((u32::from(v) * a + 255 * (255 - a)) / 255) as u8))
+            });
+            let mut expected = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut expected, 92)
+                .encode_image(&reference)
+                .unwrap();
+            assert_eq!(
+                encode_image(&image, SaveFormat::Jpeg, &ImageMeta::default()).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "manual JPEG export benchmark"]
+    fn benchmark_edited_jpeg() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png");
+        let mut image = image::open(path).unwrap().into_rgba8();
+        for opaque in [false, true] {
+            if opaque {
+                for pixel in image.pixels_mut() {
+                    pixel.0[3] = 255;
+                }
+            }
+            let mut expected = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut expected, 92)
+                .encode_image(&flatten_onto_white(&image))
+                .unwrap();
+            let mut samples = Vec::new();
+            for _ in 0..15 {
+                let start = std::time::Instant::now();
+                let jpeg = encode_image(&image, SaveFormat::Jpeg, &ImageMeta::default()).unwrap();
+                samples.push(start.elapsed().as_micros());
+                assert_eq!(jpeg, expected);
+            }
+            samples.sort_unstable();
+            eprintln!("opaque={opaque} {} us", samples[7]);
+        }
     }
 
     #[test]
